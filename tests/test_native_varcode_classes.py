@@ -30,3 +30,19 @@ def test_the_registry_builds_without_the_newer_class(fresh_registry, monkeypatch
     intergenic = effect_classes.TranslocationToIntergenic
     assert registry[(intergenic.__module__, intergenic.__name__)] is intergenic
     assert not any(name == "TranslocationToUnannotatedContig" for _, name in registry)
+
+
+def test_registry_builds_without_removed_hypothesis_limit_and_keeps_legacy_keys(
+    fresh_registry, monkeypatch
+):
+    """#955: varcode>=13.4 folds HypothesisLimit into Unresolved; registry stays
+    functional even if the PEP 562 alias is removed, while still decoding legacy archives."""
+    monkeypatch.delattr(effect_classes, "__getattr__", raising=False)
+    if "HypothesisLimit" in effect_classes.__dict__:
+        monkeypatch.delattr(effect_classes, "HypothesisLimit", raising=False)
+    assert getattr(effect_classes, "HypothesisLimit", None) is None
+    registry = fresh_registry()
+    unresolved = effect_classes.Unresolved
+    assert registry[(unresolved.__module__, "Unresolved")] is unresolved
+    assert registry[(effect_classes.__name__, "HypothesisLimit")] is unresolved
+    assert registry[(unresolved.__module__, "HypothesisLimit")] is unresolved

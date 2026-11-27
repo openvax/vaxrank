@@ -41,7 +41,7 @@ def _varcode_graph_classes():
 
     names = (
         "MutationEffect MultiOutcomeEffect TranscriptMutationEffect NonsilentCodingMutation "
-        "Failure GermlineAlleleOverlap HypothesisLimit Unresolved IncompleteTranscript "
+        "Failure GermlineAlleleOverlap Unresolved IncompleteTranscript "
         "Intergenic Intragenic NoncodingTranscript Intronic ThreePrimeUTR FivePrimeUTR "
         "Silent Substitution Insertion Deletion ComplexSubstitution AlternateStartCodon "
         "IntronicSpliceSite ExonicSpliceSite StopLoss SpliceDonor SpliceAcceptor PrematureStop "
@@ -51,10 +51,13 @@ def _varcode_graph_classes():
         "CrypticAcceptor PhaseCandidateSet HaplotypeEffect"
     ).split()
     classes = [getattr(effect_classes, name) for name in names]
-    # Varcode 11.9 adds this TranslocationToIntergenic, for a breakend mate on a
-    # contig the annotation lacks (openvax/varcode#709); older releases lack it.
-    classes += [cls for cls in (getattr(effect_classes, "TranslocationToUnannotatedContig", None),)
-                if cls is not None]
+    # Varcode 11.9 adds TranslocationToUnannotatedContig (openvax/varcode#709);
+    # Varcode 13.4 folds HypothesisLimit into Unresolved (openvax/varcode#784,
+    # openvax/vaxrank#955). Keep both optional without failing on removal.
+    for optional_name in ("TranslocationToUnannotatedContig", "HypothesisLimit"):
+        cls = getattr(effect_classes, optional_name, None)
+        if cls is not None:
+            classes.append(cls)
     classes += [getattr(effect_hypotheses, name) for name in (
         "ClassifiedOutcome EffectHypothesis RealizedEffectCandidate RealizedTranscriptProduct "
         "SpliceOption SplicePlan SpliceSiteKey SpliceAxis").split()]
@@ -68,7 +71,13 @@ def _varcode_graph_classes():
     if assembled is not None:
         classes.append(assembled)
     classes += [EffectCandidate, SpliceOutcomeSet, _EffectReference]
-    return {(cls.__module__, cls.__name__): cls for cls in classes}
+    registry = {(cls.__module__, cls.__name__): cls for cls in classes}
+    # Preserve decoding of pre-13.4 native archives that recorded HypothesisLimit
+    # even after varcode removes its PEP 562 compatibility alias.
+    hypothesis_limit_cls = getattr(effect_classes, "HypothesisLimit", effect_classes.Unresolved)
+    for legacy_module in (effect_classes.__name__, effect_classes.Unresolved.__module__):
+        registry.setdefault((legacy_module, "HypothesisLimit"), hypothesis_limit_cls)
+    return registry
 
 
 def _native_serializable_classes():
