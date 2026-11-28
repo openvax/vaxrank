@@ -11,6 +11,10 @@ from vaxrank.cli.arg_parser import infer_mode, parse_vaxrank_args
     (["--input-json-file", "r.json"], "replay", "--input-json-file"),
     (["--input-json-file=r.json"], "replay", "--input-json-file"),
     (["--vcf", "a.vcf", "--bam", "x.bam"], "run", "--vcf"),
+    (["--maf", "a.maf"], "run", "--maf"),
+    (["--variant", "chr1", "100", "A", "T"], "run", "--variant"),
+    (["--json-variants", "a.json"], "run", "--json-variants"),
+    (["--maf", "a.maf", "--input-lens", "l.tsv"], "run", "--maf"),
     (["--input-pvacseq", "p.tsv"], "import", "--input-pvacseq"),
     (["--input-lens=l.tsv"], "import", "--input-lens"),
     (["--input-epitopes", "e.tsv"], "import", "--input-epitopes"),
@@ -26,13 +30,14 @@ def test_a_saved_run_wins_over_pipeline_flags():
 
 
 def test_error_says_which_mode_a_flag_selected(capsys):
-    """``--vcf`` with a LENS report fails on missing run requirements; say why the VCF mode applied."""
+    """``--vcf`` with a LENS report explains both the chosen mode and the mixed inputs."""
     with pytest.raises(SystemExit) as raised:
         parse_vaxrank_args(["--input-lens", "x.tsv", "--vcf", "y.vcf"])
     assert raised.value.code == 2
     err = capsys.readouterr().err
     assert "required: --mhc-predictor" in err
     assert "Read as a variant and RNA run because --vcf was given." in err
+    assert "Drop --vcf to import --input-lens on its own" in err
 
 
 def test_flag_from_another_mode_names_the_mode_that_rejected_it(capsys):
@@ -41,6 +46,7 @@ def test_flag_from_another_mode_names_the_mode_that_rejected_it(capsys):
     err = capsys.readouterr().err
     assert "unrecognized argument: --vcf" in err
     assert "Read as the re-rendering of a saved run because --input-json-file was given." in err
+    assert "Saved JSON replay cannot be combined with --vcf" in err
 
 
 def test_error_without_a_deciding_flag_stays_one_line_plus_pointer(capsys):
