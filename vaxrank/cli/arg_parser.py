@@ -1425,6 +1425,8 @@ def add_config_override_args(arg_parser):
     )
 
 
+_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--bam")
+
 _IMPORT_FLAGS = (
     "--input-pvacseq", "--input-lens", "--external-input", "--input-manifest",
     "--input-epitopes", "--input-topiary", "--input-cta-expression",
@@ -1448,7 +1450,7 @@ def infer_mode(args_list):
         if flag == "--input-json-file":
             return "replay", flag
     for flag in flags:
-        if flag in ("--vcf", "--bam"):
+        if flag in _RUN_FLAGS:
             return "run", flag
     for flag in flags:
         if flag in _IMPORT_FLAGS:
@@ -1467,9 +1469,25 @@ def choose_arg_parser(args_list):
         parser = make_vaxrank_arg_parser()
     if trigger:
         # The flag sets differ by mode, so an error can be a surprise: say
-        # which mode the flags selected and why.
-        parser._mode_note = "Read as %s because %s was given.\n" % (
-            _MODE_DESCRIPTIONS[mode], trigger)
+        # which mode the flags selected and why — and call out mixed inputs
+        # directly when flags from another mode were also passed (#766).
+        flags = [arg.split("=", 1)[0] for arg in args_list if arg.startswith("--")]
+        note = "Read as %s because %s was given." % (_MODE_DESCRIPTIONS[mode], trigger)
+        if mode == "run":
+            mixed = next((flag for flag in flags if flag in _IMPORT_FLAGS), None)
+            if mixed:
+                note += (
+                    " Drop %s to import %s on its own, or supply --mhc-predictor"
+                    " to combine both inputs."
+                ) % (trigger, mixed)
+        elif mode == "replay":
+            mixed = next(
+                (flag for flag in flags if flag in _RUN_FLAGS or flag in _IMPORT_FLAGS),
+                None,
+            )
+            if mixed:
+                note += " Saved JSON replay cannot be combined with %s; run them separately." % mixed
+        parser._mode_note = note + "\n"
     return parser
 
 
