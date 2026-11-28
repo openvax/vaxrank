@@ -36,7 +36,9 @@ ANTIGEN_COLUMN = "vaxrank_antigen_json"
 def read_table(path):
     """Read a normalized table using Topiary's typed CSV/TSV codec."""
     from .input_scope import normalize_scope_columns
-    result = (read_tsv if str(path).endswith(".tsv") else read_csv)(path)
+    from .text_io import is_tsv_path
+
+    result = (read_tsv if is_tsv_path(path) else read_csv)(path)
     normalize_scope_columns(result.df, str(path))
     return result
 
@@ -594,7 +596,9 @@ def read_epitope_report(path, *, source_format, scope_declarations=None, **_):
     from .external_report import ExternalReport
 
     if source_format == "epitopes":
-        with open(path) as stream:
+        from .text_io import open_text_auto
+
+        with open_text_auto(path) as stream:
             enriched = stream.readline().startswith("#")
         dataset = (EpitopeDataset.load(path) if enriched else
                    EpitopeDataset.from_predictions(load_predictions(path)))

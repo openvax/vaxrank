@@ -1238,6 +1238,7 @@ def validate_input_paths(args):
     and Ensembl load, with no hint which flag it belonged to (openvax/vaxrank#769).
     Values containing ``://`` are remote and left to their reader.
     """
+    explicit_flags = getattr(args, '_explicit_cli_flags', None) or {}
     for attrs, want_directory in (
         (_INPUT_FILE_FLAGS, False),
         (_INPUT_DIRECTORY_FLAGS, True),
@@ -1248,7 +1249,7 @@ def validate_input_paths(args):
             for path in ([value] if isinstance(value, str) else value if isinstance(value, list) else []):
                 if not isinstance(path, str) or '://' in path:
                     continue
-                flag = '--' + attr.replace('_', '-')
+                flag = explicit_flags.get(attr) or ('--' + attr.replace('_', '-'))
                 if not os.path.exists(path):
                     expected_kind = (
                         'file or directory' if want_directory is None
@@ -2416,7 +2417,9 @@ def ranked_vaccine_peptides_with_metadata_from_parsed_args(args):
     """
 
     if getattr(args, 'input_json_file', None):
-        with open(args.input_json_file) as f:
+        from ..text_io import open_text_auto
+
+        with open_text_auto(args.input_json_file) as f:
 
             data = _lazy("serializable").from_json(f.read())
             from ..allele_validation import validate_peptide_alleles

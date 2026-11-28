@@ -283,12 +283,14 @@ def load_predictions(path):
     rows must carry an explicit prediction kind and score, while the oldest
     affinity-only rows retain their historical defaults.
     """
-    with open(path) as stream:
+    from .text_io import is_tsv_path, open_text_auto, pandas_compression
+
+    with open_text_auto(path) as stream:
         if stream.readline().startswith("#"):
             from .epitope_dataset import EpitopeDataset
             return list(EpitopeDataset.load(path).epitopes)
-    sep = "\t" if str(path).endswith(".tsv") else ","
-    df = pd.read_csv(path, sep=sep)
+    sep = "\t" if is_tsv_path(path) else ","
+    df = pd.read_csv(path, sep=sep, compression=pandas_compression(path))
 
     if NATIVE_EPITOPE_COLUMN in df.columns:
         epitopes = []
@@ -695,8 +697,11 @@ def pvacseq_genomic_coordinates(path):
     aggregated flavor encodes the position in its ``ID`` instead).
     """
     from .external_prediction import pvacseq_variant_id
+    from .text_io import pandas_compression
+
+    compression = pandas_compression(path)
     try:
-        header = pd.read_csv(path, sep="\t", nrows=0)
+        header = pd.read_csv(path, sep="\t", nrows=0, compression=compression)
     except (ValueError, OSError):
         return {}
     if not set(_PVACSEQ_COORDINATE_COLUMNS) <= set(header.columns):
@@ -705,7 +710,7 @@ def pvacseq_genomic_coordinates(path):
         column for column in ("Index", "ID")
         if column in header.columns]
     frame = pd.read_csv(
-        path, sep="\t", low_memory=False,
+        path, sep="\t", low_memory=False, compression=compression,
         usecols=list(_PVACSEQ_COORDINATE_COLUMNS) + id_columns)
     coordinates = {}
     for _, raw in frame.iterrows():
