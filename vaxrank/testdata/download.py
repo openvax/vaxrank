@@ -6,7 +6,7 @@ built from the shared openvax-v1 reads (downloaded once into the osteosarc
 cache; ``--offline`` never downloads them). Explicit custom manifests retain the
 generic verified-download API for existing callers.
 
-Run it as ``vaxrank-test-data`` or ``python -m vaxrank.testdata.download``.
+Run it as ``vaxrank data test-data`` or ``python -m vaxrank.testdata.download``.
 Both print one JSON object describing what was exported or inspected, so a
 caller can read a per-file status instead of parsing prose. From Python,
 ``inspect_dataset`` reports those statuses without raising, ``verify_dataset``
@@ -294,15 +294,8 @@ def download_test_data(output=None, *, manifest_path=DEFAULT_MANIFEST,
     return verify_dataset(output, manifest)
 
 
-def make_arg_parser():
-    """Build the ``vaxrank-test-data`` CLI parser without heavy imports."""
-    from ..version import __version__
-
-    parser = HelpArgumentParser(
-        prog="vaxrank-test-data",
-        description=(__doc__ or "").replace("``", ""),
-    )
-    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
+def add_cli_arguments(parser):
+    """Attach the test-data export/verify options to ``parser``."""
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST,
                         help="Custom test-data manifest; omit for the Sid retrieval cases")
     parser.add_argument("--output", type=Path, help="New directory to export, or an existing identical dataset to verify")
@@ -317,10 +310,20 @@ def make_arg_parser():
     return parser
 
 
-def main(argv=None):
-    parser = make_arg_parser()
-    argcomplete.autocomplete(parser)
-    args = parser.parse_args(argv)
+def make_arg_parser(prog="python -m vaxrank.testdata.download"):
+    """Build the test-data CLI parser without heavy imports."""
+    from ..version import __version__
+
+    parser = HelpArgumentParser(
+        prog=prog,
+        description=(__doc__ or "").replace("``", ""),
+    )
+    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    return add_cli_arguments(parser)
+
+
+def run_args(args, parser):
+    """Execute parsed test-data CLI arguments and emit the JSON status report."""
     if args.verify_only and (args.output is None or args.repair_cache):
         parser.error("--verify-only requires --output and cannot repair the cache")
 
@@ -364,6 +367,13 @@ def main(argv=None):
         report.update(status=inspected["status"], output=inspected["path"],
                       files=inspected["files"])
     return emit(0)
+
+
+def main(argv=None, *, prog="python -m vaxrank.testdata.download"):
+    parser = make_arg_parser(prog=prog)
+    argcomplete.autocomplete(parser)
+    args = parser.parse_args(argv)
+    return run_args(args, parser)
 
 
 if __name__ == "__main__":

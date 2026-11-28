@@ -79,6 +79,14 @@ def _build_parser(prog: str = "vaxrank data") -> argparse.ArgumentParser:
     p_prune.add_argument("--yes", action="store_true", help="Actually delete selected files (default is dry-run)")
     p_prune.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
+    from ..testdata.download import add_cli_arguments as add_test_data_arguments
+
+    p_test_data = sub.add_parser(
+        "test-data",
+        help="Export or verify the shared Sid regression test data",
+    )
+    add_test_data_arguments(p_test_data)
+
     return parser
 
 
@@ -106,10 +114,16 @@ def _kmer_index_files(cache_dir: str | Path) -> list[dict]:
 
 
 def run(argv: list[str] | None = None, prog: str = "vaxrank data") -> int:
-    """Execute ``vaxrank data <dirs|status|path|prune>``."""
+    """Execute ``vaxrank data <dirs|status|path|prune|test-data>``."""
     parser = _build_parser(prog=prog)
     argcomplete.autocomplete(parser)
     args = parser.parse_args(argv)
+
+    if args.data_command == "test-data":
+        from ..testdata.download import run_args as run_test_data_args
+
+        run_test_data_args(args, parser)
+        return 0
 
     import datacache
     from datacache.cli import prune_root

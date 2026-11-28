@@ -415,19 +415,20 @@ def test_pepsickle_in_a_configured_interpreter_counts_as_installed(monkeypatch):
     assert entry_point.pepsickle_installed() is True
 
 
-def test_every_companion_command_answers_version_like_vaxrank(capsys):
+def test_testdata_module_answers_version_like_vaxrank(capsys):
     from vaxrank.testdata import download
     from vaxrank.version import __version__
 
-    for prog, main in [("vaxrank-test-data", download.main)]:
-        with pytest.raises(SystemExit) as exit_info:
-            main(["--version"])
-        assert exit_info.value.code == 0
-        assert capsys.readouterr().out.strip() == "%s %s" % (prog, __version__)
+    with pytest.raises(SystemExit) as exit_info:
+        download.main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == (
+        "python -m vaxrank.testdata.download %s" % __version__
+    )
 
 
 def test_vaxrank_test_data_version_does_not_import_cli_stack():
-    """#783: vaxrank-test-data --version only needs vaxrank.version, not vaxrank.cli."""
+    """#783: python -m vaxrank.testdata.download --version only needs vaxrank.version."""
     import subprocess
     import sys
 

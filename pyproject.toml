@@ -29,7 +29,6 @@ classifiers = [
 
 [project.scripts]
 vaxrank = "vaxrank.cli.entry_point:main"
-vaxrank-test-data = "vaxrank.testdata.download:main"
 
 [project.urls]
 Homepage = "https://github.com/openvax/vaxrank"
