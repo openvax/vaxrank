@@ -282,10 +282,13 @@ def add_optional_output_args(arg_parser):
 
 def add_prediction_cache_arg(arg_parser):
     arg_parser.add_argument(
-        "--prediction-cache", default=None,
+        "--input-predictions", "--prediction-cache",
+        dest="prediction_cache",
+        default=None,
         help="Path to pre-computed MHC binding predictions (topiary TSV/Parquet "
              "or CSV). Exact context/genotype hits are reused and misses use "
-             "the single configured live predictor.")
+             "the single configured live predictor. (--prediction-cache is a "
+             "deprecated alias.)")
 
 
 def add_advanced_args(arg_parser):
@@ -1479,6 +1482,7 @@ def parse_vaxrank_args(args_list):
     # aliases, abbreviations and --option=value. Value comparison alone
     # cannot distinguish an explicit reset from an omitted option.
     explicit = set()
+    explicit_flags = {}
     option_actions = {name: action for action in arg_parser._actions
                       for name in action.option_strings}
     for token in args_list:
@@ -1488,14 +1492,19 @@ def parse_vaxrank_args(args_list):
         action = option_actions.get(option)
         if action is not None:
             explicit.add(action.dest)
+            explicit_flags[action.dest] = option
         elif arg_parser.allow_abbrev and option.startswith('--'):
             # Parsing already succeeded, so a long-option abbreviation
             # resolves to one action. Do not call _parse_optional: its
             # return format differs across supported Python versions.
-            matches = {a.dest for name, a in option_actions.items() if name.startswith(option)}
+            matched_options = [(name, a) for name, a in option_actions.items()
+                               if name.startswith(option)]
+            matches = {a.dest for _, a in matched_options}
             if len(matches) == 1:
                 explicit.update(matches)
+                explicit_flags[next(iter(matches))] = matched_options[0][0]
     parsed._explicit_cli_args = explicit
+    parsed._explicit_cli_flags = explicit_flags
     # Keep defaults for summaries and library callers which construct their
     # own Namespace rather than going through this parser.
     #

@@ -414,15 +414,18 @@ def report_declarations(path, source_format, *, frame=None):
     """
     # Reading the path preserves pandas' support for compressed TSVs.
     if frame is None:
+        from .text_io import is_tsv_path, open_text_auto, pandas_compression
+
         native = source_format == 'epitopes'
         skiprows = 0
         if native:
-            with open(path) as stream:
+            with open_text_auto(path) as stream:
                 for line in stream:
                     if not line.startswith('#'):
                         break
                     skiprows += 1
-        frame = pd.read_csv(path, sep=',' if native and not str(path).endswith('.tsv') else '\t',
+        frame = pd.read_csv(path, sep=',' if native and not is_tsv_path(path) else '\t',
+                           compression=pandas_compression(path),
                            skiprows=skiprows, dtype=str,
                            keep_default_na=False,
                            usecols=lambda name: name in (*DECLARATION_FIELDS, "origin_descriptor"))

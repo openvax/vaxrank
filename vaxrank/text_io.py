@@ -1,0 +1,50 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Lightweight text/tabular file helpers with magic-byte gzip detection."""
+
+from __future__ import annotations
+
+import gzip
+from os import PathLike
+from pathlib import Path
+
+GZIP_MAGIC = b"\x1f\x8b"
+
+
+def is_gzip_file(path: str | PathLike[str]) -> bool:
+    """Return True if *path* begins with the two-byte gzip magic header."""
+    try:
+        with open(path, "rb") as raw:
+            return raw.read(2) == GZIP_MAGIC
+    except OSError:
+        return False
+
+
+def open_text_auto(path: str | PathLike[str], encoding: str = "utf-8"):
+    """Open *path* as UTF-8 text, transparently decompressing gzip by magic bytes."""
+    if is_gzip_file(path):
+        return gzip.open(path, "rt", encoding=encoding)
+    return open(path, "r", encoding=encoding)
+
+
+def is_tsv_path(path: str | PathLike[str]) -> bool:
+    """Return True if *path* is a TSV filename (allowing a trailing ``.gz``)."""
+    name = Path(path).name.lower()
+    if name.endswith(".gz"):
+        name = name[:-3]
+    return name.endswith(".tsv")
+
+
+def pandas_compression(path: str | PathLike[str]) -> str:
+    """Return ``'gzip'`` when *path* has gzip magic bytes, else ``'infer'``."""
+    return "gzip" if is_gzip_file(path) else "infer"

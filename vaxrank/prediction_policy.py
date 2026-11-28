@@ -36,7 +36,10 @@ def configured_prediction_models(args, alleles):
     if cache_path:
         from topiary import CachedPredictor
         if len(models) != 1:
-            raise ValueError('--prediction-cache requires one configured predictor')
+            flag = (getattr(args, '_explicit_cli_flags', None) or {}).get(
+                'prediction_cache', '--input-predictions'
+            )
+            raise ValueError(f'{flag} requires one configured predictor')
         cached = CachedPredictor.from_topiary_output(cache_path, fallback=models[0])
         # Cache files may contain multiple patient repertoires. Prediction
         # always queries the genotype that passed this input stage's scope

@@ -60,8 +60,15 @@ def validate_allele_arguments(args):
                for token in group.split()]
     path = getattr(args, "mhc_alleles_file", None)
     if path:
-        with open(path) as stream:
-            entries += [("--mhc-alleles-file", line.strip()) for line in stream if line.strip()]
+        from .text_io import open_text_auto
+
+        try:
+            with open_text_auto(path) as stream:
+                entries += [("--mhc-alleles-file", line.strip()) for line in stream if line.strip()]
+        except UnicodeDecodeError as error:
+            raise ValueError(
+                f"--mhc-alleles-file: {path!r} is not valid UTF-8 text: {error}"
+            ) from error
     for flag, token in entries:
         try:
             parse_prediction_allele(token)

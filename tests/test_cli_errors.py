@@ -453,6 +453,8 @@ def test_missing_input_paths_name_the_flag_before_any_work(tmp_path, monkeypatch
     out = ["--output-csv", str(tmp_path / "o.csv")]
     cases = [
         ("--bam", str(tmp_path / "nope.bam"), "--bam: no such file"),
+        ("--input-predictions", str(tmp_path / "missing.parquet"),
+         "--input-predictions: no such file or directory"),
         ("--prediction-cache", str(tmp_path / "missing.parquet"),
          "--prediction-cache: no such file or directory"),
         ("--mhc-alleles-file", str(tmp_path / "alleles.txt"), "--mhc-alleles-file: no such file"),
@@ -482,6 +484,70 @@ def test_a_missing_directory_input_names_the_flag(tmp_path):
     from types import SimpleNamespace
     with pytest.raises(ValueError, match="--hitlist-evidence-bundle: no such directory"):
         entry_point.validate_input_paths(SimpleNamespace(hitlist_evidence_bundle=str(tmp_path / "nope")))
+
+
+def test_gzip_tabular_and_allele_inputs_sniffed_by_magic_bytes(tmp_path):
+    """#769: .tsv.gz and gzipped files without .gz work without UTF-8 0x8b errors."""
+    import gzip
+    from types import SimpleNamespace
+    import pandas as pd
+    from topiary import TopiaryResult
+    from vaxrank.allele_validation import validate_allele_arguments
+    from vaxrank.epitope_dataset import EpitopeDataset, read_epitope_report
+    from vaxrank.epitope_io import load_predictions, save_predictions
+    from vaxrank.input_scope import report_declarations
+
+    dataset = EpitopeDataset.from_topiary(
+        TopiaryResult(pd.DataFrame({
+            "peptide": ["SIINFEKL"],
+            "allele": ["HLA-A*02:01"],
+            "kind": ["pMHC_affinity"],
+            "value": [15.0],
+            "score": [0.9],
+            "percentile_rank": [0.2],
+            "prediction_method_name": ["model"],
+            "predictor_version": ["1.0"],
+            "prediction_id": ["pred-1"],
+        })),
+        sample_name="patient",
+    )
+
+    # 1. Flat predictions TSV compressed as .tsv.gz AND as extensionless-gzip .tsv
+    plain_tsv = tmp_path / "preds.tsv"
+    save_predictions(dataset.epitopes, plain_tsv)
+    raw_bytes = plain_tsv.read_bytes()
+
+    gz_tsv = tmp_path / "preds.tsv.gz"
+    gz_tsv.write_bytes(gzip.compress(raw_bytes))
+    magic_only_tsv = tmp_path / "preds_compressed.tsv"
+    magic_only_tsv.write_bytes(gzip.compress(raw_bytes))
+
+    for path in (gz_tsv, magic_only_tsv):
+        loaded = load_predictions(path)
+        assert len(loaded) == 1
+        assert loaded[0].sequence == "SIINFEKL"
+        decl = report_declarations(path, "epitopes")
+        assert decl is not None
+
+    # 2. Enriched native EpitopeDataset compressed as .tsv.gz
+    enriched_tsv = tmp_path / "enriched.tsv"
+    dataset.save(enriched_tsv)
+    enriched_gz = tmp_path / "enriched.tsv.gz"
+    enriched_gz.write_bytes(gzip.compress(enriched_tsv.read_bytes()))
+    report = read_epitope_report(enriched_gz, source_format="epitopes")
+    assert len(report.epitopes) == 1
+    assert report.epitopes[0].sequence == "SIINFEKL"
+    assert report_declarations(enriched_gz, "epitopes") is not None
+
+    # 3. Gzipped --mhc-alleles-file (without .gz suffix) and invalid binary file
+    alleles_gz = tmp_path / "alleles.txt"
+    alleles_gz.write_bytes(gzip.compress(b"HLA-A*02:01\nHLA-B*07:02\n"))
+    validate_allele_arguments(SimpleNamespace(mhc_alleles=None, mhc_alleles_file=str(alleles_gz)))
+
+    bad_binary = tmp_path / "bad_alleles.bin"
+    bad_binary.write_bytes(b"\x8b\xff\xfe\x00not-utf8")
+    with pytest.raises(ValueError, match="--mhc-alleles-file:.*not valid UTF-8"):
+        validate_allele_arguments(SimpleNamespace(mhc_alleles=None, mhc_alleles_file=str(bad_binary)))
 
 
 
