@@ -126,15 +126,11 @@ Key formulation, tumor-evolution, and review workflows (all configurable in per-
 - **Run comparison**: `vaxrank compare RUN_A RUN_B` computes rank-preservation statistics, per-target attribution diffs, and peptide/mRNA construct diffs across policies or RNA-vs-DNA runs.
 - **Tumor board review & AI-ready dossier**: `--output-tumor-board-dossier`, `--interactive-review-html`, and audited `--selection-overrides` replay with deterministic hard safety gates (`tumor_board`).
 
-Companion command sharing the installed package:
-
-| Command | Purpose | Documented in |
-|---|---|---|
-| `vaxrank-test-data` | Download the shared Sid test data | [Test data](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md) |
+- **Local caches & regression test data**: `vaxrank data dirs|status|path|prune|test-data` inspects or prunes local reference caches and exports/verifies the shared Sid regression test data ([Test data](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md)).
 
 ### Tab completion
 
-`vaxrank` (and `vaxrank-test-data`) support shell tab completion for commands,
+`vaxrank` supports shell tab completion for commands,
 options, and choice values via `argcomplete`. Enable it once for every OpenVax
 command-line tool:
 

@@ -194,8 +194,23 @@ def test_top_level_package_lazy_exports_preserve_public_api():
         ("vaxrank --vaccine-type ", {"peptide", "mrna"}),
         ("vaxrank --scoring-mode ", {"affinity", "percentile_rank"}),
         ("vaxrank run --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir"}),
-        ("vaxrank data ", {"dirs", "status", "path", "prune"}),
+        ("vaxrank data ", {"dirs", "status", "path", "prune", "test-data"}),
         ("vaxrank data prune --", {"--keep", "--kmer-indexes", "--yes", "--json"}),
+        (
+            "vaxrank data test-data --",
+            {
+                "--manifest",
+                "--output",
+                "--cache-root",
+                "--offline",
+                "--repair-cache",
+                "--verify-only",
+                "--progress",
+                "--timeout",
+                "--max-retries",
+                "--help",
+            },
+        ),
         ("vaxrank compare --", {"--output-dir", "--label-a", "--label-b", "--top-k", "--pdf", "--json"}),
         ("vaxrank mhc-status --", {"--output", "--config", "--tumor-purity", "--from-t1k", "--allele-fasta", "--scrna-counts"}),
         ("vaxrank help ", set(HELP_TOPICS) | {"all"}),
@@ -222,7 +237,7 @@ def test_vaxrank_test_data_argcomplete_completions(tmp_path):
         _run_argcomplete(
             tmp_path,
             "from vaxrank.testdata.download import main; main()",
-            "vaxrank-test-data --",
+            "vaxrank-testdata-module --",
         )
     )
     expected = {

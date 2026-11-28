@@ -92,12 +92,12 @@ members there; later builds reuse them offline. `provenance.json` in the built d
 the openvax-v1 manifest checksum, each cohort's source identity and the
 osteosarc version.
 
-`vaxrank-test-data` exports the 49 retrieval cases (`python -m
+`vaxrank data test-data` exports the 49 retrieval cases (`python -m
 vaxrank.testdata.download` is equivalent):
 
 ```bash
-vaxrank-test-data --output /tmp/sid-retrieval-tests --offline
-vaxrank-test-data --output /tmp/sid-retrieval-tests --verify-only
+vaxrank data test-data --output /tmp/sid-retrieval-tests --offline
+vaxrank data test-data --output /tmp/sid-retrieval-tests --verify-only
 ```
 
 Existing output is verified, never replaced. Explicit custom `--manifest`

@@ -409,11 +409,39 @@ def test_osteosarc_cache_environment_is_honoured(tmp_path, tiny_manifest, monkey
     assert downloader.cache_root_for() == fallback
 
 
-def test_test_data_cli_is_installed_as_a_console_script():
-    """`vaxrank-test-data` is the documented entry point, so keep it declared."""
+def test_test_data_cli_is_folded_into_vaxrank_data(tmp_path, tiny_manifest, capsys):
+    """#956: test-data lives under ``vaxrank data test-data``, not a standalone script."""
+    from vaxrank.cli.discoverability import resolve_command_line
+
     packaging_metadata = (ROOT / "pyproject.toml").read_text()
-    assert ('vaxrank-test-data = "vaxrank.testdata.download:main"'
-            in packaging_metadata)
+    assert "vaxrank-test-data" not in packaging_metadata
+
+    manifest_path, _ = tiny_manifest
+    output_dir = tmp_path / "exported"
+    cache_root = tmp_path / "cache"
+
+    handled, _ = resolve_command_line([
+        "data", "test-data",
+        "--manifest", str(manifest_path),
+        "--cache-root", str(cache_root),
+        "--output", str(output_dir),
+    ])
+    assert handled is True
+    report = json.loads(capsys.readouterr().out)
+    assert report["action"] == "export"
+    assert report["status"] == "available"
+    assert report["output"] == str(output_dir)
+
+    handled, _ = resolve_command_line([
+        "data", "test-data",
+        "--manifest", str(manifest_path),
+        "--output", str(output_dir),
+        "--verify-only",
+    ])
+    assert handled is True
+    verified = json.loads(capsys.readouterr().out)
+    assert verified["action"] == "verify"
+    assert verified["status"] == "available"
 
 
 @pytest.mark.parametrize("envkey", ["OSTEOSARC_CACHE", "OPENVAX_DATA_CACHE"])
