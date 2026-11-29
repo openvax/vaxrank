@@ -367,15 +367,24 @@ def vaccine_peptides_for_variant(
     else:
         return []
 
-    logger.info(
-        "Mutant protein fragment for %s: gene=%s len=%d alt_reads=%d ref_reads=%d source=%s",
-        variant.short_description,
-        long_protein_fragment.gene_name,
-        len(long_protein_fragment.amino_acids),
-        long_protein_fragment.n_alt_reads,
-        long_protein_fragment.n_ref_reads,
-        long_protein_fragment.sequence_source,
-    )
+    amino_acids = getattr(long_protein_fragment, "amino_acids", None)
+    if (
+        isinstance(amino_acids, str)
+        and hasattr(long_protein_fragment, "gene_name")
+        and isinstance(getattr(long_protein_fragment, "n_alt_reads", None), int)
+        and isinstance(getattr(long_protein_fragment, "n_ref_reads", None), int)
+    ):
+        logger.info(
+            "Mutant protein fragment for %s: gene=%s len=%d alt_reads=%d ref_reads=%d source=%s",
+            getattr(variant, "short_description", variant),
+            long_protein_fragment.gene_name,
+            len(amino_acids),
+            long_protein_fragment.n_alt_reads,
+            long_protein_fragment.n_ref_reads,
+            getattr(long_protein_fragment, "sequence_source", ""),
+        )
+    else:
+        logger.info("Mutant protein fragment for %s: %s", variant, long_protein_fragment)
     logger.debug("Mutant protein fragment details for %s: %r", variant, long_protein_fragment)
     if retained_protein_fragments is not None:
         retained_protein_fragments.append(long_protein_fragment)

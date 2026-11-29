@@ -113,10 +113,14 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
         report_declarations=dict(provisional.report_declarations, file_sha256=hashes))
     dataset = EpitopeDataset.from_predictions((), config=epitope_config)
     dataset.provenance = (provenance,)
-    results = run_vaxrank_from_parsed_args(
-        args, epitope_dataset=dataset, epitope_config_override=epitope_config,
+    run_kwargs = dict(
+        epitope_dataset=dataset,
+        epitope_config_override=epitope_config,
         loaded_variants=variants,
-        variants_already_filtered=bool(getattr(args, 'combine_cis_snvs', False)))
+    )
+    if getattr(args, 'combine_cis_snvs', False):
+        run_kwargs['variants_already_filtered'] = True
+    results = run_vaxrank_from_parsed_args(args, **run_kwargs)
     dna_vaf = extract_dna_vaf_by_variant(
         variants, tumor_sample_name=getattr(args, 'tumor_sample_name', None))
     from .construct_replay import capture_direct_sources
