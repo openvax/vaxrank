@@ -126,6 +126,11 @@ def test_deploy_version_arguments_never_mutate_git(tmp_path, arguments, valid):
     git("config", "user.email", "deploy-test@example.invalid")
     for filename in ("deploy.sh", "lint.sh", "test.sh"):
         shutil.copy2(repo_root / filename, repo / filename)
+    (repo / "scripts").mkdir()
+    shutil.copy2(
+        repo_root / "scripts" / "check_editable_metadata.py",
+        repo / "scripts" / "check_editable_metadata.py",
+    )
     (repo / "vaxrank").mkdir()
     version_path = repo / "vaxrank/version.py"
     version_path.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
@@ -144,7 +149,7 @@ def test_deploy_version_arguments_never_mutate_git(tmp_path, arguments, valid):
         "    os.execv(sys.executable, [sys.executable, '-'])\n"
         "with open(os.environ['PYTHON_LOG'], 'a') as log:\n"
         "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1:2] == ['release_deploy.py']:\n"
+        "if sys.argv[1:2] in (['release_deploy.py'], ['scripts/check_editable_metadata.py']):\n"
         "    sys.exit(0)\n"
         "if sys.argv[1:3] not in (['-m', 'pip'], ['-m', 'build'], "
         "['-m', 'ruff'], ['-m', 'pytest']):\n"
@@ -162,6 +167,10 @@ def test_deploy_version_arguments_never_mutate_git(tmp_path, arguments, valid):
     if valid:
         assert result.returncode == 0, result.stderr
         commands = python_log.read_text().splitlines()
+        assert any(
+            command.startswith("scripts/check_editable_metadata.py --repo-root ")
+            for command in commands
+        )
         assert "release_deploy.py --project vaxrank --version 1.0.0 --dry-run" in commands
         assert any(command.startswith("-m ruff check") for command in commands)
         assert "-m pytest tests" in commands
