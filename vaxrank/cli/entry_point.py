@@ -1046,9 +1046,15 @@ def emit_outputs(args, ranked, source):
             else 'external import')
     else:
         source_label = 'full pipeline'
-    logger.info(
-        "Vaccine-type dispatch [%s]: types=%s wrote=%s",
-        source_label, vaccine_types, fired)
+    types_desc = ", ".join(vaccine_types) if vaccine_types else "none"
+    if fired:
+        logger.info(
+            "Vaccine-type dispatch [%s]: types=%s wrote=%s",
+            source_label, types_desc, ", ".join(fired))
+    else:
+        logger.info(
+            "Vaccine-type dispatch [%s]: types=%s (no construct output directory specified)",
+            source_label, types_desc)
     return products
 
 
@@ -2235,7 +2241,8 @@ def _dna_only_isovar_results(variants):
     return results
 
 
-def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_override=None, loaded_variants=None):
+def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_override=None,
+                                 loaded_variants=None, variants_already_filtered=False):
     from .isovar_config_args import resolve_isovar_args
 
     merged_config = _lazy("load_vaxrank_config")(args)
@@ -2287,8 +2294,11 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
     # MHC repertoire permits HLA mice without changing the host reference.
     if loaded_variants is None:
         loaded_variants = _lazy("variant_collection_from_args")(args)
-    variants = filter_unannotatable_variants(loaded_variants)
-    variants = maybe_combine_cis_snvs(variants, args)
+    if variants_already_filtered:
+        variants = loaded_variants
+    else:
+        variants = filter_unannotatable_variants(loaded_variants)
+        variants = maybe_combine_cis_snvs(variants, args)
     if getattr(args, 'host_reference', None):
         raise ValueError('Use --host-reference with native antigen inputs or saved --input-epitopes')
     from ..input_scope import validate_prediction_species, scope_dict
