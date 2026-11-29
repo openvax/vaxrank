@@ -144,12 +144,26 @@ def make_vaxrank_arg_parser():
             break
     # None distinguishes omission from explicitly passing even the upstream
     # default (e.g. --min-variant-sequence-coverage 2) over a YAML override.
-    # Resolve these only in the RNA entry point, after merging configuration.
-    arg_parser.set_defaults(
-        protein_sequence_preference=None,
-        min_protein_sequence_support_fraction=None,
-        min_variant_sequence_coverage=None,
+    # Resolve these only in the RNA entry point, after merging configuration,
+    # and preserve the real upstream defaults in the rendered help text (#462).
+    from isovar.default_parameters import (
+        MIN_PROTEIN_SEQUENCE_SUPPORT_FRACTION,
+        MIN_VARIANT_SEQUENCE_COVERAGE,
+        PROTEIN_SEQUENCE_PREFERENCE,
     )
+    _isovar_effective_defaults = {
+        "protein_sequence_preference": PROTEIN_SEQUENCE_PREFERENCE,
+        "min_protein_sequence_support_fraction": MIN_PROTEIN_SEQUENCE_SUPPORT_FRACTION,
+        "min_variant_sequence_coverage": MIN_VARIANT_SEQUENCE_COVERAGE,
+    }
+    arg_parser.set_defaults(**{key: None for key in _isovar_effective_defaults})
+    for action in arg_parser._actions:
+        if action.dest in _isovar_effective_defaults and action.help:
+            effective = _isovar_effective_defaults[action.dest]
+            if "%(default)s" in action.help:
+                action.help = action.help.replace("%(default)s", str(effective))
+            elif "default" not in action.help.lower():
+                action.help = f"{action.help.rstrip('. ')}. (default: {effective}, from isovar)"
     
     arg_parser.add_argument(
         "--config",
@@ -562,7 +576,7 @@ def add_output_args(arg_parser):
     output_args_group.add_argument(
         "--log-path",
         default="python.log",
-        help="File path to write the vaxrank Python log to")
+        help="File path to write the vaxrank Python log to (default: python.log)")
     output_args_group.add_argument(
         "--output-tumor-board-dossier",
         default=None,
@@ -577,7 +591,7 @@ def add_output_args(arg_parser):
         default=None,
         type=int,
         help="Keep only the top N ranked sources (mutations or antigens) "
-             "when assembling vaccine products. Sources beyond N cannot "
+             "when assembling vaccine products (default: all). Sources beyond N cannot "
              "appear in any product or report, so this changes the "
              "design, not only its length. --max-mutations-in-report is "
              "the older spelling of the same option.")

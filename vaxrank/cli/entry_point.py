@@ -1388,8 +1388,10 @@ def write_run_summary(args, patient_info, source, products=None):
     else:
         lines.append("Input: full pipeline")
         for label, attr in (("vcf", "vcf"), ("bam", "bam")):
-            if getattr(args, attr, None):
-                lines.append("  %s: %s" % (label, getattr(args, attr)))
+            val = getattr(args, attr, None)
+            if val:
+                formatted = ", ".join(str(item) for item in val) if isinstance(val, (list, tuple)) else str(val)
+                lines.append("  %s: %s" % (label, formatted))
 
     alleles = resolve_target_alleles(args)
     if alleles:
@@ -1476,6 +1478,7 @@ def write_run_summary(args, patient_info, source, products=None):
             ("policy exports", "output_policy_dir"),
             ("input predictions", "output_input_predictions"),
             ("tumor board dossier", "output_tumor_board_dossier"),
+            ("JSON data", "output_json_file"),
             ("HTML report", "output_html_report"),
             ("ASCII report", "output_ascii_report"),
             ("PDF report", "output_pdf_report")):

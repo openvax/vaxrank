@@ -47,7 +47,7 @@ def add_epitope_prediction_args(arg_parser : argparse.ArgumentParser):
         type=float,
         help=(
             "Ignore predicted MHC ligands whose normalized binding score "
-            "falls below this threshold."))
+            "falls below this threshold (default: 1e-05)."))
     epitope_prediction_args.add_argument(
         "--scoring-mode",
         choices=["affinity", "percentile_rank"],

@@ -152,6 +152,14 @@ epitopes:
   # — pick one section, never both (vaxrank errors if both are set).
   # top_epitopes_per_candidate: 1000
 
+  # ---- Attribution of peptide-level (allele-free) evidence ----
+  # How allele-free evidence (e.g. antigen_processing, proteasome_cleavage) is
+  # projected onto patient alleles ('all' | 'top_k' | 'best').
+  allele_free_evidence: all
+  # Axis used when allele_free_evidence selects top allele(s) ('auto' |
+  # 'presentation' | 'affinity' | 'rank').
+  allele_selection_axis: auto
+
 
 isovar:
   # RNA-only reconstruction; null derives the target from resolved peptide size K.
@@ -242,6 +250,16 @@ vaccine_peptides:
   # for which any vaccine peptide could be assembled — useful when the
   # report itself is downstream input to an independent predictor.
   require_target_epitopes_in_variant: true
+
+  # ---- Cross-modality antigen-design defaults ----
+  # Inherited by every active modality section unless overridden there.
+  antigen_content: mutation_spanning
+  epitopes_per_antigen: 1
+  candidates_per_slot: 1
+  # Optional modality-wide amino-acid length bounds; null defers to each
+  # modality section (15-35 aa for peptide, 25-50 aa for mRNA).
+  min_antigen_length_aa: null
+  max_antigen_length_aa: null
 
 
 # ----------------------------------------------------------------------
