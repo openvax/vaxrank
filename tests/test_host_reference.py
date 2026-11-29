@@ -352,3 +352,134 @@ def test_reference_identity_invalidates_assembly_even_with_identical_sequences(t
     before = _assembly_identity(args, [], PeptideConstructConfig(), None)
     dataset.host_reference = HostReference(changed)
     assert _assembly_identity(args, [], PeptideConstructConfig(), None) != before
+
+
+def _naive_host_matches(host, peptides, antigen):
+    from vaxrank.vaccine_antigen import SelfReferenceMatch
+
+    peptides = tuple(dict.fromkeys(peptides))
+    if not peptides:
+        return {}
+    sources = {peptide: [] for peptide in peptides}
+    excluded = set(antigen.self_reference_excluded_gene_ids)
+    for sequence, records in host._sources:
+        retained = tuple(r for r in records if r.orf_id or r.gene_id not in excluded)
+        for peptide in peptides:
+            if peptide in sequence:
+                sources[peptide].extend(retained)
+    return {
+        peptide: SelfReferenceMatch(
+            peptide=peptide,
+            occurs=bool(records),
+            antigen_kind=antigen.kind,
+            excluded_gene_ids=antigen.self_reference_excluded_gene_ids,
+            sources=tuple(records),
+            source_provenance_complete=True,
+            genome_release=str(host.proteome.reference.annotation_version or ''),
+            reference_sha256=host.identity,
+        )
+        for peptide, records in sources.items()
+    }
+
+
+def test_indexed_host_matches_exact_equivalence_across_exclusions_and_edge_cases(inputs):
+    """#646: Aho-Corasick + cached per-peptide lookup matches naive scan identically."""
+    context = ReferenceContext(9606, 'homo_sapiens', 'GRCh38', 'ensembl', '93')
+
+    def occ(tx, gene, seq):
+        return Occurrence(tx, gene, gene, 'protein_coding', '1', '+', 0,
+                          len(seq) * 3, ((1, len(seq) * 3),), False)
+
+    # Include repeated motif inside one sequence, overlapping motifs, shared sequence across
+    # annotated + extra_orf, and a viral sequence that must never count as host self.
+    s1 = 'MASIINFEKLGGSIINFEKLAA'
+    s2 = 'GILGFVFTLWWWSIINFEK'
+    s3 = 'MASIINFEKLGGSIINFEKLAA'
+    entries = [
+        ProteinSequence('P1', s1, 'annotated', 9606, 'ensembl:93',
+                        occurrences=(occ('T1', 'G1', s1), occ('T2', 'G2', s1))),
+        ProteinSequence('P2', s2, 'annotated', 9606, 'ensembl:93',
+                        occurrences=(occ('T3', 'G1', s2),)),
+        ProteinSequence('U1', s3, 'extra_orf', 9606, 'catalog:fixture',
+                        orf_type='uORF', evidence=('ribosome',),
+                        occurrences=(occ('T4', 'G1', s3),),
+                        source_transcript_id='T1'),
+    ]
+    layers = [
+        dict(role='host', kind='annotated', source='ensembl:93', reference=context.key),
+        dict(role='host', kind='extra_orf', source='catalog:fixture',
+             reference=context.key, evidence={'kind': 'ribosome'}),
+    ]
+    proteome = Proteome(context, entries, layers).with_viral(
+        ProteinSet(
+            name='fixture virus',
+            taxon_id=1234,
+            proteins=(('V1', 'VIRALNKMER'),),
+            source='viral:fixture',
+        ),
+        host_taxon_ids=(9606,),
+        host_source='viral:fixture',
+    )
+    host = HostReference(proteome)
+
+    query_peptides = [
+        'SIINFEKL',
+        'SIINFEK',
+        'GILGFVFTL',
+        'LGGS',
+        'VIRALNKMER',
+        'YYYYYYYYY',
+        'SIINFEKL',  # duplicate
+    ]
+
+    antigen_none_excluded = replace(inputs.antigens['CTA'], self_reference_excluded_gene_ids=())
+    antigen_g1_excluded = replace(inputs.antigens['CTA'], self_reference_excluded_gene_ids=('G1',))
+    antigen_both_excluded = replace(inputs.antigens['CTA'], self_reference_excluded_gene_ids=('G1', 'G2'))
+
+    for antigen in (antigen_none_excluded, antigen_g1_excluded, antigen_both_excluded):
+        # Batch multi-peptide query (exercises Aho-Corasick first, then cache on reuse)
+        got_batch = host.matches(query_peptides, antigen)
+        expected = _naive_host_matches(host, query_peptides, antigen)
+        assert got_batch == expected
+
+    # Single-peptide fast path on a fresh HostReference
+    fresh_host = HostReference(proteome)
+    for pep in ('SIINFEKL', 'GILGFVFTL', 'YYYYYYYYY', 'VIRALNKMER'):
+        assert fresh_host.matches([pep], antigen_g1_excluded) == _naive_host_matches(
+            fresh_host, [pep], antigen_g1_excluded
+        )
+
+
+def test_indexed_host_matches_scales_on_multi_thousand_protein_inventory(inputs):
+    """#646: multi-peptide batch query over thousands of proteins runs fast and caches hits."""
+    import time
+
+    context = ReferenceContext(9615, 'canis_lupus_familiaris', 'CanFam3.1', 'refseq', '106')
+    alphabet = 'ACDEFGHIKLMNPQRSTVWY'
+    entries = []
+    for idx in range(2500):
+        # Deterministic 300-aa synthetic proteins with planted unique motifs.
+        body = (alphabet[(idx % 20):] + alphabet[:(idx % 20)]) * 15
+        seq = f'{body[:120]}K{alphabet[idx % 20]}{alphabet[(idx // 20) % 20]}{alphabet[(idx // 400) % 20]}FEKL{body[128:]}'
+        occ = Occurrence(f'TX{idx}', f'G{idx}', f'G{idx}', 'protein_coding', '1', '+', 0,
+                         len(seq) * 3, ((1, len(seq) * 3),), False)
+        entries.append(ProteinSequence(f'XP_{idx}', seq, 'annotated', 9615, 'refseq:106', occurrences=(occ,)))
+    layers = [dict(role='host', kind='annotated', source='refseq:106', reference=context.key)]
+    host = HostReference(Proteome(context, entries, layers))
+
+    peptides = [entries[i].sequence[120:129] for i in range(0, 2500, 12)] + ['WWWWWWWWW']
+    antigen = replace(inputs.antigens['CTA'], self_reference_excluded_gene_ids=())
+
+    t0 = time.monotonic()
+    first = host.matches(peptides, antigen)
+    cold_s = time.monotonic() - t0
+
+    t1 = time.monotonic()
+    second = host.matches(peptides, replace(antigen, self_reference_excluded_gene_ids=('G0',)))
+    warm_s = time.monotonic() - t1
+
+    assert first[peptides[0]].occurs is True
+    assert first['WWWWWWWWW'].occurs is False
+    assert second[peptides[0]].occurs is False  # G0 excluded on second call
+    assert cold_s < 5.0
+    assert warm_s < 0.5
