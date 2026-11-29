@@ -1655,7 +1655,7 @@ def test_emit_outputs_logs_active_and_fired_dispatch(caplog, tmp_path):
     assert len(dispatch) == 1
     line = dispatch[0]
     assert "[LENS import]" in line
-    assert "['mrna']" in line  # active types and fired list both ['mrna']
+    assert "types=mrna" in line and "wrote=mrna" in line
 
 
 def test_resolve_vaccine_types_default_and_unknown():

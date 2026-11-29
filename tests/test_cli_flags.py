@@ -245,6 +245,28 @@ def test_no_verbose_keeps_console_handlers_at_info(tmp_path):
     assert len(console_handlers) > 0
     for h in console_handlers:
         assert h.level == logging.INFO
+        assert h.stream is sys.stderr
+
+
+def test_console_logging_routes_to_stderr_not_stdout(tmp_path, capsys):
+    """#460: console handlers must bind to sys.stderr so stdout stays clean."""
+    args = MagicMock()
+    args.verbose = False
+    args.log_path = str(tmp_path / "stderr_check.log")
+
+    configure_logging(args)
+
+    for logger_name in ("", "vaxrank", "isovar", "varcode", "mhctools"):
+        for handler in logging.getLogger(logger_name).handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                assert handler.stream is sys.stderr, (
+                    f"{logger_name!r} console handler writes to {handler.stream!r}, expected sys.stderr"
+                )
+
+    logging.getLogger("vaxrank").info("diagnostic line for stderr")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "diagnostic line for stderr" in captured.err
 
 
 # ---- linker arg validation (#246) -------------------------------------------
