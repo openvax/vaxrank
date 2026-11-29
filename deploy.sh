@@ -87,6 +87,9 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+# Fail fast if a stale source-root vaxrank.egg-info shadows editable metadata (#760).
+"$PYTHON" scripts/check_editable_metadata.py --repo-root "$(pwd)"
+
 ./lint.sh
 ./test.sh
 
