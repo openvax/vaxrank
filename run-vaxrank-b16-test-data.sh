@@ -9,7 +9,7 @@ vaxrank \
     --vaccine-peptide-length 15 \
     --mhc-predictor random \
     --mhc-alleles H2-Kb,H2-Db \
-    --mhc-epitope-lengths 8 \
+    --mhc-peptide-lengths 8 \
     --padding-around-mutation 0 \
     --min-epitope-score 10e-100 \
     --num-epitopes-per-vaccine-peptide 5 \

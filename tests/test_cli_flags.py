@@ -532,3 +532,52 @@ def test_pdf_backend_defaults_to_weasyprint():
     assert inspect.signature(make_pdf_report).parameters["backend"].default == "weasyprint"
     parsed_legacy = parser.parse_args(["--mhc-predictor", "random", "--pdf-backend", "pdfkit"])
     assert parsed_legacy.pdf_backend == "pdfkit"
+
+
+def test_help_defaults_default_yaml_and_run_summary_accuracy(tmp_path):
+    """#462: isovar defaults render cleanly, default.yaml is complete, run_summary formats paths."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import yaml
+    from importlib.resources import files
+    from vaxrank.cli.entry_point import write_run_summary
+
+    parser = make_vaxrank_arg_parser()
+    help_text = parser.format_help()
+    assert "(default None)" not in help_text
+    assert "(default: python.log)" in help_text
+    assert "(default: 1e-05)" in help_text
+    assert "(default: all)" in help_text
+    # Still uses None sentinel internally so YAML overrides can distinguish omission.
+    assert parser.get_default("min_variant_sequence_coverage") is None
+
+    default_cfg = yaml.safe_load(files("vaxrank.config").joinpath("default.yaml").read_text())
+    assert default_cfg["epitopes"]["allele_free_evidence"] == "all"
+    assert default_cfg["epitopes"]["allele_selection_axis"] == "auto"
+    for key in (
+        "antigen_content",
+        "epitopes_per_antigen",
+        "candidates_per_slot",
+        "min_antigen_length_aa",
+        "max_antigen_length_aa",
+    ):
+        assert key in default_cfg["vaccine_peptides"]
+
+    smoke = (Path(__file__).resolve().parent.parent / "run-vaxrank-b16-test-data.sh").read_text()
+    assert "--mhc-epitope-lengths" not in smoke
+    assert "--mhc-peptide-lengths" in smoke
+
+    out_dir = tmp_path / "run_out"
+    args = SimpleNamespace(
+        output_dir=str(out_dir),
+        vcf=["/tmp/a.vcf", "/tmp/b.vcf"],
+        bam="/tmp/reads.bam",
+        output_json_file=str(out_dir / "ranked.json"),
+        vaccine_type=["peptide"],
+    )
+    write_run_summary(args, patient_info=None, source="pipeline")
+    summary = (out_dir / "run_summary.txt").read_text()
+    assert "vcf: /tmp/a.vcf, /tmp/b.vcf" in summary
+    assert "['/tmp/a.vcf'" not in summary
+    assert "JSON data:" in summary
+    assert "ranked.json" in summary
