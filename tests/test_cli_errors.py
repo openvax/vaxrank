@@ -255,12 +255,28 @@ def test_cta_admission_default_is_derived_before_destination_validation(tmp_path
     assert seen["output_cta_admission"] == str(out_dir / "cta_admission.json")
 
 
-def test_a_new_nested_output_dir_is_still_accepted_and_not_created_early(tmp_path):
+def test_a_new_nested_output_dir_is_still_accepted_and_not_created_early(tmp_path, caplog):
+    import logging
+
     args = type("Args", (), {"output_dir": str(tmp_path / "new" / "nested")})()
     entry_point.populate_default_output_paths(args)
-    entry_point.validate_output_destinations(args)
+    with caplog.at_level(logging.WARNING, logger="vaxrank.cli.entry_point"):
+        entry_point.validate_output_destinations(args)
     assert not (tmp_path / "new").exists()
     assert args.output_csv.endswith("ranked_candidates.csv")
+    assert any("does not exist yet and will be created" in r.message for r in caplog.records)
+
+    entry_point.prepare_output_destinations(args)
+    assert (tmp_path / "new" / "nested").is_dir()
+
+
+def test_file_output_flag_pointing_at_existing_directory_fails_fast(tmp_path):
+    """#465: file-valued --output-* flags reject an existing directory before running."""
+    existing_dir = tmp_path / "already_a_dir"
+    existing_dir.mkdir()
+    args = type("Args", (), {"output_csv": str(existing_dir)})()
+    with pytest.raises(ValueError, match="--output-csv:.*existing directory"):
+        entry_point.validate_output_destinations(args)
 
 
 def test_every_bundled_policy_has_its_own_description():

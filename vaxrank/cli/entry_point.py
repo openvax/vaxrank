@@ -1073,36 +1073,87 @@ _OUTPUT_FILE_FLAGS = tuple(
 ) + _SECONDARY_OUTPUT_FILE_FLAGS
 
 
-def _require_creatable_directory(path, flag):
+def _collect_output_destinations(args):
+    """Return ``(dir_targets, file_targets)`` as ``(flag, path)`` pairs for *args*."""
+    dir_targets = []
+    for attr in _OUTPUT_DIRECTORY_FLAGS:
+        path = getattr(args, attr, None)
+        if path and isinstance(path, str):
+            dir_targets.append(('--' + attr.replace('_', '-'), path))
+    file_targets = []
+    for attr in _OUTPUT_FILE_FLAGS:
+        path = getattr(args, attr, None)
+        if path and isinstance(path, str):
+            file_targets.append(('--' + attr.replace('_', '-'), path))
+    return dir_targets, file_targets
+
+
+def _require_creatable_directory(path, flag, *, warned_parents=None):
     """Fail now, not after the pipeline, if ``path`` could never be written.
 
-    Output directories are created only when the first product is written, so
+    Output directories are created only when output emission begins, so
     an unwritable ``--output-dir`` used to surface after the full analysis.
     Nothing is created here: a run that fails for another reason leaves no
     empty directory behind.
     """
-    ancestor = os.path.abspath(path)
+    abs_path = os.path.abspath(path)
+    missing_levels = []
+    ancestor = abs_path
     while not os.path.exists(ancestor):
-        ancestor = os.path.dirname(ancestor)
+        missing_levels.append(ancestor)
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            break
+        ancestor = parent
     if not os.path.isdir(ancestor):
         raise ValueError("%s: %s is not a directory, so %s cannot be created"
                          % (flag, ancestor, path))
     if not os.access(ancestor, os.W_OK | os.X_OK):
         raise ValueError("%s: cannot create %s, %s is not writable" % (flag, path, ancestor))
+    # Warn when more than one missing directory level would be created so a
+    # typo in an ancestor path (e.g. ``/tpm/results``) is immediately visible (#465).
+    if len(missing_levels) > 1:
+        top_missing = missing_levels[-1]
+        if warned_parents is None or top_missing not in warned_parents:
+            logger.warning(
+                "%s: ancestor directory %r does not exist yet and will be created for %r",
+                flag, top_missing, path)
+            if warned_parents is not None:
+                warned_parents.add(top_missing)
 
 
 def validate_output_destinations(args):
-    """Check every output destination is writable before any work starts."""
+    """Check every output destination is writable before any work starts (#465)."""
+    dir_targets, file_targets = _collect_output_destinations(args)
+    warned_parents = set()
     # Directories first: defaults filled in from --output-dir must not take the blame.
-    for attr in _OUTPUT_DIRECTORY_FLAGS:
-        path = getattr(args, attr, None)
-        if path and isinstance(path, str):
-            _require_creatable_directory(path, '--' + attr.replace('_', '-'))
-    for attr in _OUTPUT_FILE_FLAGS:
-        path = getattr(args, attr, None)
-        if path and isinstance(path, str):
-            _require_creatable_directory(
-                os.path.dirname(os.path.abspath(path)), '--' + attr.replace('_', '-'))
+    for flag, path in dir_targets:
+        _require_creatable_directory(path, flag, warned_parents=warned_parents)
+    for flag, path in file_targets:
+        if os.path.isdir(path):
+            raise ValueError(
+                "%s: %r is an existing directory, expected a file path" % (flag, path)
+            )
+        _require_creatable_directory(
+            os.path.dirname(os.path.abspath(path)), flag, warned_parents=warned_parents)
+
+
+def prepare_output_destinations(args):
+    """Create all validated output directories and parent directories in one place (#465)."""
+    dir_targets, file_targets = _collect_output_destinations(args)
+    created = set()
+    for _flag, path in dir_targets:
+        abs_dir = os.path.abspath(path)
+        if abs_dir not in created and not os.path.exists(abs_dir):
+            os.makedirs(abs_dir, exist_ok=True)
+            logger.info("Created output directory: %s", abs_dir)
+            created.add(abs_dir)
+    for _flag, path in file_targets:
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent and parent not in created and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+            logger.info("Created output directory: %s", parent)
+            created.add(parent)
 
 
 def populate_default_output_paths(args):
@@ -1819,6 +1870,7 @@ def _run_parsed_cli(args, args_list):
                     else "Inferred from the report",
                     len(alleles), ", ".join(alleles))
         # Emit the same per-(peptide, allele) report for every input producer.
+        prepare_output_destinations(args)
         emit_external_neoepitope_report(
             args, report_df, predictions, epitope_config)
         # Template reports want a dict here, not a Namespace —
@@ -1833,6 +1885,7 @@ def _run_parsed_cli(args, args_list):
         patient_info = data['patient_info']
         args_for_report = data['args']
         source = 'pipeline'
+        prepare_output_destinations(args)
 
     # Issue #249 / #272: build per-(peptide, source) ProcessingPrediction
     # records via pepsickle. Doesn't affect ranking — purely additional
