@@ -1,48 +1,53 @@
-"""Varcode effect classes that native serialization accepts."""
+"""Native replay across Varcode's effect-class and germline module splits."""
 
-import pytest
-from varcode.effects import effect_classes
+from dataclasses import replace
+from pathlib import Path
 
-from vaxrank import native_serialization
+from varcode import PhasePartition, Unresolved, effect_serialization_classes
+from varcode.effects import Substitution, TranslocationToUnannotatedContig
 
-
-@pytest.fixture
-def fresh_registry():
-    native_serialization._varcode_graph_classes.cache_clear()
-    yield native_serialization._varcode_graph_classes
-    native_serialization._varcode_graph_classes.cache_clear()
+from vaxrank.mutant_protein_fragment import MutantProteinFragment
+from vaxrank.native_serialization import _varcode_graph_classes, from_native_json, to_native_json
 
 
-def test_unannotated_contig_translocations_are_allowed(fresh_registry, monkeypatch):
-    # Varcode 11.9 reports a breakend mate on a contig the annotation lacks
-    # (a decoy, EBV, hg19's chrM) with this subclass (openvax/varcode#709).
-    cls = getattr(effect_classes, "TranslocationToUnannotatedContig", None)
-    if cls is None:  # An older Varcode: stand in for it.
-        cls = type("TranslocationToUnannotatedContig", (effect_classes.TranslocationToIntergenic,),
-                   {"__module__": effect_classes.__name__})
-        monkeypatch.setattr(effect_classes, "TranslocationToUnannotatedContig", cls, raising=False)
-    assert fresh_registry()[(cls.__module__, cls.__name__)] is cls
+# Written with Varcode 13.1.0, before effect classes and phase records moved.
+# fragment: Vaxrank 3.90.1, from_variant_dna(..., 25, effects=[fast_effect]).
+# limit: HypothesisLimit(variant, transcript, 1, phase, fast_effect).to_json().
+ARCHIVES = Path(__file__).parent / "data" / "native-archives"
 
 
-def test_the_registry_builds_without_the_newer_class(fresh_registry, monkeypatch):
-    monkeypatch.delattr(effect_classes, "TranslocationToUnannotatedContig", raising=False)
-    registry = fresh_registry()
-    intergenic = effect_classes.TranslocationToIntergenic
-    assert registry[(intergenic.__module__, intergenic.__name__)] is intergenic
-    assert not any(name == "TranslocationToUnannotatedContig" for _, name in registry)
+def test_reviewed_graph_types_retain_varcode_archive_names():
+    native = _varcode_graph_classes()
+    registry = effect_serialization_classes()
+    for name in ("Substitution", "TranslocationToUnannotatedContig", "HypothesisLimit"):
+        key = ("varcode.effects.effect_classes", name)
+        assert native[key] is registry[key]
+    assert TranslocationToUnannotatedContig in native.values()
+    assert native[("varcode.germline", "PhasePartition")] is PhasePartition
+    assert ("varcode.germline", "GermlineContext") in registry
+    assert ("varcode.germline", "GermlineContext") not in native
 
 
-def test_registry_builds_without_removed_hypothesis_limit_and_keeps_legacy_keys(
-    fresh_registry, monkeypatch
-):
-    """#955: varcode>=13.4 folds HypothesisLimit into Unresolved; registry stays
-    functional even if the PEP 562 alias is removed, while still decoding legacy archives."""
-    monkeypatch.delattr(effect_classes, "__getattr__", raising=False)
-    if "HypothesisLimit" in effect_classes.__dict__:
-        monkeypatch.delattr(effect_classes, "HypothesisLimit", raising=False)
-    assert getattr(effect_classes, "HypothesisLimit", None) is None
-    registry = fresh_registry()
-    unresolved = effect_classes.Unresolved
-    assert registry[(unresolved.__module__, "Unresolved")] is unresolved
-    assert registry[(effect_classes.__name__, "HypothesisLimit")] is unresolved
-    assert registry[(unresolved.__module__, "HypothesisLimit")] is unresolved
+def test_read_old_fragment_and_replay_phase_limit():
+    fragment = from_native_json((ARCHIVES / "fragment-varcode-13.1.json").read_text(),
+                                MutantProteinFragment)
+    assert type(fragment.annotated_effect) is Substitution
+    assert fragment.annotated_effect.short_description == "p.L159M"
+
+    # The class named by the old writer depends on the installed Varcode.
+    cap_type = effect_serialization_classes()[("varcode.effects.effect_classes", "HypothesisLimit")]
+    limit = from_native_json((ARCHIVES / "limit-varcode-13.1.json").read_text(), cap_type)
+    current = replace(fragment, annotated_effect=limit)
+    replayed = from_native_json(to_native_json(current), MutantProteinFragment)
+    effect = replayed.annotated_effect
+    assert isinstance(effect, Unresolved)
+    assert effect.mechanism == "hypothesis_limit"
+    assert effect.reference_effect.short_description == fragment.annotated_effect.short_description
+    # Releases before 13.4 expose the same evidence directly on the effect.
+    if hasattr(effect, "details"):
+        phase, cap = effect.details["phase"], effect.details["max_hypotheses"]
+    else:
+        phase, cap = effect.phase, effect.max_hypotheses
+    assert isinstance(phase, PhasePartition)
+    assert cap == 1
+    assert [v.start for v in phase.unphased] == [117531101]

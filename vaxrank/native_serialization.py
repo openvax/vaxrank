@@ -32,12 +32,14 @@ _SERIALIZED_KEY_PREFIX = _SERIALIZED_KEYS_FIELD + "element_"
 
 @lru_cache(maxsize=1)
 def _varcode_graph_classes():
-    """Reviewed Varcode 11 graph records; never import a class named by input."""
+    """Current and historical archive keys for the Varcode types Vaxrank accepts."""
     from varcode.effects import effect_classes
-    from varcode import effect_hypotheses, mutant_transcript
+    from varcode import (
+        AssembledAllele, EffectReference, PhasePartition, effect_hypotheses,
+        effect_serialization_classes, mutant_transcript,
+    )
     from varcode.effect_candidates import EffectCandidate
     from varcode.splice_outcomes import SpliceOutcomeSet
-    from varcode.effects.structural_serialization import _EffectReference
 
     names = (
         "MutationEffect MultiOutcomeEffect TranscriptMutationEffect NonsilentCodingMutation "
@@ -47,37 +49,22 @@ def _varcode_graph_classes():
         "IntronicSpliceSite ExonicSpliceSite StopLoss SpliceDonor SpliceAcceptor PrematureStop "
         "FrameShiftTruncation StartLoss FrameShift ExonLoss CrypticExonCandidate GeneFusion "
         "Inversion LargeDeletion LargeDuplication StructuralVariantEffect TranslocationToIntergenic "
+        "TranslocationToUnannotatedContig "
         "SpliceMechanismEffect NormalSplicing ExonSkipping IntronRetention CrypticDonor "
         "CrypticAcceptor PhaseCandidateSet HaplotypeEffect"
     ).split()
     classes = [getattr(effect_classes, name) for name in names]
-    # Varcode 11.9 adds TranslocationToUnannotatedContig (openvax/varcode#709);
-    # Varcode 13.4 folds HypothesisLimit into Unresolved (openvax/varcode#784,
-    # openvax/vaxrank#955). Keep both optional without failing on removal.
-    for optional_name in ("TranslocationToUnannotatedContig", "HypothesisLimit"):
-        cls = getattr(effect_classes, optional_name, None)
-        if cls is not None:
-            classes.append(cls)
     classes += [getattr(effect_hypotheses, name) for name in (
         "ClassifiedOutcome EffectHypothesis RealizedEffectCandidate RealizedTranscriptProduct "
         "SpliceOption SplicePlan SpliceSiteKey SpliceAxis").split()]
     classes += [getattr(mutant_transcript, name) for name in (
         "MutantTranscript ReferenceSegment TranscriptEdit").split()]
-    assembled = getattr(
-        mutant_transcript,
-        "AssembledAllele",
-        getattr(mutant_transcript, "_AssembledAllele", None),
-    )
-    if assembled is not None:
-        classes.append(assembled)
-    classes += [EffectCandidate, SpliceOutcomeSet, _EffectReference]
-    registry = {(cls.__module__, cls.__name__): cls for cls in classes}
-    # Preserve decoding of pre-13.4 native archives that recorded HypothesisLimit
-    # even after varcode removes its PEP 562 compatibility alias.
-    hypothesis_limit_cls = getattr(effect_classes, "HypothesisLimit", effect_classes.Unresolved)
-    for legacy_module in (effect_classes.__name__, effect_classes.Unresolved.__module__):
-        registry.setdefault((legacy_module, "HypothesisLimit"), hypothesis_limit_cls)
-    return registry
+    reviewed = {
+        *classes, AssembledAllele, EffectCandidate, EffectReference,
+        PhasePartition, SpliceOutcomeSet,
+        getattr(effect_classes, "HypothesisLimit", effect_classes.Unresolved),
+    }
+    return {key: cls for key, cls in effect_serialization_classes().items() if cls in reviewed}
 
 
 def _native_serializable_classes():
