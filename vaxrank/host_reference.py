@@ -1,10 +1,14 @@
 """Experimental consumption of checksummed ORFdata host proteomes."""
 
+from bisect import bisect_right
 from collections import defaultdict
 from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
+import threading
+
+import ahocorasick
 
 from .file_digest import is_sha256_digest
 from .input_scope import InputScope, combine_scopes
@@ -54,6 +58,8 @@ class HostReference:
                     orf_id=entry.accession if entry.kind == 'extra_orf' else '',
                     reference_entry=entry.accession, reference_occurrence=index))
         self._sources = tuple((sequence, tuple(records)) for sequence, records in sources.items())
+        self._peptide_sequence_indices: dict[str, tuple[int, ...]] = {}
+        self._peptide_index_lock = threading.Lock()
 
     @classmethod
     def load(cls, value, *, coverage=DISCOVER_CATALOGUES):
@@ -95,23 +101,96 @@ class HostReference:
             self.proteome.reference.validate_genome(genome)
         return scope
 
+    @cached_property
+    def _haystack_index(self) -> tuple[str, list[int]]:
+        """Concatenated protein haystack and start offsets for indexed exact matching (#646)."""
+        parts = []
+        starts = []
+        offset = 0
+        for sequence, _ in self._sources:
+            starts.append(offset)
+            parts.append(sequence)
+            offset += len(sequence) + 1
+        return "\x00".join(parts), starts
+
+    def _sequence_indices_for_peptides(self, peptides: tuple[str, ...]) -> dict[str, tuple[int, ...]]:
+        """Return ascending ``self._sources`` indices containing each exact peptide.
+
+        Results are cached per peptide on this frozen ``HostReference`` (bound to
+        ``self.identity``), while per-antigen gene exclusions are always applied
+        freshly by :meth:`matches`.
+        """
+        with self._peptide_index_lock:
+            cached = {
+                peptide: self._peptide_sequence_indices[peptide]
+                for peptide in peptides
+                if peptide in self._peptide_sequence_indices
+            }
+        uncached = [peptide for peptide in peptides if peptide not in cached]
+        if not uncached:
+            return cached
+
+        newly_found: dict[str, list[int]] = {peptide: [] for peptide in uncached}
+        if self._sources:
+            special = [peptide for peptide in uncached if not peptide or "\x00" in peptide]
+            normal = [peptide for peptide in uncached if peptide and "\x00" not in peptide]
+            for peptide in special:
+                newly_found[peptide] = [
+                    idx for idx, (sequence, _) in enumerate(self._sources)
+                    if peptide in sequence
+                ]
+            if normal:
+                haystack, seq_starts = self._haystack_index
+                if len(normal) == 1:
+                    peptide = normal[0]
+                    hits = newly_found[peptide]
+                    n_seqs = len(seq_starts)
+                    pos = haystack.find(peptide, 0)
+                    while pos != -1:
+                        seq_idx = bisect_right(seq_starts, pos) - 1
+                        hits.append(seq_idx)
+                        next_seq = seq_idx + 1
+                        if next_seq >= n_seqs:
+                            break
+                        pos = haystack.find(peptide, seq_starts[next_seq])
+                else:
+                    automaton = ahocorasick.Automaton()
+                    for peptide in normal:
+                        automaton.add_word(peptide, peptide)
+                    automaton.make_automaton()
+                    for end_index, peptide in automaton.iter(haystack):
+                        seq_idx = bisect_right(seq_starts, end_index) - 1
+                        hits = newly_found[peptide]
+                        if not hits or hits[-1] != seq_idx:
+                            hits.append(seq_idx)
+
+        frozen = {peptide: tuple(indices) for peptide, indices in newly_found.items()}
+        with self._peptide_index_lock:
+            self._peptide_sequence_indices.update(frozen)
+        cached.update(frozen)
+        return cached
+
     def matches(self, peptides, antigen):
         """Keep all mapped occurrences, including extra ORFs at excluded genes."""
         self.validate_antigen(antigen, native_sequence=False)
         peptides = tuple(dict.fromkeys(peptides))
         if not peptides:
             return {}
-        sources = {peptide: [] for peptide in peptides}
+        matched_indices = self._sequence_indices_for_peptides(peptides)
         excluded = set(antigen.self_reference_excluded_gene_ids)
-        for sequence, records in self._sources:
-            retained = tuple(r for r in records if r.orf_id or r.gene_id not in excluded)
-            for peptide in peptides:
-                if peptide in sequence:
-                    sources[peptide].extend(retained)
+        sources = {}
+        for peptide in peptides:
+            matched_records = []
+            for seq_idx in matched_indices[peptide]:
+                _, records = self._sources[seq_idx]
+                for record in records:
+                    if record.orf_id or record.gene_id not in excluded:
+                        matched_records.append(record)
+            sources[peptide] = tuple(matched_records)
         return {peptide: SelfReferenceMatch(
             peptide=peptide, occurs=bool(records), antigen_kind=antigen.kind,
             excluded_gene_ids=antigen.self_reference_excluded_gene_ids,
-            sources=tuple(records), source_provenance_complete=True,
+            sources=records, source_provenance_complete=True,
             genome_release=str(self.proteome.reference.annotation_version or ''),
             reference_sha256=self.identity) for peptide, records in sources.items()}
 
