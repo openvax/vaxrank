@@ -356,6 +356,35 @@ def test_load_run_bundle_errors_cleanly(tmp_path):
         load_run_bundle(empty)
 
 
+def test_compare_preserves_an_empty_ranked_export(tmp_path):
+    directory = tmp_path / "empty"
+    directory.mkdir()
+    ranked = directory / "ranked_candidates.csv"
+    _write_ranked_csv(ranked, [])
+    baseline = tmp_path / "baseline.csv"
+    _write_ranked_csv(baseline, [{"source_identifier": "A", "source_rank": 1}])
+
+    def assert_empty_ranking(path):
+        result = compare_runs(path, baseline)
+        assert result["run_a"]["ranked_count"] == 0
+        assert result["rank_preservation"]["shared_target_count"] == 0
+        assert [row["target_key"] for row in result["gained_in_top_k"]] == ["A"]
+
+    assert_empty_ranking(ranked)
+    assert_empty_ranking(directory)
+    (directory / "candidate_predictions.tsv").write_text("source_identifier\tscore\nA\t1\n")
+    assert_empty_ranking(directory)
+    ranked.unlink()
+    assert compare_runs(directory, baseline)["rank_preservation"]["shared_target_count"] == 1
+
+
+def test_unrecognized_csv_is_not_a_successful_empty_ranking(tmp_path):
+    path = tmp_path / "ranked_candidates.csv"
+    path.write_text("unrelated_column\n")
+    with pytest.raises(ValueError, match="Unrecognized ranked CSV header"):
+        load_run_bundle(path)
+
+
 def test_compare_pdf_requires_output_dir(tmp_path, capsys):
     csv_a = tmp_path / "a.csv"
     csv_b = tmp_path / "b.csv"

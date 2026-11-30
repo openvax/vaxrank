@@ -262,6 +262,10 @@ def _load_ranked_csv(csv_path: Path) -> list[dict[str, Any]]:
     ordered_keys: list[str] = []
     with open(csv_path, newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
+        columns = set(reader.fieldnames or ())
+        if not (columns & {"source_identifier", "variant", "gene_name", "amino_acids", "peptide"}
+                or {"chr", "pos", "ref", "alt"} <= columns):
+            raise ValueError(f"Unrecognized ranked CSV header in {csv_path}")
         for idx, row in enumerate(reader, start=1):
             window_rank = _parse_int(row.get("window_rank"))
             if window_rank is not None and window_rank > 1:
@@ -390,7 +394,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
         if tsv_path.is_file():
             tsv_ranked, tsv_policy = _load_predictions_tsv(tsv_path)
             files_loaded["predictions_tsv"] = str(tsv_path)
-            if not ranked and tsv_ranked:
+            if csv_path is None:
                 ranked = tsv_ranked
             if policy_meta is None and tsv_policy is not None:
                 policy_meta = tsv_policy
@@ -424,7 +428,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
                 else (p / "policy" / "selection_policy.json")
             )
 
-    if not ranked and not peptide_manifest and not mrna_manifest:
+    if "ranked_csv" not in files_loaded and not (ranked or peptide_manifest or mrna_manifest):
         raise ValueError(
             f"No ranked candidates CSV or construct manifest.json found under {p}"
         )
