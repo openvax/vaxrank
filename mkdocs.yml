@@ -15,6 +15,7 @@ theme:
 
 nav:
   - Home: index.md
+  - Whitepaper: whitepaper.md
   - Getting started:
     - Installation: installation.md
     - Input workflows: input-workflows.md
