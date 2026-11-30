@@ -920,11 +920,13 @@ class TemplateDataCreator(object):
         from .antigen_biology import _format_excluded_title, _interval_aa_count
         from .antigen_origin import biology_origin
         from .coding_context import isovar_candidates
+        from .ms_report import summarize_window_ms
         from .normal_observations import summarize_normal_assessment
 
         target_eps = list(getattr(top, 'target_epitopes', ()) or ())
         epitope_count = len(target_eps)
         ms_supported = any((getattr(e, 'ms_increment', 0.0) or 0.0) > 0 for e in target_eps)
+        ms_summary = summarize_window_ms(target_eps)
         top_epitope = ''
         if target_eps:
             best = max(target_eps, key=lambda e: float(getattr(e, 'epitope_score', 0.0) or 0.0))
@@ -1047,6 +1049,7 @@ class TemplateDataCreator(object):
             epitope_count=epitope_count,
             top_epitope=top_epitope,
             ms_supported=ms_supported,
+            ms_summary=ms_summary,
             rna_summary=' · '.join(rna_parts),
             normal_badge=normal_badge,
             normal_flag=normal_flag,
@@ -1706,6 +1709,18 @@ class TemplateDataCreator(object):
             self.ranked_variants_with_vaccine_peptides, self.template_data['ranked_candidates'])
         attach_selection_decisions(self.template_data, self.selection,
                                    self.ranked_variants_with_vaccine_peptides, self.products)
+        from .ms_report import build_ms_report_summary
+        ms_report = build_ms_report_summary(
+            self.ranked_variants_with_vaccine_peptides,
+            self.template_data.get('product_groups'),
+        )
+        self.template_data['ms_report'] = ms_report
+        if ms_report is not None:
+            by_seq = ms_report.get('window_ms_by_sequence') or {}
+            for group in self.template_data.get('product_groups') or ():
+                for product in group.get('products') or ():
+                    for ag in product.get('antigens') or ():
+                        ag['ms_summary'] = by_seq.get(ag.get('sequence') or '')
         return self.template_data
 
 

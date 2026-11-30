@@ -167,9 +167,33 @@ def support_features(observations, allele, *, prediction_qualifies=False, parame
             group = references.root('reference:' + ref)
             ref_support[group] = max(ref_support.get(group, 0.), contribution)
         direct |= bool(eligible and direct_facet and q * t * weights[direct_facet] > 0)
-        details.append(dict(observation_id=o['observation_id'], facet=facet,
-                            applicable_facets=applicable, contribution=contribution,
-                            eligible=eligible, exclusion_reasons=o.get('exclusion_reasons', [])))
+        obs_restriction_exact = exact_allele(o.get('restriction'))
+        different_allele_mono = bool(
+            eligible
+            and o.get('monoallelic_verified') is True
+            and obs_restriction_exact is not None
+            and obs_restriction_exact != allele
+        )
+        details.append(dict(
+            observation_id=o['observation_id'],
+            facet=facet,
+            applicable_facets=applicable,
+            contribution=contribution,
+            eligible=eligible,
+            exclusion_reasons=o.get('exclusion_reasons', []),
+            restriction=o.get('restriction') or '',
+            restriction_basis=o.get('restriction_basis') or '',
+            monoallelic_verified=bool(o.get('monoallelic_verified') is True),
+            matched_patient_allele=bool(match),
+            typed_patient_allele=bool(typed),
+            different_allele_monoallelic=different_allele_mono,
+            typed_alleles=list(_texts(o.get('typed_alleles'))),
+            references=list(_texts(o.get('references'))),
+            source_dataset=str(o.get('source_dataset') or ''),
+            source_assay_id=str(o.get('source_assay_id') or ''),
+            unit_id=o.get('unit_id'),
+            unit_kind=o.get('unit_kind'),
+        ))
     resolved = sum(u['support'] for u in units.values())
     bibliographic = parameters.reference_discount * sum(ref_support.values())
     # These are evidence features. The named Topiary criteria below compute
@@ -286,6 +310,18 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
             if peptide in captured and captured[peptide] != text:
                 raise ValueError('Conflicting captured MS observations for one peptide')
             captured[peptide] = text
+    availability_by_peptide = {}
+    if 'hitlist_ms_availability' in frame:
+        for peptide, avail in frame[['peptide', 'hitlist_ms_availability']].itertuples(index=False, name=None):
+            if not isinstance(avail, str) or not avail.strip():
+                continue
+            avail_clean = avail.strip()
+            if peptide not in availability_by_peptide:
+                availability_by_peptide[peptide] = avail_clean
+            elif availability_by_peptide[peptide] != avail_clean:
+                # Preserve unavailable/error status if any query for this peptide was unavailable
+                if avail_clean != 'captured':
+                    availability_by_peptide[peptide] = avail_clean
     rows, evidence = [], {}
     peptide_index, allele_index = group_keys.index('peptide'), group_keys.index('allele')
     for key in context.group_index:
@@ -361,8 +397,20 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
         passed = bool(pd.notna(b) and b >= cfg.min_epitope_score
                       and pd.notna(baseline_decisions.get(key)) and baseline_decisions.get(key))
         b0 = float(b) if passed else 0.
+        peptide_seq = key[peptide_index]
+        avail_status = availability_by_peptide.get(
+            peptide_seq, 'captured' if peptide_seq in captured else 'unqueried'
+        )
+        score_inc = max(0.0, float(adjusted) - float(b0))
+        affected_elig = bool(
+            (not passed)
+            and (bool(computed[key].get('ms_direct_admission')) or float(adjusted) > 0.0)
+        )
         r = dict(evidence[key], base=float(b) if pd.notna(b) else None,
                  adjusted=float(adjusted), baseline=b0,
+                 score_increment=score_inc,
+                 affected_eligibility=affected_elig,
+                 availability=avail_status,
                  mass=computed[key]['ms_mass'], strength=computed[key]['ms_strength'],
                  relaxation=computed[key]['ms_relaxation'],
                  score_basis='prediction' if pd.notna(b) else 'ms_only')
