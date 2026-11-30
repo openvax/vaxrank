@@ -356,6 +356,35 @@ def test_load_run_bundle_errors_cleanly(tmp_path):
         load_run_bundle(empty)
 
 
+def test_compare_preserves_an_empty_ranked_export(tmp_path):
+    directory = tmp_path / "empty"
+    directory.mkdir()
+    ranked = directory / "ranked_candidates.csv"
+    _write_ranked_csv(ranked, [])
+    baseline = tmp_path / "baseline.csv"
+    _write_ranked_csv(baseline, [{"source_identifier": "A", "source_rank": 1}])
+
+    def assert_empty_ranking(path):
+        result = compare_runs(path, baseline)
+        assert result["run_a"]["ranked_count"] == 0
+        assert result["rank_preservation"]["shared_target_count"] == 0
+        assert [row["target_key"] for row in result["gained_in_top_k"]] == ["A"]
+
+    assert_empty_ranking(ranked)
+    assert_empty_ranking(directory)
+    (directory / "candidate_predictions.tsv").write_text("source_identifier\tscore\nA\t1\n")
+    assert_empty_ranking(directory)
+    ranked.unlink()
+    assert compare_runs(directory, baseline)["rank_preservation"]["shared_target_count"] == 1
+
+
+def test_unrecognized_csv_is_not_a_successful_empty_ranking(tmp_path):
+    path = tmp_path / "ranked_candidates.csv"
+    path.write_text("unrelated_column\n")
+    with pytest.raises(ValueError, match="Unrecognized ranked CSV header"):
+        load_run_bundle(path)
+
+
 def test_compare_pdf_requires_output_dir(tmp_path, capsys):
     csv_a = tmp_path / "a.csv"
     csv_b = tmp_path / "b.csv"
@@ -398,6 +427,22 @@ def test_compare_manifest_only_duplicate_slots_and_empty_jaccard(tmp_path):
     assert "<!DOCTYPE html>" in render_comparison_html(comp)
 
 
+def test_compare_reads_effective_policies_emitted_by_native_writer(tmp_path):
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from .test_epitope_dataset import evidence
+
+    paths = [tmp_path / "a.tsv", tmp_path / "b.tsv"]
+    for path, digest in zip(paths, ["a" * 64, "b" * 64]):
+        dataset = EpitopeDataset.from_topiary(evidence(), sample_name="demo")
+        dataset.selection["run_configuration"] = {"effective_sha256": digest}
+        dataset.save(path)
+
+    result = compare_runs(*paths)
+    assert result["run_a"]["policy"]["effective_sha256"] == "a" * 64
+    assert result["run_b"]["policy"]["effective_sha256"] == "b" * 64
+    assert result["policies_differ"]
+
+
 def test_compare_candidate_predictions_tsv_inputs(tmp_path):
     tsv_a = tmp_path / "a.tsv"
     tsv_b = tmp_path / "b.tsv"
@@ -417,6 +462,43 @@ def test_compare_candidate_predictions_tsv_inputs(tmp_path):
     assert comp["rank_preservation"]["shared_target_count"] == 2
     assert comp["rank_preservation"]["spearman_rho"] == pytest.approx(-1.0)
     assert [r["gene_name"] for r in comp["gained_in_top_k"]] == ["KRAS"]
+
+
+def test_compare_flat_tsv_prefers_coordinates_over_source_label(tmp_path):
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [{"chr": "1", "pos": 10, "ref": "A", "alt": "C",
+                                "source_identifier": "source1", "amino_acids": "LONGPEPTIDE"}])
+    table = tmp_path / "prediction.tsv"
+    table.write_text("source_identifier\tchr\tpos\tref\talt\tpeptide\tscore\n"
+                     "source1\tchr1\t10\tA\tC\tPEPTIDE\t1\n")
+    target, = compare_runs(ranked, table)["targets"]
+    assert (target["target_key"], target["status"]) == ("1:10:A>C", "shared")
+    assert target["sequence_match"] == "n/a"
+    assert "peptide_window_shift" not in target["attribution"]
+
+
+def test_native_source_identity_preserves_distinct_sources_with_the_same_sequence(tmp_path):
+    from dataclasses import replace
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from .test_epitope_dataset import evidence
+    from .test_vaccine_antigen import cta_antigen
+
+    sequence = "SIINFEKLGILGFVFTL"
+    dataset = EpitopeDataset.from_topiary(
+        evidence(source_sequence_name=[sequence] * 2, source_sequence=[sequence] * 2,
+                 peptide_offset=[0, 8]), sample_name="demo")
+    antigens = [replace(cta_antigen(sequence), protein_ids=(name,)) for name in ("P1", "P2")]
+    dataset.antigens.update(zip(dataset.scoring_frame().prediction_id, antigens))
+    # Force the native writer to store the first antigen by shared-record reference.
+    dataset.antigens["another-observation"] = antigens[0]
+    table = tmp_path / "native.tsv"
+    dataset.save(table)
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [{"source_identifier": a.display_identifier, "amino_acids": sequence}
+                               for a in antigens])
+    result = compare_runs(ranked, table)
+    assert {r["target_key"] for r in result["targets"]} == {"P1", "P2"}
+    assert result["rank_preservation"]["shared_target_count"] == 2
 
 
 def test_compare_parses_native_tsv_dataset_header_ic50_sort_and_linked_peptide_slots(tmp_path):

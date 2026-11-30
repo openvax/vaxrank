@@ -138,6 +138,11 @@ class CompactKmerIndex(Set):
             self._positions = positions
             return offsets, positions
 
+    @classmethod
+    def _from_iterable(cls, values):
+        """Set operations can yield arbitrary subsets, including non-indexed lengths."""
+        return frozenset(values)
+
     def __contains__(self, item: object) -> bool:
         if not isinstance(item, str):
             return False

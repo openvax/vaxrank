@@ -5,6 +5,7 @@ they never replace source rows or reconstruct missing biological evidence.
 """
 
 from copy import deepcopy
+import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -25,20 +26,19 @@ from .epitope_dsl import epitopes_to_topiary_df
 from .input_scope import InputProvenance
 from .native_references import SHARED_RECORD_FIELD, is_shared_record_ref
 from .native_serialization import _json_loads, from_native_json, to_native_json
+from .text_io import DATASET_METADATA, is_tsv_path, native_table_separator
 from .vaccine_antigen import VaccineAntigen
 
 
 DATASET_SCHEMA = "vaxrank.epitope_dataset.v1"
-DATASET_METADATA = "vaxrank_epitope_dataset"
 ANTIGEN_COLUMN = "vaxrank_antigen_json"
 
 
 def read_table(path):
     """Read a normalized table using Topiary's typed CSV/TSV codec."""
     from .input_scope import normalize_scope_columns
-    from .text_io import is_tsv_path
 
-    result = (read_tsv if is_tsv_path(path) else read_csv)(path)
+    result = (read_tsv if native_table_separator(path) == "\t" else read_csv)(path)
     normalize_scope_columns(result.df, str(path))
     return result
 
@@ -105,6 +105,49 @@ def _verify_shared_tables(payload):
             if (not is_sha256_digest(digest) or not isinstance(raw_json, str)
                     or is_shared_record_ref(raw_json) or _sha256(raw_json) != digest):
                 raise ValueError(f"Native {shared_field} checksum mismatch")
+
+
+def native_target_fields(payload, path):
+    """Read source identity without replaying annotations or indexing a genome."""
+    from varcode import Variant, StructuralVariant
+    from .native_references import NativeReferences
+
+    references = NativeReferences(path)
+
+    def fragment_fields(fragment):
+        variant = from_native_json(json.dumps(references.restore_value(fragment["variant"])),
+                                   (Variant, StructuralVariant))
+        return {"chr": variant.contig, "pos": variant.original_start,
+                "ref": variant.original_ref, "alt": variant.original_alt,
+                "source_identifier": variant.short_description}
+
+    def antigen_fields(antigen):
+        identifier = antigen.get("source_identifier")
+        # Native tuples store their elements under __value__. Follow the
+        # ranked CSV writer's VaccineAntigen.display_identifier precedence.
+        for name in ("protein_ids", "transcript_ids"):
+            if identifier:
+                break
+            values = antigen.get(name, ())
+            if isinstance(values, dict):
+                values = values["__value__"]
+            identifier = next((value for value in values if value), "")
+        return {"source_identifier": identifier or antigen.get("gene_id") or antigen.get("kind"),
+                "gene_name": antigen.get("gene_name"), "source_kind": antigen.get("kind")}
+
+    _verify_shared_tables(payload)
+    fields = {}
+    for name, shared_name, project in (
+        ("antigens", "shared_antigens", antigen_fields),
+        ("mutation_fragments", "shared_fragments", fragment_fields),
+    ):
+        shared = {digest: project(_json_loads(raw))
+                  for digest, raw in payload.get(shared_name, {}).items()}
+        for occurrence, raw in payload.get(name, {}).items():
+            digest = _shared_ref_digest(raw)
+            record = shared[digest] if digest is not None else project(_json_loads(raw))
+            fields.setdefault(occurrence, {}).update({k: v for k, v in record.items() if v is not None})
+    return fields
 
 
 def _resolve_record_map(raw_map, shared_decoded, expected_cls, *, clone=False):
@@ -452,7 +495,7 @@ class EpitopeDataset:
         result = TopiaryResult(self.result.df.copy(), metadata=self.result.metadata)
         result.extra = extra
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        (result.to_tsv if str(path).endswith(".tsv") else result.to_csv)(path)
+        (result.to_tsv if is_tsv_path(path) else result.to_csv)(path)
 
     @classmethod
     def load(cls, path):
