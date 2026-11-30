@@ -19,6 +19,7 @@ from os import PathLike
 from pathlib import Path
 
 GZIP_MAGIC = b"\x1f\x8b"
+DATASET_METADATA = "vaxrank_epitope_dataset"
 
 
 def is_gzip_file(path: str | PathLike[str]) -> bool:

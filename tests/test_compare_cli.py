@@ -427,6 +427,22 @@ def test_compare_manifest_only_duplicate_slots_and_empty_jaccard(tmp_path):
     assert "<!DOCTYPE html>" in render_comparison_html(comp)
 
 
+def test_compare_reads_effective_policies_emitted_by_native_writer(tmp_path):
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from .test_epitope_dataset import evidence
+
+    paths = [tmp_path / "a.tsv", tmp_path / "b.tsv"]
+    for path, digest in zip(paths, ["a" * 64, "b" * 64]):
+        dataset = EpitopeDataset.from_topiary(evidence(), sample_name="demo")
+        dataset.selection["run_configuration"] = {"effective_sha256": digest}
+        dataset.save(path)
+
+    result = compare_runs(*paths)
+    assert result["run_a"]["policy"]["effective_sha256"] == "a" * 64
+    assert result["run_b"]["policy"]["effective_sha256"] == "b" * 64
+    assert result["policies_differ"]
+
+
 def test_compare_candidate_predictions_tsv_inputs(tmp_path):
     tsv_a = tmp_path / "a.tsv"
     tsv_b = tmp_path / "b.tsv"

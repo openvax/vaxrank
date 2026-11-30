@@ -25,12 +25,11 @@ from .epitope_dsl import epitopes_to_topiary_df
 from .input_scope import InputProvenance
 from .native_references import SHARED_RECORD_FIELD, is_shared_record_ref
 from .native_serialization import _json_loads, from_native_json, to_native_json
-from .text_io import is_tsv_path, native_table_separator
+from .text_io import DATASET_METADATA, is_tsv_path, native_table_separator
 from .vaccine_antigen import VaccineAntigen
 
 
 DATASET_SCHEMA = "vaxrank.epitope_dataset.v1"
-DATASET_METADATA = "vaxrank_epitope_dataset"
 ANTIGEN_COLUMN = "vaxrank_antigen_json"
 
 
