@@ -29,6 +29,7 @@ p { line-height: 1.45; }
 .badge-tp { background: #e6eff6; color: #214e6b; border: 1px solid #b5cfe0; font-weight: normal; }
 .badge-clean { background: #edf5ef; color: #246135; border: 1px solid #b8d8c0; font-weight: normal; }
 .badge-review { background: #fff0d9; color: #8c4a00; border: 1px solid #e6b873; }
+.badge-unmeasured { background: #eef1f5; color: #3c4d5e; border: 1px solid #bac6d2; font-weight: normal; }
 .badge-unsafe { background: #fde8e8; color: #9b1c1c; border: 1px solid #e8a5a5; }
 .somatic-callout { margin: 0.8em 0 1.2em; padding: 0.6em 0.8em; background: #f8fbfd; border-left: 3px solid #245d7a; }
 .somatic-callout > h3 { margin-top: 0; }
@@ -99,8 +100,9 @@ a { color: #245d7a; }
 .mfg-grid { display: block; margin: 0.2em 0 0; padding: 0.32em 0.5em; background: #f6f8fa; border: 1px solid #d5dfe6; line-height: 1.5; }
 .mfg-item { display: inline-block; white-space: nowrap; margin-right: 0.65em; }
 .mfg-key { color: #465765; }
-.longitudinal-table { font-size: 9px; table-layout: auto; }
-.longitudinal-table th, .longitudinal-table td { padding: 0.25em 0.3em; }
+.longitudinal-table { font-size: 9px; table-layout: fixed; width: 100%; }
+.longitudinal-table th, .longitudinal-table td { padding: 0.25em 0.3em; overflow-wrap: anywhere; word-wrap: break-word; word-break: break-word; }
+.longitudinal-panel-label { margin: 0.6em 0 0.2em; font-weight: bold; page-break-after: avoid; break-after: avoid; }
 .source-directory th:first-child { width: 10%; }
 .evidence-groups th:first-child { width: 14%; }
 .evidence-groups th:nth-child(2) { width: 40%; }

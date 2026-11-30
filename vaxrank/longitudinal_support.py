@@ -65,6 +65,146 @@ def _format_number(value):
     return f"{value:.6g}"
 
 
+def _cta_feature_provenance_text(contract, decision):
+    """Format the measured CTA feature using its declared input level and ID.
+
+    Keeps mapped transcript/gene annotations separate so a gene-level measurement
+    is never displayed as ``gene ENST...`` (#988).
+    """
+    level = (contract.measurement_level or "").strip()
+    level_lower = level.lower()
+    input_id = (decision.input_identifier or "").strip()
+    gene_id = (decision.gene_id or "").strip()
+    transcript_id = (decision.transcript_id or "").strip()
+
+    if level_lower == "gene":
+        measured_id = input_id or gene_id or transcript_id
+        parts = [f"{level} {measured_id}".strip()]
+        if gene_id and measured_id and gene_id != measured_id:
+            parts.append(f"gene {gene_id}")
+        if transcript_id and transcript_id != measured_id:
+            parts.append(f"mapped transcript {transcript_id}")
+    elif level_lower == "transcript":
+        measured_id = input_id or transcript_id or gene_id
+        parts = [f"{level} {measured_id}".strip()]
+        if transcript_id and measured_id and transcript_id != measured_id:
+            parts.append(f"mapped transcript {transcript_id}")
+        if gene_id and gene_id != measured_id:
+            parts.append(f"gene {gene_id}")
+    else:
+        measured_id = input_id or gene_id or transcript_id
+        prefix = f"{level} {measured_id}".strip() if level else measured_id
+        parts = [prefix] if prefix else []
+        if transcript_id and transcript_id != measured_id:
+            parts.append(f"mapped transcript {transcript_id}")
+        if gene_id and gene_id != measured_id and level_lower != "gene":
+            parts.append(f"gene {gene_id}")
+
+    return "; ".join(p for p in parts if p), measured_id
+
+
+def _summarize_latest_timepoint_status(
+    *,
+    design_scope,
+    latest_timepoint,
+    qualifying_timepoints,
+    exact_qualifying_timepoints=(),
+    latest_qualified,
+    latest_cell_states,
+):
+    """Derive target-specific latest-timepoint state and human-readable badge/headline (#987)."""
+    last_qualified = qualifying_timepoints[-1] if qualifying_timepoints else None
+    last_exact = exact_qualifying_timepoints[-1] if exact_qualifying_timepoints else None
+    if design_scope != "longitudinal_union" or not latest_timepoint:
+        return dict(
+            last_qualified_timepoint=last_qualified,
+            latest_timepoint_state=None,
+            latest_unmeasured=False,
+            alternative_window_at_latest=False,
+            longitudinal_badge="",
+            longitudinal_badge_class="",
+            longitudinal_headline="",
+        )
+
+    states = set(latest_cell_states)
+    if states & {"qualified", "exact_window", "window_rna_only"}:
+        latest_state = "qualified"
+    elif "different_window_only" in states:
+        latest_state = "alternative_window_only"
+    elif "below_threshold" in states:
+        latest_state = "below_threshold"
+    elif "no_ranked_window" in states:
+        latest_state = "no_ranked_window"
+    elif "missing" in states:
+        latest_state = "missing"
+    elif states & {"held_out", "unknown_expression"}:
+        latest_state = "below_threshold" if "held_out" in states else "missing"
+    else:
+        latest_state = "unmeasured"
+
+    latest_unmeasured = latest_state in {"unmeasured", "missing"}
+    alt_window = latest_state == "alternative_window_only"
+    qualified_only_earlier = bool(qualifying_timepoints) and not latest_qualified
+
+    badge = ""
+    badge_class = ""
+    headline = ""
+    if alt_window:
+        if last_exact and last_exact != latest_timepoint:
+            badge = f"Last exact {last_exact}; alt window at {latest_timepoint}"
+            headline = (
+                f"Alternative window only at {latest_timepoint} "
+                f"(last exact window at {last_exact}; does not imply absent RNA)"
+            )
+        else:
+            badge = f"Alt window only at {latest_timepoint}"
+            headline = (
+                f"Alternative window only at {latest_timepoint} "
+                f"(exact window not ranked at {latest_timepoint}; does not imply absent RNA)"
+            )
+        badge_class = "tp"
+    elif qualified_only_earlier:
+        if latest_state == "below_threshold":
+            badge = f"Last qualified {last_qualified}; {latest_timepoint} below threshold"
+            badge_class = "review"
+            headline = (
+                f"Qualified only through earlier timepoints "
+                f"(last qualified at {last_qualified}; assessed below threshold at {latest_timepoint})"
+            )
+        elif latest_state == "unmeasured":
+            badge = f"Last qualified {last_qualified}; {latest_timepoint} unmeasured"
+            badge_class = "unmeasured"
+            headline = f"Last qualified at {last_qualified}; {latest_timepoint} unmeasured"
+        elif latest_state == "missing":
+            badge = f"Last qualified {last_qualified}; {latest_timepoint} missing"
+            badge_class = "unmeasured"
+            headline = f"Last qualified at {last_qualified}; measurement missing at {latest_timepoint}"
+        elif latest_state == "no_ranked_window":
+            badge = f"Last qualified {last_qualified}; no ranked window at {latest_timepoint}"
+            badge_class = "review"
+            headline = (
+                f"Qualified only through earlier timepoints "
+                f"(last qualified at {last_qualified}; no ranked window at {latest_timepoint})"
+            )
+        else:
+            badge = f"Last qualified {last_qualified}; not qualified at {latest_timepoint}"
+            badge_class = "review"
+            headline = (
+                f"Qualified only through earlier timepoints "
+                f"(last qualified at {last_qualified}; not qualified at {latest_timepoint})"
+            )
+
+    return dict(
+        last_qualified_timepoint=last_qualified,
+        latest_timepoint_state=latest_state,
+        latest_unmeasured=latest_unmeasured,
+        alternative_window_at_latest=alt_window,
+        longitudinal_badge=badge,
+        longitudinal_badge_class=badge_class,
+        longitudinal_headline=headline,
+    )
+
+
 def build_longitudinal_support_view(
     ranked,
     products=None,
@@ -439,11 +579,11 @@ def build_longitudinal_support_view(
                         policy = admission.admission_policy
                         thresh = _format_number(policy.min_tumor_expression)
                         receipt = admission.input_sha256[:12]
-                        feat_label = dec.transcript_id or dec.gene_id or dec.input_identifier
+                        feat_text, measured_id = _cta_feature_provenance_text(contract, dec)
                         if dec.value is None:
                             state_i = "missing"
                             parts.append(
-                                f"missing ({contract.measurement_level} {feat_label}; "
+                                f"missing ({feat_text}; "
                                 f"threshold >={thresh} {contract.expression_unit}; sha256:{receipt})"
                             )
                         else:
@@ -460,11 +600,12 @@ def build_longitudinal_support_view(
                             parts.append(
                                 f"{val_str} {contract.expression_unit}{zero_note} "
                                 f"({state_i.replace('_', ' ')}; threshold >={thresh} {contract.expression_unit}; "
-                                f"{contract.measurement_level} {feat_label}; "
+                                f"{feat_text}; "
                                 f"{contract.evidence_source} {contract.evidence_version}; sha256:{receipt})"
                             )
                         cell_details.append(dict(
                             feature_id=dec.input_identifier,
+                            measured_identifier=measured_id,
                             gene_id=dec.gene_id,
                             transcript_id=dec.transcript_id,
                             level=contract.measurement_level,
@@ -608,11 +749,31 @@ def build_longitudinal_support_view(
                     if tp and tp == latest_timepoint:
                         latest_qualified = True
 
+        latest_cell_states = [
+            cell["state"]
+            for lk, cell in zip(ordered_lib_keys, cells_out)
+            if latest_timepoint and libraries_by_key[lk]["timepoint"] == latest_timepoint
+        ]
+        exact_qualifying_timepoints = list(dict.fromkeys(
+            libraries_by_key[lk]["timepoint"]
+            for lk, cell in zip(ordered_lib_keys, cells_out)
+            if libraries_by_key[lk]["timepoint"]
+            and cell["qualified"]
+            and cell["state"] in {"qualified", "exact_window", "window_rna_only"}
+        ))
         qualified_only_earlier = (
             design_scope == "longitudinal_union"
             and latest_timepoint is not None
             and bool(qualifying_timepoints)
             and not latest_qualified
+        )
+        latest_summary = _summarize_latest_timepoint_status(
+            design_scope=design_scope,
+            latest_timepoint=latest_timepoint,
+            qualifying_timepoints=qualifying_timepoints,
+            exact_qualifying_timepoints=exact_qualifying_timepoints,
+            latest_qualified=latest_qualified,
+            latest_cell_states=latest_cell_states,
         )
         from .input_coverage import report_source_key
         source_keys = list(dict.fromkeys(
@@ -631,6 +792,7 @@ def build_longitudinal_support_view(
             qualifying_samples=qualifying_samples,
             qualified_only_earlier=qualified_only_earlier,
             below_threshold_at_latest=latest_below_threshold,
+            **latest_summary,
             cells=cells_out,
         ))
 
