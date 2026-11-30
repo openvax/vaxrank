@@ -26,6 +26,16 @@ def _naive_kmer_set(proteins, min_len, max_len):
     }
 
 
+def test_compact_set_operators_preserve_exact_members():
+    index = CompactKmerIndex.from_proteins(["ABCD"], 2, 2)
+    other = {"AB", "ABCDE"}
+    assert index & other == {"AB"}
+    assert index | other == {"AB", "BC", "CD", "ABCDE"}
+    assert index - other == {"BC", "CD"}
+    assert other - index == {"ABCDE"}
+    assert index ^ other == {"BC", "CD", "ABCDE"}
+
+
 def test_compact_index_matches_naive_set_below_and_above_4mer_threshold():
     """#697: exact set equivalence for both small (linear) and large (4-mer indexed) proteomes."""
     # Small proteome (< 64 KB -> direct bytes scan)
