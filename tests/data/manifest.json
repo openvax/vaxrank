@@ -9,7 +9,9 @@
     "cta_identity": "Exact PRAME alternate/non-CTA PRAMEF10 and RBMY1F/RBMY1J loci/translations from full Ensembl 93/112. These annotation fixtures are not read datasets supplied by Osteosarc; each retains original GTF/protein FASTA URLs and SHA-256 hashes. PRAME records come from OncoRef identity-contract regressions; RBMY records are captured from the Ensembl 112 sources for Vaxrank consumer validation.",
     "orfdata_snapshots": "Synthetic ORFdata 0.35.0 host snapshot for cross-version pinned-identity and replay compatibility. Osteosarc does not provide ORFdata snapshots.",
     "isovar": "Released Isovar 1.61.0 producer evidence, including complete COLO829 DYNLL2 alternatives and synthetic source-contract fixtures. Osteosarc publishes source reads rather than these versioned reconstruction results; pin offline replay independently of reconstruction and annotation downloads. See isovar/README.md and its source/hash manifest.",
-    "native-archives": "Frozen Varcode 13.1.0 effect and Vaxrank 3.90.1 fragment JSON record the historical Python module names needed for cross-version replay. Osteosarc supplies source reads and variants, while these fixtures capture the original writers\u2019 archive formats."
+    "native-archives": "Frozen Varcode 13.1.0 effect and Vaxrank 3.90.1 fragment JSON record the historical Python module names needed for cross-version replay. Osteosarc supplies source reads and variants, while these fixtures capture the original writers\u2019 archive formats.",
+    "siha_hpv16": "Bounded original-read SiHa-1 HPV16 viral RNA slice (GSM4785628 / SRR12650977; 46 alignments from 23 fragments + hpv16-GDC.fa.gz) mirrored from openvax/isovar (v1.64.1+, PR #607) for offline viral antigen provenance regressions (#656). Osteosarc publishes the human Sid osteosarcoma dataset only.",
+    "hcc1395_colo829_original": "Bounded original-read matched-normal human cancer reference fixtures mirrored from openvax/isovar (PR #540) for offline somatic mutant-protein regressions (#658): HCC1395/BL (SEQC2 truth set + ONT RNA PRJNA934933 SRR23456709/SRR23456710) and COLO829/BL (SMaHT truth set + CCLE RNA SRR8615617). Osteosarc publishes the Sid dataset only."
   },
   "files": {
     "b16.f10/b16.combined.bam": "5c6161eca2410e8d8d54feee91ed3952ea04822face1d58be41593aaae0be21d",
@@ -65,6 +67,15 @@
     "epitope_fixtures/real_lens_subsets/lens_v1.5_real_subset.tsv": "d0ab33119fe67b68ed93bc2fbe196fd7043bff09eb0db936e1c49a3fdfc7b0ce",
     "epitope_fixtures/real_lens_subsets/lens_v1.9_real_subset.tsv": "8b4518c21d63ff64c7764871e03a39f68cbeb882b5cd3c6d01170616c5ef6899",
     "epitope_fixtures/real_lens_subsets/lens_v1.9_with_stop_codons.tsv": "636de8342f94529e59dc43df679d4322337fdfebbdeeec6302e7e7026ba6571f",
+    "hcc1395_colo829_original/README.md": "7ad22fb2b86bcb18e4fd0d418d21bb399e945f3ace09b4d3a1c94e06067e660d",
+    "hcc1395_colo829_original/colo829_selected.vcf": "f67e9b7a6333046dbc6361da17e2a75dbf9420e5c461481863f886639655cada",
+    "hcc1395_colo829_original/colo829_srr8615617.bam": "459afe345fdae603123577774836399f64cc40ba5cfcdae78612c7f7f7643e55",
+    "hcc1395_colo829_original/colo829_srr8615617.bam.bai": "b3afca0bcf1a5bc7981ca3803685b917165c3365a7dc7ecdef36e9fb09651c76",
+    "hcc1395_colo829_original/hcc1395_selected.vcf": "e0b5d51c6eeb7423468e691efa37c5f3fd4afe2bea87c375de8fffdf186f984e",
+    "hcc1395_colo829_original/hcc1395_srr23456709.bam": "b5d6b883b0a1982d3f53d582b14ff95656232f9f9ece626510c4cd899b3b9a09",
+    "hcc1395_colo829_original/hcc1395_srr23456709.bam.bai": "6763d3d726149bde4457849da76d77427c6849f7936c7ff8e05c03188158751e",
+    "hcc1395_colo829_original/hcc1395_srr23456710.bam": "d46cd11d4da900634814c423345374210495f4417cf65466973c8a04b0081bb4",
+    "hcc1395_colo829_original/hcc1395_srr23456710.bam.bai": "2562fb9078be5329f248204271a636c7220933d4d22fd41961d2dfccee53af76",
     "isovar/README.md": "7a9c6a3c1d529d489cf0d74b3b5879596c052c7545f5b7cd50c685b354aa3efb",
     "isovar/colo829_dynll2.json.gz": "f2ea0c937d9238d51624a85d166c3d95ed5b0ac39c635d3cd1e00ab48f654bf5",
     "isovar/isoforms.json.gz": "021ae31b508d692f49d62a4377faabf3b899105d9aee1b6d45f576f598d2a3d4",
@@ -86,6 +97,11 @@
     "published_policies/pvacseq-aggregate.tsv": "20de1f10f3991ab9579780b5361004f73e7dc1955f6375b802b7dbc7a460f648",
     "published_policies/pvacseq-expected.json": "d0eed57bc2a7cea6bb41eb8302b16aedf4ca4eec741bf371eb3b0f43398d72fe",
     "selection_policy/sid-evidence.tsv": "a916fef8ca19528299c877c81ec2f3247ab8777a2195dc78de8c9b13b5af2d90",
-    "selection_policy/sid-expected.json": "2cc68f65be5c479bbd47de849f56b98217f8bede61b77f8475b33b62df66c1c6"
+    "selection_policy/sid-expected.json": "2cc68f65be5c479bbd47de849f56b98217f8bede61b77f8475b33b62df66c1c6",
+    "siha_hpv16/README.md": "7daf2d301fa236e92cbd7cc6f030a0d10f703a90a6be86144c86047b340adf7b",
+    "siha_hpv16/hpv16-GDC.fa.gz": "3359f936fb20d595b1ef3b91ee79909f4e5b0ef2dc67988e99fd32a5c9089609",
+    "siha_hpv16/manifest.json": "bece2d30a8d5d2bd945ab37e013b842a3d652a206e8b1d2306889057d1a834fe",
+    "siha_hpv16/original-rna.bam": "a0414a94c9a1cc77183492eb2cd8991167872f879b13e483f2e986a5d3869fae",
+    "siha_hpv16/source-header.sam.gz": "a27d48b1da3e3f299f3139bf2fc14f0cf551841271a3c974b8e1c346ede91299"
   }
 }
