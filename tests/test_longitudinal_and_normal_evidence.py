@@ -813,3 +813,422 @@ def test_many_normal_libraries_render_concise_headline_and_collapsible_audit(tmp
     assert "[adequate_coverage]" not in html_text
     # Ensure replace import is used cleanly
     assert replace(ag, gene_name="MBD4").gene_name == "MBD4"
+
+
+def test_ascii_templates_preserve_library_and_producer_line_boundaries():
+    """Regression test for #986: ASCII templates must keep newlines between
+    library entries, target headers, and producer summaries."""
+    from jinja2 import Environment, PackageLoader
+
+    env = Environment(
+        loader=PackageLoader("vaxrank", "templates"),
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    libraries = [
+        dict(sample_id="Sample-A", timepoint="T0", library_id="Sample-A", pipelines=["a"]),
+        dict(sample_id="Sample-B", timepoint="T1", library_id="Sample-B", pipelines=["b"]),
+    ]
+    rows = [
+        dict(
+            gene="CTAG1B",
+            kind="CTA",
+            window="SIINFEKLAKK",
+            selected=True,
+            selected_products=["p1"],
+            cells=[dict(summary="10 TPM"), dict(summary="unmeasured")],
+            qualifying_timepoints=["T0"],
+            qualifying_samples=["Sample-A"],
+            qualified_only_earlier=True,
+            below_threshold_at_latest=False,
+            longitudinal_headline="Last qualified at T0; T1 unmeasured",
+        )
+    ]
+    long_text = env.get_template("longitudinal_support.txt").render(
+        longitudinal_support=dict(
+            design_scope_label="two timepoints",
+            latest_timepoint="T1",
+            libraries=libraries,
+            rows=rows,
+        )
+    )
+    long_lines = long_text.splitlines()
+    assert "  - Sample-A (timepoint T0): pipelines a" in long_lines
+    assert "  - Sample-B (timepoint T1): pipelines b" in long_lines
+    assert any(line.startswith("Target: CTAG1B (CTA)") and "[Sample-A" not in line for line in long_lines)
+    assert any(line == "  [Sample-A/T0]: 10 TPM" for line in long_lines)
+    assert any(line == "  [Sample-B/T1]: unmeasured" for line in long_lines)
+
+    cov_text = env.get_template("input_coverage.txt").render(
+        input_coverage=dict(
+            available=True,
+            families=[],
+            expression=[],
+            direct=[],
+            producer_summaries=[
+                dict(
+                    family="variant_orfs",
+                    sample="T0",
+                    events=3,
+                    models=2,
+                    candidates=2,
+                    rna_reconstructions=2,
+                    states="resolved: 2",
+                ),
+                dict(
+                    family="variant_orfs",
+                    sample="T1",
+                    events=4,
+                    models=3,
+                    candidates=3,
+                    rna_reconstructions=3,
+                    states="resolved: 3",
+                ),
+            ],
+        )
+    )
+    cov_lines = cov_text.splitlines()
+    assert not any("denominator.Producer summary:" in line for line in cov_lines)
+    producer_lines = [line for line in cov_lines if line.startswith("Producer summary:")]
+    assert len(producer_lines) == 2
+
+
+def test_longitudinal_cta_feature_label_respects_measurement_level():
+    """Regression test for #988: gene-level measurements must display the measured
+    gene identifier and label mapped transcripts separately across measured and
+    missing-value branches."""
+    cta_seq = "SIINFEKLAKK"
+    ag_ctag1b = _cta_antigen("ENSG00000184033", "CTAG1B", "ENST00000328435", cta_seq, admitted=True)
+    prov_gene_t0 = InputProvenance(
+        input_id="in-gene-t0",
+        source_format="cta_expression",
+        path="gene_t0.tsv",
+        content_sha256="1" * 64,
+        scope=InputScope(
+            patient_id="P988",
+            reference_assembly="GRCh38",
+            mhc_alleles=("HLA-A*02:01",),
+            sample_id="S-gene-T0",
+            timepoint="T0",
+            library_id="lib-gene-T0",
+        ),
+    )
+    prov_tx_t1 = InputProvenance(
+        input_id="in-tx-t1",
+        source_format="cta_expression",
+        path="tx_t1.tsv",
+        content_sha256="2" * 64,
+        scope=InputScope(
+            patient_id="P988",
+            reference_assembly="GRCh38",
+            mhc_alleles=("HLA-A*02:01",),
+            sample_id="S-tx-T1",
+            timepoint="T1",
+            library_id="lib-tx-T1",
+        ),
+    )
+    cta_gene = _cta_result(
+        "S-gene-T0",
+        "1",
+        [
+            CTAExpressionDecision(
+                input_identifier="ENSG00000184033",
+                value=18.5,
+                gene_id="ENSG00000184033",
+                gene_name="CTAG1B",
+                transcript_id="ENST00000328435",
+                status="admitted",
+                assessment=CTASequenceAssessment(
+                    antigen=ag_ctag1b,
+                    bundle_id="b1",
+                    record_id="r1",
+                    occurrence={"gene_id": "ENSG00000184033"},
+                ),
+            ),
+            CTAExpressionDecision(
+                input_identifier="ENSG00000221867",
+                value=None,
+                gene_id="ENSG00000221867",
+                gene_name="MAGEA3",
+                transcript_id="ENST00000370239",
+                status="unknown_expression",
+            ),
+        ],
+    )
+    cta_tx = CTAExpressionResult(
+        input_contract=CTAExpressionInput(
+            measurement_level="transcript",
+            id_column="transcript_id",
+            value_column="TPM",
+            expression_unit="TPM",
+            sample_id="S-tx-T1",
+            evidence_source="Salmon",
+            evidence_version="1.10.0",
+            assay="RNA-seq",
+        ),
+        admission_policy=CTAAdmissionPolicy(2.0, "TPM"),
+        exclusion_policy=CTATargetExclusionPolicy(gene_patterns=(), gene_exceptions=()),
+        input_sha256="2" * 64,
+        reference_assembly="GRCh38",
+        annotation_name="ensembl",
+        annotation_version="112",
+        decisions=(
+            CTAExpressionDecision(
+                input_identifier="ENST00000328435",
+                value=14.2,
+                gene_id="ENSG00000184033",
+                gene_name="CTAG1B",
+                transcript_id="ENST00000328435",
+                status="admitted",
+                assessment=CTASequenceAssessment(
+                    antigen=ag_ctag1b,
+                    bundle_id="b1",
+                    record_id="r1",
+                    occurrence={"gene_id": "ENSG00000184033"},
+                ),
+            ),
+            CTAExpressionDecision(
+                input_identifier="ENST00000370239",
+                value=None,
+                gene_id="ENSG00000221867",
+                gene_name="MAGEA3",
+                transcript_id="ENST00000370239",
+                status="unknown_expression",
+            ),
+        ),
+    )
+    vp = VaccinePeptide(antigen=ag_ctag1b, epitopes=[_ep(cta_seq[:9], cta_seq, "p-cta", prov=prov_gene_t0)])
+    pinfo = PatientInfo(
+        patient_id="P988",
+        vcf_paths=[],
+        bam_path=None,
+        mhc_alleles=["HLA-A*02:01"],
+        num_somatic_variants=0,
+        num_coding_effect_variants=0,
+        num_variants_with_rna_support=0,
+        num_variants_with_vaccine_peptides=1,
+        input_coverage={"sources": [], "original_inputs": [asdict(prov_gene_t0), asdict(prov_tx_t1)], "current_inputs": []},
+    )
+    view = build_longitudinal_support_view(
+        [(ag_ctag1b, [vp])],
+        {},
+        {"source_evidence": {
+            "in-gene-t0": {"cta_expression_admission": to_native_json(cta_gene)},
+            "in-tx-t1": {"cta_expression_admission": to_native_json(cta_tx)},
+        }},
+        pinfo,
+    )
+    by_gene = {r["gene"]: r for r in view["rows"]}
+    ctag_gene_cell = by_gene["CTAG1B"]["cells"][0]["summary"]
+    ctag_tx_cell = by_gene["CTAG1B"]["cells"][1]["summary"]
+    mage_gene_cell = by_gene["MAGEA3"]["cells"][0]["summary"]
+    mage_tx_cell = by_gene["MAGEA3"]["cells"][1]["summary"]
+
+    assert "gene ENST" not in ctag_gene_cell
+    assert "gene ENSG00000184033" in ctag_gene_cell
+    assert "mapped transcript ENST00000328435" in ctag_gene_cell
+
+    assert "gene ENST" not in mage_gene_cell
+    assert "missing (gene ENSG00000221867; mapped transcript ENST00000370239;" in mage_gene_cell
+
+    assert "transcript ENST00000328435" in ctag_tx_cell
+    assert "gene ENSG00000184033" in ctag_tx_cell
+
+    assert "missing (transcript ENST00000370239; gene ENSG00000221867;" in mage_tx_cell
+
+
+def test_longitudinal_ranking_badges_distinguish_unmeasured_below_threshold_and_alt_window(tmp_path):
+    """Regression test for #987: latest-unmeasured targets must not display
+    'Earlier TP only' / 'not qualified'; distinguish unmeasured, below-threshold,
+    and alternative-window states in ranking badges and matrix headlines."""
+    cta_seq = "SIINFEKLAKK"
+    mut_seq_t0 = "GILGFVFTLKK"
+    mut_seq_t1_alt = "KLGFVFTLKKQ"
+    ag_ctag1b = _cta_antigen("ENSG00000184033", "CTAG1B", "ENST00000328435", cta_seq, admitted=True)
+    prov_t0 = InputProvenance(
+        input_id="in-t0",
+        source_format="cta_expression",
+        path="t0_cta.tsv",
+        content_sha256="a" * 64,
+        scope=InputScope(
+            patient_id="P987",
+            reference_assembly="GRCh38",
+            mhc_alleles=("HLA-A*02:01",),
+            sample_id="T0-tumor",
+            timepoint="T0",
+            library_id="lib-T0",
+        ),
+    )
+    # Targeted library at T1 with NO CTA expression measurement
+    prov_t1 = InputProvenance(
+        input_id="in-t1",
+        source_format="isovar",
+        path="t1_targeted.json",
+        content_sha256="b" * 64,
+        scope=InputScope(
+            patient_id="P987",
+            reference_assembly="GRCh38",
+            mhc_alleles=("HLA-A*02:01",),
+            sample_id="T1-targeted",
+            timepoint="T1",
+            library_id="lib-T1",
+        ),
+    )
+    cta_t0 = _cta_result(
+        "T0-tumor",
+        "1",
+        [
+            CTAExpressionDecision(
+                input_identifier="ENSG00000184033",
+                value=18.5,
+                gene_id="ENSG00000184033",
+                gene_name="CTAG1B",
+                transcript_id="ENST00000328435",
+                status="admitted",
+                assessment=CTASequenceAssessment(
+                    antigen=ag_ctag1b,
+                    bundle_id="b1",
+                    record_id="r1",
+                    occurrence={"gene_id": "ENSG00000184033"},
+                ),
+            ),
+        ],
+    )
+    genome = EnsemblRelease(75)
+    variant = Variant("12", 25398284, "C", "A", genome=genome)
+    frag_t0 = MutantProteinFragment(
+        variant=variant,
+        gene_name="KRAS",
+        amino_acids=mut_seq_t0,
+        mutant_amino_acid_start_offset=0,
+        mutant_amino_acid_end_offset=1,
+        supporting_reference_transcripts=[],
+        n_overlapping_reads=30,
+        n_alt_reads=12,
+        n_ref_reads=18,
+        n_alt_reads_supporting_protein_sequence=12,
+        n_alt_fragments=10,
+    )
+    frag_t1_alt = MutantProteinFragment(
+        variant=variant,
+        gene_name="KRAS",
+        amino_acids=mut_seq_t1_alt,
+        mutant_amino_acid_start_offset=0,
+        mutant_amino_acid_end_offset=1,
+        supporting_reference_transcripts=[],
+        n_overlapping_reads=14,
+        n_alt_reads=5,
+        n_ref_reads=9,
+        n_alt_reads_supporting_protein_sequence=5,
+        n_alt_fragments=4,
+    )
+    vp_cta = VaccinePeptide(antigen=ag_ctag1b, epitopes=[_ep(cta_seq[:9], cta_seq, "p-cta", prov=prov_t0)])
+    vp_mut_t0 = VaccinePeptide(mutant_protein_fragment=frag_t0, epitopes=[_ep(mut_seq_t0[:9], mut_seq_t0, "p-m0", prov=prov_t0)])
+    vp_mut_t1 = VaccinePeptide(mutant_protein_fragment=frag_t1_alt, epitopes=[_ep(mut_seq_t1_alt[:9], mut_seq_t1_alt, "p-m1", prov=prov_t1)])
+    ranked = [(ag_ctag1b, [vp_cta]), (variant, [vp_mut_t0, vp_mut_t1])]
+    selection = {"source_evidence": {"in-t0": {"cta_expression_admission": to_native_json(cta_t0)}}}
+    pinfo = PatientInfo(
+        patient_id="P987",
+        vcf_paths=[],
+        bam_path=None,
+        mhc_alleles=["HLA-A*02:01"],
+        num_somatic_variants=1,
+        num_coding_effect_variants=1,
+        num_variants_with_rna_support=1,
+        num_variants_with_vaccine_peptides=2,
+        input_coverage={"sources": [], "original_inputs": [asdict(prov_t0), asdict(prov_t1)], "current_inputs": []},
+    )
+    view = build_longitudinal_support_view(ranked, {}, selection, pinfo)
+    by_gene_win = {(r["gene"], r["window"]): r for r in view["rows"]}
+
+    ctag = by_gene_win[("CTAG1B", cta_seq)]
+    assert ctag["cells"][-1]["state"] == "unmeasured"
+    assert ctag["latest_timepoint_state"] == "unmeasured"
+    assert ctag["latest_unmeasured"] is True
+    assert ctag["below_threshold_at_latest"] is False
+    assert ctag["longitudinal_badge"] == "Last qualified T0; T1 unmeasured"
+    assert ctag["longitudinal_headline"] == "Last qualified at T0; T1 unmeasured"
+
+    kras_t0 = by_gene_win[("KRAS", mut_seq_t0)]
+    assert kras_t0["latest_timepoint_state"] == "alternative_window_only"
+    assert kras_t0["alternative_window_at_latest"] is True
+    assert kras_t0["longitudinal_badge"] == "Last exact T0; alt window at T1"
+
+    creator = TemplateDataCreator(
+        ranked_variants_with_vaccine_peptides=ranked,
+        patient_info=pinfo,
+        final_review="",
+        reviewers="",
+        args_for_report={"manufacturability": False, "wt_epitopes": False},
+        input_json_file=None,
+        products={},
+        selection=selection,
+        source_evidence=selection["source_evidence"],
+    )
+    tdata = creator.compute_template_data()
+    html_out = tmp_path / "r987.html"
+    txt_out = tmp_path / "r987.txt"
+    make_html_report(tdata, str(html_out))
+    make_ascii_report(tdata, str(txt_out))
+    html_text = html_out.read_text()
+    txt_text = txt_out.read_text()
+    for text in (html_text, txt_text):
+        assert "Last qualified T0; T1 unmeasured" in text
+        assert "Last qualified at T0; T1 unmeasured" in text
+        assert "Last exact T0; alt window at T1" in text
+        assert "Earlier TP only" not in text
+        assert "not qualified at T1" not in text
+
+
+def test_multi_library_longitudinal_pdf_stays_within_page_bounds():
+    """Regression test for #990: wide multi-library longitudinal tables must
+    split into print-safe panels so the last library and qualification column
+    land inside the physical PDF page."""
+    import pytest
+    from jinja2 import Environment, PackageLoader
+
+    weasyprint = pytest.importorskip("weasyprint")
+    env = Environment(
+        loader=PackageLoader("vaxrank", "templates"),
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    css = env.loader.get_source(env, "stylesheet.css")[0]
+
+    for n_libs in (5, 12):
+        libs = [
+            dict(sample_id=f"Library-{i:02}", timepoint=f"T{i}", pipelines=["Test pipeline"])
+            for i in range(n_libs)
+        ]
+        row = dict(
+            gene="Demo",
+            kind="CTA",
+            selected=True,
+            selected_products=["demo"],
+            cells=[
+                dict(summary="12 TPM (qualified; measurement assay; sha256:0123456789ab)")
+                for _ in libs
+            ],
+            qualifying_timepoints=["T0"],
+            qualifying_samples=["Library-00"],
+        )
+        table = env.get_template("longitudinal_support.html").render(
+            longitudinal_support=dict(libraries=libs, rows=[row])
+        )
+        doc = weasyprint.HTML(string="<style>" + css + "</style>" + table).render()
+        rendered_texts = []
+        for page_idx, page in enumerate(doc.pages):
+            page_width = page.width
+            for box in page._page_box.descendants():
+                right = box.position_x + box.width
+                assert right <= page_width + 0.5, (
+                    f"Overflow on {n_libs}-library table page {page_idx}: "
+                    f"right={right:.2f} > page_width={page_width:.2f} ({box})"
+                )
+                text = getattr(box, "text", None)
+                if text:
+                    rendered_texts.append(text)
+        joined = " ".join(rendered_texts)
+        assert f"Library-{n_libs - 1:02}" in joined
+        assert "Qualifying timepoints:" in joined
+        assert "Library-00" in joined

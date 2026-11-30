@@ -1635,16 +1635,32 @@ class TemplateDataCreator(object):
         selected_keys = {r['source_key'] for r in ranked_rows if r.get('selected_products')}
         self.template_data['has_selected_candidates'] = bool(selected_keys)
         longitudinal_by_key = {}
+        longitudinal_by_key_window = {}
         if longitudinal:
             for lrow in longitudinal.get('rows', ()):
+                lwin = lrow.get('window') or ''
                 for key in lrow.get('source_keys', ()):
                     longitudinal_by_key.setdefault(key, lrow)
+                    if lwin:
+                        longitudinal_by_key_window.setdefault((key, lwin), lrow)
         for rrow in ranked_rows:
-            lrow = longitudinal_by_key.get(rrow['source_key'])
+            lrow = (
+                longitudinal_by_key_window.get((rrow['source_key'], rrow.get('window') or ''))
+                or longitudinal_by_key.get(rrow['source_key'])
+            )
             rrow['qualifying_timepoints'] = (
                 list(lrow.get('qualifying_timepoints') or ()) if lrow else []
             )
             rrow['qualified_only_earlier'] = bool(lrow.get('qualified_only_earlier')) if lrow else False
+            rrow['below_threshold_at_latest'] = bool(lrow.get('below_threshold_at_latest')) if lrow else False
+            rrow['latest_timepoint'] = longitudinal.get('latest_timepoint') if longitudinal else None
+            rrow['latest_timepoint_state'] = lrow.get('latest_timepoint_state') if lrow else None
+            rrow['last_qualified_timepoint'] = lrow.get('last_qualified_timepoint') if lrow else None
+            rrow['latest_unmeasured'] = bool(lrow.get('latest_unmeasured')) if lrow else False
+            rrow['alternative_window_at_latest'] = bool(lrow.get('alternative_window_at_latest')) if lrow else False
+            rrow['longitudinal_badge'] = (lrow.get('longitudinal_badge') or '') if lrow else ''
+            rrow['longitudinal_badge_class'] = (lrow.get('longitudinal_badge_class') or '') if lrow else ''
+            rrow['longitudinal_headline'] = (lrow.get('longitudinal_headline') or '') if lrow else ''
         for brow in self.template_data['biological_candidates']:
             brow['selected'] = brow.get('source_key') in selected_keys
         has_cta = any(r.get('is_cta') for r in ranked_rows)
