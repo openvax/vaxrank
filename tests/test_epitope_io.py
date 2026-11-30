@@ -190,10 +190,14 @@ def test_save_and_load_csv_roundtrip(tmp_path):
     assert e1.wt is None
 
 
-def test_save_and_load_tsv_roundtrip(tmp_path):
+@pytest.mark.parametrize("suffix", [".tsv", ".tsv.gz"])
+def test_save_and_load_tsv_roundtrip(tmp_path, suffix):
     preds = [_make_prediction()]
-    path = tmp_path / "test.tsv"
+    path = tmp_path / ("test" + suffix)
     save_predictions(preds, path)
+    from vaxrank.text_io import open_text_auto
+    with open_text_auto(path) as stream:
+        assert "\t" in stream.readline()
     loaded = load_predictions(path)
     assert len(loaded) == 1
     assert loaded[0].sequence == "SIINFEKL"

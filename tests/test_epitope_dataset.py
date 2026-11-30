@@ -37,14 +37,23 @@ def forbidden(*args, **kwargs):
     raise AssertionError('Original-only input must not instantiate a predictor')
 
 
-@pytest.mark.parametrize('suffix', ['csv', 'tsv'])
+@pytest.mark.parametrize('suffix', ['csv', 'tsv', 'tsv.gz', 'legacy.tsv.gz'])
 def test_typed_evidence_and_config_roundtrip(suffix, tmp_path):
     dataset = EpitopeDataset.from_topiary(evidence(), sample_name='patient')
     dataset.config = EpitopeConfig(score_expr='new_feature / affinity.value', min_epitope_score=0)
     dataset.epitopes = tuple(attach_per_allele_scores(
         dataset.epitopes, dataset.config, topiary_df=dataset.scoring_frame()))
     path = tmp_path / ('native.' + suffix)
-    dataset.save(path)
+    if suffix == 'legacy.tsv.gz':
+        old = tmp_path / 'native.csv.gz'
+        dataset.save(old)
+        old.rename(path)
+    else:
+        dataset.save(path)
+    if suffix == 'tsv.gz':
+        from vaxrank.text_io import open_text_auto
+        with open_text_auto(path) as stream:
+            assert '\t' in next(line for line in stream if not line.startswith('#'))
     loaded = EpitopeDataset.load(path)
     before = dataset.result.df.astype(object)
     after = loaded.result.df[before.columns].astype(object)
