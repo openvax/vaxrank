@@ -18,16 +18,18 @@ Uses a set-based index for O(1) membership testing of peptide kmers.
 
 import gzip
 import hashlib
-import io
 import json
 import logging
 import os
 import pickle
+import tempfile
 import threading
+from collections.abc import Set as AbstractSet
 from functools import lru_cache
 from typing import Iterable, Optional
 
 from pyensembl import Genome
+from .compact_kmer_index import COMPACT_INDEX_MAGIC, CompactKmerIndex
 from .progress import progress
 
 from .config.defaults import DEFAULT_MAX_KMER_LENGTH, DEFAULT_MIN_KMER_LENGTH
@@ -72,15 +74,15 @@ def cta_source_gene_ids_for_genome(genome) -> frozenset[str]:
     from oncoref import cta_annotation_gene_ids
     return frozenset(cta_annotation_gene_ids(genome, unfiltered=True))
 
-# In-memory cache for loaded kmer sets to avoid repeated disk reads
-# Key: (content identity, min_len, max_len) -> set of kmers
-_kmer_set_cache: dict[tuple, set[str]] = {}
+# In-memory cache for loaded kmer indexes to avoid repeated disk reads
+# Key: (content identity, min_len, max_len) -> AbstractSet[str]
+_kmer_set_cache: dict[tuple, AbstractSet[str]] = {}
 _kmer_set_cache_lock = threading.Lock()
 
 # Filtered indexes are shared within a run. Their keys describe the retained
 # protein content and filtering policy, so equivalent inputs can share work
 # while distinct genome objects or releases cannot contaminate one another.
-_filtered_kmer_set_cache: dict[tuple, set[str]] = {}
+_filtered_kmer_set_cache: dict[tuple, AbstractSet[str]] = {}
 _filtered_kmer_set_cache_lock = threading.Lock()
 
 # Protein/source snapshots avoid reconstructing every pyensembl Transcript for
@@ -327,13 +329,90 @@ def _kmer_dataset_identity(genome):
         REFERENCE_TRANSLATION_POLICY, GENE_IDENTITY_CONTRACT_VERSION, content_identity)
 
 
+def _write_kmer_index_atomic(path: str, kmers: AbstractSet[str]) -> None:
+    """Publish a k-mer index file atomically so concurrent readers never see partial writes."""
+    if isinstance(kmers, CompactKmerIndex):
+        kmers.save_atomic(path)
+        return
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=parent,
+            prefix=".tmp-kmer-",
+            suffix=".part",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            with gzip.GzipFile(fileobj=tmp_file, mode="wb", compresslevel=1) as gz:
+                pickle.dump(kmers, gz, protocol=pickle.HIGHEST_PROTOCOL)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _read_kmer_index_file(
+    path: str,
+    *,
+    min_len: int,
+    max_len: int,
+    compressed: bool = True,
+) -> AbstractSet[str]:
+    """Load and validate a cached k-mer index (compact ``VXKMER01`` or legacy pickle)."""
+    file_size = os.path.getsize(path)
+    with progress(
+        None, "Loading reference proteome", "B", total=file_size, unit_scale=True
+    ) as pbar:
+        with open(path, "rb") as raw_f:
+            class ProgressReader:
+                def __init__(self, f, bar):
+                    self._f = f
+                    self._pbar = bar
+
+                def read(self, n=-1):
+                    data = self._f.read(n)
+                    self._pbar.update(len(data))
+                    return data
+
+            reader = ProgressReader(raw_f, pbar)
+            if compressed:
+                with gzip.GzipFile(fileobj=reader) as gz:
+                    payload = gz.read()
+            else:
+                chunks = []
+                while chunk := reader.read(1024 * 1024):
+                    chunks.append(chunk)
+                payload = b"".join(chunks)
+
+    if payload.startswith(COMPACT_INDEX_MAGIC):
+        return CompactKmerIndex.from_bytes_payload(
+            payload,
+            expected_min_len=min_len,
+            expected_max_len=max_len,
+        )
+    loaded = pickle.loads(payload)
+    if not isinstance(loaded, AbstractSet):
+        raise ValueError(
+            f"Unexpected cached k-mer index object type: {type(loaded).__name__}"
+        )
+    return loaded
+
+
 def build_kmer_set_index(
     genome,
     min_len: int = DEFAULT_MIN_KMER_LENGTH,
     max_len: int = DEFAULT_MAX_KMER_LENGTH,
-) -> set[str]:
+) -> AbstractSet[str]:
     """
-    Build a set of all kmers from protein sequences in the genome.
+    Build a compact exact k-mer membership index from protein sequences in the genome.
 
     Parameters
     ----------
@@ -348,18 +427,17 @@ def build_kmer_set_index(
 
     Returns
     -------
-    set[str]
-        Set of all kmers found in the reference proteome
+    CompactKmerIndex
+        Read-only ``collections.abc.Set`` of all kmers found in the reference proteome
     """
     logger.info(
-        "Building kmer set index for reference content %s (lengths %d-%d)",
+        "Building kmer index for reference content %s (lengths %d-%d)",
         _kmer_dataset_identity(genome),
         min_len,
         max_len,
     )
 
     # First, collect unique proteins - many transcripts share the same protein
-    # This avoids redundant kmer extraction (250k transcripts -> ~20k proteins)
     unique_proteins = set()
     transcripts = genome.transcripts()
     for t in progress(transcripts, "Collecting unique proteins", "transcripts"):
@@ -372,19 +450,11 @@ def build_kmer_set_index(
         len(transcripts),
     )
 
-    # Extract kmers from unique proteins only, using batch updates
-    kmers = set()
-    for protein in progress(unique_proteins, "Extracting kmers", "proteins"):
-        kmers.update(
-            protein[j : j + k]
-            for k in range(min_len, max_len + 1)
-            for j in range(len(protein) - k + 1)
-        )
-
+    kmers = CompactKmerIndex.from_proteins(unique_proteins, min_len, max_len)
     logger.info(
-        "Done building kmer set index: %d unique kmers from %d proteins",
-        len(kmers),
+        "Done building compact kmer index from %d unique proteins (%.1f MB protein buffer)",
         len(unique_proteins),
+        kmers.haystack_bytes / 1e6,
     )
     return kmers
 
@@ -394,9 +464,9 @@ def load_kmer_set_index(
     min_len: int = DEFAULT_MIN_KMER_LENGTH,
     max_len: int = DEFAULT_MAX_KMER_LENGTH,
     force_reload: bool = False,
-) -> set[str]:
+) -> AbstractSet[str]:
     """
-    Load or build the kmer set index for the given genome.
+    Load or build the kmer index for the given genome.
 
     Parameters
     ----------
@@ -414,8 +484,8 @@ def load_kmer_set_index(
 
     Returns
     -------
-    set[str]
-        Set of all kmers found in the reference proteome
+    AbstractSet[str]
+        Exact membership set of all kmers found in the reference proteome
     """
     cache_key = (_kmer_dataset_identity(genome), min_len, max_len)
 
@@ -430,68 +500,51 @@ def load_kmer_set_index(
         legacy_path = path.replace(".pkl.gz", ".pkl")
 
         if not force_reload and os.path.exists(path):
-            file_size = os.path.getsize(path)
-            with progress(
-                None, "Loading reference proteome", "B", total=file_size, unit_scale=True
-            ) as pbar:
-                with open(path, "rb") as raw_f:
-                    # Wrap raw file to track compressed bytes read
-                    class ProgressReader:
-                        def __init__(self, f, pbar):
-                            self._f = f
-                            self._pbar = pbar
-                        def read(self, n=-1):
-                            data = self._f.read(n)
-                            self._pbar.update(len(data))
-                            return data
-
-                    with gzip.GzipFile(fileobj=ProgressReader(raw_f, pbar)) as f:
-                        kmers = pickle.load(f)
-            _kmer_set_cache[cache_key] = kmers
-            return kmers
+            try:
+                kmers = _read_kmer_index_file(
+                    path, min_len=min_len, max_len=max_len, compressed=True
+                )
+            except (EOFError, OSError, ValueError, pickle.UnpicklingError) as error:
+                logger.warning(
+                    "Rejecting incomplete or corrupt kmer cache %s (%s); rebuilding.",
+                    path,
+                    error,
+                )
+            else:
+                _kmer_set_cache[cache_key] = kmers
+                return kmers
 
         # Check for legacy uncompressed file
         if not force_reload and os.path.exists(legacy_path):
-            file_size = os.path.getsize(legacy_path)
-            with progress(
-                None, "Loading reference proteome", "B", total=file_size, unit_scale=True
-            ) as pbar:
-                with open(legacy_path, "rb") as f:
-                    data = io.BytesIO()
-                    while chunk := f.read(1024 * 1024):
-                        data.write(chunk)
-                        pbar.update(len(chunk))
-                    data.seek(0)
-                    kmers = pickle.load(data)
-            _kmer_set_cache[cache_key] = kmers
-            # Save as compressed for next time
-            logger.info("Converting to compressed format: %s", path)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with gzip.open(path, "wb", compresslevel=6) as f:
-                pickle.dump(kmers, f, protocol=pickle.HIGHEST_PROTOCOL)
-            return kmers
+            try:
+                kmers = _read_kmer_index_file(
+                    legacy_path, min_len=min_len, max_len=max_len, compressed=False
+                )
+            except (EOFError, OSError, ValueError, pickle.UnpicklingError) as error:
+                logger.warning(
+                    "Rejecting incomplete or corrupt legacy kmer cache %s (%s); rebuilding.",
+                    legacy_path,
+                    error,
+                )
+            else:
+                _kmer_set_cache[cache_key] = kmers
+                # Save as compressed for next time
+                logger.info("Converting to compressed format: %s", path)
+                _write_kmer_index_atomic(path, kmers)
+                return kmers
 
         kmers = build_kmer_set_index(genome, min_len, max_len)
 
-        logger.info("Saving kmer set index to %s", path)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with gzip.open(path, "wb", compresslevel=6) as f:
-            pickle.dump(kmers, f, protocol=pickle.HIGHEST_PROTOCOL)
+        logger.info("Saving kmer index to %s", path)
+        _write_kmer_index_atomic(path, kmers)
 
         _kmer_set_cache[cache_key] = kmers
         return kmers
 
 
 def extract_kmers(sequences, min_len, max_len):
-    """Extract all kmers from an iterable of protein sequences."""
-    kmers = set()
-    for seq in sequences:
-        kmers.update(
-            seq[j: j + k]
-            for k in range(min_len, max_len + 1)
-            for j in range(len(seq) - k + 1)
-        )
-    return kmers
+    """Build a compact exact k-mer membership index from an iterable of protein sequences."""
+    return CompactKmerIndex.from_proteins(sequences, min_len, max_len)
 
 
 def resolve_reference_kmer_lengths(
@@ -688,10 +741,13 @@ class ReferenceProteome:
 
         unique_seqs = set(proteins.values())
         logger.info(
-            "Building kmer set from %d proteins (%d unique), lengths %d-%d",
+            "Building compact kmer index from %d proteins (%d unique), lengths %d-%d",
             len(proteins), len(unique_seqs), min_kmer_length, max_kmer_length)
-        kmer_set = extract_kmers(unique_seqs, min_kmer_length, max_kmer_length)
-        logger.info("Built kmer set with %d unique kmers", len(kmer_set))
+        kmer_set = extract_kmers(
+            unique_seqs, min_kmer_length, max_kmer_length)
+        logger.info(
+            "Built compact kmer index (%.1f MB protein buffer)",
+            kmer_set.haystack_bytes / 1e6)
 
         obj = cls.__new__(cls)
         obj.genome = None
