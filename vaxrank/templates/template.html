@@ -31,6 +31,7 @@
             <nav class="contents" aria-label="Report contents">
                 <a href="#input-coverage">Input survey</a> &middot;
                 {% if mhc_allele_status %}<a href="#mhc-allele-status">MHC allele status</a> &middot; {% endif %}
+                {% if clonality_summary %}<a href="#clonality-summary">Clonality</a> &middot; {% endif %}
                 {% if tumor_board_overrides_audit %}<a href="#tumor-board-audit">Tumor board audit</a> &middot; {% endif %}
                 {% if interactive_review_html and tumor_board_dossier %}<a href="#interactive-tumor-board">Interactive review</a> &middot; {% endif %}
                 {% if host_coverage is defined and host_coverage.identity %}<a href="#host-catalogue-coverage">Host ORF coverage</a> &middot; {% endif %}
@@ -48,6 +49,30 @@
 
             {% if input_coverage %}{% include "templates/input_coverage.html" %}{% endif %}
             {% if mhc_allele_status %}{% include "templates/mhc_allele_status.html" %}{% endif %}
+            {% if clonality_summary %}
+            <section class="appendix" id="clonality-summary">
+            <h2>Tumor-cell clonality &amp; direct DNA CCF provenance</h2>
+            <p class="note">Mode: <strong>{{ clonality_summary.mode | e }}</strong>{% if clonality_summary.precedence_rule %} &middot; Precedence: <code>{{ clonality_summary.precedence_rule | e }}</code>{% endif %}{% if clonality_summary.direct_dna_provenance %} &middot; Purity: {{ '%.2f' % clonality_summary.direct_dna_provenance.purity.value }} ({{ clonality_summary.direct_dna_provenance.purity.source | e }}){% if clonality_summary.direct_dna_provenance.cn_segments_path %} &middot; CN segments: <code>{{ clonality_summary.direct_dna_provenance.cn_segments_path | e }}</code>{% endif %}{% if clonality_summary.direct_dna_provenance.specimen_id %} &middot; Specimen: <code>{{ clonality_summary.direct_dna_provenance.specimen_id | e }}</code>{% endif %}{% endif %}.</p>
+            {% for issue in clonality_summary.issues %}
+            <p class="note"><strong>{{ issue.label | e }}</strong> ({{ issue.count }}): {{ issue.variants | join(', ') | e }}.</p>
+            {% endfor %}
+            {% if clonality_summary.rows %}
+            <table class="pure-table pure-table-bordered">
+            <thead><tr><th>Antigen / variant</th><th>Status &amp; CCF</th><th>DNA reads</th><th>Source &amp; provenance</th></tr></thead>
+            <tbody>
+            {% for crow in clonality_summary.rows %}
+            <tr>
+            <td><code>{{ crow.antigen_id | e }}</code></td>
+            <td><strong>{{ crow.status | e }}</strong>{% if crow.effective_clonality is not none %} ({{ '%.3f' % crow.effective_clonality }}{% if crow.ci_lower is not none and crow.ci_upper is not none %}; 95% CI {{ '%.2f' % crow.ci_lower }}–{{ '%.2f' % crow.ci_upper }}{% endif %}){% else %} (CCF unknown){% endif %}</td>
+            <td>{% if crow.alt_reads is not none or crow.depth is not none %}{{ crow.alt_reads if crow.alt_reads is not none else '?' }}/{{ crow.depth if crow.depth is not none else '?' }}{% else %}—{% endif %}</td>
+            <td class="note">{{ crow.source | e }}{% if crow.purity %}; purity {{ crow.purity | e }}{% endif %}{% if crow.cn_segment %}; CN {{ crow.cn_segment | e }}{% endif %}{% if crow.specimen %}; specimen {{ crow.specimen | e }}{% endif %}{% if crow.precedence %}; {{ crow.precedence | e }}{% endif %}{% if crow.caveats %}; caveats: {{ crow.caveats | join(', ') | e }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+            </table>
+            {% endif %}
+            </section>
+            {% endif %}
             {% if tumor_board_overrides_audit %}{% include "templates/tumor_board_audit.html" %}{% endif %}
             {% if interactive_review_html and tumor_board_dossier %}{% include "templates/interactive_review.html" %}{% endif %}
             {% if host_coverage is defined and host_coverage.identity %}{% include "templates/host_coverage.html" %}{% endif %}

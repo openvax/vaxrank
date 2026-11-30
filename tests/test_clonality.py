@@ -1,5 +1,6 @@
 """Comprehensive tests for cross-species, multi-modality AntigenClonality (#4)."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -639,3 +640,244 @@ def test_tumor_board_dossier_embeds_clonality_and_flags_subclonal_or_lost():
     flag_names = {f["flag"] for f in cand["review_flags"]}
     assert "subclonal_antigen" in flag_names
     assert cand["default_recommendation"] == "Review"
+
+
+def test_canonical_longitudinal_clonality_preserves_alt_reads_zero_and_missing(tmp_path):
+    """Regression test for #992: distinguish positive alt_reads (present, CCF unknown),
+    explicit measured zero alt_reads at adequate depth (lost_in_latest), and
+    omitted alt_reads at adequate depth (latest_unassessed)."""
+    # 1) Exact reproduction from #992: T0 dna_ccf=0.9, T1 depth=40 alt_reads=15 (no dna_ccf)
+    pos_alt_json = tmp_path / "pos_alt.json"
+    pos_alt_json.write_text(json.dumps([
+        {"antigen_id": "example", "timepoint_index": 0, "timepoint_label": "T0", "dna_ccf": 0.9, "depth": 50},
+        {"antigen_id": "example", "timepoint_index": 1, "timepoint_label": "T1", "depth": 40, "alt_reads": 15},
+    ]), encoding="utf-8")
+    loaded_pos = load_canonical_clonality_table(pos_alt_json)["example"]
+    assert loaded_pos.longitudinal is not None
+    assert loaded_pos.longitudinal.trajectory == "persistent"
+    assert loaded_pos.longitudinal.present_in_latest is True
+    assert loaded_pos.effective_clonality is None
+    assert loaded_pos.clonality_status != "lost"
+    assert loaded_pos.genomic is not None
+    assert loaded_pos.genomic.alt_reads == 15
+    assert loaded_pos.genomic.depth == 40
+    assert "alt_reads_present_ccf_unknown" in loaded_pos.caveats
+    # Must NOT be dropped by gate mode or flagged as lost in tumor board
+    assert loaded_pos.passes_gate(ClonalityPolicy(mode="gate")) is True
+
+    # 2) Explicit measured zero (alt_reads=0 at depth=40 >= 20) -> lost_in_latest
+    zero_alt_json = tmp_path / "zero_alt.json"
+    zero_alt_json.write_text(json.dumps([
+        {"antigen_id": "example", "timepoint_index": 0, "timepoint_label": "T0", "dna_ccf": 0.9, "depth": 50},
+        {"antigen_id": "example", "timepoint_index": 1, "timepoint_label": "T1", "depth": 40, "alt_reads": 0},
+    ]), encoding="utf-8")
+    loaded_zero = load_canonical_clonality_table(zero_alt_json)["example"]
+    assert loaded_zero.longitudinal is not None
+    assert loaded_zero.longitudinal.trajectory == "lost_in_latest"
+    assert loaded_zero.longitudinal.present_in_latest is False
+    assert loaded_zero.effective_clonality == 0.0
+    assert loaded_zero.clonality_status == "lost"
+
+    # 3) Adequate depth with NO alt_reads field and NO dna_ccf/present -> latest_unassessed
+    omitted_alt_json = tmp_path / "omitted_alt.json"
+    omitted_alt_json.write_text(json.dumps([
+        {"antigen_id": "example", "timepoint_index": 0, "timepoint_label": "T0", "dna_ccf": 0.9, "depth": 50},
+        {"antigen_id": "example", "timepoint_index": 1, "timepoint_label": "T1", "depth": 40},
+    ]), encoding="utf-8")
+    loaded_omitted = load_canonical_clonality_table(omitted_alt_json)["example"]
+    assert loaded_omitted.longitudinal is not None
+    assert loaded_omitted.longitudinal.trajectory == "latest_unassessed"
+    assert loaded_omitted.longitudinal.present_in_latest is None
+    assert loaded_omitted.effective_clonality is None
+    assert loaded_omitted.clonality_status == "unassessed"
+
+
+def test_direct_dna_ccf_provenance_ambiguous_cn_and_rna_proxy_guard():
+    """Verify #991 provenance, conflicting CN segment handling, precedence, and
+    RNA purity proxy opt-in + uncertainty widening."""
+    from vaxrank.clonality import CopyNumberSegment, merge_clonality_records
+
+    # Conflicting overlapping CN segments -> CCF unknown, alt_reads retained
+    conflicting = [
+        CopyNumberSegment("chr7", 100, 500, cn_total=2.0, cn_major=1.0, cn_minor=1.0, source_tool="segA"),
+        CopyNumberSegment("chr7", 200, 600, cn_total=4.0, cn_major=3.0, cn_minor=1.0, source_tool="segB"),
+    ]
+    ambig = estimate_direct_dna_ccf(
+        alt_reads=25, total_depth=100, tumor_purity=0.60,
+        contig="chr7", position=300, cn_segments=conflicting,
+        specimen_id="SPEC_1", aliquot_id="ALIQ_A", purity_source="cli:--tumor-purity",
+    )
+    assert ambig.ccf is None
+    assert ambig.alt_reads == 25
+    assert "ambiguous_cn_segment_conflict" in ambig.notes
+    assert ambig.provenance["cn_segment_match"] == "ambiguous_segment"
+    assert len(ambig.provenance["conflicting_cn_segments"]) == 2
+    assert ambig.provenance["specimen_id"] == "SPEC_1"
+    assert ambig.provenance["aliquot_id"] == "ALIQ_A"
+
+    # RNA purity proxy requires explicit opt-in and widens CI
+    with pytest.raises(ValueError, match="explicit opt-in"):
+        estimate_direct_dna_ccf(
+            alt_reads=30, total_depth=100, tumor_purity=0.60,
+            contig="chr7", purity_modality="rna_proxy",
+        )
+    dna_est = estimate_direct_dna_ccf(
+        alt_reads=30, total_depth=100, tumor_purity=0.60, contig="chr7",
+    )
+    rna_proxy_est = estimate_direct_dna_ccf(
+        alt_reads=30, total_depth=100, tumor_purity=0.60, contig="chr7",
+        purity_modality="rna_proxy", allow_rna_purity_proxy=True,
+        purity_source="trufflepig_rna",
+    )
+    assert "rna_derived_purity_proxy_uncertainty" in rna_proxy_est.notes
+    assert (rna_proxy_est.ci_upper - rna_proxy_est.ci_lower) > (dna_est.ci_upper - dna_est.ci_lower)
+
+    # Precedence: imported upstream caller CCF wins over direct single-sample CCF
+    imported_rec = combine_sample_clonality(
+        "7:300:C:A", "mutation",
+        genomic=combine_genomic_callers([
+            CallerClonalityEstimate(source_tool="pyclone_vi", ccf=0.92, ci_lower=0.85, ci_upper=0.98, depth=100, alt_reads=30),
+        ]),
+    )
+    direct_rec = combine_sample_clonality(
+        "7:300:C:A", "mutation",
+        genomic=combine_genomic_callers([dna_est]),
+    )
+    merged = merge_clonality_records([{"7:300:C:A": imported_rec}, {"7:300:C:A": direct_rec}])
+    assert merged["7:300:C:A"].genomic.primary_source == "pyclone_vi"
+    assert merged["7:300:C:A"].effective_clonality == pytest.approx(0.92)
+    assert merged["7:300:C:A"].provenance["precedence_rule"] == "imported_caller_over_direct_dna"
+
+
+def test_main_design_cli_direct_dna_ccf_provenance_missing_depth_and_replay(tmp_path):
+    """End-to-end CLI regression for #991: --tumor-purity + --cn-segments runs
+    estimate_direct_dna_ccf on matched VCF allele depths, surfaces missing-depth
+    controls, rejects unsupported combinations, and round-trips through native replay."""
+    from pathlib import Path
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.epitope_dataset import EpitopeDataset
+
+    # Create a VCF 4.2 with FORMAT GT:AD:DP on B16 variants:
+    # chr9:82927102 G>T (Phip) has measured AD=70,30 DP=100;
+    # chrX:8125624 C>A (Wdr13) has missing depth (control).
+    vcf_path = tmp_path / "b16_depths.vcf"
+    vcf_path.write_text(
+        "##fileformat=VCFv4.2\n"
+        "##reference=mm10\n"
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+        '##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">\n'
+        '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Total depth">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tTUMOR_SPECIMEN\n"
+        "chr9\t82927102\t.\tG\tT\t.\tPASS\t.\tGT:AD:DP\t0/1:70,30:100\n"
+        "chrX\t8125624\t.\tC\tA\t.\tPASS\t.\tGT:AD:DP\t./.:.:.\n",
+        encoding="utf-8",
+    )
+    seg_path = tmp_path / "b16_segments.txt"
+    seg_path.write_text(
+        "chromosome\tstart.pos\tend.pos\tCNt\tA\tB\n"
+        "chr9\t82000000\t83500000\t2\t1\t1\n",
+        encoding="utf-8",
+    )
+    bam_path = Path("tests/data/b16.f10/b16.combined.bam")
+    out_tsv = tmp_path / "native_direct_ccf.tsv"
+    out_html = tmp_path / "direct_ccf.html"
+    out_txt = tmp_path / "direct_ccf.txt"
+
+    # Unsupported combinations must be rejected cleanly (fast-fail before prediction)
+    with pytest.raises(ValueError, match="--cn-segments requires --tumor-purity"):
+        run_cli([
+            "--vcf", str(vcf_path),
+            "--bam", str(bam_path),
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "H2-Kb,H2-Db",
+            "--mhc-peptide-lengths", "8",
+            "--vaccine-peptide-length", "15",
+            "--padding-around-mutation", "0",
+            "--min-epitope-score", "1e-100",
+            "--no-processing-aware-annotation",
+            "--cn-segments", str(seg_path),
+            "--output-ascii-report", str(tmp_path / "bad.txt"),
+        ])
+
+    with pytest.raises(ValueError, match="--clonality-mode requires"):
+        run_cli([
+            "--vcf", str(vcf_path),
+            "--bam", str(bam_path),
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "H2-Kb,H2-Db",
+            "--mhc-peptide-lengths", "8",
+            "--vaccine-peptide-length", "15",
+            "--padding-around-mutation", "0",
+            "--min-epitope-score", "1e-100",
+            "--no-processing-aware-annotation",
+            "--clonality-mode", "gate",
+            "--output-ascii-report", str(tmp_path / "bad2.txt"),
+        ])
+
+    # Run full design CLI with --tumor-purity + --cn-segments
+    run_cli([
+        "--vcf", str(vcf_path),
+        "--bam", str(bam_path),
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "H2-Kb,H2-Db",
+        "--mhc-peptide-lengths", "8",
+        "--vaccine-peptide-length", "15",
+        "--padding-around-mutation", "0",
+        "--min-epitope-score", "1e-100",
+        "--no-processing-aware-annotation",
+        "--tumor-purity", "0.60",
+        "--cn-segments", str(seg_path),
+        "--output-epitopes", str(out_tsv),
+        "--output-html-report", str(out_html),
+        "--output-ascii-report", str(out_txt),
+    ])
+
+    reloaded = EpitopeDataset.load(out_tsv)
+    saved_clon = reloaded.selection.get("clonality")
+    saved_audit = reloaded.selection.get("clonality_audit")
+    assert saved_clon is not None
+    assert saved_audit is not None
+    records = saved_clon["records"]
+    assert "9:82927102:G:T" in records
+    phip = records["9:82927102:G:T"]
+    assert phip["effective_clonality"] is not None
+    assert phip["effective_clonality"] >= 0.85
+    assert phip["clonality_status"] == "clonal"
+    assert phip["genomic"]["primary_source"] == "direct_cn"
+    assert phip["genomic"]["alt_reads"] == 30
+    assert phip["genomic"]["depth"] == 100
+    assert phip["provenance"]["purity"]["value"] == pytest.approx(0.60)
+    assert phip["provenance"]["purity"]["source"] == "cli:--tumor-purity"
+    assert phip["provenance"]["cn_segment_match"] == "matched"
+    assert phip["provenance"]["cn_segment"]["start"] == 82000000
+    assert phip["provenance"]["specimen_id"] == "TUMOR_SPECIMEN"
+    assert phip["provenance"]["depth_source"] == "FORMAT:AD"
+
+    # Missing-depth control (Wdr13 chrX:8125624) must be unassessed & surfaced
+    assert "X:8125624:C:A" in records
+    wdr = records["X:8125624:C:A"]
+    assert wdr["effective_clonality"] is None
+    assert wdr["clonality_status"] == "unassessed"
+    assert "X:8125624:C:A" in saved_audit["direct_dna_provenance"]["missing_depth_variants"]
+
+    # Both HTML and ASCII reports surface direct DNA provenance and missing-depth issue
+    for text in (out_html.read_text(), out_txt.read_text()):
+        assert "cli:--tumor-purity" in text
+        assert "9:82927102:G:T" in text
+        assert "Missing DNA allele depth" in text
+        assert "X:8125624:C:A" in text
+
+    # Native replay preserves recorded direct CCF and provenance without re-running VCF
+    replay_html = tmp_path / "replay.html"
+    replay_txt = tmp_path / "replay.txt"
+    run_cli([
+        "--input-epitopes", str(out_tsv),
+        "--no-processing-aware-annotation",
+        "--output-html-report", str(replay_html),
+        "--output-ascii-report", str(replay_txt),
+    ])
+    for text in (replay_html.read_text(), replay_txt.read_text()):
+        assert "cli:--tumor-purity" in text
+        assert "9:82927102:G:T" in text
+        assert "Missing DNA allele depth" in text
+        assert "X:8125624:C:A" in text

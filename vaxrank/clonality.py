@@ -361,10 +361,12 @@ class CallerClonalityEstimate:
     assumed_diploid: bool = False
     sample_id: str = ""
     notes: tuple[str, ...] = ()
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["notes"] = list(self.notes)
+        d["provenance"] = dict(self.provenance)
         return d
 
 
@@ -389,7 +391,9 @@ class GenomicClonality:
     caller_spread: float | None = None
     caller_discordance: bool = False
     depth: int | None = None
+    alt_reads: int | None = None
     caveats: tuple[str, ...] = ()
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -410,7 +414,9 @@ class GenomicClonality:
             "caller_spread": self.caller_spread,
             "caller_discordance": self.caller_discordance,
             "depth": self.depth,
+            "alt_reads": self.alt_reads,
             "caveats": list(self.caveats),
+            "provenance": dict(self.provenance),
         }
 
 
@@ -468,6 +474,7 @@ class SampleClonalityObservation:
     genomic: GenomicClonality | None = None
     expressional: ExpressionalClonality | None = None
     depth: int | None = None
+    alt_reads: int | None = None
     present: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -479,6 +486,7 @@ class SampleClonalityObservation:
             "genomic": self.genomic.to_dict() if self.genomic else None,
             "expressional": self.expressional.to_dict() if self.expressional else None,
             "depth": self.depth,
+            "alt_reads": self.alt_reads,
             "present": self.present,
         }
 
@@ -547,6 +555,7 @@ class AntigenClonality:
     combination_rule: str = "unassessed"
     divergences: tuple[str, ...] = ()
     caveats: tuple[str, ...] = ()
+    provenance: dict[str, Any] = field(default_factory=dict)
 
     def score_multiplier(self, policy: ClonalityPolicy | None = None) -> float:
         """Compute policy-configured score multiplier (1.0 in annotate mode)."""
@@ -613,12 +622,77 @@ class AntigenClonality:
             "combination_rule": self.combination_rule,
             "divergences": list(self.divergences),
             "caveats": list(self.caveats),
+            "provenance": dict(self.provenance),
         }
 
 
 # ---------------------------------------------------------------------------
 # Direct Cross-Species Computational Estimators (Zero External Dependencies)
 # ---------------------------------------------------------------------------
+
+def _compute_ccf_posterior(
+    *,
+    alt: int,
+    depth: int,
+    purity: float,
+    cn_total: float,
+    cn_major: float,
+    cn_normal: float,
+    clonal_threshold: float,
+    grid_points: int,
+    seq_error_rate: float,
+) -> tuple[float, float, float, float, int]:
+    """Run the Beta-Binomial/Binomial grid CCF posterior for one purity value."""
+    denom_cn = purity * cn_total + (1.0 - purity) * cn_normal
+    vaf = (alt / depth) if depth > 0 else None
+    max_mult = max(1, int(round(cn_major or cn_total)))
+    one_copy_clonal_vaf = (purity * 1.0) / denom_cn
+    if max_mult == 1 or (vaf is not None and vaf <= one_copy_clonal_vaf * 1.25):
+        candidate_multiplicities = [1]
+    else:
+        raw_mult = max(1, min(max_mult, int(round((vaf or 0.0) * denom_cn / purity))))
+        candidate_multiplicities = sorted({1, raw_mult, min(max_mult, raw_mult + 1)})
+
+    grid = [i / (grid_points - 1) for i in range(grid_points)]
+    best_m = 1
+    best_log_evidence = -math.inf
+    best_post: list[float] = []
+
+    for m in candidate_multiplicities:
+        log_liks: list[float] = []
+        for ccf in grid:
+            expected_p = (purity * m * ccf) / denom_cn
+            p_obs = max(seq_error_rate, min(1.0 - seq_error_rate, expected_p))
+            ll = alt * math.log(p_obs) + (depth - alt) * math.log(1.0 - p_obs)
+            if m > 1:
+                ll -= 0.5 * math.log(m)
+            log_liks.append(ll)
+        max_ll = max(log_liks)
+        weights = [math.exp(ll - max_ll) for ll in log_liks]
+        total_w = sum(weights)
+        log_ev = max_ll + math.log(total_w / len(grid))
+        if log_ev > best_log_evidence:
+            best_log_evidence = log_ev
+            best_m = m
+            best_post = [w / total_w for w in weights]
+
+    post_mean = sum(c * w for c, w in zip(grid, best_post))
+    clonal_prob = sum(w for c, w in zip(grid, best_post) if c >= clonal_threshold)
+
+    cdf = 0.0
+    ci_lo = 0.0
+    ci_hi = 1.0
+    found_lo = False
+    for c, w in zip(grid, best_post):
+        cdf += w
+        if not found_lo and cdf >= 0.025:
+            ci_lo = c
+            found_lo = True
+        if cdf >= 0.975:
+            ci_hi = c
+            break
+    return post_mean, ci_lo, ci_hi, clonal_prob, best_m
+
 
 def estimate_direct_dna_ccf(
     *,
@@ -636,6 +710,14 @@ def estimate_direct_dna_ccf(
     normal_depth: int | None = None,
     clonal_threshold: float = 0.85,
     sample_id: str = "",
+    specimen_id: str = "",
+    aliquot_id: str = "",
+    purity_source: str = "",
+    purity_modality: str = "dna",
+    purity_ci: tuple[float, float] | None = None,
+    allow_rna_purity_proxy: bool = False,
+    cn_segments_path: str = "",
+    depth_source: str = "",
     grid_points: int = 201,
     seq_error_rate: float = 1e-3,
 ) -> CallerClonalityEstimate:
@@ -643,11 +725,45 @@ def estimate_direct_dna_ccf(
 
     Refuses to apply nuclear diploid CCF math to mitochondrial contigs
     (``MT``/``chrM``/``chrMT``), returning separate tumor/normal heteroplasmy
-    with ``ccf=None`` and explicit caveats (openvax/vaxrank#4).
+    with ``ccf=None`` and explicit caveats (openvax/vaxrank#4). Records purity,
+    local copy-number segment, and specimen/aliquot provenance (#991), and
+    requires explicit opt-in with uncertainty propagation for RNA-derived
+    purity proxies.
     """
     alt = max(0, int(alt_reads))
     depth = max(0, int(total_depth))
     vaf = (alt / depth) if depth > 0 else None
+    purity_mod = str(purity_modality or "dna").strip().lower()
+    if purity_mod == "rna_proxy" and not allow_rna_purity_proxy:
+        raise ValueError(
+            "RNA-derived tumor purity proxy requires explicit opt-in "
+            "(allow_rna_purity_proxy=True)."
+        )
+
+    def _build_provenance(
+        *,
+        purity_val: float | None,
+        seg_match: str,
+        matched_seg: dict[str, Any] | None = None,
+        conflicting_segs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        prov: dict[str, Any] = {
+            "purity": {
+                "value": purity_val,
+                "source": purity_source or "explicit_parameter",
+                "modality": purity_mod,
+                "ci": list(purity_ci) if purity_ci is not None else None,
+            },
+            "cn_segment_match": seg_match,
+            "cn_segment": matched_seg,
+            "cn_segments_path": str(cn_segments_path) if cn_segments_path else None,
+            "specimen_id": specimen_id or sample_id or None,
+            "aliquot_id": aliquot_id or None,
+            "depth_source": depth_source or None,
+        }
+        if conflicting_segs:
+            prov["conflicting_cn_segments"] = conflicting_segs
+        return prov
 
     if is_mitochondrial_contig(contig):
         normal_het = (
@@ -677,6 +793,10 @@ def estimate_direct_dna_ccf(
                 "mitochondrial_non_diploid_ccf_not_applicable",
                 "mt_heteroplasmy_confounded_by_copy_number_and_numt_risk",
             ),
+            provenance=_build_provenance(
+                purity_val=_safe_float(tumor_purity),
+                seg_match="not_applicable_mitochondrial",
+            ),
         )
 
     purity = _safe_float(tumor_purity)
@@ -685,13 +805,74 @@ def estimate_direct_dna_ccf(
 
     notes: list[str] = []
     assumed_diploid = False
-    if cn_total is None and cn_segments and contig and position is not None:
-        for seg in cn_segments:
-            if seg.contains(contig, position):
-                cn_total = seg.cn_total
-                cn_major = seg.cn_major if cn_major is None else cn_major
-                cn_minor = seg.cn_minor if cn_minor is None else cn_minor
-                break
+    seg_match = "explicit_cn" if cn_total is not None else "no_segments_supplied"
+    matched_seg_dict: dict[str, Any] | None = None
+    conflicting_segs: list[dict[str, Any]] | None = None
+
+    if cn_total is None and cn_segments is not None:
+        if contig and position is not None:
+            hits = [seg for seg in cn_segments if seg.contains(contig, position)]
+            if not hits:
+                seg_match = "missing_segment"
+                notes.append("missing_cn_segment_assumed_diploid")
+            else:
+                distinct_cn = {
+                    (seg.cn_total, seg.cn_major, seg.cn_minor) for seg in hits
+                }
+                if len(distinct_cn) > 1:
+                    seg_match = "ambiguous_segment"
+                    notes.append("ambiguous_cn_segment_conflict")
+                    conflicting_segs = [
+                        {
+                            "contig": s.contig,
+                            "start": s.start,
+                            "end": s.end,
+                            "cn_total": s.cn_total,
+                            "cn_major": s.cn_major,
+                            "cn_minor": s.cn_minor,
+                            "source_tool": s.source_tool,
+                        }
+                        for s in hits
+                    ]
+                    return CallerClonalityEstimate(
+                        source_tool="direct_cn",
+                        ccf=None,
+                        ci_lower=None,
+                        ci_upper=None,
+                        clonal_probability=None,
+                        tumor_purity=purity,
+                        depth=depth,
+                        alt_reads=alt,
+                        vaf=round(vaf, 4) if vaf is not None else None,
+                        compartment="nuclear",
+                        assumed_diploid=False,
+                        sample_id=sample_id,
+                        notes=tuple(notes),
+                        provenance=_build_provenance(
+                            purity_val=purity,
+                            seg_match=seg_match,
+                            conflicting_segs=conflicting_segs,
+                        ),
+                    )
+                chosen = hits[0]
+                if len(hits) > 1:
+                    notes.append("duplicate_overlapping_cn_segments")
+                seg_match = "matched"
+                cn_total = chosen.cn_total
+                cn_major = chosen.cn_major if cn_major is None else cn_major
+                cn_minor = chosen.cn_minor if cn_minor is None else cn_minor
+                matched_seg_dict = {
+                    "contig": chosen.contig,
+                    "start": chosen.start,
+                    "end": chosen.end,
+                    "cn_total": chosen.cn_total,
+                    "cn_major": chosen.cn_major,
+                    "cn_minor": chosen.cn_minor,
+                    "source_tool": chosen.source_tool,
+                }
+        else:
+            seg_match = "missing_coordinates"
+            notes.append("missing_coordinates_for_cn_segment_lookup")
 
     cn_normal = normal_ploidy_for_contig(contig, sex=sex)
     if cn_total is None:
@@ -711,6 +892,12 @@ def estimate_direct_dna_ccf(
         if cn_minor == 0.0 and cn_total >= 1.0:
             notes.append("local_loh_or_cnloh")
 
+    prov = _build_provenance(
+        purity_val=purity,
+        seg_match=seg_match,
+        matched_seg=matched_seg_dict,
+    )
+
     if depth == 0 or cn_total <= 0.0:
         notes.append("zero_depth_or_homozygous_deletion")
         return CallerClonalityEstimate(
@@ -728,60 +915,48 @@ def estimate_direct_dna_ccf(
             assumed_diploid=assumed_diploid,
             sample_id=sample_id,
             notes=tuple(notes),
+            provenance=prov,
         )
 
-    denom_cn = purity * cn_total + (1.0 - purity) * cn_normal
-    max_mult = max(1, int(round(cn_major or cn_total)))
-    # Choose valid multiplicity m in {1..max_mult} via empirical Bayes / MAP:
-    # prefer m=1 unless observed VAF clearly exceeds 1-copy clonal expectation
-    # (prevents overfitting subclonal variants onto amplified multiplicities).
-    one_copy_clonal_vaf = (purity * 1.0) / denom_cn
-    if max_mult == 1 or (vaf is not None and vaf <= one_copy_clonal_vaf * 1.25):
-        candidate_multiplicities = [1]
-    else:
-        raw_mult = max(1, min(max_mult, int(round((vaf or 0.0) * denom_cn / purity))))
-        candidate_multiplicities = sorted({1, raw_mult, min(max_mult, raw_mult + 1)})
+    post_mean, ci_lo, ci_hi, clonal_prob, best_m = _compute_ccf_posterior(
+        alt=alt,
+        depth=depth,
+        purity=purity,
+        cn_total=cn_total,
+        cn_major=cn_major,
+        cn_normal=cn_normal,
+        clonal_threshold=clonal_threshold,
+        grid_points=grid_points,
+        seq_error_rate=seq_error_rate,
+    )
 
-    grid = [i / (grid_points - 1) for i in range(grid_points)]
-    best_m = 1
-    best_log_evidence = -math.inf
-    best_post: list[float] = []
-
-    for m in candidate_multiplicities:
-        log_liks: list[float] = []
-        for ccf in grid:
-            expected_p = (purity * m * ccf) / denom_cn
-            p_obs = max(seq_error_rate, min(1.0 - seq_error_rate, expected_p))
-            ll = alt * math.log(p_obs) + (depth - alt) * math.log(1.0 - p_obs)
-            # Mild parsimony prior favoring m=1 when likelihoods tie
-            if m > 1:
-                ll -= 0.5 * math.log(m)
-            log_liks.append(ll)
-        max_ll = max(log_liks)
-        weights = [math.exp(ll - max_ll) for ll in log_liks]
-        total_w = sum(weights)
-        log_ev = max_ll + math.log(total_w / len(grid))
-        if log_ev > best_log_evidence:
-            best_log_evidence = log_ev
-            best_m = m
-            best_post = [w / total_w for w in weights]
-
-    post_mean = sum(c * w for c, w in zip(grid, best_post))
-    clonal_prob = sum(w for c, w in zip(grid, best_post) if c >= clonal_threshold)
-
-    # 95% equal-tailed credible interval
-    cdf = 0.0
-    ci_lo = 0.0
-    ci_hi = 1.0
-    found_lo = False
-    for c, w in zip(grid, best_post):
-        cdf += w
-        if not found_lo and cdf >= 0.025:
-            ci_lo = c
-            found_lo = True
-        if cdf >= 0.975:
-            ci_hi = c
-            break
+    # Propagate purity uncertainty into the CCF credible interval when purity_ci
+    # is supplied or when an explicit RNA-derived purity proxy is used (#991).
+    effective_purity_ci = purity_ci
+    if purity_mod == "rna_proxy":
+        notes.append("rna_derived_purity_proxy_uncertainty")
+        if effective_purity_ci is None:
+            effective_purity_ci = (max(0.05, purity - 0.15), min(1.0, purity + 0.15))
+            prov["purity"]["ci"] = [round(effective_purity_ci[0], 4), round(effective_purity_ci[1], 4)]
+    if effective_purity_ci is not None:
+        p_lo = max(0.01, min(1.0, float(effective_purity_ci[0])))
+        p_hi = max(p_lo, min(1.0, float(effective_purity_ci[1])))
+        if p_hi - p_lo > 1e-6:
+            _, lo_a, hi_a, prob_a, _ = _compute_ccf_posterior(
+                alt=alt, depth=depth, purity=p_lo,
+                cn_total=cn_total, cn_major=cn_major, cn_normal=cn_normal,
+                clonal_threshold=clonal_threshold, grid_points=grid_points,
+                seq_error_rate=seq_error_rate,
+            )
+            _, lo_b, hi_b, prob_b, _ = _compute_ccf_posterior(
+                alt=alt, depth=depth, purity=p_hi,
+                cn_total=cn_total, cn_major=cn_major, cn_normal=cn_normal,
+                clonal_threshold=clonal_threshold, grid_points=grid_points,
+                seq_error_rate=seq_error_rate,
+            )
+            ci_lo = min(ci_lo, lo_a, lo_b)
+            ci_hi = max(ci_hi, hi_a, hi_b)
+            clonal_prob = min(clonal_prob, prob_a, prob_b)
 
     if depth < 15 or (ci_hi - ci_lo) > 0.45:
         notes.append("low_depth_uncertain")
@@ -803,6 +978,7 @@ def estimate_direct_dna_ccf(
         assumed_diploid=assumed_diploid,
         sample_id=sample_id,
         notes=tuple(notes),
+        provenance=prov,
     )
 
 
@@ -1163,7 +1339,9 @@ def combine_genomic_callers(
             primary_source=mt.source_tool,
             caller_estimates=ests,
             depth=mt.depth,
+            alt_reads=mt.alt_reads,
             caveats=tuple(sorted(set(caveats))),
+            provenance=dict(mt.provenance) if mt.provenance else {},
         )
 
     precedence_map = {name: idx for idx, name in enumerate(pol.caller_precedence)}
@@ -1202,6 +1380,13 @@ def combine_genomic_callers(
             ci_hi = round(_clamp01(max(uppers)), 4)
 
     max_depth = max((e.depth for e in ordered if e.depth is not None), default=None)
+    max_alt = max((e.alt_reads for e in ordered if e.alt_reads is not None), default=None)
+    merged_prov = dict(primary.provenance) if primary.provenance else {}
+    if not merged_prov:
+        for e in ordered[1:]:
+            if e.provenance:
+                merged_prov = dict(e.provenance)
+                break
     return GenomicClonality(
         dna_ccf=round(_clamp01(primary.ccf), 4) if primary.ccf is not None else None,
         ci_lower=ci_lo,
@@ -1218,7 +1403,9 @@ def combine_genomic_callers(
         caller_spread=spread,
         caller_discordance=discordant,
         depth=max_depth,
+        alt_reads=max_alt,
         caveats=tuple(sorted(set(caveats))),
+        provenance=merged_prov,
     )
 
 
@@ -1430,6 +1617,7 @@ def combine_sample_clonality(
         combination_rule=rule,
         divergences=tuple(sorted(set(divergences))),
         caveats=tuple(sorted(set(caveats))),
+        provenance=dict(genomic.provenance) if (genomic and genomic.provenance) else {},
     )
 
 
@@ -1481,19 +1669,27 @@ def combine_spatial_and_longitudinal(
             mt_genomic: GenomicClonality | None = None
             best_expr: ExpressionalClonality | None = None
             max_depth: int | None = None
+            alt_read_counts: list[int] = []
             explicit_present: list[bool] = []
             for o in reg_obs:
                 if o.depth is not None:
                     max_depth = o.depth if max_depth is None else max(max_depth, o.depth)
+                if o.alt_reads is not None:
+                    alt_read_counts.append(int(o.alt_reads))
                 if o.present is not None:
                     explicit_present.append(bool(o.present))
                 if o.genomic is not None:
                     if o.genomic.depth is not None:
                         max_depth = o.genomic.depth if max_depth is None else max(max_depth, o.genomic.depth)
+                    if o.genomic.alt_reads is not None:
+                        alt_read_counts.append(int(o.genomic.alt_reads))
                     if o.genomic.compartment == "mitochondrial":
                         mt_genomic = o.genomic
                     elif o.genomic.caller_estimates:
                         all_dna_callers.extend(o.genomic.caller_estimates)
+                        for c_est in o.genomic.caller_estimates:
+                            if c_est.alt_reads is not None:
+                                alt_read_counts.append(int(c_est.alt_reads))
                     elif o.genomic.dna_ccf is not None:
                         all_dna_callers.append(CallerClonalityEstimate(
                             source_tool=o.genomic.primary_source or "canonical",
@@ -1507,7 +1703,9 @@ def combine_spatial_and_longitudinal(
                             cluster_id=o.genomic.cluster_id,
                             tumor_purity=o.genomic.tumor_purity,
                             depth=o.genomic.depth,
+                            alt_reads=o.genomic.alt_reads,
                             sample_id=o.sample_id,
+                            provenance=dict(o.genomic.provenance) if o.genomic.provenance else {},
                         ))
                 if o.expressional is not None:
                     if best_expr is None or (
@@ -1516,11 +1714,23 @@ def combine_spatial_and_longitudinal(
                     ):
                         best_expr = o.expressional
 
-            merged_genomic = (
-                mt_genomic
-                if mt_genomic is not None
-                else (combine_genomic_callers(all_dna_callers, policy=pol) if all_dna_callers else None)
-            )
+            region_alt_reads = max(alt_read_counts) if alt_read_counts else None
+            if mt_genomic is not None:
+                merged_genomic: GenomicClonality | None = mt_genomic
+            elif all_dna_callers:
+                merged_genomic = combine_genomic_callers(all_dna_callers, policy=pol)
+            elif region_alt_reads is not None and region_alt_reads > 0:
+                # Positive alternate reads establish presence even when CCF is unknown (#992).
+                merged_genomic = GenomicClonality(
+                    dna_ccf=None,
+                    depth=max_depth,
+                    alt_reads=region_alt_reads,
+                    primary_source="alt_reads_only",
+                    caveats=("alt_reads_present_ccf_unknown",),
+                )
+            else:
+                merged_genomic = None
+
             reg_clon = combine_sample_clonality(
                 antigen_id, antigen_kind,
                 genomic=merged_genomic,
@@ -1533,10 +1743,20 @@ def combine_spatial_and_longitudinal(
             elif reg_clon.effective_clonality is not None:
                 reg_present = reg_clon.effective_clonality > 0.02
                 reg_powered = True
-            elif max_depth is not None and max_depth >= pol.min_latest_depth_for_loss:
+            elif region_alt_reads is not None and region_alt_reads > 0:
+                reg_present = True
+                reg_powered = True
+            elif (
+                region_alt_reads is not None
+                and region_alt_reads == 0
+                and max_depth is not None
+                and max_depth >= pol.min_latest_depth_for_loss
+            ):
                 reg_present = False
                 reg_powered = True
             else:
+                # Depth alone without an alt_reads count, dna_ccf, or explicit
+                # present flag cannot establish absence (#992).
                 reg_present = None
                 reg_powered = False
             region_results.append((reg_label, reg_clon, reg_present, reg_powered))
@@ -1570,8 +1790,12 @@ def combine_spatial_and_longitudinal(
         )
         per_tp_spatial.append(spatial)
 
-        # Pick representative region record (highest clonality or first) and apply spatial aggregation.
-        rep = max(region_results, key=lambda r: (r[1].effective_clonality is not None, r[1].effective_clonality or -1.0))[1]
+        # Pick representative region record (highest clonality or present-with-alt-reads)
+        # and apply spatial aggregation.
+        rep = max(
+            region_results,
+            key=lambda r: (r[1].effective_clonality is not None, r[2] is True, r[1].effective_clonality or -1.0),
+        )[1]
         if n_sampled > 1 and clon_vals:
             tp_eff = min_reg if pol.multi_region_aggregation == "min" else mean_reg
         else:
@@ -1624,13 +1848,15 @@ def combine_spatial_and_longitudinal(
         trajectory = "emergent_latest"
     elif (
         latest_present is True
+        and latest_eff is not None
         and len(measured_series) >= 2
         and (measured_series[-1] - measured_series[0]) >= 0.25
         and all(b >= a - 0.05 for a, b in zip(measured_series, measured_series[1:]))
     ):
         trajectory = "expanding"
     elif (
-        len(measured_series) >= 2
+        latest_eff is not None
+        and len(measured_series) >= 2
         and (measured_series[0] - measured_series[-1]) >= 0.25
         and all(b <= a + 0.05 for a, b in zip(measured_series, measured_series[1:]))
     ):
@@ -2249,6 +2475,7 @@ def load_canonical_clonality_table(
             genomic=genomic,
             expressional=expressional,
             depth=depth,
+            alt_reads=alt_reads,
             present=present,
         )
         if antigen_id not in grouped:
@@ -2369,6 +2596,302 @@ class ClonalityBundle:
             "records": {k: v.to_dict() for k, v in sorted(self.records.items())},
         }
 
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> "ClonalityBundle":
+        """Reconstruct a ``ClonalityBundle`` from serialized native audit JSON."""
+        if not raw or not isinstance(raw, dict):
+            return cls()
+        pol = ClonalityPolicy.from_dict(raw.get("policy"))
+        records: dict[str, AntigenClonality] = {}
+        for key, rdict in (raw.get("records") or {}).items():
+            if not isinstance(rdict, dict):
+                continue
+            g_raw = rdict.get("genomic")
+            genomic: GenomicClonality | None = None
+            if isinstance(g_raw, dict):
+                callers = tuple(
+                    CallerClonalityEstimate(
+                        source_tool=str(c.get("source_tool") or "canonical"),
+                        ccf=_safe_float(c.get("ccf")),
+                        ci_lower=_safe_float(c.get("ci_lower")),
+                        ci_upper=_safe_float(c.get("ci_upper")),
+                        clonal_probability=_safe_float(c.get("clonal_probability")),
+                        multiplicity=_safe_float(c.get("multiplicity")),
+                        local_cn_total=_safe_float(c.get("local_cn_total")),
+                        local_cn_minor=_safe_float(c.get("local_cn_minor")),
+                        cluster_id=c.get("cluster_id"),
+                        tumor_purity=_safe_float(c.get("tumor_purity")),
+                        depth=_safe_int(c.get("depth")),
+                        alt_reads=_safe_int(c.get("alt_reads")),
+                        vaf=_safe_float(c.get("vaf")),
+                        compartment=str(c.get("compartment") or "nuclear"),
+                        mt_heteroplasmy_tumor=_safe_float(c.get("mt_heteroplasmy_tumor")),
+                        mt_heteroplasmy_normal=_safe_float(c.get("mt_heteroplasmy_normal")),
+                        assumed_diploid=bool(c.get("assumed_diploid", False)),
+                        sample_id=str(c.get("sample_id") or ""),
+                        notes=tuple(c.get("notes") or ()),
+                        provenance=dict(c.get("provenance") or {}),
+                    )
+                    for c in (g_raw.get("caller_estimates") or ())
+                    if isinstance(c, dict)
+                )
+                genomic = GenomicClonality(
+                    dna_ccf=_safe_float(g_raw.get("dna_ccf")),
+                    ci_lower=_safe_float(g_raw.get("ci_lower")),
+                    ci_upper=_safe_float(g_raw.get("ci_upper")),
+                    clonal_probability=_safe_float(g_raw.get("clonal_probability")),
+                    multiplicity=_safe_float(g_raw.get("multiplicity")),
+                    local_cn_total=_safe_float(g_raw.get("local_cn_total")),
+                    local_cn_minor=_safe_float(g_raw.get("local_cn_minor")),
+                    cluster_id=g_raw.get("cluster_id"),
+                    tumor_purity=_safe_float(g_raw.get("tumor_purity")),
+                    compartment=str(g_raw.get("compartment") or "nuclear"),
+                    mt_heteroplasmy_tumor=_safe_float(g_raw.get("mt_heteroplasmy_tumor")),
+                    mt_heteroplasmy_normal=_safe_float(g_raw.get("mt_heteroplasmy_normal")),
+                    primary_source=str(g_raw.get("primary_source") or ""),
+                    caller_estimates=callers,
+                    caller_spread=_safe_float(g_raw.get("caller_spread")),
+                    caller_discordance=bool(g_raw.get("caller_discordance", False)),
+                    depth=_safe_int(g_raw.get("depth")),
+                    alt_reads=_safe_int(g_raw.get("alt_reads")),
+                    caveats=tuple(g_raw.get("caveats") or ()),
+                    provenance=dict(g_raw.get("provenance") or {}),
+                )
+            e_raw = rdict.get("expressional")
+            expressional: ExpressionalClonality | None = None
+            if isinstance(e_raw, dict):
+                e_fields = {f.name for f in ExpressionalClonality.__dataclass_fields__.values()}
+                e_kwargs = {k: v for k, v in e_raw.items() if k in e_fields}
+                if "caveats" in e_kwargs and e_kwargs["caveats"] is not None:
+                    e_kwargs["caveats"] = tuple(e_kwargs["caveats"])
+                expressional = ExpressionalClonality(**e_kwargs)
+            s_raw = rdict.get("spatial")
+            spatial: SpatialClonality | None = None
+            if isinstance(s_raw, dict):
+                spatial = SpatialClonality(
+                    timepoint_index=int(s_raw.get("timepoint_index", 0)),
+                    timepoint_label=str(s_raw.get("timepoint_label") or "T0"),
+                    regions_sampled=int(s_raw.get("regions_sampled", 0)),
+                    regions_powered=int(s_raw.get("regions_powered", 0)),
+                    regions_present=int(s_raw.get("regions_present", 0)),
+                    region_fraction=_safe_float(s_raw.get("region_fraction")),
+                    min_region_clonality=_safe_float(s_raw.get("min_region_clonality")),
+                    mean_region_clonality=_safe_float(s_raw.get("mean_region_clonality")),
+                    is_spatially_ubiquitous=s_raw.get("is_spatially_ubiquitous"),
+                    region_labels=tuple(s_raw.get("region_labels") or ()),
+                )
+            l_raw = rdict.get("longitudinal")
+            longitudinal: LongitudinalClonality | None = None
+            if isinstance(l_raw, dict):
+                per_tp = tuple(
+                    SpatialClonality(
+                        timepoint_index=int(sp.get("timepoint_index", 0)),
+                        timepoint_label=str(sp.get("timepoint_label") or "T0"),
+                        regions_sampled=int(sp.get("regions_sampled", 0)),
+                        regions_powered=int(sp.get("regions_powered", 0)),
+                        regions_present=int(sp.get("regions_present", 0)),
+                        region_fraction=_safe_float(sp.get("region_fraction")),
+                        min_region_clonality=_safe_float(sp.get("min_region_clonality")),
+                        mean_region_clonality=_safe_float(sp.get("mean_region_clonality")),
+                        is_spatially_ubiquitous=sp.get("is_spatially_ubiquitous"),
+                        region_labels=tuple(sp.get("region_labels") or ()),
+                    )
+                    for sp in (l_raw.get("per_timepoint_spatial") or ())
+                    if isinstance(sp, dict)
+                )
+                longitudinal = LongitudinalClonality(
+                    timepoints_ordered=tuple(l_raw.get("timepoints_ordered") or ()),
+                    timepoints_powered=int(l_raw.get("timepoints_powered", 0)),
+                    timepoints_present=int(l_raw.get("timepoints_present", 0)),
+                    latest_timepoint=str(l_raw.get("latest_timepoint") or ""),
+                    present_in_latest=l_raw.get("present_in_latest"),
+                    latest_clonality=_safe_float(l_raw.get("latest_clonality")),
+                    trajectory=str(l_raw.get("trajectory") or "single_timepoint"),
+                    per_timepoint_spatial=per_tp,
+                )
+            records[str(key)] = AntigenClonality(
+                antigen_id=str(rdict.get("antigen_id") or key),
+                antigen_kind=str(rdict.get("antigen_kind") or "mutation"),
+                genomic=genomic,
+                expressional=expressional,
+                spatial=spatial,
+                longitudinal=longitudinal,
+                effective_clonality=_safe_float(rdict.get("effective_clonality")),
+                ci_lower=_safe_float(rdict.get("ci_lower")),
+                ci_upper=_safe_float(rdict.get("ci_upper")),
+                clonality_status=str(rdict.get("clonality_status") or "unassessed"),
+                combination_rule=str(rdict.get("combination_rule") or "unassessed"),
+                divergences=tuple(rdict.get("divergences") or ()),
+                caveats=tuple(rdict.get("caveats") or ()),
+                provenance=dict(rdict.get("provenance") or {}),
+            )
+        return cls(policy=pol, records=records)
+
+
+def build_direct_dna_clonality_records(
+    ranked_variants_with_vaccine_peptides: list[tuple[Any, list[Any]]],
+    dna_allele_depths_by_variant: dict[Any, Any],
+    *,
+    tumor_purity: float,
+    cn_segments: list[CopyNumberSegment] | tuple[CopyNumberSegment, ...] | None = None,
+    cn_segments_path: str = "",
+    purity_source: str = "cli:--tumor-purity",
+    purity_modality: str = "dna",
+    purity_ci: tuple[float, float] | None = None,
+    allow_rna_purity_proxy: bool = False,
+    specimen_id: str = "",
+    aliquot_id: str = "",
+    policy: ClonalityPolicy | None = None,
+) -> tuple[dict[str, AntigenClonality], dict[str, Any]]:
+    """Build single-sample direct DNA CCF records from matched tumor DNA allele depths.
+
+    Surfaces missing depths, missing alt reads, ambiguous/unmatched VCF samples,
+    and missing/ambiguous CN segment matches explicitly while preserving any
+    observed alt-read evidence even when CCF cannot be estimated (#991, #992).
+    """
+    pol = policy or ClonalityPolicy()
+    records: dict[str, AntigenClonality] = {}
+    summary: dict[str, Any] = {
+        "purity": {
+            "value": float(tumor_purity),
+            "source": purity_source,
+            "modality": purity_modality,
+            "ci": list(purity_ci) if purity_ci is not None else None,
+        },
+        "cn_segments_path": str(cn_segments_path) if cn_segments_path else None,
+        "cn_segment_count": len(cn_segments) if cn_segments is not None else 0,
+        "specimen_id": specimen_id or None,
+        "aliquot_id": aliquot_id or None,
+        "measured_count": 0,
+        "unassessed_count": 0,
+        "missing_depth_variants": [],
+        "ambiguous_sample_variants": [],
+        "unmatched_sample_variants": [],
+        "missing_cn_segment_variants": [],
+        "ambiguous_cn_segment_variants": [],
+    }
+
+    for source, _peptides in ranked_variants_with_vaccine_peptides:
+        contig = getattr(source, "contig", None)
+        start = getattr(source, "start", None)
+        ref = getattr(source, "ref", None)
+        alt = getattr(source, "alt", None)
+        if not (contig and start is not None and ref is not None and alt is not None):
+            continue
+        var_key = _variant_key(str(contig), int(start), str(ref), str(alt))
+        if var_key in records:
+            continue
+        depth_rec = (dna_allele_depths_by_variant or {}).get(source)
+        if depth_rec is None:
+            # Also try matching by normalized variant coordinate key
+            for v_obj, d_val in (dna_allele_depths_by_variant or {}).items():
+                vc = getattr(v_obj, "contig", None)
+                vs = getattr(v_obj, "start", None)
+                vr = getattr(v_obj, "ref", None)
+                va = getattr(v_obj, "alt", None)
+                if vc and vs is not None and vr is not None and va is not None:
+                    if _variant_key(str(vc), int(vs), str(vr), str(va)) == var_key:
+                        depth_rec = d_val
+                        break
+
+        sample_label = (
+            (getattr(depth_rec, "sample_id", "") if depth_rec is not None else "")
+            or specimen_id
+            or ""
+        )
+        source_path = getattr(depth_rec, "source_path", "") if depth_rec is not None else ""
+        depth_source = getattr(depth_rec, "depth_source", "") if depth_rec is not None else ""
+        d_status = getattr(depth_rec, "status", "missing_depth") if depth_rec is not None else "missing_depth"
+        alt_reads = getattr(depth_rec, "alt_reads", None) if depth_rec is not None else None
+        total_depth = getattr(depth_rec, "total_depth", None) if depth_rec is not None else None
+
+        if d_status != "measured" or alt_reads is None or total_depth is None or total_depth <= 0:
+            summary["unassessed_count"] += 1
+            caveats: list[str] = []
+            if d_status == "ambiguous_sample":
+                summary["ambiguous_sample_variants"].append(var_key)
+                caveats.append("ambiguous_vcf_sample_no_tumor_sample_name")
+            elif d_status == "unmatched_sample":
+                summary["unmatched_sample_variants"].append(var_key)
+                caveats.append("unmatched_vcf_tumor_sample_name")
+            elif d_status == "missing_alt_reads":
+                summary["missing_depth_variants"].append(var_key)
+                caveats.append("missing_dna_alt_reads")
+            else:
+                summary["missing_depth_variants"].append(var_key)
+                caveats.append("missing_dna_allele_depth")
+            if alt_reads is not None and alt_reads > 0:
+                caveats.append("alt_reads_present_ccf_unknown")
+            prov = {
+                "purity": dict(summary["purity"]),
+                "cn_segment_match": "not_evaluated_missing_depth",
+                "cn_segment": None,
+                "cn_segments_path": summary["cn_segments_path"],
+                "specimen_id": specimen_id or sample_label or None,
+                "aliquot_id": aliquot_id or None,
+                "depth_source": depth_source or None,
+                "vcf_source": source_path or None,
+                "depth_status": d_status,
+                "available_samples": list(getattr(depth_rec, "available_samples", ()) or ()),
+            }
+            genomic = GenomicClonality(
+                dna_ccf=None,
+                tumor_purity=float(tumor_purity),
+                compartment="mitochondrial" if is_mitochondrial_contig(str(contig)) else "nuclear",
+                primary_source="direct_dna_unassessed",
+                depth=total_depth,
+                alt_reads=alt_reads,
+                caveats=tuple(sorted(set(caveats))),
+                provenance=prov,
+            )
+            records[var_key] = AntigenClonality(
+                antigen_id=var_key,
+                antigen_kind="mutation",
+                genomic=genomic,
+                effective_clonality=None,
+                clonality_status="unassessed",
+                combination_rule="direct_dna_unassessed",
+                caveats=tuple(sorted(set(caveats))),
+                provenance=prov,
+            )
+            continue
+
+        est = estimate_direct_dna_ccf(
+            alt_reads=int(alt_reads),
+            total_depth=int(total_depth),
+            tumor_purity=float(tumor_purity),
+            contig=str(contig),
+            position=int(start),
+            cn_segments=cn_segments,
+            clonal_threshold=pol.clonal_threshold,
+            sample_id=sample_label,
+            specimen_id=specimen_id or sample_label,
+            aliquot_id=aliquot_id,
+            purity_source=purity_source,
+            purity_modality=purity_modality,
+            purity_ci=purity_ci,
+            allow_rna_purity_proxy=allow_rna_purity_proxy,
+            cn_segments_path=cn_segments_path,
+            depth_source=depth_source,
+        )
+        if source_path and isinstance(est.provenance, dict):
+            est.provenance["vcf_source"] = source_path
+        seg_status = est.provenance.get("cn_segment_match")
+        if seg_status == "missing_segment":
+            summary["missing_cn_segment_variants"].append(var_key)
+        elif seg_status == "ambiguous_segment":
+            summary["ambiguous_cn_segment_variants"].append(var_key)
+
+        genomic = combine_genomic_callers([est], policy=pol)
+        rec = combine_sample_clonality(var_key, "mutation", genomic=genomic, policy=pol)
+        if rec.effective_clonality is not None:
+            summary["measured_count"] += 1
+        else:
+            summary["unassessed_count"] += 1
+        records[var_key] = rec
+
+    return records, summary
+
 
 def merge_clonality_records(
     record_maps: list[dict[str, AntigenClonality]],
@@ -2377,6 +2900,12 @@ def merge_clonality_records(
     """Merge multiple ``antigen_id -> AntigenClonality`` maps, reconciling
     multiple DNA callers by precedence & discordance envelope rather than
     silently overwriting earlier inputs.
+
+    When imported upstream CCF records (PyClone-VI, PURPLE, FACETS, PureCN,
+    canonical) coexist with direct single-sample DNA estimates, imported caller
+    estimates take precedence per ``policy.caller_precedence`` and any
+    longitudinal trajectory on an imported record is preserved while retaining
+    direct provenance (#991).
     """
     pol = policy or ClonalityPolicy()
     grouped: dict[str, list[AntigenClonality]] = {}
@@ -2385,18 +2914,57 @@ def merge_clonality_records(
             grouped.setdefault(aid, []).append(rec)
 
     merged: dict[str, AntigenClonality] = {}
+    direct_sources = {"direct_cn", "direct_diploid", "direct_dna_unassessed", "direct_mt_heteroplasmy"}
     for aid, recs in grouped.items():
         if len(recs) == 1:
             merged[aid] = recs[0]
             continue
-        # If any record carries longitudinal trajectories, preserve it if no other
-        # record adds callers; otherwise reconcile DNA callers + pick highest-power scRNA.
+        # Preserve longitudinal trajectory if an imported longitudinal record
+        # coexists with a single-sample direct DNA estimate.
+        long_recs = [r for r in recs if r.longitudinal is not None]
+        non_long_recs = [r for r in recs if r.longitudinal is None]
+        if len(long_recs) == 1 and non_long_recs and all(
+            (r.genomic is None or r.genomic.primary_source in direct_sources)
+            for r in non_long_recs
+        ):
+            base = long_recs[0]
+            direct_provs = [
+                r.provenance for r in non_long_recs if r.provenance
+            ]
+            merged_prov = dict(base.provenance)
+            merged_prov["precedence_rule"] = "imported_caller_over_direct_dna"
+            if direct_provs:
+                merged_prov["direct_dna_fallback_provenance"] = direct_provs[0]
+            merged[aid] = AntigenClonality(
+                antigen_id=base.antigen_id,
+                antigen_kind=base.antigen_kind,
+                genomic=base.genomic,
+                expressional=base.expressional,
+                spatial=base.spatial,
+                longitudinal=base.longitudinal,
+                effective_clonality=base.effective_clonality,
+                ci_lower=base.ci_lower,
+                ci_upper=base.ci_upper,
+                clonality_status=base.clonality_status,
+                combination_rule=base.combination_rule,
+                divergences=base.divergences,
+                caveats=base.caveats,
+                provenance=merged_prov,
+            )
+            continue
+
         all_callers: list[CallerClonalityEstimate] = []
         mt_genomic: GenomicClonality | None = None
         best_expr: ExpressionalClonality | None = None
         akind = recs[0].antigen_kind
+        has_imported = False
+        has_direct = False
         for r in recs:
             if r.genomic is not None:
+                if r.genomic.primary_source in direct_sources:
+                    has_direct = True
+                elif r.genomic.primary_source or r.genomic.dna_ccf is not None:
+                    has_imported = True
                 if r.genomic.compartment == "mitochondrial":
                     mt_genomic = r.genomic
                 elif r.genomic.caller_estimates:
@@ -2414,6 +2982,8 @@ def merge_clonality_records(
                         cluster_id=r.genomic.cluster_id,
                         tumor_purity=r.genomic.tumor_purity,
                         depth=r.genomic.depth,
+                        alt_reads=r.genomic.alt_reads,
+                        provenance=dict(r.genomic.provenance) if r.genomic.provenance else {},
                     ))
             if r.expressional is not None:
                 if best_expr is None or (
@@ -2426,9 +2996,35 @@ def merge_clonality_records(
             if mt_genomic is not None
             else (combine_genomic_callers(all_callers, policy=pol) if all_callers else None)
         )
-        merged[aid] = combine_sample_clonality(
+        combined = combine_sample_clonality(
             aid, akind, genomic=genomic, expressional=best_expr, policy=pol,
         )
+        if has_imported and has_direct:
+            prov = dict(combined.provenance)
+            prov["precedence_rule"] = "imported_caller_over_direct_dna"
+            direct_provs = [
+                r.provenance for r in recs
+                if r.genomic is not None and r.genomic.primary_source in direct_sources and r.provenance
+            ]
+            if direct_provs and "direct_dna_fallback_provenance" not in prov:
+                prov["direct_dna_fallback_provenance"] = direct_provs[0]
+            combined = AntigenClonality(
+                antigen_id=combined.antigen_id,
+                antigen_kind=combined.antigen_kind,
+                genomic=combined.genomic,
+                expressional=combined.expressional,
+                spatial=combined.spatial,
+                longitudinal=combined.longitudinal,
+                effective_clonality=combined.effective_clonality,
+                ci_lower=combined.ci_lower,
+                ci_upper=combined.ci_upper,
+                clonality_status=combined.clonality_status,
+                combination_rule=combined.combination_rule,
+                divergences=combined.divergences,
+                caveats=combined.caveats,
+                provenance=prov,
+            )
+        merged[aid] = combined
     return merged
 
 
