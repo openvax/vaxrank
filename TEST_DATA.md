@@ -51,7 +51,7 @@ of the Sid recipe or the installed wheel.
 
 ## Fixtures Osteosarc does not supply
 
-Osteosarc publishes the human Sid dataset, so two groups of fixtures stay in
+Osteosarc publishes the human Sid dataset, so four groups of fixtures stay in
 this repository permanently rather than pending migration:
 
 - `tests/data/b16.f10/` — mouse B16-F10 reads and VCFs. They drive the CLI and
@@ -60,8 +60,18 @@ this repository permanently rather than pending migration:
 - `tests/data/epitope_fixtures/` — LENS and pVACseq epitope tables for the
   external-input, rescoring and report paths. Osteosarc publishes reads, not
   epitope tables.
+- `tests/data/siha_hpv16/` — bounded SiHa-1 cervical carcinoma (`GSM4785628` /
+  `SRR12611942`) HPV16 E7 viral RNA reads, SAM header, and HPV16 GDC reference
+  copied verbatim from `openvax/isovar` for viral antigen provenance, admission,
+  and partial-coding regressions (`tests/test_siha_hpv16.py`, `#656`).
+- `tests/data/hcc1395_colo829_original/` — bounded matched-normal human cancer
+  reference-line fixtures copied from `openvax/isovar` for HCC1395/BL (SEQC2 +
+  `PRJNA934933` ONT cDNA `SRR23456710` & ONT direct RNA `SRR23456709`) and
+  COLO829/BL (SMaHT + CCLE paired RNA `SRR8615617`), driving end-to-end somatic
+  RNA translation and no-RNA-support boundary tests (`tests/test_hcc1395_colo829.py`,
+  `#658`).
 
-Both groups are pinned by sha256 in `tests/data/manifest.json` and verified by
+All four groups are pinned by sha256 in `tests/data/manifest.json` and verified by
 `tests/test_data_manifest.py`, which also fails on a fixture nobody pinned. That
 check is the substitute for osteosarc's provenance, not an equivalent of it:
 these files carry digests, not a recorded upstream source. Regenerate the
