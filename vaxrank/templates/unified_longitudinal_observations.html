@@ -1,0 +1,28 @@
+<section class="appendix" id="unified-longitudinal-observations">
+<h2>Unified cross-assay longitudinal observations</h2>
+<p class="note">Per-assay biological region denominators (sorted/enriched aliquots and repeated pipelines over one library do not inflate biological region counts). Separate denominators are retained for each assay; &ldquo;lost&rdquo; requires adequately powered below-threshold evidence for the same target and assay. Ordered visits: {{ unified_longitudinal_observations.ordered_timepoints | join(' → ') | e }}.</p>
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 9px;">
+<thead>
+<tr>
+  <th style="width: 14%;">Target</th>
+  <th style="width: 12%;">Assay &amp; resolution</th>
+  <th style="width: 16%;">Trajectory</th>
+  <th style="width: 16%;">Latest (sched / assessed / det.)</th>
+  <th style="width: 24%;">Regions pos/assessed by visit</th>
+  <th style="width: 18%;">Sampling &amp; uncertainty caveats</th>
+</tr>
+</thead>
+<tbody>
+{% for row in unified_longitudinal_observations.rows %}
+<tr>
+  <td style="overflow-wrap: break-word;"><code>{{ row.target_id | e }}</code></td>
+  <td style="overflow-wrap: break-word;"><strong>{{ row.assay | e }}</strong>{% if row.resolutions %}<br><span class="note">{{ row.resolutions | e }}</span>{% endif %}</td>
+  <td style="overflow-wrap: break-word;"><span class="badge badge-{{ row.badge_class }}">{{ row.trajectory_label | e }}</span></td>
+  <td style="overflow-wrap: break-word;">{{ row.latest_scheduled | e }} / {{ row.latest_assessed | e }} / {{ row.latest_detected | e }}</td>
+  <td style="overflow-wrap: break-word;">{{ row.per_visit_summary | e }}</td>
+  <td style="overflow-wrap: break-word;">{% if row.caveats %}{{ row.caveats | join('; ') | e }}{% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</section>

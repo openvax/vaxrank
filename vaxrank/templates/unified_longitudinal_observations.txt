@@ -1,0 +1,6 @@
+=== Unified cross-assay longitudinal observations ===
+Ordered visits: {{ unified_longitudinal_observations.ordered_timepoints | join(' -> ') }}
+(Per-assay biological region denominators; enriched aliquots and repeated pipelines over one library do not inflate region counts.)
+{% for row in unified_longitudinal_observations.rows %}
+  {{ row.target_id }} [{{ row.assay }}{% if row.resolutions %}; {{ row.resolutions }}{% endif %}]: {{ row.trajectory_label }} | latest sched={{ row.latest_scheduled }}, assessed={{ row.latest_assessed }}, detected={{ row.latest_detected }} | {{ row.per_visit_summary }}{% if row.caveats %} | caveats: {{ row.caveats | join('; ') }}{% endif %}
+{% endfor %}

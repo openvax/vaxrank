@@ -38,6 +38,7 @@
                 <a href="#ranking">Candidate ranking</a> &middot;
                 <a href="#products">Emitted products</a> &middot;
                 {% if longitudinal_support %}<a href="#longitudinal-support">Longitudinal support</a> &middot; {% endif %}
+                {% if unified_longitudinal_observations %}<a href="#unified-longitudinal-observations">Cross-assay observations</a> &middot; {% endif %}
                 {% if biological_candidates %}<a href="#antigen-biology">Antigen biology</a> &middot; {% endif %}
                 {% if selection_policy is defined %}<a href="#selection-rules">Selection rules</a> &middot; {% endif %}
                 {% if cta_targeting_summary %}<a href="#cta-targeting">CTA regions</a> &middot; {% endif %}
@@ -79,6 +80,7 @@
             {% if ranked_candidates is defined %}<section class="appendix">{% include "templates/ranking.html" %}</section>{% endif %}
             <section class="appendix">{% include "templates/products.html" %}</section>
             {% if longitudinal_support %}{% include "templates/longitudinal_support.html" %}{% endif %}
+            {% if unified_longitudinal_observations %}{% include "templates/unified_longitudinal_observations.html" %}{% endif %}
             {% include "templates/antigen_biology.html" %}
             {% if selection_policy is defined %}<section class="appendix">{% include "templates/selection_policy.html" %}</section>{% endif %}
             {% if input_coverage %}{% include "templates/source_outcomes.html" %}{% endif %}
