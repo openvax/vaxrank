@@ -51,6 +51,23 @@ def delete_original_reference(tmp_path):
     shutil.rmtree(tmp_path / "cache")
 
 
+def test_compare_native_fragment_uses_ranked_csv_variant_coordinates(tmp_path, reference):
+    from vaxrank.compare import compare_runs
+    from .test_compare_cli import _write_ranked_csv
+
+    dataset, path = native_dataset(tmp_path, reference)
+    fragment = dataset.mutation_fragments["occurrence"]
+    dataset.mutation_fragments["other-occurrence"] = fragment
+    dataset.save(path)
+    variant = fragment.variant
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [{"chr": variant.contig, "pos": variant.original_start,
+                                "ref": variant.original_ref, "alt": variant.original_alt,
+                                "source_identifier": variant.short_description}])
+    target, = compare_runs(ranked, path)["targets"]
+    assert target["status"] == "shared"
+
+
 def test_mutation_native_bundle_relocates_without_old_sources_or_predictors(tmp_path, reference, monkeypatch):
     import mhctools.cli
     import pyensembl.download_cache

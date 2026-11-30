@@ -138,7 +138,8 @@ def _target_key_from_row(row: dict[str, Any]) -> str:
     if chrom and pos is not None and (ref or alt):
         norm_chr = chrom[3:] if chrom.lower().startswith("chr") else chrom
         return f"{norm_chr}:{pos}:{ref}>{alt}"
-    source_id = str(row.get("source_identifier") or row.get("variant") or "").strip()
+    source_id = str(row.get("source_identifier") or row.get("variant")
+                    or row.get("source_sequence_name") or "").strip()
     if source_id:
         return source_id
     gene = str(row.get("gene_name") or "").strip()
@@ -149,47 +150,57 @@ def _target_key_from_row(row: dict[str, Any]) -> str:
 def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Load target rankings and optional embedded policy metadata from a TSV
     prediction table (``candidate_predictions.tsv`` / ``neoepitopes.tsv``)."""
-    policy_meta: dict[str, Any] | None = None
-    data_lines: list[str] = []
     with open(tsv_path, encoding="utf-8") as handle:
-        for line in handle:
-            if line.startswith("#"):
-                stripped = line.lstrip("#").strip()
-                json_text = ""
-                key, _, value = stripped.partition("=")
+        if handle.readline().startswith("#topiary_version="):
+            # The producer owns cell escaping, observation IDs, and wide/long
+            # conversion. Read its table without replaying effect annotations.
+            from .epitope_dataset import read_table
+
+            result = read_table(tsv_path)
+            payload = result.extra.get(DATASET_METADATA, result.extra.get("vaxrank_dataset", {}))
+            frame = result.df if result.form == "unknown" else result.long_df
+            reader = frame.astype("string").fillna("").to_dict("records")
+        else:
+            # Historical and standalone prediction tables have plain TSV cells.
+            handle.seek(0)
+            payload = {}
+            lines = []
+            for line in handle:
+                if not line.startswith("#"):
+                    if line.strip():
+                        lines.append(line)
+                    continue
+                comment = line.lstrip("#").strip()
+                key, _, value = comment.partition("=")
                 if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
-                    json_text = value.removeprefix("json:").strip()
-                elif stripped.startswith("{") and ("selection_policy" in stripped or "run_configuration" in stripped):
-                    json_text = stripped
-                if json_text:
-                    try:
-                        parsed = json.loads(json_text)
-                        if isinstance(parsed, dict):
-                            selection = parsed.get("selection")
-                            if isinstance(selection, dict) and isinstance(selection.get("run_configuration"), dict):
-                                policy_meta = selection["run_configuration"]
-                            elif isinstance(parsed.get("run_configuration"), dict):
-                                policy_meta = parsed["run_configuration"]
-                            else:
-                                policy_meta = parsed
-                    except json.JSONDecodeError:
-                        pass
-                continue
-            if line.strip():
-                data_lines.append(line)
+                    comment = value.removeprefix("json:")
+                elif not (comment.startswith("{") and
+                          ("selection_policy" in comment or "run_configuration" in comment)):
+                    continue
+                try:
+                    meta = json.loads(comment)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(meta, dict):
+                    payload = meta
+            reader = csv.DictReader(lines, delimiter="\t")
 
-    if not data_lines:
-        return [], policy_meta
-
-    reader = csv.DictReader(data_lines, delimiter="\t")
+    policy_meta = (payload.get("selection") or {}).get("run_configuration")
+    if policy_meta is None:
+        policy_meta = payload.get("run_configuration", payload) or None
+    native_fields = {}
+    if "antigens" in payload or "mutation_fragments" in payload:
+        from .epitope_dataset import native_target_fields
+        native_fields = native_target_fields(payload, tsv_path)
     by_key: dict[str, dict[str, Any]] = {}
     used_value_only = False
     used_higher_is_better = False
     for row in reader:
-        key = (
-            str(row.get("source_identifier") or row.get("variant") or row.get("source_sequence_name") or "").strip()
-            or _target_key_from_row(row)
-        )
+        # Native scoring and provenance use the consumer ID when provided,
+        # then the observation ID, then the historical prediction ID.
+        occurrence = row.get("vaxrank_prediction_id") or row.get("source_observation_id") or row.get("prediction_id")
+        row.update(native_fields.get(occurrence, {}))
+        key = _target_key_from_row(row)
         if not key:
             continue
         raw_score = _parse_float(
@@ -229,12 +240,13 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
             by_key[key] = {
                 "target_key": key,
                 "source_rank": 0,
-                "source_identifier": key,
+                "source_identifier": row.get("source_identifier") or key,
                 "gene_name": gene,
                 "source_kind": str(row.get("source_kind") or "prediction_tsv").strip(),
                 "variant_types": str(row.get("variant_types") or "").strip(),
                 "rna_product": str(row.get("rna_product") or "").strip(),
                 "amino_acids": aa,
+                "sequence_kind": "window" if row.get("amino_acids") else "epitope",
                 "combined_score": score,
                 "expression_score": expr,
                 "target_epitope_score": _parse_float(row.get("target_epitope_score") or row.get("score")),
@@ -521,6 +533,14 @@ def _has_safety_flag(rec: dict[str, Any] | None) -> bool:
     return "unsafe" in text or "self_overlap" in text or "excluded" in text
 
 
+def _sequence_match(a, b):
+    if not a or not b or not a["amino_acids"] or not b["amino_acids"]:
+        return "n/a"
+    if a.get("sequence_kind", "window") != b.get("sequence_kind", "window"):
+        return "n/a"
+    return "exact" if a["amino_acids"] == b["amino_acids"] else "shifted"
+
+
 def _attribute_target_change(
     rec_a: dict[str, Any] | None,
     rec_b: dict[str, Any] | None,
@@ -549,9 +569,7 @@ def _attribute_target_change(
         return reasons
 
     assert rec_a is not None and rec_b is not None
-    seq_a = rec_a.get("amino_acids") or ""
-    seq_b = rec_b.get("amino_acids") or ""
-    if seq_a and seq_b and seq_a != seq_b:
+    if _sequence_match(rec_a, rec_b) == "shifted":
         reasons.append("peptide_window_shift")
 
     proxy_a = _is_proxy_expression(rec_a)
@@ -819,16 +837,7 @@ def compare_runs(
         tk_b = set(keys_b[:k])
         overlap = tk_a & tk_b
         union = tk_a | tk_b
-        exact_seq = sum(
-            1 for key in overlap
-            if (by_key_a[key]["amino_acids"] and
-                by_key_a[key]["amino_acids"] == by_key_b[key]["amino_acids"])
-        )
-        shifted_seq = sum(
-            1 for key in overlap
-            if (by_key_a[key]["amino_acids"] and by_key_b[key]["amino_acids"] and
-                by_key_a[key]["amino_acids"] != by_key_b[key]["amino_acids"])
-        )
+        matches = [_sequence_match(by_key_a[key], by_key_b[key]) for key in overlap]
         top_k_stats[str(k)] = {
             "k": k,
             "count_a": len(tk_a),
@@ -837,8 +846,8 @@ def compare_runs(
             "jaccard": round(len(overlap) / len(union), 6) if union else None,
             "gained_in_b_count": len(tk_b - tk_a),
             "lost_from_a_count": len(tk_a - tk_b),
-            "exact_sequence_matches": exact_seq,
-            "shifted_window_matches": shifted_seq,
+            "exact_sequence_matches": matches.count("exact"),
+            "shifted_window_matches": matches.count("shifted"),
         }
 
     # Build unified per-target comparison table
@@ -877,10 +886,7 @@ def compare_runs(
         )
         seq_a = ra["amino_acids"] if ra else ""
         seq_b = rb["amino_acids"] if rb else ""
-        if ra and rb:
-            seq_match = "exact" if (seq_a == seq_b) else "shifted"
-        else:
-            seq_match = "n/a"
+        seq_match = _sequence_match(ra, rb)
 
         reasons = _attribute_target_change(
             ra, rb, policy=resolved_policy, policies_differ=policies_differ

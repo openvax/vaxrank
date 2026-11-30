@@ -464,6 +464,43 @@ def test_compare_candidate_predictions_tsv_inputs(tmp_path):
     assert [r["gene_name"] for r in comp["gained_in_top_k"]] == ["KRAS"]
 
 
+def test_compare_flat_tsv_prefers_coordinates_over_source_label(tmp_path):
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [{"chr": "1", "pos": 10, "ref": "A", "alt": "C",
+                                "source_identifier": "source1", "amino_acids": "LONGPEPTIDE"}])
+    table = tmp_path / "prediction.tsv"
+    table.write_text("source_identifier\tchr\tpos\tref\talt\tpeptide\tscore\n"
+                     "source1\tchr1\t10\tA\tC\tPEPTIDE\t1\n")
+    target, = compare_runs(ranked, table)["targets"]
+    assert (target["target_key"], target["status"]) == ("1:10:A>C", "shared")
+    assert target["sequence_match"] == "n/a"
+    assert "peptide_window_shift" not in target["attribution"]
+
+
+def test_native_source_identity_preserves_distinct_sources_with_the_same_sequence(tmp_path):
+    from dataclasses import replace
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from .test_epitope_dataset import evidence
+    from .test_vaccine_antigen import cta_antigen
+
+    sequence = "SIINFEKLGILGFVFTL"
+    dataset = EpitopeDataset.from_topiary(
+        evidence(source_sequence_name=[sequence] * 2, source_sequence=[sequence] * 2,
+                 peptide_offset=[0, 8]), sample_name="demo")
+    antigens = [replace(cta_antigen(sequence), protein_ids=(name,)) for name in ("P1", "P2")]
+    dataset.antigens.update(zip(dataset.scoring_frame().prediction_id, antigens))
+    # Force the native writer to store the first antigen by shared-record reference.
+    dataset.antigens["another-observation"] = antigens[0]
+    table = tmp_path / "native.tsv"
+    dataset.save(table)
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [{"source_identifier": a.display_identifier, "amino_acids": sequence}
+                               for a in antigens])
+    result = compare_runs(ranked, table)
+    assert {r["target_key"] for r in result["targets"]} == {"P1", "P2"}
+    assert result["rank_preservation"]["shared_target_count"] == 2
+
+
 def test_compare_parses_native_tsv_dataset_header_ic50_sort_and_linked_peptide_slots(tmp_path):
     from vaxrank.compare import _extract_peptide_slots, _load_predictions_tsv, _policy_summary
 

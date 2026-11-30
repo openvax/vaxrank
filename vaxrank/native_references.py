@@ -214,11 +214,17 @@ class NativeReferences:
             value = operation(value)
         return {key: self._walk(item, operation) for key, item in value.items()}
 
+    def restore_value(self, value):
+        """Resolve portable genome references in a single native value."""
+        return self._walk(value, self._decode_genome)
+
     def transform(self, payload, *, decode=False):
         """Transform only native object fields, leaving source evidence intact."""
-        operation = self._decode_genome if decode else self._encode_genome
         def native(value):
-            return json.dumps(self._walk(_json_loads(value), operation)) if value is not None else None
+            if value is None:
+                return None
+            parsed = _json_loads(value)
+            return json.dumps(self.restore_value(parsed) if decode else self._walk(parsed, self._encode_genome))
         host_reference = payload.get('host_reference')
         payload = deepcopy({key: value for key, value in payload.items() if key != 'host_reference'})
         if host_reference is not None:
