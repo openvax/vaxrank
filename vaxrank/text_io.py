@@ -48,3 +48,15 @@ def is_tsv_path(path: str | PathLike[str]) -> bool:
 def pandas_compression(path: str | PathLike[str]) -> str:
     """Return ``'gzip'`` when *path* has gzip magic bytes, else ``'infer'``."""
     return "gzip" if is_gzip_file(path) else "infer"
+
+
+def native_table_separator(path, header=None):
+    """Read older comma-delimited exports named *.tsv.gz or *.TSV."""
+    if not is_tsv_path(path):
+        return ","
+    if str(path).endswith(".tsv"):
+        return "\t"
+    if header is None:
+        with open_text_auto(path) as stream:
+            header = next((line for line in stream if not line.startswith("#")), "")
+    return "," if "," in header and "\t" not in header else "\t"

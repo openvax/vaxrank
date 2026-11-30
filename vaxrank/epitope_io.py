@@ -50,6 +50,7 @@ from .external_report import (
 )
 from .native_serialization import from_native_json, to_native_json
 from .prediction_input import physical_prediction_value
+from .text_io import is_tsv_path, native_table_separator, open_text_auto, pandas_compression
 from .candidate_epitope import (
     SOURCE_CLASS_MUTATION, CandidateEpitope, candidate_epitopes_from_rows,
 )
@@ -268,7 +269,7 @@ def save_predictions(epitopes, path, *, dataset=None):
         replace(dataset, epitopes=tuple(epitopes)).save(path)
         return
     df = predictions_to_dataframe(epitopes)
-    sep = "\t" if str(path).endswith(".tsv") else ","
+    sep = "\t" if is_tsv_path(path) else ","
     ensure_parent_dir(path)
     df.to_csv(path, sep=sep, index=False)
     logger.info("Saved %d native epitope row(s) to %s", len(df), path)
@@ -283,13 +284,12 @@ def load_predictions(path):
     rows must carry an explicit prediction kind and score, while the oldest
     affinity-only rows retain their historical defaults.
     """
-    from .text_io import is_tsv_path, open_text_auto, pandas_compression
-
     with open_text_auto(path) as stream:
-        if stream.readline().startswith("#"):
+        header = stream.readline()
+        if header.startswith("#"):
             from .epitope_dataset import EpitopeDataset
             return list(EpitopeDataset.load(path).epitopes)
-    sep = "\t" if is_tsv_path(path) else ","
+    sep = native_table_separator(path, header)
     df = pd.read_csv(path, sep=sep, compression=pandas_compression(path))
 
     if NATIVE_EPITOPE_COLUMN in df.columns:
