@@ -5,6 +5,19 @@ Vaccine Design Report
 
 {% if input_coverage %}{% include "templates/input_coverage.txt" %}{% endif %}
 {% if mhc_allele_status %}{% include "templates/mhc_allele_status.txt" %}{% endif %}
+{% if clonality_summary %}
+=== Tumor-cell clonality ===
+Mode: {{ clonality_summary.mode }}{% if clonality_summary.precedence_rule %}; precedence: {{ clonality_summary.precedence_rule }}{% endif %}{{ '' }}
+{% if clonality_summary.direct_dna_provenance %}
+Direct DNA CCF purity: {{ '%.2f' % clonality_summary.direct_dna_provenance.purity.value }} ({{ clonality_summary.direct_dna_provenance.purity.source }}){% if clonality_summary.direct_dna_provenance.cn_segments_path %}; CN segments: {{ clonality_summary.direct_dna_provenance.cn_segments_path }}{% endif %}{% if clonality_summary.direct_dna_provenance.specimen_id %}; specimen: {{ clonality_summary.direct_dna_provenance.specimen_id }}{% endif %}{{ '' }}
+{% endif %}
+{% for issue in clonality_summary.issues %}
+  Match issue - {{ issue.label }} ({{ issue.count }}): {{ issue.variants | join(', ') }}
+{% endfor %}
+{% for crow in clonality_summary.rows %}
+  {{ crow.antigen_id }}: {{ crow.status }}{% if crow.effective_clonality is not none %} (CCF={{ '%.3f' % crow.effective_clonality }}){% else %} (CCF unknown){% endif %}{% if crow.alt_reads is not none or crow.depth is not none %}; reads={{ crow.alt_reads if crow.alt_reads is not none else '?' }}/{{ crow.depth if crow.depth is not none else '?' }}{% endif %}{% if crow.source %}; source={{ crow.source }}{% endif %}{% if crow.cn_segment %}; CN={{ crow.cn_segment }}{% endif %}{% if crow.caveats %}; caveats={{ crow.caveats | join(', ') }}{% endif %}{{ '' }}
+{% endfor %}
+{% endif %}
 {% if tumor_board_overrides_audit %}{% include "templates/tumor_board_audit.txt" %}{% endif %}
 {% if host_coverage is defined %}{% include "templates/host_coverage.txt" %}{% endif %}
 {% if ranked_candidates is defined %}{% include "templates/ranking.txt" %}{% endif %}

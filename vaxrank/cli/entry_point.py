@@ -81,6 +81,7 @@ _LAZY_IMPORTS = {
     "write_peptide_outputs": ("..peptide", "write_peptide_outputs"),
     "normalize_json_value": ("..proteome", "normalize_json_value"),
     "extract_dna_vaf_by_variant": ("..vaf", "extract_dna_vaf_by_variant"),
+    "extract_dna_allele_depths_by_variant": ("..vaf", "extract_dna_allele_depths_by_variant"),
 }
 
 
@@ -1771,7 +1772,8 @@ def _load_ranked_input_data(args):
         raise ValueError('No antigen input supplied; provide direct variants, an antigen input or a saved report')
     ranked, report_df, predictions, patient_info, dna_vaf = loaded
     data = dict(variants=ranked, patient_info=patient_info,
-                args={key: value for key, value in vars(args).items() if key != '_design_dataset'},
+                args={key: value for key, value in vars(args).items()
+                      if key not in ('_design_dataset', '_dna_allele_depths_by_variant')},
                 dna_vaf_by_variant=dna_vaf)
     if getattr(args, 'output_json_file', None):
         _lazy("ensure_parent_dir")(args.output_json_file)
@@ -1789,6 +1791,39 @@ def _run_parsed_cli(args, args_list):
             'input_cta_expression', 'input_antigens', 'input_isovar', 'external_input', 'input_manifest'))
         if not direct or (external and not getattr(args, 'input_manifest', None)):
             raise ValueError('--reference-context requires direct variants; pooled inputs also require --input-manifest')
+    # Fail fast on unsupported direct DNA clonality flag combinations (#991)
+    if getattr(args, 'tumor_purity', None) is not None and not (0.0 < float(args.tumor_purity) <= 1.0):
+        raise ValueError(f"--tumor-purity must be in (0.0, 1.0], got {args.tumor_purity!r}")
+    if getattr(args, 'cn_segments', None) is not None and getattr(args, 'tumor_purity', None) is None:
+        from pathlib import Path
+        from ..clonality import load_sequenza_segments
+        seg_p = Path(args.cn_segments)
+        confints_cand = (
+            seg_p.with_name(seg_p.name[:-len("_segments.txt")] + "_confints_CP.txt")
+            if seg_p.name.endswith("_segments.txt") else None
+        )
+        seq_purity = None
+        if confints_cand is not None and confints_cand.is_file():
+            _, seq_purity, _ = load_sequenza_segments(seg_p, confints_path=confints_cand)
+        if seq_purity is None or not (0.0 < float(seq_purity) <= 1.0):
+            raise ValueError(
+                "--cn-segments requires --tumor-purity (unless cellularity is "
+                "provided in a companion Sequenza *_confints_CP.txt)."
+            )
+    if (
+        getattr(args, 'clonality_mode', None) is not None
+        and not (getattr(args, 'clonality_input', None) or [])
+        and getattr(args, 'tumor_purity', None) is None
+        and getattr(args, 'cn_segments', None) is None
+        and not any(
+            getattr(args, name, None)
+            for name in ('input_epitopes', 'input_antigens', 'input_json_file', 'external_input', 'input_manifest')
+        )
+    ):
+        raise ValueError(
+            "--clonality-mode requires --clonality-input, --tumor-purity "
+            "(with optional --cn-segments), or saved native clonality evidence."
+        )
     configure_logging(args)
     resolve_ensembl_release(args)
     # Manufacturability default depends on whether peptide is one of
@@ -1886,7 +1921,7 @@ def _run_parsed_cli(args, args_list):
         # ``vars(args)`` matches the pipeline path's
         # ``data['args']`` shape.
         args_for_report = {key: value for key, value in vars(args).items()
-                           if key != '_design_dataset'}
+                           if key not in ('_design_dataset', '_dna_allele_depths_by_variant')}
         source = 'external'
     else:
         data = ranked_vaccine_peptides_with_metadata_from_parsed_args(args)
@@ -1965,46 +2000,131 @@ def _run_parsed_cli(args, args_list):
                 mhc_status_audit['affected_epitope_count'],
             )
 
-    # Multi-modality AntigenClonality integration (#4)
+    # Multi-modality AntigenClonality integration (#4, #991, #992)
     clonality_bundle = None
     clonality_audit = None
     clonality_inputs = getattr(args, 'clonality_input', None) or []
+    cn_segments_path = getattr(args, 'cn_segments', None)
+    tumor_purity_arg = getattr(args, 'tumor_purity', None)
     clonality_mode_override = getattr(args, 'clonality_mode', None)
-    if clonality_inputs or clonality_mode_override:
+    saved_clonality_dict = (
+        dataset.selection.get('clonality')
+        if dataset is not None else None
+    )
+    direct_dna_requested = (cn_segments_path is not None or tumor_purity_arg is not None)
+    if clonality_inputs or direct_dna_requested or clonality_mode_override or saved_clonality_dict:
+        from pathlib import Path
         from ..clonality import (
             ClonalityBundle,
             ClonalityPolicy,
             apply_clonality_to_ranked,
+            build_direct_dna_clonality_records,
             detect_and_load_clonality_file,
+            load_sequenza_segments,
             merge_clonality_records,
         )
+        if not (clonality_inputs or direct_dna_requested or saved_clonality_dict):
+            raise ValueError(
+                "--clonality-mode requires --clonality-input, --tumor-purity "
+                "(with optional --cn-segments), or saved native clonality evidence."
+            )
+        if tumor_purity_arg is not None and not (0.0 < float(tumor_purity_arg) <= 1.0):
+            raise ValueError(
+                f"--tumor-purity must be in (0.0, 1.0], got {tumor_purity_arg!r}"
+            )
         raw_clonality_cfg = dict(_lazy("load_vaxrank_config")(args).get('clonality') or {})
         if clonality_mode_override:
             raw_clonality_cfg['mode'] = clonality_mode_override
+        elif saved_clonality_dict and not (clonality_inputs or direct_dna_requested):
+            raw_clonality_cfg = dict(saved_clonality_dict.get('policy') or raw_clonality_cfg)
         clonality_policy = ClonalityPolicy.from_dict(raw_clonality_cfg)
-        loaded_maps = [
-            detect_and_load_clonality_file(cpath, policy=clonality_policy)
-            for cpath in clonality_inputs
-        ]
-        merged_clonality_records = merge_clonality_records(loaded_maps, policy=clonality_policy)
-        clonality_bundle = ClonalityBundle(
-            policy=clonality_policy,
-            records=merged_clonality_records,
-        )
-        ranked_variants_with_vaccine_peptides, clonality_audit = apply_clonality_to_ranked(
-            ranked_variants_with_vaccine_peptides,
-            clonality_bundle,
-        )
-        data['variants'] = ranked_variants_with_vaccine_peptides
-        if dataset is not None:
-            dataset.selection['clonality'] = clonality_bundle.to_dict()
-            dataset.selection['clonality_audit'] = clonality_audit
-        logger.info(
-            "Applied AntigenClonality (%s mode, %d record(s), %d dropped).",
-            clonality_policy.mode,
-            len(merged_clonality_records),
-            len(clonality_audit.get('dropped', ())),
-        )
+
+        loaded_maps = []
+        if saved_clonality_dict and not (clonality_inputs or direct_dna_requested):
+            restored_bundle = ClonalityBundle.from_dict(saved_clonality_dict)
+            loaded_maps.append(restored_bundle.records)
+            clonality_audit = dict(dataset.selection.get('clonality_audit') or {})
+        else:
+            for cpath in clonality_inputs:
+                loaded_maps.append(detect_and_load_clonality_file(cpath, policy=clonality_policy))
+
+        direct_summary = None
+        if direct_dna_requested:
+            cn_segments = None
+            seq_purity = None
+            purity_source = "cli:--tumor-purity"
+            if cn_segments_path is not None:
+                seg_p = Path(cn_segments_path)
+                confints_candidate = None
+                if seg_p.name.endswith("_segments.txt"):
+                    cand = seg_p.with_name(seg_p.name[:-len("_segments.txt")] + "_confints_CP.txt")
+                    if cand.is_file():
+                        confints_candidate = cand
+                cn_segments, seq_purity, _ploidy = load_sequenza_segments(
+                    seg_p, confints_path=confints_candidate,
+                )
+            resolved_purity = tumor_purity_arg
+            if resolved_purity is None:
+                if seq_purity is not None and 0.0 < float(seq_purity) <= 1.0:
+                    resolved_purity = float(seq_purity)
+                    purity_source = f"sequenza_confints:{confints_candidate}"
+                else:
+                    raise ValueError(
+                        "--cn-segments requires --tumor-purity (unless cellularity is "
+                        "provided in a companion Sequenza *_confints_CP.txt)."
+                    )
+            dna_depths = getattr(args, '_dna_allele_depths_by_variant', None) or {}
+            direct_records, direct_summary = build_direct_dna_clonality_records(
+                ranked_variants_with_vaccine_peptides,
+                dna_depths,
+                tumor_purity=float(resolved_purity),
+                cn_segments=cn_segments,
+                cn_segments_path=str(cn_segments_path or ""),
+                purity_source=purity_source,
+                specimen_id=str(
+                    getattr(args, 'tumor_sample_name', None)
+                    or getattr(args, 'output_patient_id', None)
+                    or ""
+                ),
+                policy=clonality_policy,
+            )
+            loaded_maps.append(direct_records)
+
+        if saved_clonality_dict and not (clonality_inputs or direct_dna_requested or clonality_mode_override):
+            clonality_bundle = ClonalityBundle.from_dict(saved_clonality_dict)
+            if not clonality_audit:
+                _, clonality_audit = apply_clonality_to_ranked(
+                    ranked_variants_with_vaccine_peptides,
+                    clonality_bundle,
+                )
+        else:
+            merged_clonality_records = merge_clonality_records(loaded_maps, policy=clonality_policy)
+            clonality_bundle = ClonalityBundle(
+                policy=clonality_policy,
+                records=merged_clonality_records,
+            )
+            ranked_variants_with_vaccine_peptides, clonality_audit = apply_clonality_to_ranked(
+                ranked_variants_with_vaccine_peptides,
+                clonality_bundle,
+            )
+            if clonality_inputs and direct_dna_requested:
+                clonality_audit['precedence_rule'] = 'imported_caller_over_direct_dna'
+            elif direct_dna_requested:
+                clonality_audit['precedence_rule'] = 'direct_dna_only'
+            elif clonality_inputs:
+                clonality_audit['precedence_rule'] = 'imported_caller_only'
+            if direct_summary is not None:
+                clonality_audit['direct_dna_provenance'] = direct_summary
+            data['variants'] = ranked_variants_with_vaccine_peptides
+            if dataset is not None:
+                dataset.selection['clonality'] = clonality_bundle.to_dict()
+                dataset.selection['clonality_audit'] = clonality_audit
+            logger.info(
+                "Applied AntigenClonality (%s mode, %d record(s), %d dropped).",
+                clonality_policy.mode,
+                len(merged_clonality_records),
+                len(clonality_audit.get('dropped', ())),
+            )
 
     # AI-ready tumor_board_dossier.json + audited --selection-overrides replay (#922, #932)
     tumor_board_dossier = None
@@ -2381,6 +2501,12 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         df = _lazy("isovar_results_to_dataframe")(isovar_results)
         _lazy("ensure_parent_dir")(args.output_isovar_csv)
         df.to_csv(args.output_isovar_csv, index=False)
+
+    # Capture matched tumor DNA allele depths for direct DNA CCF estimation (#991)
+    args._dna_allele_depths_by_variant = _lazy("extract_dna_allele_depths_by_variant")(
+        loaded_variants,
+        tumor_sample_name=getattr(args, 'tumor_sample_name', None),
+    )
 
     # Cross-species DNA somatic MHC & APM variant / LoF detection (#935)
     if getattr(args, 'detect_apm_variants', True):

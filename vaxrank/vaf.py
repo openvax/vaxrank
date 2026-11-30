@@ -17,9 +17,101 @@ on ``VariantCollection.source_to_metadata_dict``. This module reads that
 metadata and returns a ``{Variant: float}`` mapping of DNA VAF values.
 """
 
+from dataclasses import dataclass
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DNAAlleleDepth:
+    """Matched tumor DNA allele-depth measurement extracted from VCF FORMAT fields."""
+
+    alt_reads: int | None = None
+    ref_reads: int | None = None
+    total_depth: int | None = None
+    vaf: float | None = None
+    sample_id: str = ""
+    source_path: str = ""
+    depth_source: str = ""
+    status: str = "measured"  # measured | missing_depth | missing_alt_reads | ambiguous_sample | unmatched_sample
+    available_samples: tuple[str, ...] = ()
+
+    def to_dict(self):
+        return {
+            "alt_reads": self.alt_reads,
+            "ref_reads": self.ref_reads,
+            "total_depth": self.total_depth,
+            "vaf": self.vaf,
+            "sample_id": self.sample_id or None,
+            "source_path": self.source_path or None,
+            "depth_source": self.depth_source or None,
+            "status": self.status,
+            "available_samples": list(self.available_samples),
+        }
+
+
+def _parse_int_field(value, index=None):
+    """Parse an integer FORMAT value (scalar or per-allele sequence)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        if index is None:
+            if len(value) != 1:
+                return None
+            value = value[0]
+        else:
+            if index < 0 or index >= len(value):
+                return None
+            value = value[index]
+    if value is None:
+        return None
+    try:
+        ival = int(value)
+    except (TypeError, ValueError):
+        return None
+    return ival if ival >= 0 else None
+
+
+def _depths_from_sample(sample, alt_allele_index):
+    """Extract ``(alt_reads, ref_reads, total_depth, vaf, depth_source)`` from a VCF sample dict."""
+    dp = _parse_int_field(sample.get("DP"))
+    ad = sample.get("AD")
+    if isinstance(ad, (list, tuple)) and not any(x is None for x in ad):
+        try:
+            depths = [int(x) for x in ad]
+        except (TypeError, ValueError):
+            depths = None
+        if depths and all(d >= 0 for d in depths):
+            alt_idx = alt_allele_index + 1
+            if alt_idx < len(depths):
+                ref_reads = depths[0]
+                alt_reads = depths[alt_idx]
+                ad_sum = sum(depths)
+                total_depth = max(ad_sum, dp) if dp is not None else ad_sum
+                vaf = (alt_reads / total_depth) if total_depth > 0 else None
+                return alt_reads, ref_reads, total_depth, vaf, "FORMAT:AD"
+
+    ao = _parse_int_field(sample.get("AO"), index=alt_allele_index)
+    ro = _parse_int_field(sample.get("RO"))
+    if ao is not None:
+        if ro is not None:
+            total_depth = max(ao + ro, dp) if dp is not None else (ao + ro)
+            vaf = (ao / total_depth) if total_depth > 0 else None
+            return ao, ro, total_depth, vaf, "FORMAT:AO/RO"
+        if dp is not None:
+            ref_reads = max(0, dp - ao) if dp >= ao else None
+            total_depth = max(dp, ao)
+            vaf = (ao / total_depth) if total_depth > 0 else None
+            return ao, ref_reads, total_depth, vaf, "FORMAT:AO/DP"
+        return ao, None, None, None, "FORMAT:AO"
+
+    vaf = _parse_af(sample.get("AF"), alt_allele_index)
+    if dp is not None:
+        return None, None, dp, vaf, "FORMAT:DP_only"
+    if vaf is not None:
+        return None, None, None, vaf, "FORMAT:AF_only"
+    return None, None, None, None, ""
 
 
 def _parse_af(value, alt_allele_index=0):
@@ -166,3 +258,67 @@ def extract_dna_vaf_by_variant(variant_collection, tumor_sample_name=None):
             skipped_missing,
         )
     return dna_vaf
+
+
+def extract_dna_allele_depths_by_variant(variant_collection, tumor_sample_name=None):
+    """Build a ``{Variant: DNAAlleleDepth}`` mapping from VCF FORMAT sample metadata.
+
+    Preserves missing-depth, missing-alt-read, ambiguous multi-sample, and
+    unmatched-sample states explicitly so downstream direct DNA CCF estimation
+    surfaces match failures and retains alt-read provenance (#991, #992).
+    """
+    metadata = getattr(variant_collection, "source_to_metadata_dict", None) or {}
+    if not metadata:
+        return {}
+
+    depths_by_variant = {}
+    for source_path, per_variant in metadata.items():
+        source_text = str(source_path or "")
+        for variant, info in per_variant.items():
+            sample_info = info.get("sample_info") or {}
+            sample_names = tuple(sorted(str(k) for k in sample_info))
+            sample = _pick_tumor_sample(sample_info, tumor_sample_name)
+            if sample is _SAMPLE_NAME_NOT_FOUND:
+                depths_by_variant[variant] = DNAAlleleDepth(
+                    source_path=source_text,
+                    status="unmatched_sample",
+                    available_samples=sample_names,
+                )
+                continue
+            if sample is None:
+                status = "ambiguous_sample" if len(sample_info) > 1 else "missing_depth"
+                depths_by_variant[variant] = DNAAlleleDepth(
+                    source_path=source_text,
+                    status=status,
+                    available_samples=sample_names,
+                )
+                continue
+            chosen_name = (
+                str(tumor_sample_name)
+                if tumor_sample_name
+                else (next(iter(sample_info)) if sample_info else "")
+            )
+            alt_idx = info.get("alt_allele_index", 0)
+            alt_reads, ref_reads, total_depth, vaf, depth_source = _depths_from_sample(
+                sample, alt_idx
+            )
+            if alt_reads is not None and total_depth is not None and total_depth > 0:
+                status = "measured"
+            elif alt_reads is not None and (total_depth is None or total_depth == 0):
+                status = "missing_depth"
+            elif total_depth is not None and alt_reads is None:
+                status = "missing_alt_reads"
+            else:
+                status = "missing_depth"
+            depths_by_variant[variant] = DNAAlleleDepth(
+                alt_reads=alt_reads,
+                ref_reads=ref_reads,
+                total_depth=total_depth,
+                vaf=vaf,
+                sample_id=chosen_name,
+                source_path=source_text,
+                depth_source=depth_source,
+                status=status,
+                available_samples=sample_names,
+            )
+    return depths_by_variant

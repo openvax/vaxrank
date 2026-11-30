@@ -1628,6 +1628,7 @@ class TemplateDataCreator(object):
         )
         self.template_data['longitudinal_support'] = longitudinal
         self.template_data['mhc_allele_status'] = self.mhc_allele_status
+        self.template_data['clonality_summary'] = _build_clonality_report_view(self.selection)
         self.template_data['tumor_board_dossier'] = self.tumor_board_dossier
         self.template_data['tumor_board_overrides_audit'] = self.tumor_board_overrides_audit
         self.template_data['interactive_review_html'] = self.interactive_review_html
@@ -1706,6 +1707,77 @@ class TemplateDataCreator(object):
         attach_selection_decisions(self.template_data, self.selection,
                                    self.ranked_variants_with_vaccine_peptides, self.products)
         return self.template_data
+
+
+def _build_clonality_report_view(selection):
+    """Build compact clonality and direct DNA CCF provenance summary for reports (#991, #992)."""
+    if not selection or not isinstance(selection, dict):
+        return None
+    clon = selection.get('clonality')
+    audit = selection.get('clonality_audit') or {}
+    if not clon and not audit:
+        return None
+    clon = clon or {}
+    policy = clon.get('policy') or {}
+    summary = clon.get('summary') or {}
+    records = clon.get('records') or {}
+    direct_prov = audit.get('direct_dna_provenance') or {}
+    rows = []
+    for aid, rec in sorted(records.items()):
+        if not isinstance(rec, dict):
+            continue
+        genomic = rec.get('genomic') or {}
+        prov = rec.get('provenance') or genomic.get('provenance') or {}
+        cn_seg = prov.get('cn_segment') or {}
+        seg_label = ''
+        if cn_seg:
+            seg_label = (
+                f"{cn_seg.get('contig')}:{cn_seg.get('start')}-{cn_seg.get('end')} "
+                f"(CNt={cn_seg.get('cn_total')}, minor={cn_seg.get('cn_minor')})"
+            )
+        elif prov.get('cn_segment_match'):
+            seg_label = str(prov['cn_segment_match']).replace('_', ' ')
+        purity_info = prov.get('purity') or {}
+        purity_label = ''
+        if purity_info.get('value') is not None:
+            purity_label = f"{float(purity_info['value']):.2f} ({purity_info.get('source') or 'unknown'})"
+        elif genomic.get('tumor_purity') is not None:
+            purity_label = f"{float(genomic['tumor_purity']):.2f}"
+        rows.append(dict(
+            antigen_id=aid,
+            status=rec.get('clonality_status') or 'unassessed',
+            effective_clonality=rec.get('effective_clonality'),
+            ci_lower=rec.get('ci_lower'),
+            ci_upper=rec.get('ci_upper'),
+            source=genomic.get('primary_source') or rec.get('combination_rule') or '',
+            alt_reads=genomic.get('alt_reads'),
+            depth=genomic.get('depth'),
+            purity=purity_label,
+            cn_segment=seg_label,
+            specimen=prov.get('specimen_id') or '',
+            precedence=prov.get('precedence_rule') or '',
+            caveats=list(rec.get('caveats') or ()),
+        ))
+    issues = []
+    for key, label in (
+        ('missing_depth_variants', 'Missing DNA allele depth'),
+        ('ambiguous_sample_variants', 'Ambiguous multi-sample VCF (no --tumor-sample-name)'),
+        ('unmatched_sample_variants', 'Unmatched --tumor-sample-name'),
+        ('missing_cn_segment_variants', 'Missing local CN segment (diploid fallback)'),
+        ('ambiguous_cn_segment_variants', 'Conflicting overlapping CN segments'),
+    ):
+        vals = list(direct_prov.get(key) or ())
+        if vals:
+            issues.append(dict(label=label, count=len(vals), variants=vals))
+    return dict(
+        mode=policy.get('mode') or audit.get('mode') or 'annotate',
+        precedence_rule=audit.get('precedence_rule') or '',
+        n_antigens=summary.get('n_antigens', len(rows)),
+        status_counts=summary.get('status_counts') or {},
+        direct_dna_provenance=direct_prov or None,
+        issues=issues,
+        rows=rows,
+    )
 
 
 def render_report(
