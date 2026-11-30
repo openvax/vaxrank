@@ -23,6 +23,8 @@ from numbers import Real
 from pathlib import Path
 from typing import Any
 
+from .text_io import DATASET_METADATA
+
 
 @dataclass(frozen=True)
 class ComparePolicy:
@@ -152,12 +154,11 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
     with open(tsv_path, encoding="utf-8") as handle:
         for line in handle:
             if line.startswith("#"):
-                # Inspect Topiary/vaxrank JSON comment headers for policy metadata
-                # (including ``#vaxrank_dataset=json:{...}`` native TSV headers).
                 stripped = line.lstrip("#").strip()
                 json_text = ""
-                if stripped.startswith("vaxrank_dataset=json:"):
-                    json_text = stripped[len("vaxrank_dataset=json:"):].strip()
+                key, _, value = stripped.partition("=")
+                if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
+                    json_text = value.removeprefix("json:").strip()
                 elif stripped.startswith("{") and ("selection_policy" in stripped or "run_configuration" in stripped):
                     json_text = stripped
                 if json_text:
