@@ -250,7 +250,8 @@ def fusion_candidates(genome, monkeypatch):
         def outcome(protein, partner):
             model = None if protein is None else MutantTranscript(
                 reference_transcript=transcript, mutant_protein_sequence=protein,
-                annotator_name="synthetic-selection-fixture")
+                annotator_name="synthetic-selection-fixture",
+                evidence={"protein_completeness": "start_to_stop"})
             return GeneFusion(variant, transcript, partner, mutant_transcript=model)
 
         primary = outcome(primary_protein, partner)

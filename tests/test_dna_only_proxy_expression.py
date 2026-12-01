@@ -363,6 +363,7 @@ def test_complex_fusion_uses_five_prime_upstream_gene_expression(human_genome_gr
         reference_transcript=three_prime_tx,
         mutant_protein_sequence=fusion_protein,
         annotator_name="synthetic-fusion-test",
+        evidence={"protein_completeness": "start_to_stop"},
     )
     fusion_effect = GeneFusion(
         variant,
