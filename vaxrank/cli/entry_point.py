@@ -2126,6 +2126,19 @@ def _run_parsed_cli(args, args_list):
                 len(clonality_audit.get('dropped', ())),
             )
 
+    from ..longitudinal_observations import collect_observations
+
+    observations = collect_observations(
+        getattr(args, 'longitudinal_observations', None) or (),
+        dataset.selection.get('longitudinal_observations') if dataset is not None else None,
+        clonality_bundle,
+        getattr(patient_info, 'patient_id', None),
+    )
+    if observations:
+        if dataset is not None:
+            dataset.selection['longitudinal_observations'] = observations
+        data.setdefault('selection', {})['longitudinal_observations'] = observations
+
     # AI-ready tumor_board_dossier.json + audited --selection-overrides replay (#922, #932)
     tumor_board_dossier = None
     tumor_board_overrides_audit = None
@@ -2185,6 +2198,7 @@ def _run_parsed_cli(args, args_list):
             mhc_allele_status=mhc_status_audit,
             dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
             clonality_bundle=clonality_bundle,
+            longitudinal_observations=observations,
             policy=tb_cfg,
         )
         if overrides_path or saved_overrides_dict:
@@ -2234,6 +2248,7 @@ def _run_parsed_cli(args, args_list):
                 dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
                 products=products,
                 clonality_bundle=clonality_bundle,
+                longitudinal_observations=observations,
                 policy=tb_cfg,
             )
         if dossier_path:

@@ -242,6 +242,7 @@ def build_tumor_board_dossier(
     dna_vaf_by_variant: dict | None = None,
     products: dict[str, list] | None = None,
     clonality_bundle: Any = None,
+    longitudinal_observations: dict[str, Any] | None = None,
     policy: TumorBoardPolicy | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the machine-readable, 6-layer ``tumor_board_dossier.json``
@@ -423,6 +424,12 @@ def build_tumor_board_dossier(
             )
             if clonality_rec is not None:
                 tumor_evolution_and_mhc["clonality"] = clonality_rec.to_dict()
+        if longitudinal_observations:
+            from .longitudinal_observations import candidate_assessments
+
+            assessments = candidate_assessments(longitudinal_observations, antigen, source)
+            if assessments:
+                tumor_evolution_and_mhc["longitudinal_observations"] = assessments
 
         # Layer 4: Immunogenicity & epitope geometry (scan all target epitopes;
         # prefer unmasked/retained alleles for best_rank/best_allele)
@@ -643,7 +650,11 @@ def build_tumor_board_dossier(
             "amino_acids": aa,
             "combined_score": _finite_or_none(vp.combined_score),
             "target_epitope_score": _finite_or_none(vp.target_epitope_score),
-            "expression_score": _finite_or_none(getattr(vp, "expression_score", None)),
+            "expression_score": (
+                _finite_or_none(vp.expression_score)
+                if getattr(vp, "mutant_protein_fragment", None) is not None
+                else None
+            ),
             "default_recommendation": default_rec,
             "hard_gate_failures": hard_gates,
             "review_flags": review_flags,

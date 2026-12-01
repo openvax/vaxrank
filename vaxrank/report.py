@@ -1066,6 +1066,7 @@ class TemplateDataCreator(object):
         """Compact ranking with selection links and key per-candidate evidence."""
         from .assembly_antigens import emitted_antigens_for_candidate
         from .input_coverage import report_source_key
+        from .longitudinal_observations import candidate_assessments
         protein_contexts = protein_contexts or {}
         products = [p for group in self.products.values() for p in group]
         if not products:
@@ -1088,7 +1089,11 @@ class TemplateDataCreator(object):
                 source_evidence=self.source_evidence,
                 protein_context=protein_contexts.get(protein_context_key(top.antigen)),
             )
+            assessments = candidate_assessments(
+                (self.selection or {}).get('longitudinal_observations'), top.antigen, source)
             rows.append(dict(rank=len(rows) + 1, gene=top.antigen.display_gene_name,
+                assay_badges=[f"{row['assay']} ({row['target_resolution']}): {_trajectory_label(row)}"
+                             for row in assessments],
                 source_key=report_source_key(source),
                 identifier=(source.short_description if isinstance(source, Variant) else top.antigen.display_identifier),
                 kind=antigen_source_label(top.antigen, self.source_evidence), score=_sanitize(top.combined_score),
@@ -1638,6 +1643,9 @@ class TemplateDataCreator(object):
             self.patient_info,
         )
         self.template_data['longitudinal_support'] = longitudinal
+        self.template_data['assay_observations'] = (
+            _assay_observations_view(self.selection)
+        )
         self.template_data['mhc_allele_status'] = self.mhc_allele_status
         self.template_data['clonality_summary'] = _build_clonality_report_view(self.selection)
         self.template_data['tumor_board_dossier'] = self.tumor_board_dossier
@@ -1721,6 +1729,49 @@ class TemplateDataCreator(object):
         self.template_data['ms_report'] = build_ms_report_summary(
             self.ranked_variants_with_vaccine_peptides, self.template_data['product_groups'], self.captured_ms)
         return self.template_data
+
+
+def _trajectory_label(row):
+    if row['trajectory'] == 'prior_sites_unassessed':
+        return 'Below threshold at sampled site. Earlier positive site unresolved.'
+    if row['trajectory'] == 'lost_in_latest':
+        return 'Below threshold at previously positive sites'
+    return row['trajectory'].replace('_', ' ').capitalize()
+
+
+def _assay_observations_view(selection):
+    report = (selection or {}).get('longitudinal_observations') or {}
+    summary = report.get('summary') or {}
+    rows = []
+    for series in summary.get('targets', {}).values():
+        for assessment in series:
+            visits = []
+            notes = set()
+            for visit in assessment['timepoints']:
+                visits.append(
+                    f"{visit['timepoint'] or 'Unknown visit'}: {visit['regions_positive']}/"
+                    f"{visit['regions_adequately_assessed']} positive, {visit['regions_unassessed']} "
+                    f"unassessed, {visit['regions_discordant']} discordant")
+                for region in visit['regions']:
+                    if region['libraries']:
+                        site = region['region_key'] or 'unknown site'
+                        value = f" ({region['value']:.3g} {assessment['unit']})" if region['value'] is not None else ''
+                        visits[-1] += f", {site}: {region['state'].replace('_', ' ')}{value}"
+                    for library in region['libraries']:
+                        for index in library['observations']:
+                            notes.update(report['observations'][index]['uncertainty_notes'])
+            if assessment.get('threshold') is not None:
+                notes.add(f"Detection threshold {assessment['threshold']:.3g} {assessment['unit']}")
+            if assessment['geographic_sampling_changed']:
+                notes.add('Sampled regions changed between visits')
+            if assessment.get('unresolved_positive_regions'):
+                notes.add('Earlier positive sites awaiting reassessment: ' + ', '.join(
+                    r or 'unknown site' for r in assessment['unresolved_positive_regions']))
+            if assessment['presence_only_ccf_unknown']:
+                notes.add('Alternate reads observed with unknown CCF')
+            rows.append(dict(assessment, visits=visits, notes=sorted(notes),
+                             trajectory_label=_trajectory_label(assessment)))
+    return dict(rows=rows, ordered_timepoints=summary['ordered_timepoints']) if rows else None
 
 
 def _build_clonality_report_view(selection):

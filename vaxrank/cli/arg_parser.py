@@ -630,6 +630,13 @@ def add_output_args(arg_parser):
              "tumor_board policy (hard safety gates cannot be bypassed) "
              "before construct assembly.")
     design_group.add_argument(
+        "--longitudinal-observations",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="Assay measurements by target, visit and region (JSON, TSV or CSV). "
+             "Repeat to include multiple files for the same patient.")
+    design_group.add_argument(
         "--clonality-input",
         action="append",
         default=None,
