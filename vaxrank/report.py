@@ -265,6 +265,8 @@ class TemplateDataCreator(object):
         self.candidate_details = candidate_details
         self.source_evidence = source_evidence or {}
         self.selection = selection or {}
+        from .ms_report import captured_summaries
+        self.captured_ms = captured_summaries(self.selection, self.source_evidence, patient_info.mhc_alleles)
         self.host_reference = host_reference
         self.mhc_allele_status = mhc_allele_status or self.selection.get('mhc_allele_status')
         self.tumor_board_dossier = tumor_board_dossier
@@ -915,16 +917,18 @@ class TemplateDataCreator(object):
         return databases
 
     @staticmethod
-    def _candidate_ranking_highlights(top, *, source_evidence=None, protein_context=None):
+    def _candidate_ranking_highlights(top, *, source_evidence=None, protein_context=None, captured_ms=None):
         """Compact per-candidate ranking evidence for the executive ranking table."""
         from .antigen_biology import _format_excluded_title, _interval_aa_count
         from .antigen_origin import biology_origin
         from .coding_context import isovar_candidates
+        from .ms_report import summarize_window_ms
         from .normal_observations import summarize_normal_assessment
 
         target_eps = list(getattr(top, 'target_epitopes', ()) or ())
         epitope_count = len(target_eps)
         ms_supported = any((getattr(e, 'ms_increment', 0.0) or 0.0) > 0 for e in target_eps)
+        ms_summary = summarize_window_ms(target_eps, captured_ms or {})
         top_epitope = ''
         if target_eps:
             best = max(target_eps, key=lambda e: float(getattr(e, 'epitope_score', 0.0) or 0.0))
@@ -1047,6 +1051,7 @@ class TemplateDataCreator(object):
             epitope_count=epitope_count,
             top_epitope=top_epitope,
             ms_supported=ms_supported,
+            ms_summary=ms_summary,
             rna_summary=' · '.join(rna_parts),
             normal_badge=normal_badge,
             normal_flag=normal_flag,
@@ -1080,7 +1085,7 @@ class TemplateDataCreator(object):
             selected = {name for peptide in peptides for name, antigens in emitted_antigens_for_candidate(
                 peptide.antigen, peptide.amino_acids, peptide.epitopes, products).items() if antigens}
             highlights = self._candidate_ranking_highlights(
-                top,
+                top, captured_ms=self.captured_ms,
                 source_evidence=self.source_evidence,
                 protein_context=protein_contexts.get(protein_context_key(top.antigen)),
             )
@@ -1125,6 +1130,7 @@ class TemplateDataCreator(object):
             _source_gene_label, group_source_proteins, source_matches_candidate, summarize_products,
         )
         from .input_coverage import report_source_key
+        from .ms_report import emitted_ms_targets
         candidates = {}
         for source, peptides in self.ranked_variants_with_vaccine_peptides:
             for peptide in peptides:
@@ -1322,7 +1328,12 @@ class TemplateDataCreator(object):
                                                 for start, end in excluded)
                         product_excluded_genes.update(excluded_genes)
                     css_class = 'targetable' if info['is_cta'] else 'mutant'
-                    antigens.append(dict(name=antigen['name'], sequence=antigen['aa'],
+                    ms_targets = []
+                    for source in sources:
+                        for key, candidate in matching_candidates(source):
+                            ms_targets.extend(emitted_ms_targets(
+                                report_source_key(key), candidate, antigen['aa'], self.captured_ms))
+                    antigens.append(dict(name=antigen['name'], sequence=antigen['aa'], _ms_targets=ms_targets,
                         display_name=genes or 'Antigen %d' % antigen_index,
                         source_keys=list(dict.fromkeys(report_source_key(key)
                             for source in sources for key, _ in matching_candidates(source))),
@@ -1714,6 +1725,9 @@ class TemplateDataCreator(object):
             self.ranked_variants_with_vaccine_peptides, self.template_data['ranked_candidates'])
         attach_selection_decisions(self.template_data, self.selection,
                                    self.ranked_variants_with_vaccine_peptides, self.products)
+        from .ms_report import build_ms_report_summary
+        self.template_data['ms_report'] = build_ms_report_summary(
+            self.ranked_variants_with_vaccine_peptides, self.template_data['product_groups'], self.captured_ms)
         return self.template_data
 
 
@@ -2051,6 +2065,44 @@ _XLSX_NUMBER_FORMATS = {
 }
 
 
+def _source_rank_fields(source, peptide, rank, biology):
+    from .antigen_origin import variant_labels
+
+    antigen = peptide.antigen
+    fragment = peptide.mutant_protein_fragment
+    variant = source if fragment is not None else None
+    return dict(
+        source_rank=rank, source_kind=antigen.kind,
+        variant_types=';'.join(variant_labels(antigen.origin)),
+        rna_product=antigen.origin.rna_product if antigen.origin else '',
+        biological_evidence='; '.join('%s: %s' % pair for pair in biology['facts']),
+        cta_targeting=json.dumps(biology['targeting']),
+        source_identifier=(variant.short_description if variant is not None else antigen.display_identifier),
+        gene_name=antigen.gene_name,
+        amino_acids=peptide.amino_acids,
+        chr=variant.contig if variant is not None else None,
+        pos=variant.original_start if variant is not None else None,
+        ref=variant.original_ref if variant is not None else None,
+        alt=variant.original_alt if variant is not None else None,
+        combined_score=peptide.combined_score,
+        expression_score=peptide.expression_score if fragment is not None else None,
+        target_epitope_score=peptide.target_epitope_score
+    )
+
+
+def recorded_source_ranking(ranked, source_evidence):
+    """Primary candidate windows in final source order, using the ranked CSV fields."""
+    from .antigen_biology import antigen_biology
+
+    rows = []
+    for rank, (source, peptides) in enumerate(ranked, 1):
+        if peptides:
+            top = peptides[0]
+            biology = antigen_biology(top.antigen, source_evidence=source_evidence, peptides=[top])
+            rows.append(_source_rank_fields(source, top, rank, biology))
+    return rows
+
+
 def make_csv_report(
         ranked_variants_with_vaccine_peptides,
         excel_report_path=None,
@@ -2070,39 +2122,28 @@ def make_csv_report(
             from .antigen_biology import antigen_biology
             biology = antigen_biology(antigen, source_evidence=source_evidence, peptides=[peptide])
             fragment = peptide.mutant_protein_fragment
-            variant = source if fragment is not None else None
             genes = set(json.loads(dict(antigen.source_metadata).get('gene_ids', '[]')))
             if antigen.gene_id:
                 genes.add(antigen.gene_id)
             genes.update(t.gene_id for t in getattr(fragment, 'supporting_reference_transcripts', ())
                          if getattr(t, 'gene_id', None))
-            from .antigen_origin import origin_dict, variant_labels
+            from .antigen_origin import origin_dict
             row = dict(
-                source_rank=i, window_rank=j, source_kind=antigen.kind,
-                variant_types=';'.join(variant_labels(antigen.origin)),
-                rna_product=antigen.origin.rna_product if antigen.origin else '',
+                **_source_rank_fields(source, peptide, i, biology),
+                window_rank=j,
                 origin=json.dumps(origin_dict(antigen), sort_keys=True),
                 coding_context=coding_context_label(coding_contexts(antigen, source_evidence)),
                 coding_references=json.dumps(coding_contexts(antigen, source_evidence), sort_keys=True),
                 source_protein_start=biology['sequence_start'], source_protein_end=biology['sequence_end'],
-                biological_evidence='; '.join('%s: %s' % pair for pair in biology['facts']),
                 reference_comparisons=json.dumps(biology['comparisons']),
-                junctions=json.dumps(biology['junctions']), cta_targeting=json.dumps(biology['targeting']),
-                source_identifier=(variant.short_description if variant is not None else antigen.display_identifier),
-                gene_name=antigen.gene_name, gene_ids=json.dumps(sorted(genes)),
+                junctions=json.dumps(biology['junctions']),
+                gene_ids=json.dumps(sorted(genes)),
                 transcript_ids=json.dumps(list(antigen.transcript_ids)),
                 protein_ids=json.dumps(list(antigen.protein_ids)), source_species=antigen.species,
-                amino_acids=peptide.amino_acids,
                 targetable_intervals=json.dumps([[r.start, r.end] for r in antigen.targetable_mask.intervals]),
-                chr=variant.contig if variant is not None else None,
-                pos=variant.original_start if variant is not None else None,
-                ref=variant.original_ref if variant is not None else None,
-                alt=variant.original_alt if variant is not None else None,
                 mutation_start=fragment.mutant_amino_acid_start_offset if fragment is not None else None,
                 mutation_end=fragment.mutant_amino_acid_end_offset if fragment is not None else None,
-                combined_score=peptide.combined_score,
-                expression_score=peptide.expression_score if fragment is not None else None,
-                target_epitope_score=peptide.target_epitope_score)
+            )
             row.update({name: getattr(peptide.manufacturability_scores, name)
                         for name in ManufacturabilityScores._fields})
             rows.append(row)

@@ -1,0 +1,896 @@
+{
+  "schema_version": "vaxrank.whitepaper.benchmarks.v1",
+  "generated_utc": "2026-11-30T20:37:39Z",
+  "predictor_backend": "netmhcpan",
+  "package_versions": {
+    "vaxrank": "3.93.0",
+    "varcode": "13.4.4",
+    "isovar": "1.97.2",
+    "mhctools": "4.14.0",
+    "topiary": "5.122.4",
+    "mhcgnomes": "3.103.2",
+    "oncoref": "1.58.2",
+    "hitlist": "2.42.0",
+    "orfdata": "0.63.2",
+    "osteosarc": "0.15.14",
+    "pirlygenes": "6.4.3",
+    "pyensembl": "2.44.2",
+    "mhcflurry": "2.1.5"
+  },
+  "sid": {
+    "dataset": "Sid (IPISRC044) Human Osteosarcoma",
+    "antigen_categories": [
+      "SNV",
+      "Complex Indel",
+      "Frameshift",
+      "Phased Haplotype",
+      "Fusion / SV Audit"
+    ],
+    "species": "Homo sapiens (GRCh38)",
+    "source": "AWS Open Data Registry (sid-osteosarc, CC0) via osteosarc",
+    "clinical_hla_note": "5 expressed patient Class I alleles; clinical null HLA-A*01:11N explicitly unpredicted",
+    "platform_orf_audit": [
+      {
+        "platform": "ILMN",
+        "catalogued_products": 149,
+        "completed_products": 134,
+        "completed_rows": 5894,
+        "variants_assessed": 44,
+        "variants_with_alt_evidence": 41,
+        "variants_with_validated_protein_window": 39,
+        "variants_exact": 37,
+        "variants_nonexact": 6
+      },
+      {
+        "platform": "ONT",
+        "catalogued_products": 6,
+        "completed_products": 6,
+        "completed_rows": 259,
+        "variants_assessed": 44,
+        "variants_with_alt_evidence": 36,
+        "variants_with_validated_protein_window": 30,
+        "variants_exact": 29,
+        "variants_nonexact": 1
+      },
+      {
+        "platform": "PacBio",
+        "catalogued_products": 9,
+        "completed_products": 1,
+        "completed_rows": 44,
+        "variants_assessed": 44,
+        "variants_with_alt_evidence": 3,
+        "variants_with_validated_protein_window": 3,
+        "variants_exact": 3,
+        "variants_nonexact": 0
+      }
+    ],
+    "assembled_complex_antigens": 12,
+    "sv_held_out_no_translation": 9,
+    "sv_inventory_only": 9,
+    "fusion_pinned_cases": 2,
+    "policy_comparison_cases": 7,
+    "policy_eligible_cases": 6,
+    "policy_records": [
+      {
+        "id": "dync1h1-mrna-minimal",
+        "variant_id": "DYNC1H1-chr14-101980529",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.058823529411764705,
+        "openvax_v1": {
+          "sequence": "KRFHATISF",
+          "target_score": 1.9177,
+          "self_score": 0,
+          "n_targets": 1
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "KRFHATISF",
+            "changed_vs_ov1": false,
+            "target_score": 2.0943,
+            "self_score": 0,
+            "self_trim_sequence": "KRFHATISF",
+            "self_trim_target_score": 2.0943,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-v1": {
+            "sequence": "KRFHATISF",
+            "changed_vs_ov1": false,
+            "target_score": 2.006,
+            "self_score": 0,
+            "self_trim_sequence": "KRFHATISF",
+            "self_trim_target_score": 2.006,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "HGKRFHATI",
+            "changed_vs_ov1": true,
+            "target_score": 0.5568,
+            "self_score": 0,
+            "self_trim_sequence": "HGKRFHATI",
+            "self_trim_target_score": 0.5568,
+            "self_trim_self_score": 0
+          }
+        }
+      },
+      {
+        "id": "dync1h1-mrna-long",
+        "variant_id": "DYNC1H1-chr14-101980529",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.773972602739726,
+        "openvax_v1": {
+          "sequence": "LKHGKRFHATISFDTDTGLKQALETVNDYN",
+          "target_score": 4.9085,
+          "self_score": 0.0201,
+          "n_targets": 7
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQALETVNDYN",
+            "changed_vs_ov1": false,
+            "target_score": 3.6389,
+            "self_score": 0.4086,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 3.6389,
+            "self_trim_self_score": 0.1488
+          },
+          "presentation-ba-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQALETVNDYN",
+            "changed_vs_ov1": false,
+            "target_score": 4.2737,
+            "self_score": 0.2143,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 4.2737,
+            "self_trim_self_score": 0.0844
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQALETVNDYN",
+            "changed_vs_ov1": false,
+            "target_score": 3.9878,
+            "self_score": 0.1943,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 3.9878,
+            "self_trim_self_score": 0.0722
+          }
+        }
+      },
+      {
+        "id": "dync1h1-jlf",
+        "variant_id": "DYNC1H1-chr14-101980529",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.7608695652173914,
+        "openvax_v1": {
+          "sequence": "LKHGKRFHATISFDTDTGLKQA",
+          "target_score": 4.9085,
+          "self_score": 0.02,
+          "n_targets": 7
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQA",
+            "changed_vs_ov1": false,
+            "target_score": 3.6389,
+            "self_score": 0.1563,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 3.6389,
+            "self_trim_self_score": 0.1488
+          },
+          "presentation-ba-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQA",
+            "changed_vs_ov1": false,
+            "target_score": 4.2737,
+            "self_score": 0.0881,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 4.2737,
+            "self_trim_self_score": 0.0844
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "LKHGKRFHATISFDTDTGLKQA",
+            "changed_vs_ov1": false,
+            "target_score": 3.9878,
+            "self_score": 0.0751,
+            "self_trim_sequence": "KHGKRFHATISFDTDTGLKQA",
+            "self_trim_target_score": 3.9878,
+            "self_trim_self_score": 0.0722
+          }
+        }
+      },
+      {
+        "id": "dync1h1-cegat",
+        "variant_id": "DYNC1H1-chr14-101980529",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.6886792452830188,
+        "openvax_v1": {
+          "sequence": "KHGKRFHATISFDTDTGL",
+          "target_score": 4.9085,
+          "self_score": 0.02,
+          "n_targets": 7
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "HGKRFHATISFDTDTGLK",
+            "changed_vs_ov1": true,
+            "target_score": 3.6363,
+            "self_score": 0.1488,
+            "self_trim_sequence": "HGKRFHATISFDTDTGLK",
+            "self_trim_target_score": 3.6363,
+            "self_trim_self_score": 0.1488
+          },
+          "presentation-ba-v1": {
+            "sequence": "HGKRFHATISFDTDTGLK",
+            "changed_vs_ov1": true,
+            "target_score": 4.2724,
+            "self_score": 0.0844,
+            "self_trim_sequence": "HGKRFHATISFDTDTGLK",
+            "self_trim_target_score": 4.2724,
+            "self_trim_self_score": 0.0844
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "HGKRFHATISFDTDTGLK",
+            "changed_vs_ov1": true,
+            "target_score": 3.9867,
+            "self_score": 0.0722,
+            "self_trim_sequence": "HGKRFHATISFDTDTGLK",
+            "self_trim_target_score": 3.9867,
+            "self_trim_self_score": 0.0722
+          }
+        }
+      },
+      {
+        "id": "exoc4-jlf",
+        "variant_id": "EXOC4-chr7-133274996",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.6632653061224489,
+        "openvax_v1": {
+          "sequence": "SVIRTLSTIDDVEDRENEKGR",
+          "target_score": 0.0384,
+          "self_score": 0,
+          "n_targets": 1
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "changed_vs_ov1": true,
+            "target_score": 0.4326,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "self_trim_target_score": 0.4326,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "changed_vs_ov1": true,
+            "target_score": 0.2355,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "self_trim_target_score": 0.2355,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "changed_vs_ov1": true,
+            "target_score": 0.2217,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRENEKG",
+            "self_trim_target_score": 0.2217,
+            "self_trim_self_score": 0
+          }
+        }
+      },
+      {
+        "id": "exoc4-cegat",
+        "variant_id": "EXOC4-chr7-133274996",
+        "passes_rna_filters": true,
+        "cterm_coverage": 0.6632653061224489,
+        "openvax_v1": {
+          "sequence": "SVIRTLSTIDDVEDREN",
+          "target_score": 0.0384,
+          "self_score": 0,
+          "n_targets": 1
+        },
+        "alternatives": {
+          "presentation-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRE",
+            "changed_vs_ov1": true,
+            "target_score": 0.4326,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRE",
+            "self_trim_target_score": 0.4326,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRE",
+            "changed_vs_ov1": true,
+            "target_score": 0.2355,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRE",
+            "self_trim_target_score": 0.2355,
+            "self_trim_self_score": 0
+          },
+          "presentation-ba-cterm-v1": {
+            "sequence": "ISVIRTLSTIDDVEDRE",
+            "changed_vs_ov1": true,
+            "target_score": 0.2217,
+            "self_score": 0,
+            "self_trim_sequence": "ISVIRTLSTIDDVEDRE",
+            "self_trim_target_score": 0.2217,
+            "self_trim_self_score": 0
+          }
+        }
+      },
+      {
+        "id": "h1-2-cegat",
+        "variant_id": "H1_2-chr6-26055824",
+        "passes_rna_filters": false,
+        "cterm_coverage": null
+      }
+    ]
+  },
+  "siha": {
+    "dataset": "SiHa (GSM4785628) Cervical Carcinoma",
+    "antigen_category": "Viral Oncoprotein (HPV16 E7)",
+    "species": "Homo sapiens (GRCh38) + HPV16",
+    "source": "GEO GSM4785628 / SRA SRR12650977 via openvax/isovar",
+    "alleles": [
+      "HLA-A*24:02",
+      "HLA-B*40:02",
+      "HLA-C*03:04"
+    ],
+    "allele_provenance": "Cellosaurus CVCL_0032 (homozygous Class I)",
+    "isovar_coding_predictions": 13,
+    "admitted_without_attestation": 0,
+    "admitted_complete_orfs": 1,
+    "held_out_partial_orfs": 12,
+    "complete_e7_length_aa": 98,
+    "sample_l28f_residue": "F",
+    "canonical_np_041326_residue": "L",
+    "epitope_metrics": {
+      "total_predicted_epitopes": 7,
+      "all_window_self_filtered": 0,
+      "overlaps_targetable": 7,
+      "self_proteome_filtered": 0,
+      "target_non_self": 7,
+      "strong_binders_le_50nm": 1,
+      "binders_le_500nm": 4,
+      "best_ic50_nm": 38.55,
+      "best_ic50_peptide": "RAHYNIVTF",
+      "best_ic50_allele": "HLA-C*03:04",
+      "best_presentation_score": 0.6847,
+      "best_presentation_peptide": "RAHYNIVTF",
+      "best_presentation_allele": "HLA-C*03:04"
+    },
+    "l28f_spanning_metrics": {
+      "total_predicted_epitopes": 0,
+      "all_window_self_filtered": 0,
+      "overlaps_targetable": 0,
+      "self_proteome_filtered": 0,
+      "target_non_self": 0,
+      "strong_binders_le_50nm": 0,
+      "binders_le_500nm": 0,
+      "best_ic50_nm": null,
+      "best_ic50_peptide": null,
+      "best_ic50_allele": null,
+      "best_presentation_score": null,
+      "best_presentation_peptide": null,
+      "best_presentation_allele": null
+    },
+    "target_epitope_score": 3.0735
+  },
+  "hcc1395": {
+    "dataset": "HCC1395/BL Breast Carcinoma (SEQC2 + PRJNA934933)",
+    "antigen_category": "Matched-Normal Somatic SNV (ONT cDNA vs Direct RNA)",
+    "species": "Homo sapiens (GRCh38)",
+    "source": "SEQC2 truth VCF + PRJNA934933 ONT cDNA SRR23456710 & dRNA SRR23456709",
+    "alleles": [
+      "HLA-A*29:02",
+      "HLA-B*08:01",
+      "HLA-B*45:01",
+      "HLA-C*06:02",
+      "HLA-C*07:01"
+    ],
+    "allele_provenance": "Cellosaurus CVCL_1249",
+    "vcf_variants": 2,
+    "cdna_rna_translated": 1,
+    "cdna_ranked_under_default_5000nm_cutoff": 0,
+    "cdna_untranslated_excluded": 1,
+    "direct_rna_ranked_peptides": 0,
+    "per_variant": [
+      {
+        "gene": "PRDX5",
+        "variant": "chr11 g.64320895T>C",
+        "effect": "p.F157L",
+        "n_alt_reads": 22,
+        "n_supporting_fragments": 6,
+        "vaccine_peptide": "GKVRLLADPTGALGKETDLLLDDSL",
+        "combined_score": 0.0,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 17,
+          "all_window_self_filtered": 8,
+          "overlaps_targetable": 9,
+          "self_proteome_filtered": 0,
+          "target_non_self": 9,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 6518.2,
+          "best_ic50_peptide": "LLADPTGAL",
+          "best_ic50_allele": "HLA-B*08:01",
+          "best_presentation_score": 0.0481,
+          "best_presentation_peptide": "LLADPTGAL",
+          "best_presentation_allele": "HLA-B*08:01"
+        }
+      }
+    ],
+    "epitope_metrics": {
+      "total_predicted_epitopes": 17,
+      "all_window_self_filtered": 8,
+      "overlaps_targetable": 9,
+      "self_proteome_filtered": 0,
+      "target_non_self": 9,
+      "strong_binders_le_50nm": 0,
+      "binders_le_500nm": 0,
+      "best_ic50_nm": 6518.2,
+      "best_ic50_peptide": "LLADPTGAL",
+      "best_ic50_allele": "HLA-B*08:01",
+      "best_presentation_score": 0.0481,
+      "best_presentation_peptide": "LLADPTGAL",
+      "best_presentation_allele": "HLA-B*08:01"
+    }
+  },
+  "colo829": {
+    "dataset": "COLO829/BL Melanoma (SMaHT + CCLE)",
+    "antigen_category": "Matched-Normal Somatic SNV (Short-Read RNA)",
+    "species": "Homo sapiens (GRCh38)",
+    "source": "SMaHT somatic truth VCF + CCLE paired RNA SRR8615617",
+    "alleles": [
+      "HLA-A*01:01",
+      "HLA-B*08:01",
+      "HLA-B*40:02",
+      "HLA-C*03:04",
+      "HLA-C*07:06"
+    ],
+    "allele_provenance": "Cellosaurus CVCL_1137",
+    "vcf_variants": 8,
+    "rna_translated_ranked": 6,
+    "untranslated_excluded": 2,
+    "zero_rna_control_ranked": 0,
+    "per_variant": [
+      {
+        "gene": "ARHGAP5",
+        "variant": "chr14 g.32091979C>T",
+        "effect": "p.T437I",
+        "n_alt_reads": 337,
+        "n_supporting_fragments": 229,
+        "vaccine_peptide": "RVEMKEKFKKILEKIQFISPGQPWE",
+        "combined_score": 15.2594,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 3,
+          "all_window_self_filtered": 1,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 1,
+          "best_ic50_nm": 82.47,
+          "best_ic50_peptide": "EMKEKFKKI",
+          "best_ic50_allele": "HLA-B*08:01",
+          "best_presentation_score": 0.8804,
+          "best_presentation_peptide": "EMKEKFKKI",
+          "best_presentation_allele": "HLA-B*08:01"
+        }
+      },
+      {
+        "gene": "NAXD",
+        "variant": "chr13 g.110634738C>T",
+        "effect": "p.P205S",
+        "n_alt_reads": 94,
+        "n_supporting_fragments": 59,
+        "vaccine_peptide": "AQQPALIHGYRKAVLTSNHVEFSRL",
+        "combined_score": 0.4145,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 5,
+          "all_window_self_filtered": 3,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 834.67,
+          "best_ic50_peptide": "VLTSNHVEF",
+          "best_ic50_allele": "HLA-C*03:04",
+          "best_presentation_score": 0.1308,
+          "best_presentation_peptide": "VLTSNHVEF",
+          "best_presentation_allele": "HLA-C*03:04"
+        }
+      },
+      {
+        "gene": "SEMA4C",
+        "variant": "chr2 g.96864037G>A",
+        "effect": "p.R407W",
+        "n_alt_reads": 44,
+        "n_supporting_fragments": 29,
+        "vaccine_peptide": "LNFVKKHPLMEEQVGPWWSRPLLVK",
+        "combined_score": 0.0492,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 5,
+          "all_window_self_filtered": 3,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 1081.29,
+          "best_ic50_peptide": "VGPWWSRPL",
+          "best_ic50_allele": "HLA-C*03:04",
+          "best_presentation_score": 0.0245,
+          "best_presentation_peptide": "GPWWSRPLL",
+          "best_presentation_allele": "HLA-B*08:01"
+        }
+      },
+      {
+        "gene": "EPB41L2",
+        "variant": "chr6 g.130885227G>A",
+        "effect": "p.P568S",
+        "n_alt_reads": 165,
+        "n_supporting_fragments": 10,
+        "vaccine_peptide": "GVMDQSLMKDFSGAAGEISAYGPGL",
+        "combined_score": 0.0244,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 4,
+          "all_window_self_filtered": 2,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 1281.95,
+          "best_ic50_peptide": "LMKDFSGAA",
+          "best_ic50_allele": "HLA-B*08:01",
+          "best_presentation_score": 0.014,
+          "best_presentation_peptide": "LMKDFSGAA",
+          "best_presentation_allele": "HLA-B*08:01"
+        }
+      },
+      {
+        "gene": "SMG5",
+        "variant": "chr1 g.156265990G>A",
+        "effect": "p.P549L",
+        "n_alt_reads": 297,
+        "n_supporting_fragments": 201,
+        "vaccine_peptide": "GTRSPTLEPPRGRSEALDSLNGPLG",
+        "combined_score": 0.0184,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 2,
+          "all_window_self_filtered": 0,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 1374.85,
+          "best_ic50_peptide": "PPRGRSEAL",
+          "best_ic50_allele": "HLA-B*08:01",
+          "best_presentation_score": 0.2785,
+          "best_presentation_peptide": "PPRGRSEAL",
+          "best_presentation_allele": "HLA-B*08:01"
+        }
+      },
+      {
+        "gene": "SYT14",
+        "variant": "chr1 g.210155731C>T",
+        "effect": "p.S682F",
+        "n_alt_reads": 5,
+        "n_supporting_fragments": 5,
+        "vaccine_peptide": "DFQMSVSEMSCSESTSSCQSLEHGS",
+        "combined_score": 0.0,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 3,
+          "all_window_self_filtered": 2,
+          "overlaps_targetable": 1,
+          "self_proteome_filtered": 0,
+          "target_non_self": 1,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 4796.3,
+          "best_ic50_peptide": "FQMSVSEMS",
+          "best_ic50_allele": "HLA-B*40:02",
+          "best_presentation_score": 0.0005,
+          "best_presentation_peptide": "FQMSVSEMS",
+          "best_presentation_allele": "HLA-B*40:02"
+        }
+      }
+    ],
+    "epitope_metrics": {
+      "total_predicted_epitopes": 22,
+      "all_window_self_filtered": 11,
+      "overlaps_targetable": 11,
+      "self_proteome_filtered": 0,
+      "target_non_self": 11,
+      "strong_binders_le_50nm": 0,
+      "binders_le_500nm": 1,
+      "best_ic50_nm": 82.47,
+      "best_ic50_peptide": "EMKEKFKKI",
+      "best_ic50_allele": "HLA-B*08:01",
+      "best_presentation_score": 0.8804,
+      "best_presentation_peptide": "EMKEKFKKI",
+      "best_presentation_allele": "HLA-B*08:01"
+    }
+  },
+  "wlos0001": {
+    "dataset": "WLOS_0001 Canine Osteosarcoma",
+    "antigen_category": "Cross-Species Somatic SNV (Canine TP53)",
+    "species": "Canis lupus familiaris (CanFam3.1 / Ensembl 98)",
+    "source": "Gardner et al. (2019) Commun Biol, tumor RNA SRR8691780",
+    "alleles": [
+      "DLA-88*501:01",
+      "DLA-88*034:01"
+    ],
+    "allele_provenance": "Illustrative DLA-88*501:01 & DLA-88*034:01 (native DLA unpublished; TP53-only self reference)",
+    "vcf_variants": 1,
+    "rna_translated_ranked": 1,
+    "ranked_under_default_5000nm_cutoff": 0,
+    "gene": "TP53",
+    "n_alt_reads": 297,
+    "n_ref_reads": 107,
+    "vaccine_peptide": "LTIITLEDSSGNVLGRNSFEVCVCA",
+    "combined_score": 0.0,
+    "epitope_metrics": {
+      "total_predicted_epitopes": 17,
+      "all_window_self_filtered": 13,
+      "overlaps_targetable": 4,
+      "self_proteome_filtered": 0,
+      "target_non_self": 4,
+      "strong_binders_le_50nm": 0,
+      "binders_le_500nm": 0,
+      "best_ic50_nm": 8572.35,
+      "best_ic50_peptide": "NSFEVCVCA",
+      "best_ic50_allele": "DLA-88*501:01",
+      "best_presentation_score": 0.0024,
+      "best_presentation_peptide": "GRNSFEVCV",
+      "best_presentation_allele": "DLA-88*501:01"
+    }
+  },
+  "b16": {
+    "dataset": "B16-F10 Murine Melanoma",
+    "antigen_category": "Murine Somatic SNV & Frameshift",
+    "species": "Mus musculus (GRCm38 / Ensembl 93)",
+    "source": "Castle et al. (2012) B16-F10 fixture (tests/data/b16.f10)",
+    "alleles": [
+      "H2-K*b",
+      "H2-D*b"
+    ],
+    "allele_provenance": "C57BL/6 H-2b haplotype",
+    "vcf_variants": 5,
+    "rna_translated_ranked": 2,
+    "unexpressed_excluded": 3,
+    "per_variant": [
+      {
+        "gene": "Phip",
+        "variant": "chr9 g.82927102G>T",
+        "effect": "p.T441N",
+        "n_alt_reads": 17,
+        "vaccine_peptide": "MVAWDRHDNTVIHAVNNMTLKVWNS",
+        "combined_score": 1.4927,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 5,
+          "all_window_self_filtered": 1,
+          "overlaps_targetable": 4,
+          "self_proteome_filtered": 0,
+          "target_non_self": 4,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 1,
+          "best_ic50_nm": 470.34,
+          "best_ic50_peptide": "VIHAVNNM",
+          "best_ic50_allele": "H2-K*b",
+          "best_presentation_score": 0.4871,
+          "best_presentation_peptide": "VIHAVNNM",
+          "best_presentation_allele": "H2-K*b"
+        }
+      },
+      {
+        "gene": "Wdr13",
+        "variant": "chrX g.8125624C>A",
+        "effect": "p.S460I",
+        "n_alt_reads": 25,
+        "vaccine_peptide": "VERAAKAAVNKLQGHSAPVLDVIVN",
+        "combined_score": 0.0138,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 3,
+          "all_window_self_filtered": 1,
+          "overlaps_targetable": 2,
+          "self_proteome_filtered": 0,
+          "target_non_self": 2,
+          "strong_binders_le_50nm": 0,
+          "binders_le_500nm": 0,
+          "best_ic50_nm": 1233.88,
+          "best_ic50_peptide": "SAPVLDVIV",
+          "best_ic50_allele": "H2-D*b",
+          "best_presentation_score": 0.5371,
+          "best_presentation_peptide": "SAPVLDVIV",
+          "best_presentation_allele": "H2-D*b"
+        }
+      }
+    ],
+    "epitope_metrics": {
+      "total_predicted_epitopes": 8,
+      "all_window_self_filtered": 2,
+      "overlaps_targetable": 6,
+      "self_proteome_filtered": 0,
+      "target_non_self": 6,
+      "strong_binders_le_50nm": 0,
+      "binders_le_500nm": 1,
+      "best_ic50_nm": 470.34,
+      "best_ic50_peptide": "VIHAVNNM",
+      "best_ic50_allele": "H2-K*b",
+      "best_presentation_score": 0.5371,
+      "best_presentation_peptide": "SAPVLDVIV",
+      "best_presentation_allele": "H2-D*b"
+    }
+  },
+  "cta": {
+    "dataset": "OncoRef CTA Admission & Self-Proteome Gate",
+    "antigen_category": "Shared Self / Cancer-Testis Antigen (CTA)",
+    "species": "Homo sapiens (GRCh38 / Ensembl 93)",
+    "source": "oncoref CTA catalog (HPA / GTEx / TCGA / TARGET / Beat AML) + Ensembl 93",
+    "alleles": [
+      "HLA-A*02:01",
+      "HLA-A*24:02",
+      "HLA-B*07:02"
+    ],
+    "allele_provenance": "Illustrative common HLA-I panel (threshold 5.0 TPM)",
+    "evaluated_cases": 7,
+    "admitted_count": 3,
+    "held_out_count": 3,
+    "rejected_count": 1,
+    "gate_results": [
+      {
+        "gene": "PRAME",
+        "gene_id": "ENSG00000185686",
+        "tpm": 25.0,
+        "role": "High-expression canonical CTA",
+        "status": "admitted",
+        "rationale_code": "cta_canonical_expression_pass",
+        "oncoref_status": "canonical_default",
+        "protein_length_aa": 509,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "CTAG1B",
+        "gene_id": "ENSG00000184033",
+        "tpm": 25.0,
+        "role": "High-expression canonical CTA (NY-ESO-1)",
+        "status": "admitted",
+        "rationale_code": "cta_canonical_expression_pass",
+        "oncoref_status": "canonical_default",
+        "protein_length_aa": 180,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "MAGEA4",
+        "gene_id": "ENSG00000147381",
+        "tpm": 25.0,
+        "role": "High-expression canonical CTA (MAGE family)",
+        "status": "admitted",
+        "rationale_code": "cta_canonical_expression_pass",
+        "oncoref_status": "canonical_default",
+        "protein_length_aa": 317,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "PRAME",
+        "gene_id": "ENSG00000185686",
+        "tpm": 1.0,
+        "role": "Below-threshold CTA control",
+        "status": "held_out",
+        "rationale_code": "cta_expression_below_threshold",
+        "oncoref_status": "canonical_default",
+        "protein_length_aa": 509,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "BIRC5",
+        "gene_id": "ENSG00000089685",
+        "tpm": 25.0,
+        "role": "Non-canonical (normal tissue expression)",
+        "status": "held_out",
+        "rationale_code": "cta_noncanonical_held_out",
+        "oncoref_status": "excluded_normal_expression",
+        "protein_length_aa": 165,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "CTAG2",
+        "gene_id": "ENSG00000126890",
+        "tpm": 25.0,
+        "role": "Non-canonical (somatic leak review)",
+        "status": "held_out",
+        "rationale_code": "cta_noncanonical_held_out",
+        "oncoref_status": "excluded_somatic_leak",
+        "protein_length_aa": 210,
+        "excluded_cta_genes": 2698
+      },
+      {
+        "gene": "ALB",
+        "gene_id": "ENSG00000163631",
+        "tpm": 25.0,
+        "role": "Normal housekeeping/liver protein (fail-closed)",
+        "status": "rejected_error",
+        "rationale_code": "not_in_oncoref_cta_universe",
+        "error": "Gene ENSG00000163631 is not in oncoref's CTA candidate universe",
+        "protein_length_aa": 609
+      }
+    ],
+    "scored_ctas": [
+      {
+        "gene": "PRAME",
+        "protein_length_aa": 509,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 111,
+          "all_window_self_filtered": 6,
+          "overlaps_targetable": 111,
+          "self_proteome_filtered": 6,
+          "target_non_self": 105,
+          "strong_binders_le_50nm": 6,
+          "binders_le_500nm": 30,
+          "best_ic50_nm": 6.66,
+          "best_ic50_peptide": "NLTHVLYPV",
+          "best_ic50_allele": "HLA-A*02:01",
+          "best_presentation_score": 0.9329,
+          "best_presentation_peptide": "TLAKFSPYL",
+          "best_presentation_allele": "HLA-A*02:01"
+        }
+      },
+      {
+        "gene": "CTAG1B",
+        "protein_length_aa": 180,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 39,
+          "all_window_self_filtered": 0,
+          "overlaps_targetable": 39,
+          "self_proteome_filtered": 0,
+          "target_non_self": 39,
+          "strong_binders_le_50nm": 3,
+          "binders_le_500nm": 11,
+          "best_ic50_nm": 19.21,
+          "best_ic50_peptide": "RLLEFYLAM",
+          "best_ic50_allele": "HLA-A*02:01",
+          "best_presentation_score": 0.7859,
+          "best_presentation_peptide": "APRGPHGGA",
+          "best_presentation_allele": "HLA-B*07:02"
+        }
+      },
+      {
+        "gene": "MAGEA4",
+        "protein_length_aa": 317,
+        "epitope_metrics": {
+          "total_predicted_epitopes": 42,
+          "all_window_self_filtered": 0,
+          "overlaps_targetable": 42,
+          "self_proteome_filtered": 0,
+          "target_non_self": 42,
+          "strong_binders_le_50nm": 6,
+          "binders_le_500nm": 15,
+          "best_ic50_nm": 13.34,
+          "best_ic50_peptide": "KVLEHVVRV",
+          "best_ic50_allele": "HLA-A*02:01",
+          "best_presentation_score": 0.9884,
+          "best_presentation_peptide": "KVLEHVVRV",
+          "best_presentation_allele": "HLA-A*02:01"
+        }
+      }
+    ],
+    "epitope_metrics": {
+      "total_predicted_epitopes": 192,
+      "all_window_self_filtered": 6,
+      "overlaps_targetable": 192,
+      "self_proteome_filtered": 6,
+      "target_non_self": 186,
+      "strong_binders_le_50nm": 15,
+      "binders_le_500nm": 56,
+      "best_ic50_nm": 6.66,
+      "best_ic50_peptide": "NLTHVLYPV",
+      "best_ic50_allele": "HLA-A*02:01",
+      "best_presentation_score": 0.9884,
+      "best_presentation_peptide": "KVLEHVVRV",
+      "best_presentation_allele": "HLA-A*02:01"
+    }
+  }
+}

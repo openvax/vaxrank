@@ -24,8 +24,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monos
 <body>
 <h1>Vaxrank Run Comparison</h1>
 <p>
-  <strong>Run A:</strong> {{ run_a.label | e }} ({{ run_a.ranked_count }} targets) &mdash; <code>{{ run_a.path | e }}</code><br>
-  <strong>Run B:</strong> {{ run_b.label | e }} ({{ run_b.ranked_count }} targets) &mdash; <code>{{ run_b.path | e }}</code>
+  <strong>Run A:</strong> {{ run_a.label | e }} ({{ run_a.ranked_count }} targets, {{ run_a.ranking_basis | e }}) &mdash; <code>{{ run_a.path | e }}</code><br>
+  <strong>Run B:</strong> {{ run_b.label | e }} ({{ run_b.ranked_count }} targets, {{ run_b.ranking_basis | e }}) &mdash; <code>{{ run_b.path | e }}</code>
+  {% if rp.comparable is false %}<br>Ranking bases do not support a rank correlation or cause of change.{% endif %}
   {% if policies_differ %}<br><span class="badge badge-shifted">Selection policies differ between runs</span>{% endif %}
 </p>
 
@@ -62,7 +63,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monos
 <thead><tr>
   <th>Target</th>
   <th>Rank (A &rarr; B)</th>
-  <th>Combined score</th>
+  <th>Ranking score</th>
   <th>Expression</th>
   <th>{% if show_seqs %}Peptide sequence (A &rarr; B){% else %}Window{% endif %}</th>
   <th>Attribution</th>

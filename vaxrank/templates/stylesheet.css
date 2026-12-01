@@ -25,7 +25,13 @@ p { line-height: 1.45; }
 .candidate-ranking th:nth-child(5) { width: 20%; }
 .overview-strip { margin: 0.6em 0 0.9em; padding: 0.55em 0.8em; background: #eef4f8; border-left: 3px solid #326681; font-size: 12px; }
 .badge { display: inline-block; padding: 0.1em 0.42em; border-radius: 3px; font-size: 10px; font-weight: bold; vertical-align: middle; margin-left: 0.25em; }
-.badge-ms { background: #dff2e3; color: #19632b; border: 1px solid #9bd1a7; }
+.badge-ms, .badge-ms-direct { background: #dff2e3; color: #19632b; border: 1px solid #9bd1a7; text-decoration: none; }
+.badge-ms-typed { background: #e1f0fa; color: #17527c; border: 1px solid #9cc4e2; text-decoration: none; }
+.badge-ms-other { background: #fff3d6; color: #7c4700; border: 1px solid #e6c373; text-decoration: none; }
+.badge-ms-unavail { background: #eef1f5; color: #475569; border: 1px solid #cbd5e1; text-decoration: none; }
+.ms-counts-table, .ms-details-table { table-layout: fixed; width: 100%; font-size: 9px; }
+.ms-counts-table th, .ms-counts-table td, .ms-details-table th, .ms-details-table td { padding: 0.25em 0.35em; overflow-wrap: break-word; }
+.badge-ms, .badge-ms-direct, .badge-ms-typed, .badge-ms-other, .badge-ms-unavail { white-space: normal; overflow-wrap: break-word; }
 .badge-tp { background: #e6eff6; color: #214e6b; border: 1px solid #b5cfe0; font-weight: normal; }
 .badge-clean { background: #edf5ef; color: #246135; border: 1px solid #b8d8c0; font-weight: normal; }
 .badge-review { background: #fff0d9; color: #8c4a00; border: 1px solid #e6b873; }

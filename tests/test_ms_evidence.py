@@ -631,3 +631,308 @@ def test_evidence_store_cross_species_and_missing_manifest_rejection(tmp_path, m
     feat = support_features([norm], 'H2-Kb')
     assert feat['resolved'] == 6.0
     assert feat['direct'] is True
+
+
+def test_printable_ms_attribution_badges_counts_and_pdf_745(tmp_path):
+    """#745 (2026-11-30 acceptance criteria):
+    - Two source genes sharing one emitted sequence (direct matching restriction),
+    - One multi-allelic donor (typed-source overlap),
+    - One verified monoallelic observation on a DIFFERENT allele (explicitly labeled, +0 score),
+    - One unavailable MS query.
+    Verifies run-level and per-design counts, shared-source deduplication (source rows vs
+    unique emitted windows), separate observation vs score contribution (including +0),
+    HTML/ASCII reports, and printable PDF text without expanding HTML controls.
+    """
+    import json
+    from mhctools.pred import Prediction
+    from vaxrank.candidate_epitope import CandidateEpitope
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.ms_evidence import score_frame
+    from vaxrank.patient_info import PatientInfo
+    from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
+    from vaxrank.report import TemplateDataCreator, make_ascii_report, make_html_report
+    from vaxrank.vaccine_antigen import (
+        ATTESTATION_ADMITTED,
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+    from vaxrank.vaccine_peptide import VaccinePeptide
+
+    keys = ['prediction_id', 'peptide', 'peptide_offset', 'allele']
+    cfg = EpitopeConfig(ms_evidence=dict(base_score='base', soft_threshold=0.1))
+
+    # 1) Direct matching monoallelic restriction on patient allele HLA-A*02:01 (shared by 2 genes)
+    obs_direct = observation(
+        observation_id='obs-direct-1',
+        peptide='GILGFVFTL',
+        restriction=A,
+        restriction_basis='monoallelic',
+        monoallelic_verified=True,
+        mhc_species='Homo sapiens',
+        mhc_class='I',
+        references=['pmid:31000001'],
+        source_dataset='HLA Ligand Atlas',
+        source_assay_id='ASSAY-DIRECT-1',
+        unit_id='origin:direct-1',
+        unit_kind='engineered_origin',
+    )
+    # 2) Multi-allelic typed-source donor overlapping patient allele HLA-A*02:01
+    obs_typed = observation(
+        observation_id='obs-typed-2',
+        peptide='NLVPMVATV',
+        restriction='',
+        restriction_basis='unknown',
+        monoallelic_verified=False,
+        typed_alleles=[A, 'HLA-B*44:02'],
+        mhc_species='Homo sapiens',
+        mhc_class='I',
+        references=['pmid:31000002'],
+        source_dataset='Abelin 2019',
+        source_assay_id='ASSAY-TYPED-2',
+        unit_id='donor:multi-2',
+        unit_kind='native_donor',
+    )
+    # 3) Verified monoallelic on a DIFFERENT allele (HLA-B*07:02 vs patient HLA-A*02:01)
+    #    with base=1.0 so adjusted=1.0 -> score increment is exactly +0 while observation is real!
+    obs_diff = observation(
+        observation_id='obs-diff-3',
+        peptide='FLKEKGGLV',
+        restriction=B,
+        restriction_basis='monoallelic',
+        monoallelic_verified=True,
+        mhc_species='Homo sapiens',
+        mhc_class='I',
+        references=['pmid:31000003'],
+        source_dataset='Sarkizova 2020',
+        source_assay_id='ASSAY-DIFF-3',
+        unit_id='origin:diff-3',
+        unit_kind='engineered_origin',
+    )
+
+    frame = pd.DataFrame([
+        dict(
+            prediction_id='p-direct', peptide='GILGFVFTL', peptide_offset=4, allele=A,
+            kind='pMHC_affinity', prediction_method_name='fixture', predictor_version='1',
+            value=80.0, score=None, percentile_rank=0.5, base=0.4,
+            hitlist_ms_records_json=json.dumps([obs_direct]),
+            hitlist_ms_availability='captured',
+        ),
+        dict(
+            prediction_id='p-typed', peptide='NLVPMVATV', peptide_offset=4, allele=A,
+            kind='pMHC_affinity', prediction_method_name='fixture', predictor_version='1',
+            value=120.0, score=None, percentile_rank=1.0, base=0.35,
+            hitlist_ms_records_json=json.dumps([obs_typed]),
+            hitlist_ms_availability='captured',
+        ),
+        dict(
+            prediction_id='p-diff', peptide='FLKEKGGLV', peptide_offset=4, allele=A,
+            kind='pMHC_affinity', prediction_method_name='fixture', predictor_version='1',
+            value=15.0, score=None, percentile_rank=0.1, base=1.0,
+            hitlist_ms_records_json=json.dumps([obs_diff]),
+            hitlist_ms_availability='captured',
+        ),
+        dict(
+            prediction_id='p-unavail', peptide='KLVVVGAVV', peptide_offset=4, allele=A,
+            kind='pMHC_affinity', prediction_method_name='fixture', predictor_version='1',
+            value=60.0, score=None, percentile_rank=0.4, base=0.5,
+            hitlist_ms_records_json='[]',
+            hitlist_ms_availability='unavailable',
+        ),
+    ])
+    scores = score_frame(frame, cfg, group_keys=keys)
+    ms_map = scores.attrs['ms_scoring']
+
+    def _make_vp(gene_name, source_id, window_seq, pep_seq, pred_id):
+        trace_by_allele = ms_map[(pred_id, pep_seq, 4)]
+        score_val = float(scores.loc[(pred_id, pep_seq, 4, A)])
+        pred = Prediction(
+            peptide=pep_seq, allele=A, kind='pMHC_affinity',
+            value=80.0, score=score_val, percentile_rank=0.5,
+            predictor_name='fixture',
+        )
+        ep = CandidateEpitope(
+            sequence=pep_seq,
+            source_sequence=window_seq,
+            offset=4,
+            predictions={'pMHC_affinity': {'fixture': {'1': (pred,)}}},
+            overlaps_mutation=True,
+            overlaps_targetable=True,
+            occurs_in_reference=False,
+            occurs_in_non_CTA_reference=False,
+            patient_alleles=(A,),
+            per_allele_scores={A: score_val},
+            ms_scoring=trace_by_allele,
+        )
+        ag = VaccineAntigen(
+            kind='mutation',
+            amino_acids=window_seq,
+            targetable_mask=TargetableMask((AminoAcidInterval(4, 13),)),
+            tumor_specificity=TumorSpecificityAttestation(
+                status=ATTESTATION_ADMITTED,
+                evidence_kind='somatic_variant',
+                evidence_source='test',
+                patient_specific=True,
+                rationale_code='somatic_variant',
+            ),
+            gene_name=gene_name,
+            gene_id=f'ENSG_{gene_name}',
+            source_identifier=source_id,
+        )
+        vp = VaccinePeptide(
+            antigen=ag,
+            epitopes=[ep],
+            combined_score_expr='target_epitope_score',
+        )
+        return ag, [vp]
+
+    shared_window = 'AAAAGILGFVFTLAAAAAAAAAAAA'
+    typed_window = 'CCCCNLVPMVATVCCCCCCCCCCCC'
+    diff_window = 'DDDDFLKEKGGLVDDDDDDDDDDDD'
+    unavail_window = 'EEEEKLVVVGAVVEEEEEEEEEEEE'
+
+    ranked = [
+        _make_vp('GENE_SHARED_A', 'src-shared-a', shared_window, 'GILGFVFTL', 'p-direct'),
+        _make_vp('GENE_SHARED_B', 'src-shared-b', shared_window, 'GILGFVFTL', 'p-direct'),
+        _make_vp('GENE_TYPED', 'src-typed', typed_window, 'NLVPMVATV', 'p-typed'),
+        _make_vp('GENE_DIFF_ALLELE', 'src-diff', diff_window, 'FLKEKGGLV', 'p-diff'),
+        _make_vp('GENE_UNAVAIL', 'src-unavail', unavail_window, 'KLVVVGAVV', 'p-unavail'),
+    ]
+
+    products = assemble_peptide_constructs(
+        ranked,
+        PeptideConstructConfig(
+            min_antigen_length_aa=25,
+            max_antigen_length_aa=25,
+            max_constructs=10,
+            antigens_per_construct=1,
+        ),
+    )
+    # 5 source rows deduplicate into 4 unique emitted peptide constructs
+    assert len(products) == 4
+
+    tdata = TemplateDataCreator(
+        ranked,
+        PatientInfo('P-MS-745'),
+        final_review='',
+        reviewers='',
+        args_for_report={'manufacturability': False, 'wt_epitopes': False},
+        input_json_file=None,
+        products={'peptide': products},
+    ).compute_template_data()
+
+    ms_report = tdata['ms_report']
+    assert ms_report is not None
+    rc = ms_report['run_counts']
+    assert rc['queried_distinct_peptides'] == 4
+    assert rc['with_eligible_public_observations'] == 3
+    assert rc['with_typed_source_overlap'] == 1
+    assert rc['with_direct_matching_restriction'] == 1
+    assert rc['with_different_allele_monoallelic'] == 1
+    assert rc['unavailable_queries'] == 1
+    # 2 shared-sequence genes + 1 typed gene gained score => 3 source rows, 2 unique emitted windows!
+    assert rc['source_rows_with_score_gain'] == 3
+    assert rc['unique_emitted_windows_with_score_gain'] == 2
+
+    # Per-design counts match for the emitted peptide design
+    assert len(ms_report['designs']) == 1
+    dc = ms_report['designs'][0]['counts']
+    assert dc['queried_distinct_peptides'] == 4
+    assert dc['with_eligible_public_observations'] == 3
+    assert dc['with_typed_source_overlap'] == 1
+    assert dc['with_direct_matching_restriction'] == 1
+    assert dc['unavailable_queries'] == 1
+    assert dc['source_rows_with_score_gain'] == 3
+    assert dc['unique_emitted_windows_with_score_gain'] == 2
+
+    from vaxrank.ms_report import build_ms_report_summary
+    assert build_ms_report_summary(ranked, [], {})['run_counts']['unique_emitted_windows_with_score_gain'] == 0
+    minimal = assemble_peptide_constructs(ranked, PeptideConstructConfig(
+        antigen_content='minimal_epitope', min_antigen_length_aa=8, max_antigen_length_aa=12,
+        max_constructs=10, antigens_per_construct=1))
+    minimal_data = TemplateDataCreator(ranked, PatientInfo('P-MS-745'), '', '',
+        args_for_report={'manufacturability': False, 'wt_epitopes': False}, input_json_file=None,
+        products={'peptide': minimal}).compute_template_data()
+    assert minimal_data['ms_report']['designs'][0]['counts']['unique_emitted_windows_with_score_gain'] == 2
+
+    html_path = tmp_path / 'ms_report.html'
+    txt_path = tmp_path / 'ms_report.txt'
+    make_html_report(tdata, str(html_path))
+    make_ascii_report(tdata, str(txt_path))
+    html_text = html_path.read_text(encoding='utf-8')
+    txt_text = txt_path.read_text(encoding='utf-8')
+
+    expected_tokens = (
+        'MS: direct matching restriction',
+        'MS: source typed for relevant allele',
+        'MS: verified monoallelic on different allele',
+        'HLA-B*07:02',
+        'MS: query unavailable',
+        'score +0',
+        'ASSAY-DIRECT-1',
+        'PMID:31000001',
+        'ASSAY-TYPED-2',
+        'PMID:31000002',
+        'ASSAY-DIFF-3',
+        'PMID:31000003',
+    )
+    for token in expected_tokens:
+        assert token in html_text, f'Missing {token!r} in HTML report'
+        assert token in txt_text, f'Missing {token!r} in ASCII report'
+
+    # Render printable PDF via WeasyPrint and extract visible rendered text directly
+    # from the laid-out PDF box tree (without expanding any HTML <details> controls!)
+    weasyprint = pytest.importorskip('weasyprint')
+    doc = weasyprint.HTML(string=html_text, base_url=str(tmp_path)).render()
+    assert len(doc.pages) >= 1
+
+    rendered_chunks = []
+    max_overflow_px = 0.0
+    for page in doc.pages:
+        page_right = page.width
+
+        for box in page._page_box.descendants():
+            text_val = getattr(box, 'text', None)
+            if isinstance(text_val, str) and text_val.strip():
+                rendered_chunks.append(text_val)
+            bx = getattr(box, 'position_x', None)
+            bw = getattr(box, 'width', None)
+            if bx is not None and bw is not None and bw > 0:
+                overflow = (bx + bw) - page_right
+                if overflow > max_overflow_px:
+                    max_overflow_px = overflow
+
+    import re
+    pdf_visible_text = re.sub(r'-\s+', '-', ' '.join(rendered_chunks))
+    for token in expected_tokens:
+        assert token in pdf_visible_text, f'Missing {token!r} in printable PDF text'
+    # Also verify PDF prints cleanly within A4 width bounds
+    assert max_overflow_px <= 2.0, f'Printable PDF overflowed page width by {max_overflow_px:.1f}px'
+
+
+
+def test_annotation_only_ms_uses_query_scope_and_reported_restriction():
+    from vaxrank.ms_report import build_ms_report_summary, captured_summaries
+
+    observed = dict(peptide='GILGFVFTL', has_ptm=False, mhc_species='Homo sapiens',
+                    mhc_class='I', peptide_mhc_restriction=A, restriction_evidence='predicted',
+                    source_assay_id='fixture-assay')
+    query = dict(status='captured', query=dict(peptides=['GILGFVFTL', 'AAAAAAAAA'],
+                     mhc_species=['Homo sapiens']),
+                 species_observations={'Homo sapiens': {'rows': [observed]}})
+    stale = dict(status='stale', query=dict(peptides=['CCCCCCCCC'], mhc_species=['Homo sapiens']))
+    captures = captured_summaries({'hitlist_local_queries': [query, stale]}, {}, [A])
+    row = captures['GILGFVFTL']
+    assert row['tier'] == 'exact_ligand_observed_elsewhere'
+    assert row['score_increment'] == 0
+    assert row['citation'] == 'fixture-assay'
+    assert captures['CCCCCCCCC']['unavailable']
+    assert captures['AAAAAAAAA']['tier'] == 'none'
+    counts = build_ms_report_summary([], [], captures)['run_counts']
+    assert counts['queried_distinct_peptides'] == 3
+    assert counts['with_typed_source_overlap'] == counts['with_direct_matching_restriction'] == 0
+    assert counts['with_eligible_public_observations'] == counts['unavailable_queries'] == 1
+    assert counts['unique_emitted_windows_with_score_gain'] == 0
+    wrong_species = captured_summaries({'hitlist_local_queries': [query]}, {}, ['H2-K*b'])
+    assert wrong_species['GILGFVFTL']['unavailable']

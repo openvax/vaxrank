@@ -1,0 +1,75 @@
+<section class="appendix" id="ms-evidence">
+<h2>Mass-spectrometry (MS) immunopeptidomics evidence</h2>
+<p class="note">Each peptide counts once per scope. A shared emitted sequence can represent several ranked sources.</p>
+
+<table class="pure-table pure-table-bordered ms-counts-table">
+<thead>
+<tr>
+  <th style="width: 22%;">Scope</th>
+  <th>Queried peptides</th>
+  <th>Peptides with evidence</th>
+  <th>Typed-source overlap</th>
+  <th>Direct matching</th>
+  <th>Diff.-allele monoallelic</th>
+  <th>Unavailable queries</th>
+  <th>Source rows (+score)</th>
+  <th>Unique windows (+score)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><strong>Run</strong></td>
+  <td>{{ ms_report.run_counts.queried_distinct_peptides }}</td>
+  <td>{{ ms_report.run_counts.with_eligible_public_observations }}</td>
+  <td>{{ ms_report.run_counts.with_typed_source_overlap }}</td>
+  <td>{{ ms_report.run_counts.with_direct_matching_restriction }}</td>
+  <td>{{ ms_report.run_counts.with_different_allele_monoallelic }}</td>
+  <td>{{ ms_report.run_counts.unavailable_queries }}</td>
+  <td>{{ ms_report.run_counts.source_rows_with_score_gain }}</td>
+  <td>{{ ms_report.run_counts.unique_emitted_windows_with_score_gain }}</td>
+</tr>
+{% for design in ms_report.designs %}
+<tr>
+  <td><strong>Emitted design: {{ design.modality | e }}</strong></td>
+  <td>{{ design.counts.queried_distinct_peptides }}</td>
+  <td>{{ design.counts.with_eligible_public_observations }}</td>
+  <td>{{ design.counts.with_typed_source_overlap }}</td>
+  <td>{{ design.counts.with_direct_matching_restriction }}</td>
+  <td>{{ design.counts.with_different_allele_monoallelic }}</td>
+  <td>{{ design.counts.unavailable_queries }}</td>
+  <td>{{ design.counts.source_rows_with_score_gain }}</td>
+  <td>{{ design.counts.unique_emitted_windows_with_score_gain }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+
+{% if ms_report.detail_rows %}
+<h3 id="ms-evidence-details">Captured MS evidence details</h3>
+<p class="note">Strongest captured observation per distinct short peptide. Full per-observation receipts remain in the native evidence file.</p>
+<table class="pure-table pure-table-bordered ms-details-table">
+<thead>
+<tr>
+  <th style="width: 11%;">Peptide</th>
+  <th style="width: 13%;">Source gene(s)</th>
+  <th style="width: 19%;">Strongest captured evidence</th>
+  <th style="width: 15%;">Evaluated / observed allele</th>
+  <th style="width: 19%;">Score &amp; eligibility impact</th>
+  <th style="width: 23%;">Assay / study citation</th>
+</tr>
+</thead>
+<tbody>
+{% for row in ms_report.detail_rows %}
+<tr>
+  <td><code>{{ row.peptide | e }}</code></td>
+  <td>{{ row.genes | join(', ') | e if row.genes else '—' }}</td>
+  <td>{% if row.badge_class %}<span class="badge {{ row.badge_class }}">{{ row.label | e }}</span>{% else %}{{ row.label | e }}{% endif %}</td>
+  <td>{% if row.tier == 'different_allele_monoallelic' and row.observed_allele %}<strong>{{ row.observed_allele | e }}</strong> (evaluated for {{ row.credited_allele | e }}){% elif row.credited_allele %}{{ row.credited_allele | e }}{% else %}—{% endif %}</td>
+  <td>Observation: {{ 'yes' if row.has_eligible_observation else ('unavailable' if row.unavailable else 'none') }} &middot; Allele score change: <strong>{{ row.score_increment_display | e }}</strong> &middot; {{ row.eligibility_label | e }}</td>
+  <td>{% if row.citation %}{% if row.citation_url %}<a href="{{ row.citation_url | e }}">{{ row.citation | e }}</a>{% else %}{{ row.citation | e }}{% endif %}{% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</section>
