@@ -1,0 +1,9 @@
+<section class="appendix">
+<h2>Longitudinal selection</h2>
+<p>{{ longitudinal_selection.policy.name | e }}. Measured support is evaluated before construct allocation. Original and selected ranks are shown for each source.</p>
+<table class="pure-table pure-table-bordered" style="table-layout:fixed;width:100%;overflow-wrap:anywhere"><thead><tr><th>Source and rank</th><th>Candidate window</th><th>Selection decision</th><th>Assay findings</th></tr></thead>
+<tbody>{% for d in longitudinal_selection.decisions %}{% for w in d.windows %}
+<tr><td>{{ d.source_identifier | e }}<br>{{ d.original_rank }} → {{ d.selected_rank | default('excluded', true) }}</td>
+<td><code>{{ w.sequence | e }}</code><br>Original score {{ "%.4g"|format(w.original_score) }}</td>
+<td>{{ w.reason | e }}{% if w.expression_note %}<br>{{ w.expression_note | e }}{% endif %}</td><td>{% for a in w.assessments %}{{ a.assay | e }}{% if a.measurement %} ({{ a.measurement | e }}{% if a.unit %}, {{ a.unit | e }}{% endif %}){% endif %} · {{ a.status | replace('_',' ') | e }}{% if a.libraries %} · {{ a.libraries | join(", ") | e }}{% endif %}{% if a.unresolved_positive_regions %} · Earlier positive site awaiting reassessment: {{ a.unresolved_positive_regions | join(", ") | e }}{% endif %}{% if a.trajectory %} · {{ a.trajectory | replace('_',' ') | e }}<br>Scheduled {{ a.latest_scheduled | default('unknown', true) | e }}, assessed {{ a.latest_assessed | default('unknown', true) | e }}, last positive {{ a.last_positive | default('none', true) | e }}{% endif %}<br>{% else %}No matching measurement{% endfor %}</td></tr>
+{% endfor %}{% endfor %}</tbody></table></section>

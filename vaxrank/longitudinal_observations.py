@@ -239,11 +239,12 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
     for key, groups in sorted(series.items(), key=lambda item: (
             item[0][:-1], item[0][-1] is not None, item[0][-1])):
         target, resolution, assay, measure, unit, threshold = key
+        assay_power = min_power.get(assay) if isinstance(min_power, dict) else min_power
         timeline = []
         for tp in ordered + ([""] if any(not t for t, _ in groups) else []):
             region_ids = sampled[tp] | {r for t, r in groups if t == tp}
             regions = [
-                _region(r, groups.get((tp, r), ()), min_power)
+                _region(r, groups.get((tp, r), ()), assay_power)
                 for r in sorted(region_ids)
             ]
             states = {r["state"] for r in regions}
