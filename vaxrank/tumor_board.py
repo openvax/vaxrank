@@ -424,20 +424,12 @@ def build_tumor_board_dossier(
             )
             if clonality_rec is not None:
                 tumor_evolution_and_mhc["clonality"] = clonality_rec.to_dict()
-        if isinstance(longitudinal_observations, dict):
-            summary_targets = (
-                (longitudinal_observations.get("summary") or {}).get("targets")
-                or longitudinal_observations.get("targets")
-                or {}
-            )
-            for key in (
-                base_id,
-                getattr(antigen, "source_identifier", "") or "",
-                gene_name or "",
-            ):
-                if key and key in summary_targets:
-                    tumor_evolution_and_mhc["longitudinal_observations"] = summary_targets[key]
-                    break
+        if longitudinal_observations:
+            from .longitudinal_observations import candidate_assessments
+
+            assessments = candidate_assessments(longitudinal_observations, antigen, source)
+            if assessments:
+                tumor_evolution_and_mhc["longitudinal_observations"] = assessments
 
         # Layer 4: Immunogenicity & epitope geometry (scan all target epitopes;
         # prefer unmasked/retained alleles for best_rank/best_allele)

@@ -1,0 +1,6 @@
+=== Assay observations by visit ===
+Ordered visits: {{ assay_observations.ordered_timepoints | join(' -> ') }}
+Each region counts once per visit and measurement.
+{% for row in assay_observations.rows %}
+  {{ row.target_id }} [{{ row.assay }} / {{ row.measurement_type }} ({{ row.unit }}){% if row.target_resolution %}; {{ row.target_resolution }}{% endif %}]: {{ row.trajectory_label }} | latest sched={{ row.latest_scheduled_timepoint | default("unknown", true) }}, assessed={{ row.latest_adequately_assessed_timepoint | default("unassessed", true) }}, detected={{ row.latest_detected_timepoint | default("none", true) }} | {{ row.visits | join("; ") }}{% if row.notes %} | caveats: {{ row.notes | join('; ') }}{% endif %}
+{% endfor %}

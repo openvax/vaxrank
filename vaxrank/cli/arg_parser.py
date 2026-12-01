@@ -634,9 +634,8 @@ def add_output_args(arg_parser):
         action="append",
         default=None,
         metavar="PATH",
-        help="Repeatable path to unified per-assay longitudinal observations "
-             "(JSON/TSV/CSV) reconciling specimens, regions, aliquots, repeat "
-             "pipelines, and timepoints (#993).")
+        help="Assay measurements by target, visit and region (JSON, TSV or CSV). "
+             "Repeat to include multiple files for the same patient.")
     design_group.add_argument(
         "--clonality-input",
         action="append",

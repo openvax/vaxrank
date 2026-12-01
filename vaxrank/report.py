@@ -1061,6 +1061,7 @@ class TemplateDataCreator(object):
         """Compact ranking with selection links and key per-candidate evidence."""
         from .assembly_antigens import emitted_antigens_for_candidate
         from .input_coverage import report_source_key
+        from .longitudinal_observations import candidate_assessments
         protein_contexts = protein_contexts or {}
         products = [p for group in self.products.values() for p in group]
         if not products:
@@ -1083,7 +1084,11 @@ class TemplateDataCreator(object):
                 source_evidence=self.source_evidence,
                 protein_context=protein_contexts.get(protein_context_key(top.antigen)),
             )
+            assessments = candidate_assessments(
+                (self.selection or {}).get('longitudinal_observations'), top.antigen, source)
             rows.append(dict(rank=len(rows) + 1, gene=top.antigen.display_gene_name,
+                assay_badges=[f"{row['assay']} ({row['target_resolution']}): {_trajectory_label(row)}"
+                             for row in assessments],
                 source_key=report_source_key(source),
                 identifier=(source.short_description if isinstance(source, Variant) else top.antigen.display_identifier),
                 kind=antigen_source_label(top.antigen, self.source_evidence), score=_sanitize(top.combined_score),
@@ -1627,8 +1632,8 @@ class TemplateDataCreator(object):
             self.patient_info,
         )
         self.template_data['longitudinal_support'] = longitudinal
-        self.template_data['unified_longitudinal_observations'] = (
-            _build_unified_longitudinal_observations_view(self.selection)
+        self.template_data['assay_observations'] = (
+            _assay_observations_view(self.selection)
         )
         self.template_data['mhc_allele_status'] = self.mhc_allele_status
         self.template_data['clonality_summary'] = _build_clonality_report_view(self.selection)
@@ -1665,18 +1670,6 @@ class TemplateDataCreator(object):
             rrow['longitudinal_badge'] = (lrow.get('longitudinal_badge') or '') if lrow else ''
             rrow['longitudinal_badge_class'] = (lrow.get('longitudinal_badge_class') or '') if lrow else ''
             rrow['longitudinal_headline'] = (lrow.get('longitudinal_headline') or '') if lrow else ''
-            if not rrow['longitudinal_badge']:
-                uobs = self.template_data.get('unified_longitudinal_observations') or {}
-                by_target = uobs.get('by_target') or {}
-                ut = (
-                    by_target.get(rrow.get('source_id') or '')
-                    or by_target.get(rrow.get('gene') or '')
-                    or by_target.get(rrow.get('variant_label') or '')
-                )
-                if ut:
-                    rrow['longitudinal_badge'] = ut['badge']
-                    rrow['longitudinal_badge_class'] = ut['badge_class']
-                    rrow['longitudinal_headline'] = ut['headline']
         for brow in self.template_data['biological_candidates']:
             brow['selected'] = brow.get('source_key') in selected_keys
         has_cta = any(r.get('is_cta') for r in ranked_rows)
@@ -1724,91 +1717,36 @@ class TemplateDataCreator(object):
         return self.template_data
 
 
-def _build_unified_longitudinal_observations_view(selection):
-    """Build print-safe cross-assay unified longitudinal observation view (#993)."""
-    if not selection or not isinstance(selection, dict):
-        return None
-    raw = selection.get('longitudinal_observations')
-    if not raw or not isinstance(raw, dict):
-        return None
-    summary = raw.get('summary') if isinstance(raw.get('summary'), dict) else raw
-    targets = summary.get('targets') or {}
-    if not targets:
-        return None
+def _trajectory_label(row):
+    if row['trajectory'] == 'lost_in_latest':
+        return 'Below threshold at previously positive sites'
+    return row['trajectory'].replace('_', ' ').capitalize()
 
-    traj_badges = {
-        'lost_in_latest': ('Lost in latest (powered)', 'unsafe'),
-        'discordant': ('Discordant observations', 'review'),
-        'detected_earlier_latest_visit_unassessed': ('Latest visit unassessed for assay', 'unmeasured'),
-        'present_ccf_unknown_latest_visit_unassessed': ('Present (CCF unknown); latest unassessed', 'unmeasured'),
-        'present_ccf_unknown': ('Present (CCF unknown)', 'review'),
-        'persistent': ('Persistent across visits', 'clean'),
-        'detected_in_latest': ('Detected in latest', 'clean'),
-        'assessed_below_threshold': ('Assessed below threshold', 'review'),
-        'unassessed': ('Unassessed', 'unmeasured'),
-    }
-    traj_priority = {
-        'lost_in_latest': 5,
-        'discordant': 4,
-        'present_ccf_unknown_latest_visit_unassessed': 3,
-        'detected_earlier_latest_visit_unassessed': 3,
-        'present_ccf_unknown': 2,
-        'assessed_below_threshold': 2,
-        'persistent': 1,
-        'detected_in_latest': 1,
-        'unassessed': 0,
-    }
 
+def _assay_observations_view(selection):
+    report = (selection or {}).get('longitudinal_observations') or {}
+    summary = report.get('summary') or {}
     rows = []
-    by_target = {}
-    for target_id, tdata in sorted(targets.items()):
-        assays = tdata.get('assays') or {}
-        best_badge = None
-        for assay_name, adata in sorted(assays.items()):
-            tps = adata.get('timepoints') or []
-            tp_cells = []
-            for tp in tps:
-                pos = tp.get('regions_positive', 0)
-                assessed = tp.get('regions_adequately_assessed', 0)
-                unassessed = tp.get('regions_unassessed', 0)
-                cell = f"{tp.get('timepoint')}: {pos}/{assessed} pos"
-                if unassessed:
-                    cell += f" ({unassessed} unassessed)"
-                if tp.get('region_mean') is not None:
-                    cell += f" [mean={tp['region_mean']:.3g}, min={tp['region_min']:.3g}]"
-                tp_cells.append(cell)
-            traj = adata.get('trajectory') or 'unassessed'
-            blabel, bcls = traj_badges.get(traj, (traj.replace('_', ' '), 'review'))
-            rows.append(dict(
-                target_id=target_id,
-                assay=assay_name,
-                resolutions=', '.join(adata.get('target_resolutions') or ()),
-                trajectory=traj,
-                trajectory_label=blabel,
-                badge_class=bcls,
-                latest_scheduled=adata.get('latest_scheduled_timepoint') or '—',
-                latest_assessed=adata.get('latest_adequately_assessed_timepoint') or 'unassessed',
-                latest_detected=adata.get('latest_detected_timepoint') or 'none',
-                per_visit_summary='; '.join(tp_cells),
-                geographic_sampling_note=adata.get('geographic_sampling_note') or '',
-                caveats=list(adata.get('caveats') or ()),
-            ))
-            cand_prio = traj_priority.get(traj, 0)
-            if best_badge is None or cand_prio > best_badge[0]:
-                best_badge = (cand_prio, f"{blabel} ({assay_name})", bcls, f"{assay_name}: {blabel}")
-        if best_badge is not None:
-            by_target[target_id] = dict(
-                badge=best_badge[1],
-                badge_class=best_badge[2],
-                headline=best_badge[3],
-            )
-
-    return dict(
-        ordered_timepoints=list(summary.get('ordered_timepoints') or ()),
-        latest_scheduled_timepoint=summary.get('latest_scheduled_timepoint') or '',
-        rows=rows,
-        by_target=by_target,
-    )
+    for series in summary.get('targets', {}).values():
+        for assessment in series:
+            visits = []
+            notes = set()
+            for visit in assessment['timepoints']:
+                visits.append(
+                    f"{visit['timepoint'] or 'Unknown visit'}: {visit['regions_positive']}/"
+                    f"{visit['regions_adequately_assessed']} positive, {visit['regions_unassessed']} "
+                    f"unassessed, {visit['regions_discordant']} discordant")
+                for region in visit['regions']:
+                    for library in region['libraries']:
+                        for index in library['observations']:
+                            notes.update(report['observations'][index]['uncertainty_notes'])
+            if assessment['geographic_sampling_changed']:
+                notes.add('Sampled regions changed between visits')
+            if assessment['presence_only_ccf_unknown']:
+                notes.add('Alternate reads observed with unknown CCF')
+            rows.append(dict(assessment, visits=visits, notes=sorted(notes),
+                             trajectory_label=_trajectory_label(assessment)))
+    return dict(rows=rows, ordered_timepoints=summary['ordered_timepoints']) if rows else None
 
 
 def _build_clonality_report_view(selection):

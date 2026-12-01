@@ -10,123 +10,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified per-assay observation model across specimens, regions, aliquots & timepoints (#993).
-
-Reconciles longitudinal bulk DNA, bulk RNA, short-read scRNA, and barcoded long-read RNA
-observations without conflating assays, double-counting repeated pipelines over one library,
-or inflating biological region denominators when sorted/enriched aliquots derive from the
-same specimen/region.
-"""
+"""Assay measurements by target, specimen, region and visit."""
 
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
 import csv
-from dataclasses import dataclass
 import json
 import math
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
 
+from . import cells
 from .longitudinal_support import _timepoint_sort_key
-
 
 OBS_STATE_DETECTED = "detected"
 OBS_STATE_BELOW_THRESHOLD = "assessed_below_threshold"
 OBS_STATE_UNASSESSED = "unassessed"
 OBS_STATE_DISCORDANT = "discordant"
 
-VALID_OBS_STATES = frozenset({
-    OBS_STATE_DETECTED,
-    OBS_STATE_BELOW_THRESHOLD,
-    OBS_STATE_UNASSESSED,
-    OBS_STATE_DISCORDANT,
-})
+VALID_OBS_STATES = frozenset(
+    {
+        OBS_STATE_DETECTED,
+        OBS_STATE_BELOW_THRESHOLD,
+        OBS_STATE_UNASSESSED,
+        OBS_STATE_DISCORDANT,
+    }
+)
 
-VALID_TARGET_RESOLUTIONS = frozenset({
-    "gene",
-    "transcript",
-    "allele",
-    "junction",
-    "exact_window",
-    "shared_sequence",
-    "unknown",
-})
-
-CANONICAL_ASSAYS = {
-    "dna": "bulk_dna",
-    "wes": "bulk_dna",
-    "wgs": "bulk_dna",
-    "bulk_dna": "bulk_dna",
-    "rna": "bulk_rna",
-    "bulk_rna": "bulk_rna",
-    "bulk_short_read": "bulk_rna",
-    "bulk_long_read": "bulk_rna",
-    "scrna": "scrna_short_read",
-    "scrna_short_read": "scrna_short_read",
-    "short_read_5prime": "scrna_short_read",
-    "short_read_3prime": "scrna_short_read",
-    "smartseq2": "scrna_short_read",
-    "scrna_generic": "scrna_short_read",
-    "scrna_long_read": "scrna_long_read",
-    "long_read_ont": "scrna_long_read",
-    "long_read_pacbio": "scrna_long_read",
-}
-
-DEFAULT_MIN_POWER_BY_ASSAY = {
-    "bulk_dna": 10.0,         # >= 10 DNA reads at locus
-    "bulk_rna": 10.0,         # >= 10 RNA reads/fragments or explicit expression table
-    "scrna_short_read": 5.0,  # >= 5 covered/assessed malignant cells
-    "scrna_long_read": 5.0,   # >= 5 covered/assessed malignant cells
-}
-
-UNSORTED_FRACTIONS = frozenset({"", "unsorted", "bulk", "whole", "whole_tumor"})
-
-
-def normalize_assay_name(assay: str | None) -> str:
-    raw = str(assay or "").strip()
-    if not raw:
-        return "unknown"
-    return CANONICAL_ASSAYS.get(raw.lower(), raw.lower())
-
-
-def _opt_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    if isinstance(val, (int, float)):
-        f = float(val)
-        return f if math.isfinite(f) else None
-    text = str(val).strip()
-    if not text or text.lower() in {"na", "nan", "none", "null", "."}:
-        return None
-    try:
-        f = float(text)
-    except ValueError:
-        return None
-    return f if math.isfinite(f) else None
-
-
-def _opt_int(val: Any) -> int | None:
-    f = _opt_float(val)
-    return int(round(f)) if f is not None else None
-
-
-def _opt_bool(val: Any) -> bool | None:
-    if val is None:
-        return None
-    if isinstance(val, bool):
-        return val
-    text = str(val).strip().lower()
-    if text in {"true", "1", "yes"}:
-        return True
-    if text in {"false", "0", "no"}:
-        return False
-    return None
+UNSORTED_FRACTIONS = {"", "unsorted", "bulk", "whole", "whole_tumor"}
 
 
 @dataclass(frozen=True)
 class AssayObservation:
-    """One atomic per-assay observation with full specimen/region/aliquot/pipeline provenance."""
+    """A measurement and the material and method used to obtain it."""
 
     target_id: str
     assay: str = "unknown"
@@ -155,662 +72,414 @@ class AssayObservation:
     presence_only_ccf_unknown: bool = False
     uncertainty_notes: tuple[str, ...] = ()
 
+    minimum_power: float | None = None
+    metadata: dict = field(default_factory=dict)
+
     def __post_init__(self):
-        if not str(self.target_id or "").strip():
-            raise ValueError("AssayObservation requires a non-empty target_id")
-        res = str(self.target_resolution or "unknown").strip().lower() or "unknown"
-        if res not in VALID_TARGET_RESOLUTIONS:
-            raise ValueError(
-                f"Invalid target_resolution {res!r}; expected one of {sorted(VALID_TARGET_RESOLUTIONS)}"
-            )
-        object.__setattr__(self, "target_resolution", res)
-        object.__setattr__(self, "assay", normalize_assay_name(self.assay))
+        if not self.target_id:
+            raise ValueError("An assay observation needs a target_id")
         if self.explicit_state and self.explicit_state not in VALID_OBS_STATES:
-            raise ValueError(f"Invalid explicit_state {self.explicit_state!r}")
+            raise ValueError(f"Unknown observation state {self.explicit_state!r}")
 
-    @property
-    def biological_region_key(self) -> str:
-        """Biological region identity: enriched aliquots of the same region/specimen stay grouped."""
-        if self.region_id:
-            return self.region_id
-        if self.specimen_id:
-            return self.specimen_id
-        if self.library_id:
-            return self.library_id
-        return "unknown_region"
+    @classmethod
+    def from_dict(cls, row):
+        values = dict(row)
+        metadata = dict(values.pop("metadata", {}) or {})
+        if cells.missing(values.get("target_id")):
+            raise ValueError("An assay observation needs a target_id")
+        kwargs = {}
+        for f in fields(cls):
+            if f.name not in values:
+                continue
+            value = values.pop(f.name)
+            if f.name == "uncertainty_notes":
+                notes = value.split(";") if isinstance(value, str) else value or ()
+                kwargs[f.name] = tuple(str(n).strip() for n in notes if str(n).strip())
+            elif cells.missing(value):
+                continue
+            elif f.type in ("float | None", "int | None"):
+                number = float(value)
+                if not math.isfinite(number) or (
+                    f.type == "int | None" and not number.is_integer()
+                ):
+                    raise ValueError(f"Invalid {f.name}: {value!r}")
+                kwargs[f.name] = int(number) if f.type == "int | None" else number
+            elif f.type in ("bool | None", "bool"):
+                flag = cells.boolean(value, default=None)
+                if flag is None:
+                    raise ValueError(f"Invalid {f.name}: {value!r}")
+                kwargs[f.name] = flag
+            else:
+                kwargs[f.name] = str(value).strip()
+        return cls(**kwargs, metadata={**metadata, **values})
 
-    @property
-    def is_enriched_aliquot(self) -> bool:
-        return str(self.sorted_fraction or "").strip().lower() not in UNSORTED_FRACTIONS
-
-    @property
-    def is_explicit_zero(self) -> bool:
-        if self.value is not None and self.value == 0.0:
-            return True
-        if self.numerator is not None and self.numerator == 0.0:
-            return True
-        return False
-
-    @property
-    def effective_power(self) -> float | None:
-        if self.coverage_or_power is not None:
-            return self.coverage_or_power
-        if self.denominator is not None:
-            return self.denominator
-        return None
-
-    def is_adequately_powered(self, min_power: float | None = None) -> bool:
-        if self.adequately_powered is not None:
-            return bool(self.adequately_powered)
-        if self.explicit_state == OBS_STATE_UNASSESSED:
-            return False
-        power = self.effective_power
-        if power is None:
-            # Explicit scalar expression (e.g. TPM with no read denominator) with a measured value
-            if self.value is not None and self.assay == "bulk_rna" and self.unit.upper() in {"TPM", "FPKM", "CPM"}:
-                return True
-            return False
-        cutoff = (
-            float(min_power)
-            if min_power is not None
-            else DEFAULT_MIN_POWER_BY_ASSAY.get(self.assay, 1.0)
-        )
-        return float(power) >= cutoff
-
-    def resolved_state(self, min_power: float | None = None) -> str:
-        """Classify this single observation into detected / below_threshold / unassessed / discordant."""
-        if self.explicit_state in VALID_OBS_STATES:
+    def resolved_state(self, min_power=None):
+        if self.explicit_state and not (min_power is not None and self.explicit_state == OBS_STATE_BELOW_THRESHOLD):
             return self.explicit_state
-
-        # Presence-only alt reads with missing CCF still supports detection (#992)
-        if self.presence_only_ccf_unknown and self.numerator is not None and self.numerator > 0:
+        if self.presence_only_ccf_unknown and (self.numerator or 0) > 0:
             return OBS_STATE_DETECTED
-
-        measured = self.value if self.value is not None else self.numerator
+        measured = self.value
+        if measured is None and self.unit in ("reads", "fragments", "cells"):
+            measured = self.numerator
         if measured is None:
             return OBS_STATE_UNASSESSED
-
-        thresh = self.threshold if self.threshold is not None else 0.0
-        # Positive threshold uses >=; zero threshold uses > 0 (so explicit 0 is below threshold!)
-        passed = (measured >= thresh) if thresh > 0.0 else (measured > 0.0)
-        if passed:
+        detected = (
+            measured >= self.threshold
+            if self.threshold is not None and self.threshold > 0
+            else measured > 0
+        )
+        if detected:
             return OBS_STATE_DETECTED
-        if self.is_adequately_powered(min_power=min_power):
+        limit = self.minimum_power if min_power is None else min_power
+        if self.adequately_powered is True and min_power is None:
+            return OBS_STATE_BELOW_THRESHOLD
+        if (
+            self.adequately_powered is not False
+            and self.coverage_or_power is not None
+            and limit is not None
+            and self.coverage_or_power >= limit
+        ):
             return OBS_STATE_BELOW_THRESHOLD
         return OBS_STATE_UNASSESSED
 
-    def to_dict(self) -> dict[str, Any]:
-        return OrderedDict([
-            ("target_id", self.target_id),
-            ("assay", self.assay),
-            ("target_resolution", self.target_resolution),
-            ("measurement_type", self.measurement_type),
-            ("patient_id", self.patient_id),
-            ("timepoint", self.timepoint),
-            ("timepoint_order", self.timepoint_order),
-            ("region_id", self.region_id),
-            ("specimen_id", self.specimen_id),
-            ("aliquot_id", self.aliquot_id),
-            ("sorted_fraction", self.sorted_fraction),
-            ("library_id", self.library_id),
-            ("pipeline_group", self.pipeline_group),
-            ("source_receipt", self.source_receipt),
-            ("value", self.value),
-            ("numerator", self.numerator),
-            ("denominator", self.denominator),
-            ("unit", self.unit),
-            ("coverage_or_power", self.coverage_or_power),
-            ("adequately_powered", self.adequately_powered),
-            ("threshold", self.threshold),
-            ("ci_lower", self.ci_lower),
-            ("ci_upper", self.ci_upper),
-            ("explicit_state", self.explicit_state),
-            ("presence_only_ccf_unknown", self.presence_only_ccf_unknown),
-            ("uncertainty_notes", list(self.uncertainty_notes)),
-        ])
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> AssayObservation:
-        notes = data.get("uncertainty_notes") or ()
-        if isinstance(notes, str):
-            notes = tuple(s.strip() for s in notes.split(";") if s.strip())
+def load_longitudinal_observations(path):
+    path = Path(path)
+    with path.open(encoding="utf-8", newline="") as stream:
+        if path.suffix.lower() == ".json":
+            rows = json.load(stream)
+            if isinstance(rows, dict):
+                rows = rows["observations"]
         else:
-            notes = tuple(str(s) for s in notes if str(s).strip())
-        return cls(
-            target_id=str(data.get("target_id") or ""),
-            assay=str(data.get("assay") or "unknown"),
-            target_resolution=str(data.get("target_resolution") or "unknown"),
-            measurement_type=str(data.get("measurement_type") or ""),
-            patient_id=str(data.get("patient_id") or ""),
-            timepoint=str(data.get("timepoint") or ""),
-            timepoint_order=_opt_int(data.get("timepoint_order")),
-            region_id=str(data.get("region_id") or ""),
-            specimen_id=str(data.get("specimen_id") or ""),
-            aliquot_id=str(data.get("aliquot_id") or ""),
-            sorted_fraction=str(data.get("sorted_fraction") or ""),
-            library_id=str(data.get("library_id") or ""),
-            pipeline_group=str(data.get("pipeline_group") or ""),
-            source_receipt=str(data.get("source_receipt") or ""),
-            value=_opt_float(data.get("value")),
-            numerator=_opt_float(data.get("numerator")),
-            denominator=_opt_float(data.get("denominator")),
-            unit=str(data.get("unit") or ""),
-            coverage_or_power=_opt_float(data.get("coverage_or_power")),
-            adequately_powered=_opt_bool(data.get("adequately_powered")),
-            threshold=_opt_float(data.get("threshold")),
-            ci_lower=_opt_float(data.get("ci_lower")),
-            ci_upper=_opt_float(data.get("ci_upper")),
-            explicit_state=str(data.get("explicit_state") or ""),
-            presence_only_ccf_unknown=bool(_opt_bool(data.get("presence_only_ccf_unknown")) or False),
-            uncertainty_notes=notes,
-        )
-
-
-def _timepoint_ordering(tp: str, order_map: dict[str, int]) -> tuple:
-    if tp in order_map:
-        return (0, order_map[tp], _timepoint_sort_key(tp))
-    return (1, 0, _timepoint_sort_key(tp))
-
-
-def reconcile_library_observations(
-    observations: list[AssayObservation],
-    *,
-    min_power: float | None = None,
-) -> dict[str, Any]:
-    """Reconcile repeat pipelines / technical replicates over ONE library without double-counting."""
-    states = [obs.resolved_state(min_power=min_power) for obs in observations]
-    state_set = set(states)
-    pipelines = sorted({obs.pipeline_group or "default" for obs in observations})
-    notes: list[str] = []
-    for obs in observations:
-        for note in obs.uncertainty_notes:
-            if note not in notes:
-                notes.append(note)
-
-    presence_only_ccf_unknown = any(obs.presence_only_ccf_unknown for obs in observations)
-    explicit_zero = any(obs.is_explicit_zero for obs in observations) and OBS_STATE_DETECTED not in state_set
-
-    if OBS_STATE_DISCORDANT in state_set or (
-        OBS_STATE_DETECTED in state_set and OBS_STATE_BELOW_THRESHOLD in state_set
-    ):
-        resolved = OBS_STATE_DISCORDANT
-        rule = "pipeline_discordance" if len(pipelines) > 1 else "replicate_discordance"
-        notes.append(f"conflicting_pipelines:{','.join(pipelines)}")
-    elif OBS_STATE_DETECTED in state_set:
-        resolved = OBS_STATE_DETECTED
-        rule = "library_pipeline_consensus" if len(observations) > 1 else "single_observation"
-    elif OBS_STATE_BELOW_THRESHOLD in state_set:
-        resolved = OBS_STATE_BELOW_THRESHOLD
-        rule = "library_pipeline_consensus" if len(observations) > 1 else "single_observation"
-    else:
-        resolved = OBS_STATE_UNASSESSED
-        rule = "unpowered_or_missing"
-
-    values = [obs.value for obs in observations if obs.value is not None]
-    numerators = [obs.numerator for obs in observations if obs.numerator is not None]
-    ci_lows = [obs.ci_lower for obs in observations if obs.ci_lower is not None]
-    ci_highs = [obs.ci_upper for obs in observations if obs.ci_upper is not None]
-    if len(values) > 1 and min(values) != max(values):
-        ci_lows.append(min(values))
-        ci_highs.append(max(values))
-
-    representative_value = (
-        max(values) if values else (max(numerators) if numerators else None)
-    )
-    return dict(
-        state=resolved,
-        resolution_rule=rule,
-        pipelines=pipelines,
-        library_id=observations[0].library_id,
-        aliquot_id=observations[0].aliquot_id,
-        sorted_fraction=observations[0].sorted_fraction,
-        is_enriched_aliquot=any(obs.is_enriched_aliquot for obs in observations),
-        representative_value=representative_value,
-        explicit_zero=explicit_zero,
-        presence_only_ccf_unknown=presence_only_ccf_unknown,
-        ci_lower=min(ci_lows) if ci_lows else None,
-        ci_upper=max(ci_highs) if ci_highs else None,
-        uncertainty_notes=notes,
-        contributing_observations=[obs.to_dict() for obs in observations],
-    )
-
-
-def resolve_region_timepoint(
-    observations: list[AssayObservation],
-    *,
-    min_power: float | None = None,
-) -> dict[str, Any]:
-    """Resolve one biological region x timepoint x target x assay x measurement_type.
-
-    Groups repeat pipelines per library first, then combines aliquots/sorted fractions
-    from the same biological region without adding extra biological regions.
-    """
-    by_lib: dict[tuple[str, str, str], list[AssayObservation]] = defaultdict(list)
-    for obs in observations:
-        lib_key = (obs.specimen_id, obs.aliquot_id, obs.library_id)
-        by_lib[lib_key].append(obs)
-
-    lib_resolutions = [
-        reconcile_library_observations(group, min_power=min_power)
-        for _k, group in sorted(by_lib.items())
-    ]
-
-    states = {lr["state"] for lr in lib_resolutions}
-    unsorted_states = {lr["state"] for lr in lib_resolutions if not lr["is_enriched_aliquot"]}
-    enriched_states = {lr["state"] for lr in lib_resolutions if lr["is_enriched_aliquot"]}
-
-    notes: list[str] = []
-    for lr in lib_resolutions:
-        for n in lr["uncertainty_notes"]:
-            if n not in notes:
-                notes.append(n)
-
-    if OBS_STATE_DISCORDANT in states:
-        region_state = OBS_STATE_DISCORDANT
-        rule = "library_discordance_retained"
-    elif OBS_STATE_DETECTED in states and OBS_STATE_BELOW_THRESHOLD in states:
-        # Enriched/sorted fraction detecting what unsorted bulk missed is expected purity enrichment
-        if OBS_STATE_DETECTED in enriched_states and OBS_STATE_DETECTED not in unsorted_states:
-            region_state = OBS_STATE_DETECTED
-            rule = "enriched_aliquot_detected_same_region"
-            notes.append("detected_in_enriched_aliquot_only")
-        else:
-            region_state = OBS_STATE_DISCORDANT
-            rule = "within_region_aliquot_discordance"
-            notes.append("conflicting_aliquots_same_region")
-    elif OBS_STATE_DETECTED in states:
-        region_state = OBS_STATE_DETECTED
-        rule = (
-            "multi_aliquot_same_region_consensus"
-            if len(lib_resolutions) > 1
-            else lib_resolutions[0]["resolution_rule"]
-        )
-    elif OBS_STATE_BELOW_THRESHOLD in states:
-        region_state = OBS_STATE_BELOW_THRESHOLD
-        rule = (
-            "multi_aliquot_same_region_consensus"
-            if len(lib_resolutions) > 1
-            else lib_resolutions[0]["resolution_rule"]
-        )
-    else:
-        region_state = OBS_STATE_UNASSESSED
-        rule = "region_unassessed"
-
-    vals = [lr["representative_value"] for lr in lib_resolutions if lr["representative_value"] is not None]
-    ci_lows = [lr["ci_lower"] for lr in lib_resolutions if lr["ci_lower"] is not None]
-    ci_highs = [lr["ci_upper"] for lr in lib_resolutions if lr["ci_upper"] is not None]
-    aliquots = sorted({lr["aliquot_id"] or lr["sorted_fraction"] or "bulk" for lr in lib_resolutions})
-
-    return dict(
-        region_key=observations[0].biological_region_key,
-        state=region_state,
-        resolution_rule=rule,
-        aliquots=aliquots,
-        library_count=len(lib_resolutions),
-        explicit_zero=all(lr["explicit_zero"] for lr in lib_resolutions)
-        and region_state == OBS_STATE_BELOW_THRESHOLD,
-        presence_only_ccf_unknown=any(lr["presence_only_ccf_unknown"] for lr in lib_resolutions),
-        value=max(vals) if vals else None,
-        ci_lower=min(ci_lows) if ci_lows else None,
-        ci_upper=max(ci_highs) if ci_highs else None,
-        uncertainty_notes=notes,
-        libraries=lib_resolutions,
-    )
-
-
-class UnifiedObservationBundle:
-    """Lossless, replayable container of per-assay longitudinal observations (#993)."""
-
-    SCHEMA_VERSION = "vaxrank.longitudinal_observations.v1"
-
-    def __init__(self, observations: list[AssayObservation] | tuple[AssayObservation, ...] = ()):
-        self.observations: tuple[AssayObservation, ...] = tuple(observations)
-
-    def _timepoint_order_map(self) -> dict[str, int]:
-        order_map: dict[str, int] = {}
-        for obs in self.observations:
-            if obs.timepoint and obs.timepoint_order is not None:
-                if obs.timepoint in order_map and order_map[obs.timepoint] != obs.timepoint_order:
-                    raise ValueError(
-                        f"Conflicting timepoint_order for {obs.timepoint!r}: "
-                        f"{order_map[obs.timepoint]} vs {obs.timepoint_order}"
-                    )
-                order_map[obs.timepoint] = obs.timepoint_order
-        return order_map
-
-    def ordered_timepoints(self) -> list[str]:
-        order_map = self._timepoint_order_map()
-        tps = {obs.timepoint for obs in self.observations if obs.timepoint}
-        return sorted(tps, key=lambda tp: _timepoint_ordering(tp, order_map))
-
-    def summarize(self, *, min_power: float | None = None) -> dict[str, Any]:
-        """Resolve every target x assay across ordered visits and biological regions."""
-        order_map = self._timepoint_order_map()
-        all_timepoints = self.ordered_timepoints()
-        latest_scheduled = all_timepoints[-1] if all_timepoints else ""
-
-        # Track biological regions sampled per (timepoint, assay)
-        sampled_regions_by_tp_assay: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for obs in self.observations:
-            if obs.timepoint:
-                sampled_regions_by_tp_assay[(obs.timepoint, obs.assay)].add(
-                    obs.biological_region_key
-                )
-
-        # Group observations by (target_id, assay)
-        by_target_assay: dict[tuple[str, str], list[AssayObservation]] = defaultdict(list)
-        for obs in self.observations:
-            by_target_assay[(obs.target_id, obs.assay)].append(obs)
-
-        records: dict[str, dict[str, Any]] = OrderedDict()
-        for (target_id, assay), obs_list in sorted(by_target_assay.items()):
-            resolutions_seen = sorted({o.target_resolution for o in obs_list})
-            mtypes_seen = sorted({o.measurement_type for o in obs_list if o.measurement_type})
-
-            by_tp_region: dict[tuple[str, str], list[AssayObservation]] = defaultdict(list)
-            for obs in obs_list:
-                by_tp_region[(obs.timepoint, obs.biological_region_key)].append(obs)
-
-            tp_summaries: list[dict[str, Any]] = []
-            tp_keys = sorted(
-                {obs.timepoint for obs in obs_list if obs.timepoint},
-                key=lambda tp: _timepoint_ordering(tp, order_map),
+            rows = csv.DictReader(
+                stream, delimiter="," if path.suffix.lower() == ".csv" else "\t"
             )
-            latest_assessed_tp = ""
-            latest_detected_tp = ""
-            any_ccf_unknown_presence = False
-            any_discordant = False
-            all_caveats: list[str] = []
+        return [AssayObservation.from_dict(row) for row in rows]
 
-            for tp in tp_keys:
-                region_keys = sorted(
-                    {rk for (t, rk) in by_tp_region if t == tp}
-                    | sampled_regions_by_tp_assay.get((tp, assay), set())
-                )
-                region_resolutions = []
-                per_region_values: dict[str, float] = {}
-                for rk in region_keys:
-                    r_obs = by_tp_region.get((tp, rk))
-                    if r_obs:
-                        r_res = resolve_region_timepoint(r_obs, min_power=min_power)
-                    else:
-                        r_res = dict(
-                            region_key=rk,
-                            state=OBS_STATE_UNASSESSED,
-                            resolution_rule="region_not_assessed_for_target",
-                            aliquots=[],
-                            library_count=0,
-                            explicit_zero=False,
-                            presence_only_ccf_unknown=False,
-                            value=None,
-                            ci_lower=None,
-                            ci_upper=None,
-                            uncertainty_notes=[],
-                            libraries=[],
-                        )
-                    region_resolutions.append(r_res)
-                    if r_res["value"] is not None:
-                        per_region_values[rk] = float(r_res["value"])
-                    any_ccf_unknown_presence |= bool(r_res["presence_only_ccf_unknown"])
-                    for n in r_res["uncertainty_notes"]:
-                        if n not in all_caveats:
-                            all_caveats.append(n)
 
-                n_pos = sum(1 for r in region_resolutions if r["state"] == OBS_STATE_DETECTED)
-                n_below = sum(1 for r in region_resolutions if r["state"] == OBS_STATE_BELOW_THRESHOLD)
-                n_disc = sum(1 for r in region_resolutions if r["state"] == OBS_STATE_DISCORDANT)
-                n_unassessed = sum(1 for r in region_resolutions if r["state"] == OBS_STATE_UNASSESSED)
-                n_assessed = n_pos + n_below + n_disc
+def _consensus(states):
+    states = set(states) - {OBS_STATE_UNASSESSED}
+    if OBS_STATE_DISCORDANT in states or len(states) > 1:
+        return OBS_STATE_DISCORDANT
+    return next(iter(states), OBS_STATE_UNASSESSED)
 
-                if n_disc > 0:
-                    tp_state = OBS_STATE_DISCORDANT
-                    any_discordant = True
-                elif n_pos > 0:
-                    tp_state = OBS_STATE_DETECTED
-                elif n_below > 0:
-                    tp_state = OBS_STATE_BELOW_THRESHOLD
-                else:
-                    tp_state = OBS_STATE_UNASSESSED
 
-                if n_assessed > 0:
-                    latest_assessed_tp = tp
-                if n_pos > 0:
-                    latest_detected_tp = tp
-
-                vals_list = list(per_region_values.values())
-                tp_summaries.append(dict(
-                    timepoint=tp,
-                    state=tp_state,
-                    regions_positive=n_pos,
-                    regions_adequately_assessed=n_assessed,
-                    regions_unassessed=n_unassessed,
-                    regions_discordant=n_disc,
-                    sampled_regions=region_keys,
-                    per_region_values=per_region_values,
-                    region_mean=(sum(vals_list) / len(vals_list)) if vals_list else None,
-                    region_min=min(vals_list) if vals_list else None,
-                    regions=region_resolutions,
-                ))
-
-            # Detect geographic sampling change across visits
-            geo_changed = False
-            geo_note = ""
-            assessed_tps = [t for t in tp_summaries if t["regions_adequately_assessed"] > 0]
-            if len(assessed_tps) >= 2:
-                first_regions = set(assessed_tps[0]["sampled_regions"])
-                last_regions = set(assessed_tps[-1]["sampled_regions"])
-                if first_regions != last_regions:
-                    geo_changed = True
-                    geo_note = (
-                        f"geographic sampling changed: "
-                        f"{','.join(sorted(first_regions))} -> {','.join(sorted(last_regions))}"
-                    )
-                    if geo_note not in all_caveats:
-                        all_caveats.append(geo_note)
-
-            # Powered-only 'lost' classification:
-            # ONLY 'lost_in_latest' when previously detected AND latest_adequately_assessed > latest_detected
-            # with adequately powered assessed_below_threshold evidence for the SAME target & assay.
-            latest_assessed_obj = next(
-                (t for t in reversed(tp_summaries) if t["timepoint"] == latest_assessed_tp),
-                None,
+def _region(region, indexed, min_power):
+    libraries = defaultdict(list)
+    for index, obs in indexed:
+        libraries[
+            obs.specimen_id, obs.aliquot_id, obs.sorted_fraction, obs.library_id
+        ].append((index, obs))
+    results = []
+    for (specimen, aliquot, fraction, library), rows in sorted(libraries.items()):
+        values = [o.value for _, o in rows if o.value is not None]
+        state = _consensus(o.resolved_state(min_power) for _, o in rows)
+        results.append(
+            dict(
+                specimen=specimen,
+                aliquot=aliquot,
+                sorted_fraction=fraction,
+                library_id=library,
+                state=state,
+                observations=[i for i, _ in rows],
+                resolution_rule="consensus across measurements of the same library",
+                value=values[0] if values and len(set(values)) == 1 else None,
             )
-            if not latest_assessed_tp:
-                trajectory = "unassessed"
-            elif latest_detected_tp and latest_detected_tp == latest_assessed_tp:
-                if latest_scheduled and latest_assessed_tp != latest_scheduled:
-                    trajectory = (
-                        "present_ccf_unknown_latest_visit_unassessed"
-                        if any_ccf_unknown_presence
-                        else "detected_earlier_latest_visit_unassessed"
+        )
+    states = [r["state"] for r in results]
+    state = _consensus(states)
+    rule = "consensus across sampled aliquots"
+    if state == OBS_STATE_DISCORDANT and OBS_STATE_DISCORDANT not in states:
+        positive = [r for r in results if r["state"] == OBS_STATE_DETECTED]
+        if positive and all(
+            r["sorted_fraction"].lower() not in UNSORTED_FRACTIONS for r in positive
+        ):
+            state = OBS_STATE_DETECTED
+            rule = "detected in an enriched fraction only"
+    values = {r["value"] for r in results if r["value"] is not None}
+    return dict(
+        region_key=region,
+        state=state,
+        resolution_rule=rule,
+        libraries=results,
+        value=next(iter(values))
+        if len(values) == 1 and state != OBS_STATE_DISCORDANT
+        else None,
+    )
+
+
+def summarize_observations(observations, *, min_power=None, patient_id=None):
+    """Summarize one patient's visits. Each measurement keeps its resolution and units."""
+    patients = {o.patient_id for o in observations if o.patient_id}
+    if len(patients) > 1 or (patient_id and patients and patient_id not in patients):
+        raise ValueError(
+            "Longitudinal observations must belong to the patient being ranked"
+        )
+    order = {}
+    visits = set()
+    sampled = defaultdict(set)
+    series = defaultdict(lambda: defaultdict(list))
+    for i, o in enumerate(observations):
+        if o.timepoint:
+            visits.add(o.timepoint)
+        if o.timepoint_order is not None and o.timepoint:
+            if order.setdefault(o.timepoint, o.timepoint_order) != o.timepoint_order:
+                raise ValueError(f"Conflicting order for visit {o.timepoint!r}")
+        if o.region_id:
+            sampled[o.timepoint].add(o.region_id)
+        key = o.target_id, o.target_resolution, o.assay, o.measurement_type, o.unit
+        series[key][o.timepoint, o.region_id].append((i, o))
+    ordered = sorted(
+        visits, key=lambda t: (order.get(t, float("inf")), _timepoint_sort_key(t))
+    )
+    # A partial or tied explicit order cannot identify the latest scheduled visit.
+    chronological = not order or (len(order) == len(visits) and len(set(order.values())) == len(order))
+    latest = ordered[-1] if ordered and chronological else None
+    targets = defaultdict(list)
+    for (target, resolution, assay, measure, unit), groups in sorted(series.items()):
+        timeline = []
+        for tp in ordered + ([""] if any(not t for t, _ in groups) else []):
+            region_ids = sampled[tp] | {r for t, r in groups if t == tp}
+            regions = [
+                _region(r, groups.get((tp, r), ()), min_power)
+                for r in sorted(region_ids)
+            ]
+            states = {r["state"] for r in regions}
+            # Distinct regions may legitimately have different values at one visit.
+            state = next(
+                (
+                    v
+                    for v in (
+                        OBS_STATE_DISCORDANT,
+                        OBS_STATE_DETECTED,
+                        OBS_STATE_BELOW_THRESHOLD,
                     )
-                elif any_ccf_unknown_presence:
-                    trajectory = "present_ccf_unknown"
-                else:
-                    trajectory = "persistent" if sum(1 for t in tp_summaries if t["regions_positive"] > 0) > 1 else "detected_in_latest"
-            elif (
-                latest_detected_tp
-                and latest_assessed_obj is not None
-                and latest_assessed_obj["state"] == OBS_STATE_BELOW_THRESHOLD
-                and latest_assessed_obj["regions_adequately_assessed"] > 0
-            ):
-                trajectory = "lost_in_latest"
-            elif any_discordant:
-                trajectory = "discordant"
-            else:
-                trajectory = "assessed_below_threshold"
-
-            if any_ccf_unknown_presence and "alt_reads_present_ccf_unknown" not in all_caveats:
-                all_caveats.append("alt_reads_present_ccf_unknown")
-
-            target_entry = records.setdefault(
-                target_id,
+                    if v in states
+                ),
+                OBS_STATE_UNASSESSED,
+            )
+            known = [r for r in regions if r["region_key"]]
+            assessed = [
+                r
+                for r in known
+                if r["state"] in (OBS_STATE_BELOW_THRESHOLD, OBS_STATE_DETECTED)
+            ]
+            vals = [r["value"] for r in assessed if r["value"] is not None]
+            timeline.append(
                 dict(
-                    target_id=target_id,
-                    assays=OrderedDict(),
+                    timepoint=tp,
+                    state=state,
+                    regions=regions,
+                    regions_positive=sum(
+                        r["state"] == OBS_STATE_DETECTED for r in known
+                    ),
+                    regions_adequately_assessed=len(assessed),
+                    regions_unassessed=sum(
+                        r["state"] == OBS_STATE_UNASSESSED for r in known
+                    ),
+                    regions_discordant=sum(
+                        r["state"] == OBS_STATE_DISCORDANT for r in known
+                    ),
+                    region_min=min(vals) if vals else None,
+                    region_mean=sum(vals) / len(vals) if vals else None,
+                )
+            )
+        assessed = [
+            t
+            for t in timeline
+            if t["timepoint"]
+            and t["state"] in (OBS_STATE_DETECTED, OBS_STATE_BELOW_THRESHOLD)
+        ]
+        positive = [t for t in assessed if t["state"] == OBS_STATE_DETECTED]
+        last = assessed[-1] if assessed and chronological else None
+        detected = positive[-1] if positive and chronological else None
+
+        def sites(visit, state):
+            return {
+                r["region_key"]
+                for r in visit["regions"]
+                if r["state"] == state and r["region_key"]
+            }
+
+        geographic_change = len({frozenset(sampled[t]) for t in ordered if sampled[t]}) > 1
+        if not chronological:
+            trajectory = "visit_order_unknown"
+        elif any(
+            t["state"] == OBS_STATE_DISCORDANT and t["timepoint"] == latest
+            for t in timeline
+        ):
+            trajectory = "discordant"
+        elif not last or last["timepoint"] != latest:
+            trajectory = "latest_unassessed"
+        elif last is detected:
+            trajectory = "persistent" if len(positive) > 1 else "detected_in_latest"
+        elif (
+            detected
+            and sites(detected, OBS_STATE_DETECTED)
+            and sites(detected, OBS_STATE_DETECTED)
+            <= sites(last, OBS_STATE_BELOW_THRESHOLD)
+        ):
+            trajectory = "lost_in_latest"
+        else:
+            trajectory = "assessed_below_threshold"
+        targets[target].append(
+            dict(
+                target_id=target,
+                assay=assay,
+                target_resolution=resolution,
+                measurement_type=measure,
+                unit=unit,
+                timepoints=timeline,
+                trajectory=trajectory,
+                latest_scheduled_timepoint=latest,
+                latest_adequately_assessed_timepoint=last["timepoint"]
+                if last
+                else None,
+                latest_detected_timepoint=detected["timepoint"] if detected else None,
+                geographic_sampling_changed=geographic_change,
+                presence_only_ccf_unknown=any(
+                    o.presence_only_ccf_unknown
+                    for rows in groups.values()
+                    for _, o in rows
                 ),
             )
-            target_entry["assays"][assay] = dict(
-                assay=assay,
-                target_resolutions=resolutions_seen,
-                measurement_types=mtypes_seen,
-                latest_scheduled_timepoint=latest_scheduled,
-                latest_adequately_assessed_timepoint=latest_assessed_tp or None,
-                latest_detected_timepoint=latest_detected_tp or None,
-                trajectory=trajectory,
-                geographic_sampling_changed=geo_changed,
-                geographic_sampling_note=geo_note,
-                presence_only_ccf_unknown=any_ccf_unknown_presence,
-                caveats=all_caveats,
-                timepoints=tp_summaries,
+        )
+    return dict(
+        ordered_timepoints=ordered,
+        latest_scheduled_timepoint=latest,
+        targets=dict(targets),
+    )
+
+
+def observation_report(observations, *, patient_id=None, min_power=None):
+    return dict(
+        observations=[
+            dict(asdict(o), uncertainty_notes=list(o.uncertainty_notes))
+            for o in observations
+        ],
+        summary=summarize_observations(
+            observations, patient_id=patient_id, min_power=min_power
+        ),
+    )
+
+
+def canonical_observations(row, source_receipt, policy):
+    """Extract the measured quantities before the clonality loader aggregates regions."""
+    common = {
+        key: row[key]
+        for key in (
+            "patient_id",
+            "aliquot_id",
+            "sorted_fraction",
+            "library_id",
+            "pipeline_group",
+            "source_receipt",
+            "uncertainty_notes",
+        )
+        if key in row
+    }
+    common["metadata"] = {"input_type": "canonical_clonality"}
+    order = row.get("timepoint_index")
+    common.update(
+        target_id=row.get("antigen_id") or row.get("mutation_id"),
+        timepoint=row.get("timepoint_label")
+        or (f"T{order}" if not cells.missing(order) else ""),
+        timepoint_order=order,
+        region_id=row.get("region_label"),
+        specimen_id=row.get("specimen_id") or row.get("sample_id"),
+    )
+    common.setdefault("source_receipt", str(source_receipt))
+    common.setdefault("pipeline_group", row.get("source_tool"))
+    alt = cells.first(row, "alt_reads")
+    depth = cells.first(row, "depth")
+    ccf = cells.first(row, "dna_ccf", "ccf")
+    mt = cells.first(row, "mt_heteroplasmy_tumor")
+    rows = []
+    if any(v is not None for v in (ccf, depth, alt, mt)):
+        dna = dict(
+            common,
+            target_resolution=row.get("target_resolution") or "allele",
+            assay="bulk_dna",
+            measurement_type="heteroplasmy" if mt is not None else "dna_ccf",
+            unit="fraction",
+            value=mt if mt is not None else ccf,
+            numerator=alt,
+            denominator=depth,
+            coverage_or_power=depth,
+            minimum_power=policy.min_latest_depth_for_loss,
+            ci_lower=row.get("ci_lower"),
+            ci_upper=row.get("ci_upper"),
+        )
+        if ccf is None and mt is None and alt is not None:
+            dna["presence_only_ccf_unknown"] = float(alt) > 0
+            if (
+                float(alt) == 0
+                and depth is not None
+                and float(depth) >= policy.min_latest_depth_for_loss
+            ):
+                dna["explicit_state"] = OBS_STATE_BELOW_THRESHOLD
+        rows.append(dna)
+    if cells.first(row, "scrna_clonality", "scrna_power") is not None:
+        rows.append(
+            dict(
+                common,
+                target_resolution=row.get("scrna_level") or "allele_or_junction",
+                assay=row.get("scrna_platform") or "scrna",
+                measurement_type="scrna_clonality",
+                unit="fraction",
+                value=row.get("scrna_clonality"),
+                coverage_or_power=row.get("scrna_power"),
+                minimum_power=policy.min_scrna_detection_power,
             )
-
-        return dict(
-            schema_version=self.SCHEMA_VERSION,
-            ordered_timepoints=all_timepoints,
-            latest_scheduled_timepoint=latest_scheduled,
-            targets=records,
         )
-
-    def to_dict(self) -> dict[str, Any]:
-        return dict(
-            schema_version=self.SCHEMA_VERSION,
-            observations=[obs.to_dict() for obs in self.observations],
-            summary=self.summarize(),
-        )
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> UnifiedObservationBundle:
-        raw_obs = data.get("observations") or ()
-        return cls([AssayObservation.from_dict(item) for item in raw_obs])
+    return rows
 
 
-def load_longitudinal_observations(path: str | Path) -> UnifiedObservationBundle:
-    """Load unified per-assay observations from JSON or TSV/CSV."""
-    p = Path(path)
-    text = p.read_text(encoding="utf-8")
-    if p.suffix.lower() == ".json":
-        payload = json.loads(text)
-        if isinstance(payload, dict) and "observations" in payload:
-            return UnifiedObservationBundle.from_dict(payload)
-        if isinstance(payload, list):
-            return UnifiedObservationBundle([AssayObservation.from_dict(r) for r in payload])
-        raise ValueError(f"Unsupported longitudinal observations JSON structure in {p}")
-    delimiter = "\t" if p.suffix.lower() in {".tsv", ".tab"} else ","
-    reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
-    return UnifiedObservationBundle([AssayObservation.from_dict(row) for row in reader])
+def collect_observations(paths, saved, clonality, patient_id):
+    if paths:
+        observations = [o for path in paths for o in load_longitudinal_observations(path)]
+    else:
+        observations = [
+            AssayObservation.from_dict(raw) for raw in (saved or {}).get("observations", ())
+            if clonality is None or raw.get("metadata", {}).get("input_type") != "canonical_clonality"
+        ]
+    for record in clonality.records.values() if clonality else ():
+        observations.extend(AssayObservation.from_dict(raw)
+                            for raw in record.provenance.get("assay_observations", ()))
+    return (
+        observation_report(observations, patient_id=patient_id)
+        if observations
+        else None
+    )
 
 
-def observations_from_sample_clonality(
-    target_id: str,
-    sample_observations,
-) -> list[AssayObservation]:
-    """Convert SampleClonalityObservation items into unified AssayObservation records."""
-    out: list[AssayObservation] = []
-    for sobs in sample_observations or ():
-        s_gen = getattr(sobs, "genomic", None)
-        s_exp = getattr(sobs, "expressional", None)
-        tp = getattr(sobs, "timepoint_label", "") or ""
-        tp_idx = getattr(sobs, "timepoint_index", None)
-        region = getattr(sobs, "region_label", "") or getattr(sobs, "sample_id", "") or ""
-        sample_id = getattr(sobs, "sample_id", "") or ""
-
-        ccf = getattr(s_gen, "dna_ccf", None) if s_gen is not None else None
-        alt_reads = (
-            getattr(sobs, "alt_reads", None)
-            if getattr(sobs, "alt_reads", None) is not None
-            else (getattr(s_gen, "alt_reads", None) if s_gen is not None else None)
-        )
-        depth = (
-            getattr(sobs, "depth", None)
-            if getattr(sobs, "depth", None) is not None
-            else (getattr(s_gen, "depth", None) if s_gen is not None else None)
-        )
-        if s_gen is not None or alt_reads is not None or depth is not None:
-            presence_only = bool(ccf is None and alt_reads is not None and alt_reads > 0)
-            out.append(AssayObservation(
-                target_id=target_id,
-                assay="bulk_dna",
-                target_resolution="allele",
-                measurement_type="dna_ccf" if ccf is not None else "dna_alt_reads",
-                timepoint=tp,
-                timepoint_order=tp_idx,
-                region_id=region,
-                specimen_id=sample_id,
-                library_id=sample_id,
-                pipeline_group=getattr(s_gen, "primary_source", "") if s_gen is not None else "",
-                value=ccf,
-                numerator=alt_reads,
-                denominator=depth,
-                unit="CCF" if ccf is not None else "reads",
-                coverage_or_power=depth,
-                presence_only_ccf_unknown=presence_only,
-            ))
-        if s_exp is not None:
-            assay_name = normalize_assay_name(getattr(s_exp, "assay_platform", "") or "scrna_short_read")
-            out.append(AssayObservation(
-                target_id=target_id,
-                assay=assay_name,
-                target_resolution=getattr(s_exp, "evidence_resolution", "gene") or "gene",
-                measurement_type="scrna_malignant_fraction",
-                timepoint=tp,
-                timepoint_order=tp_idx,
-                region_id=region,
-                specimen_id=sample_id,
-                library_id=sample_id,
-                value=getattr(s_exp, "malignant_cell_fraction", None),
-                numerator=getattr(s_exp, "positive_malignant_cells", None),
-                denominator=getattr(s_exp, "covered_malignant_cells", None),
-                unit="cell_fraction",
-                coverage_or_power=getattr(s_exp, "covered_malignant_cells", None),
-            ))
-    return out
-
-
-def observations_from_clonality_bundle(bundle) -> list[AssayObservation]:
-    """Convert ClonalityBundle records into unified AssayObservation records."""
-    out: list[AssayObservation] = []
-    if bundle is None:
-        return out
-    records = getattr(bundle, "records", None) or {}
-    for target_id, rec in records.items():
-        genomic = getattr(rec, "genomic", None)
-        if genomic is not None:
-            ccf = getattr(genomic, "dna_ccf", None)
-            alt_reads = getattr(genomic, "alt_reads", None)
-            depth = getattr(genomic, "depth", None)
-            presence_only = bool(ccf is None and alt_reads is not None and alt_reads > 0)
-            out.append(AssayObservation(
-                target_id=target_id,
-                assay="bulk_dna",
-                target_resolution="allele",
-                measurement_type="dna_ccf" if ccf is not None else "dna_alt_reads",
-                timepoint="T0",
-                timepoint_order=0,
-                region_id="primary",
-                pipeline_group=getattr(genomic, "primary_source", "") or "",
-                value=ccf,
-                numerator=alt_reads,
-                denominator=depth,
-                unit="CCF" if ccf is not None else "reads",
-                coverage_or_power=depth,
-                presence_only_ccf_unknown=presence_only,
-            ))
-        expr = getattr(rec, "expressional", None)
-        if expr is not None:
-            assay_name = normalize_assay_name(getattr(expr, "assay_platform", "") or "scrna_short_read")
-            out.append(AssayObservation(
-                target_id=target_id,
-                assay=assay_name,
-                target_resolution=getattr(expr, "evidence_resolution", "gene") or "gene",
-                measurement_type="scrna_malignant_fraction",
-                timepoint="T0",
-                timepoint_order=0,
-                region_id="primary",
-                value=getattr(expr, "malignant_cell_fraction", None),
-                numerator=getattr(expr, "positive_malignant_cells", None),
-                denominator=getattr(expr, "covered_malignant_cells", None),
-                unit="cell_fraction",
-                coverage_or_power=getattr(expr, "covered_malignant_cells", None),
-            ))
-    return out
+def candidate_assessments(report, antigen, source):
+    """Match observations at the resolution at which the target was measured."""
+    targets = ((report or {}).get("summary") or {}).get("targets", {})
+    if not targets or antigen is None:
+        return []
+    genes = {getattr(antigen, "gene_id", ""), getattr(antigen, "gene_name", "")}
+    transcripts = set(getattr(antigen, "transcript_ids", ()))
+    sources = {
+        getattr(antigen, "source_identifier", ""),
+        getattr(source, "short_description", ""),
+    }
+    sequence = getattr(antigen, "amino_acids", "")
+    matches = []
+    for target in (genes | transcripts | sources | {sequence}) - {"", None}:
+        for series in targets.get(target, ()):
+            resolution = series["target_resolution"]
+            if resolution == "gene":
+                match = target in genes
+            elif resolution in ("transcript", "isoform"):
+                match = target in transcripts
+            elif resolution in ("shared_sequence", "exact_window"):
+                match = target == sequence
+            else:
+                match = target in sources
+            if match:
+                matches.append(series)
+    return sorted(
+        matches,
+        key=lambda s: (s["target_id"], s["assay"], s["measurement_type"], s["unit"]),
+    )

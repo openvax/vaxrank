@@ -38,7 +38,7 @@
                 <a href="#ranking">Candidate ranking</a> &middot;
                 <a href="#products">Emitted products</a> &middot;
                 {% if longitudinal_support %}<a href="#longitudinal-support">Longitudinal support</a> &middot; {% endif %}
-                {% if unified_longitudinal_observations %}<a href="#unified-longitudinal-observations">Cross-assay observations</a> &middot; {% endif %}
+                {% if assay_observations %}<a href="#assay-observations">Cross-assay observations</a> &middot; {% endif %}
                 {% if biological_candidates %}<a href="#antigen-biology">Antigen biology</a> &middot; {% endif %}
                 {% if selection_policy is defined %}<a href="#selection-rules">Selection rules</a> &middot; {% endif %}
                 {% if cta_targeting_summary %}<a href="#cta-targeting">CTA regions</a> &middot; {% endif %}
@@ -66,7 +66,7 @@
             <td><code>{{ crow.antigen_id | e }}</code></td>
             <td><strong>{{ crow.status | e }}</strong>{% if crow.effective_clonality is not none %} ({{ '%.3f' % crow.effective_clonality }}{% if crow.ci_lower is not none and crow.ci_upper is not none %}; 95% CI {{ '%.2f' % crow.ci_lower }}–{{ '%.2f' % crow.ci_upper }}{% endif %}){% else %} (CCF unknown){% endif %}</td>
             <td>{% if crow.alt_reads is not none or crow.depth is not none %}{{ crow.alt_reads if crow.alt_reads is not none else '?' }}/{{ crow.depth if crow.depth is not none else '?' }}{% else %}—{% endif %}</td>
-            <td class="note">{{ crow.source | e }}{% if crow.purity %}; purity {{ crow.purity | e }}{% endif %}{% if crow.cn_segment %}; CN {{ crow.cn_segment | e }}{% endif %}{% if crow.specimen %}; specimen {{ crow.specimen | e }}{% endif %}{% if crow.precedence %}; {{ crow.precedence | e }}{% endif %}{% if crow.caveats %}; caveats: {{ crow.caveats | join(', ') | e }}{% endif %}</td>
+            <td class="note">{{ crow.source | e }}{% if crow.purity %}; purity {{ crow.purity | e }}{% endif %}{% if crow.cn_segment %}; CN {{ crow.cn_segment | e }}{% endif %}{% if crow.specimen %}; specimen {{ crow.specimen | e }}{% endif %}{% if crow.precedence %}; {{ crow.precedence | e }}{% endif %}{% if crow.notes %}; caveats: {{ crow.notes | join(', ') | e }}{% endif %}</td>
             </tr>
             {% endfor %}
             </tbody>
@@ -80,7 +80,7 @@
             {% if ranked_candidates is defined %}<section class="appendix">{% include "templates/ranking.html" %}</section>{% endif %}
             <section class="appendix">{% include "templates/products.html" %}</section>
             {% if longitudinal_support %}{% include "templates/longitudinal_support.html" %}{% endif %}
-            {% if unified_longitudinal_observations %}{% include "templates/unified_longitudinal_observations.html" %}{% endif %}
+            {% if assay_observations %}{% include "templates/assay_observations.html" %}{% endif %}
             {% include "templates/antigen_biology.html" %}
             {% if selection_policy is defined %}<section class="appendix">{% include "templates/selection_policy.html" %}</section>{% endif %}
             {% if input_coverage %}{% include "templates/source_outcomes.html" %}{% endif %}

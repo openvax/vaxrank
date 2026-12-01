@@ -77,7 +77,7 @@ forcing an SNV-centric definition:
 from __future__ import annotations
 
 import csv
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import gzip
 import json
 import math
@@ -2401,7 +2401,10 @@ def load_canonical_clonality_table(
             delim = "\t" if "\t" in sample_line else ","
             rows = list(csv.DictReader(handle, delimiter=delim))
 
+    from .longitudinal_observations import canonical_observations
+
     pol = policy or ClonalityPolicy()
+    measurements = {}
     grouped: dict[str, tuple[str, list[SampleClonalityObservation]]] = {}
     for row in rows:
         antigen_id = str(row.get("antigen_id") or row.get("mutation_id") or "").strip()
@@ -2481,9 +2484,11 @@ def load_canonical_clonality_table(
         if antigen_id not in grouped:
             grouped[antigen_id] = (antigen_kind, [])
         grouped[antigen_id][1].append(obs)
+        measurements.setdefault(antigen_id, []).extend(canonical_observations(row, p, pol))
 
     return {
-        aid: combine_spatial_and_longitudinal(aid, akind, obs_list, policy=pol)
+        aid: replace(combine_spatial_and_longitudinal(aid, akind, obs_list, policy=pol),
+                     provenance={"assay_observations": measurements[aid]})
         for aid, (akind, obs_list) in grouped.items()
     }
 
@@ -3024,6 +3029,9 @@ def merge_clonality_records(
                 caveats=combined.caveats,
                 provenance=prov,
             )
+        measurements = [o for r in recs for o in r.provenance.get("assay_observations", ())]
+        if measurements:
+            combined = replace(combined, provenance={**combined.provenance, "assay_observations": measurements})
         merged[aid] = combined
     return merged
 

@@ -1,7 +1,7 @@
 === Candidate ranking ===
 Ranked source windows and combined scores. Final sequences and placements are listed under Emitted products.
 {% for candidate in ranked_candidates %}
-{{ candidate.rank }}. {{ candidate.gene }} ({{ candidate.kind }}), {{ candidate.source_id }}; score {{ candidate.score }}{% if candidate.qualifying_timepoints %} [{{ candidate.qualifying_timepoints | join(', ') }}]{% endif %}{% if candidate.longitudinal_badge %} [{{ candidate.longitudinal_badge }}]{% elif candidate.qualified_only_earlier %} [Earlier TP only]{% endif %}{{ '' }}
+{{ candidate.rank }}. {{ candidate.gene }} ({{ candidate.kind }}), {{ candidate.source_id }}; score {{ candidate.score }}{% if candidate.qualifying_timepoints %} [{{ candidate.qualifying_timepoints | join(', ') }}]{% endif %}{% if candidate.longitudinal_badge %} [{{ candidate.longitudinal_badge }}]{% elif candidate.qualified_only_earlier %} [Earlier TP only]{% endif %}{% for badge in candidate.assay_badges %} [{{ badge }}]{% endfor %}{{ '' }}
    Top candidate window: {{ candidate.window }}{% if candidate.window_count > 1 %} ({{ candidate.window_count }} retained windows){% endif %}{{ '' }}
    Linked products: {{ candidate.products }}
 {% for outcome in candidate.assembly_outcomes %}   {{ outcome.modality }}: {{ outcome.outcome | replace('_', ' ') }}{% if outcome.shared %}; shared exact sequence{% endif %}{{ '' }}

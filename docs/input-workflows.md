@@ -421,3 +421,29 @@ sequence erases the other origins. Historical exports recover context only
 from an unambiguous linked reference model; otherwise the report says
 `coding context not recorded`. Rendering historical products does not rewrite
 their saved names, sequences or manifests.
+
+## Assay observations by visit
+
+Use `--longitudinal-observations PATH` for each JSON, TSV, or CSV file from the same patient.
+JSON accepts a list of rows or an object with an `observations` list. For example, these rows
+record cancer cell fraction (CCF) and alternate reads from two visits to the same lesion.
+
+```json
+[
+  {"patient_id":"P1","target_id":"variant-A","target_resolution":"allele","assay":"bulk_dna","measurement_type":"dna_ccf","unit":"fraction","region_id":"left","timepoint":"baseline","timepoint_order":1,"value":0.4},
+  {"patient_id":"P1","target_id":"variant-A","target_resolution":"allele","assay":"bulk_dna","measurement_type":"dna_ccf","unit":"fraction","region_id":"left","timepoint":"relapse","timepoint_order":2,"numerator":3,"denominator":27,"presence_only_ccf_unknown":true}
+]
+```
+
+Use the same target identifier as the input candidate, transcript, gene, or exact sequence,
+as appropriate for the stated resolution. Specify a numeric `timepoint_order` for each
+named visit when the labels do not encode their chronological order. Include `specimen_id`,
+`aliquot_id`, `sorted_fraction`, `library_id`, `pipeline_group`, and `source_receipt` when
+available. Repeated measurements from one library retain their provenance. Each known
+region counts once per visit for each measurement.
+
+A below-threshold call requires a value and either `adequately_powered: true` or a measured
+`coverage_or_power` at or above the assay's `minimum_power`. Use `threshold` for the detection
+cutoff in the units of the value. Supply `ci_lower`, `ci_upper`, and `uncertainty_notes` for
+reported uncertainty. The native prediction archive preserves the raw rows and their
+assessments for report replay.

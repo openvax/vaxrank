@@ -2126,35 +2126,18 @@ def _run_parsed_cli(args, args_list):
                 len(clonality_audit.get('dropped', ())),
             )
 
-    # Unified per-assay longitudinal observations across specimens, regions,
-    # aliquots, and timepoints (#993).
-    unified_longitudinal_dict = None
-    longitudinal_obs_paths = getattr(args, 'longitudinal_observations', None) or []
-    saved_longitudinal_obs = (
-        dataset.selection.get('longitudinal_observations')
-        if dataset is not None else None
+    from ..longitudinal_observations import collect_observations
+
+    observations = collect_observations(
+        getattr(args, 'longitudinal_observations', None) or (),
+        dataset.selection.get('longitudinal_observations') if dataset is not None else None,
+        clonality_bundle,
+        getattr(patient_info, 'patient_id', None),
     )
-    if longitudinal_obs_paths or saved_longitudinal_obs or clonality_bundle is not None:
-        from ..longitudinal_observations import (
-            UnifiedObservationBundle,
-            load_longitudinal_observations,
-            observations_from_clonality_bundle,
-        )
-        all_obs = []
-        if saved_longitudinal_obs and not longitudinal_obs_paths:
-            all_obs.extend(UnifiedObservationBundle.from_dict(saved_longitudinal_obs).observations)
-        else:
-            for lpath in longitudinal_obs_paths:
-                all_obs.extend(load_longitudinal_observations(lpath).observations)
-            if clonality_bundle is not None:
-                all_obs.extend(observations_from_clonality_bundle(clonality_bundle))
-        if all_obs:
-            unified_bundle = UnifiedObservationBundle(all_obs)
-            unified_longitudinal_dict = unified_bundle.to_dict()
-            if dataset is not None:
-                dataset.selection['longitudinal_observations'] = unified_longitudinal_dict
-            if isinstance(data.get('selection'), dict):
-                data['selection']['longitudinal_observations'] = unified_longitudinal_dict
+    if observations:
+        if dataset is not None:
+            dataset.selection['longitudinal_observations'] = observations
+        data.setdefault('selection', {})['longitudinal_observations'] = observations
 
     # AI-ready tumor_board_dossier.json + audited --selection-overrides replay (#922, #932)
     tumor_board_dossier = None
@@ -2215,6 +2198,7 @@ def _run_parsed_cli(args, args_list):
             mhc_allele_status=mhc_status_audit,
             dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
             clonality_bundle=clonality_bundle,
+            longitudinal_observations=observations,
             policy=tb_cfg,
         )
         if overrides_path or saved_overrides_dict:
@@ -2264,7 +2248,7 @@ def _run_parsed_cli(args, args_list):
                 dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
                 products=products,
                 clonality_bundle=clonality_bundle,
-                longitudinal_observations=unified_longitudinal_dict,
+                longitudinal_observations=observations,
                 policy=tb_cfg,
             )
         if dossier_path:

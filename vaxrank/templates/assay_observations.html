@@ -1,0 +1,28 @@
+<section class="appendix" id="assay-observations">
+<h2>Assay observations by visit</h2>
+<p class="note">Each region counts once per visit and measurement. Repeat pipelines and sorted aliquots appear under their sampled region. Visits follow {{ assay_observations.ordered_timepoints | join(' → ') | e }}.</p>
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 9px;">
+<thead>
+<tr>
+  <th style="width: 14%;">Target</th>
+  <th style="width: 12%;">Assay &amp; resolution</th>
+  <th style="width: 16%;">Trajectory</th>
+  <th style="width: 16%;">Latest (sched / assessed / det.)</th>
+  <th style="width: 24%;">Regions pos/assessed by visit</th>
+  <th style="width: 18%;">Sampling &amp; uncertainty caveats</th>
+</tr>
+</thead>
+<tbody>
+{% for row in assay_observations.rows %}
+<tr>
+  <td style="overflow-wrap: break-word;"><code>{{ row.target_id | e }}</code></td>
+  <td style="overflow-wrap: break-word;"><strong>{{ row.assay | e }} / {{ row.measurement_type | e }} ({{ row.unit | e }})</strong>{% if row.target_resolution %}<br><span class="note">{{ row.target_resolution | e }}</span>{% endif %}</td>
+  <td style="overflow-wrap: break-word;"><span class="badge">{{ row.trajectory_label | e }}</span></td>
+  <td style="overflow-wrap: break-word;">{{ row.latest_scheduled_timepoint | default("unknown", true) | e }} / {{ row.latest_adequately_assessed_timepoint | default("unassessed", true) | e }} / {{ row.latest_detected_timepoint | default("none", true) | e }}</td>
+  <td style="overflow-wrap: break-word;">{{ row.visits | join("; ") | e }}</td>
+  <td style="overflow-wrap: break-word;">{% if row.notes %}{{ row.notes | join('; ') | e }}{% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
