@@ -2002,6 +2002,44 @@ _XLSX_NUMBER_FORMATS = {
 }
 
 
+def _source_rank_fields(source, peptide, rank, biology):
+    from .antigen_origin import variant_labels
+
+    antigen = peptide.antigen
+    fragment = peptide.mutant_protein_fragment
+    variant = source if fragment is not None else None
+    return dict(
+        source_rank=rank, source_kind=antigen.kind,
+        variant_types=';'.join(variant_labels(antigen.origin)),
+        rna_product=antigen.origin.rna_product if antigen.origin else '',
+        biological_evidence='; '.join('%s: %s' % pair for pair in biology['facts']),
+        cta_targeting=json.dumps(biology['targeting']),
+        source_identifier=(variant.short_description if variant is not None else antigen.display_identifier),
+        gene_name=antigen.gene_name,
+        amino_acids=peptide.amino_acids,
+        chr=variant.contig if variant is not None else None,
+        pos=variant.original_start if variant is not None else None,
+        ref=variant.original_ref if variant is not None else None,
+        alt=variant.original_alt if variant is not None else None,
+        combined_score=peptide.combined_score,
+        expression_score=peptide.expression_score if fragment is not None else None,
+        target_epitope_score=peptide.target_epitope_score
+    )
+
+
+def recorded_source_ranking(ranked, source_evidence):
+    """Primary candidate windows in final source order, using the ranked CSV fields."""
+    from .antigen_biology import antigen_biology
+
+    rows = []
+    for rank, (source, peptides) in enumerate(ranked, 1):
+        if peptides:
+            top = peptides[0]
+            biology = antigen_biology(top.antigen, source_evidence=source_evidence, peptides=[top])
+            rows.append(_source_rank_fields(source, top, rank, biology))
+    return rows
+
+
 def make_csv_report(
         ranked_variants_with_vaccine_peptides,
         excel_report_path=None,
@@ -2021,39 +2059,28 @@ def make_csv_report(
             from .antigen_biology import antigen_biology
             biology = antigen_biology(antigen, source_evidence=source_evidence, peptides=[peptide])
             fragment = peptide.mutant_protein_fragment
-            variant = source if fragment is not None else None
             genes = set(json.loads(dict(antigen.source_metadata).get('gene_ids', '[]')))
             if antigen.gene_id:
                 genes.add(antigen.gene_id)
             genes.update(t.gene_id for t in getattr(fragment, 'supporting_reference_transcripts', ())
                          if getattr(t, 'gene_id', None))
-            from .antigen_origin import origin_dict, variant_labels
+            from .antigen_origin import origin_dict
             row = dict(
-                source_rank=i, window_rank=j, source_kind=antigen.kind,
-                variant_types=';'.join(variant_labels(antigen.origin)),
-                rna_product=antigen.origin.rna_product if antigen.origin else '',
+                **_source_rank_fields(source, peptide, i, biology),
+                window_rank=j,
                 origin=json.dumps(origin_dict(antigen), sort_keys=True),
                 coding_context=coding_context_label(coding_contexts(antigen, source_evidence)),
                 coding_references=json.dumps(coding_contexts(antigen, source_evidence), sort_keys=True),
                 source_protein_start=biology['sequence_start'], source_protein_end=biology['sequence_end'],
-                biological_evidence='; '.join('%s: %s' % pair for pair in biology['facts']),
                 reference_comparisons=json.dumps(biology['comparisons']),
-                junctions=json.dumps(biology['junctions']), cta_targeting=json.dumps(biology['targeting']),
-                source_identifier=(variant.short_description if variant is not None else antigen.display_identifier),
-                gene_name=antigen.gene_name, gene_ids=json.dumps(sorted(genes)),
+                junctions=json.dumps(biology['junctions']),
+                gene_ids=json.dumps(sorted(genes)),
                 transcript_ids=json.dumps(list(antigen.transcript_ids)),
                 protein_ids=json.dumps(list(antigen.protein_ids)), source_species=antigen.species,
-                amino_acids=peptide.amino_acids,
                 targetable_intervals=json.dumps([[r.start, r.end] for r in antigen.targetable_mask.intervals]),
-                chr=variant.contig if variant is not None else None,
-                pos=variant.original_start if variant is not None else None,
-                ref=variant.original_ref if variant is not None else None,
-                alt=variant.original_alt if variant is not None else None,
                 mutation_start=fragment.mutant_amino_acid_start_offset if fragment is not None else None,
                 mutation_end=fragment.mutant_amino_acid_end_offset if fragment is not None else None,
-                combined_score=peptide.combined_score,
-                expression_score=peptide.expression_score if fragment is not None else None,
-                target_epitope_score=peptide.target_epitope_score)
+            )
             row.update({name: getattr(peptide.manufacturability_scores, name)
                         for name in ManufacturabilityScores._fields})
             rows.append(row)
