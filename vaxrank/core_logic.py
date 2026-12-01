@@ -28,7 +28,11 @@ from .vaccine_config import VaccineConfig
 from .manufacturability_config import ManufacturabilityConfig
 from .progress import progress, redirect_logging_for_progress
 from .epitope_logic import slice_epitopes, predict_epitopes
-from .mutant_protein_fragment import MutantProteinFragment
+from .mutant_protein_fragment import (
+    MutantProteinFragment,
+    effect_needs_germline_reannotation,
+    resolve_germline_context,
+)
 from .ranking import rank_constructs, SOURCE_AGNOSTIC_RANKING_RULES as SOURCE_AGNOSTIC_RANKING_RULES
 from .vaccine_antigen import VaccineAntigen
 from .vaccine_peptide import VaccinePeptide
@@ -52,6 +56,7 @@ def run_vaxrank(
     defer_window_selection=True,
     patient_background=None,
     annotate=None,
+    germline_variants=None,
 ):
     """
     Parameters
@@ -136,6 +141,7 @@ def run_vaxrank(
         retained_protein_fragments=retained_protein_fragments,
         patient_background_contexts=comparison_contexts,
         annotate=annotate,
+        germline_variants=germline_variants,
     )
     ranked_list = ranked_vaccine_peptides(variant_to_vaccine_peptides_dict)
 
@@ -165,6 +171,7 @@ def create_vaccine_peptides_dict(
     retained_protein_fragments=None,
     patient_background_contexts=None,
     annotate=None,
+    germline_variants=None,
 ):
     """
     Parameters
@@ -200,6 +207,7 @@ def create_vaccine_peptides_dict(
     ``retained_protein_fragments`` may collect the exact candidate windows
     before MHC or vaccine selection, independently of this dictionary.
     """
+    germline_context = resolve_germline_context(germline_variants)
     require_target_epitopes = (
         vaccine_config.require_target_epitopes_in_variant
         if vaccine_config is not None else True
@@ -226,6 +234,8 @@ def create_vaccine_peptides_dict(
                 **({"annotate": annotate} if annotate is not None else {}),
                 **({'patient_background': patient_background_contexts.get(id(isovar_result))}
                    if patient_background_contexts is not None else {}),
+                **({'germline_variants': germline_context}
+                   if germline_context is not None else {}),
             )
 
             if not vaccine_peptides:
@@ -255,6 +265,7 @@ def vaccine_peptides_for_variant(
     retained_protein_fragments=None,
     patient_background=None,
     annotate=None,
+    germline_variants=None,
 ):
     """
     Parameters
@@ -301,10 +312,18 @@ def vaccine_peptides_for_variant(
             preferred_peptide_length=vaccine_peptide_length)
         protein_sequence_length = (
             vc.preferred_peptide_length + 2 * vc.padding_around_mutation)
+        germline_context = resolve_germline_context(germline_variants)
+        supplied_effect = isovar_result.predicted_effect
+        if effect_needs_germline_reannotation(variant, supplied_effect, germline_context):
+            dna_effects = None
+        elif supplied_effect is not None:
+            dna_effects = [supplied_effect]
+        else:
+            dna_effects = None
         long_protein_fragment = MutantProteinFragment.from_variant_dna(
             variant, protein_sequence_length,
-            effects=([isovar_result.predicted_effect]
-                     if isovar_result.predicted_effect is not None else None))
+            effects=dna_effects,
+            germline=germline_context)
         if long_protein_fragment is None:
             logger.info(
                 "DNA-only fallback produced no protein fragment for %s",

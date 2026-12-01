@@ -157,7 +157,43 @@ def _compact_candidate_provenance(candidate):
     return record
 
 
-def _dna_protein_candidates(variant, effects=None):
+def resolve_germline_context(germline):
+    """Normalize an optional GermlineContext or variant iterable to GermlineContext.
+
+    Preserves ``VariantCollection`` metadata (such as VCF ``GT`` genotypes)
+    when constructing a ``GermlineContext`` so homozygous germline calls stay
+    distinguished from unphased heterozygous ones.
+    """
+    if germline is None:
+        return None
+    from varcode import GermlineContext, VariantCollection
+
+    if isinstance(germline, GermlineContext):
+        return germline if len(germline.variants) > 0 else None
+    if isinstance(germline, VariantCollection):
+        return GermlineContext.from_variants(germline) if len(germline) > 0 else None
+    variants = list(germline)
+    if not variants:
+        return None
+    return GermlineContext.from_variants(variants)
+
+
+def effect_needs_germline_reannotation(variant, effect, germline_context):
+    """Whether a supplied DNA effect lacks germline context despite nearby germline variants."""
+    if germline_context is None:
+        return False
+    if effect is None:
+        return True
+    if any(getattr(c, "phase", None) for _, path in iter_candidate_paths(effect) for c in path):
+        return False
+    transcripts = getattr(variant, "transcripts", None) or ()
+    return any(
+        germline_context.variants_in_window(t.contig, t.start, t.end)
+        for t in transcripts
+    )
+
+
+def _dna_protein_candidates(variant, effects=None, germline=None):
     """Resolve usable proteins before applying consequence priority.
 
     A set-level change flag says nothing about its primary protein. Structural
@@ -169,7 +205,17 @@ def _dna_protein_candidates(variant, effects=None):
     from varcode.effects.sequence_change import structural_sequence_changes
     from varcode.mutant_transcript import apply_variant_to_transcript
 
-    for outcomes in variant.effects() if effects is None else effects:
+    germline_context = resolve_germline_context(germline)
+    if effects is None:
+        effect_source = (
+            variant.effects(germline=germline_context)
+            if germline_context is not None
+            else variant.effects()
+        )
+    else:
+        effect_source = effects
+
+    for outcomes in effect_source:
         for effect, path in iter_candidate_paths(outcomes):
             if effect is None:
                 continue
@@ -558,7 +604,9 @@ class MutantProteinFragment(DataclassSerializable):
             supporting_reference_transcripts=protein_sequence.transcripts)
 
     @classmethod
-    def from_variant_dna(cls, variant, protein_sequence_length, *, effects=None):
+    def from_variant_dna(
+        cls, variant, protein_sequence_length, *, effects=None, germline=None
+    ):
         """
         Create a MutantProteinFragment from DNA annotation alone (no RNA),
         using varcode's MutantTranscript.  Used as an opt-in fallback when
@@ -578,12 +626,18 @@ class MutantProteinFragment(DataclassSerializable):
             Existing annotations, including patient baseline and phase evidence.
             When supplied, use these without reannotating the bare variant.
             An empty iterable produces no fragment.
+        germline : varcode.GermlineContext or iterable of varcode.Variant, optional
+            Matched patient germline variants forwarded to
+            ``variant.effects(germline=...)`` when ``effects`` is not supplied.
 
         Returns
         -------
         MutantProteinFragment or None
         """
-        candidates = list(_dna_protein_candidates(variant, effects))
+        germline_context = resolve_germline_context(germline)
+        candidates = list(
+            _dna_protein_candidates(variant, effects, germline=germline_context)
+        )
         if not candidates:
             logger.debug(
                 "No usable protein-changing outcomes for %s, skipping DNA fallback",
@@ -649,7 +703,9 @@ class MutantProteinFragment(DataclassSerializable):
             supporting_reference_protein_ids=tuple(sorted({
                 t.protein_id for t in transcripts if getattr(t, "protein_id", None)})),
             dna_effect_selection=selection,
-            annotated_effect=outcomes if effects is not None else None,
+            annotated_effect=(
+                outcomes if (effects is not None or germline_context is not None) else None
+            ),
             protein_start_offset=window_start,
         )
 
