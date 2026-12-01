@@ -37,6 +37,7 @@
                 {% if host_coverage is defined and host_coverage.identity %}<a href="#host-catalogue-coverage">Host ORF coverage</a> &middot; {% endif %}
                 <a href="#ranking">Candidate ranking</a> &middot;
                 <a href="#products">Emitted products</a> &middot;
+                {% if ms_report %}<a href="#ms-evidence">MS evidence</a> &middot; {% endif %}
                 {% if longitudinal_support %}<a href="#longitudinal-support">Longitudinal support</a> &middot; {% endif %}
                 {% if biological_candidates %}<a href="#antigen-biology">Antigen biology</a> &middot; {% endif %}
                 {% if selection_policy is defined %}<a href="#selection-rules">Selection rules</a> &middot; {% endif %}
@@ -78,6 +79,7 @@
             {% if host_coverage is defined and host_coverage.identity %}{% include "templates/host_coverage.html" %}{% endif %}
             {% if ranked_candidates is defined %}<section class="appendix">{% include "templates/ranking.html" %}</section>{% endif %}
             <section class="appendix">{% include "templates/products.html" %}</section>
+            {% if ms_report %}{% include "templates/ms_evidence_summary.html" %}{% endif %}
             {% if longitudinal_support %}{% include "templates/longitudinal_support.html" %}{% endif %}
             {% include "templates/antigen_biology.html" %}
             {% if selection_policy is defined %}<section class="appendix">{% include "templates/selection_policy.html" %}</section>{% endif %}

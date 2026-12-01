@@ -58,3 +58,11 @@ dataset.save("annotated.tsv")
 For low-level direct prediction, pass a `LocalHitlistLookup` instance as the
 `annotate` callback to `predict_epitopes` or `run_vaxrank`. Its `queries` property
 contains the captures for the caller to persist. The CLI does this automatically.
+
+
+The ranking and product reports print the strongest captured ligand observation
+beside its evaluated allele and assay citation. Donor typing and experimentally
+established restriction have separate counts. The allele score change is the
+effect of all eligible observations on that allele. Annotation-only lookups
+contribute zero. Product counts follow the target ligands retained in each
+emitted antigen, including shortened windows and minimal epitopes.

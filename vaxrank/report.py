@@ -265,6 +265,8 @@ class TemplateDataCreator(object):
         self.candidate_details = candidate_details
         self.source_evidence = source_evidence or {}
         self.selection = selection or {}
+        from .ms_report import captured_summaries
+        self.captured_ms = captured_summaries(self.selection, self.source_evidence, patient_info.mhc_alleles)
         self.host_reference = host_reference
         self.mhc_allele_status = mhc_allele_status or self.selection.get('mhc_allele_status')
         self.tumor_board_dossier = tumor_board_dossier
@@ -915,16 +917,18 @@ class TemplateDataCreator(object):
         return databases
 
     @staticmethod
-    def _candidate_ranking_highlights(top, *, source_evidence=None, protein_context=None):
+    def _candidate_ranking_highlights(top, *, source_evidence=None, protein_context=None, captured_ms=None):
         """Compact per-candidate ranking evidence for the executive ranking table."""
         from .antigen_biology import _format_excluded_title, _interval_aa_count
         from .antigen_origin import biology_origin
         from .coding_context import isovar_candidates
+        from .ms_report import summarize_window_ms
         from .normal_observations import summarize_normal_assessment
 
         target_eps = list(getattr(top, 'target_epitopes', ()) or ())
         epitope_count = len(target_eps)
         ms_supported = any((getattr(e, 'ms_increment', 0.0) or 0.0) > 0 for e in target_eps)
+        ms_summary = summarize_window_ms(target_eps, captured_ms or {})
         top_epitope = ''
         if target_eps:
             best = max(target_eps, key=lambda e: float(getattr(e, 'epitope_score', 0.0) or 0.0))
@@ -1047,6 +1051,7 @@ class TemplateDataCreator(object):
             epitope_count=epitope_count,
             top_epitope=top_epitope,
             ms_supported=ms_supported,
+            ms_summary=ms_summary,
             rna_summary=' · '.join(rna_parts),
             normal_badge=normal_badge,
             normal_flag=normal_flag,
@@ -1079,7 +1084,7 @@ class TemplateDataCreator(object):
             selected = {name for peptide in peptides for name, antigens in emitted_antigens_for_candidate(
                 peptide.antigen, peptide.amino_acids, peptide.epitopes, products).items() if antigens}
             highlights = self._candidate_ranking_highlights(
-                top,
+                top, captured_ms=self.captured_ms,
                 source_evidence=self.source_evidence,
                 protein_context=protein_contexts.get(protein_context_key(top.antigen)),
             )
@@ -1120,6 +1125,7 @@ class TemplateDataCreator(object):
             _source_gene_label, group_source_proteins, source_matches_candidate, summarize_products,
         )
         from .input_coverage import report_source_key
+        from .ms_report import emitted_ms_targets
         candidates = {}
         for source, peptides in self.ranked_variants_with_vaccine_peptides:
             for peptide in peptides:
@@ -1317,7 +1323,12 @@ class TemplateDataCreator(object):
                                                 for start, end in excluded)
                         product_excluded_genes.update(excluded_genes)
                     css_class = 'targetable' if info['is_cta'] else 'mutant'
-                    antigens.append(dict(name=antigen['name'], sequence=antigen['aa'],
+                    ms_targets = []
+                    for source in sources:
+                        for key, candidate in matching_candidates(source):
+                            ms_targets.extend(emitted_ms_targets(
+                                report_source_key(key), candidate, antigen['aa'], self.captured_ms))
+                    antigens.append(dict(name=antigen['name'], sequence=antigen['aa'], _ms_targets=ms_targets,
                         display_name=genes or 'Antigen %d' % antigen_index,
                         source_keys=list(dict.fromkeys(report_source_key(key)
                             for source in sources for key, _ in matching_candidates(source))),
@@ -1706,6 +1717,9 @@ class TemplateDataCreator(object):
             self.ranked_variants_with_vaccine_peptides, self.template_data['ranked_candidates'])
         attach_selection_decisions(self.template_data, self.selection,
                                    self.ranked_variants_with_vaccine_peptides, self.products)
+        from .ms_report import build_ms_report_summary
+        self.template_data['ms_report'] = build_ms_report_summary(
+            self.ranked_variants_with_vaccine_peptides, self.template_data['product_groups'], self.captured_ms)
         return self.template_data
 
 
