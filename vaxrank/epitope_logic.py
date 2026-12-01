@@ -260,18 +260,23 @@ def predict_epitopes(
     }))
     min_peptide_length = peptide_lengths[0]
     max_peptide_length = peptide_lengths[-1]
+    germline_kwargs = (
+        {"germline_variants": germline_variants}
+        if germline_variants is not None
+        else {}
+    )
     reference_proteome = ReferenceProteome(
         genome,
         min_kmer_length=min_peptide_length,
         max_kmer_length=max_peptide_length,
-        germline_variants=germline_variants,
+        **germline_kwargs,
     )
     from .input_scope import InputScope, resolve_host_scope
     if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
         non_cta_reference_proteome = ReferenceProteome.from_genome(
             genome, exclude_cta_genes=True,
             min_kmer_length=min_peptide_length, max_kmer_length=max_peptide_length,
-            germline_variants=germline_variants)
+            **germline_kwargs)
     else:
         logger.info('Human CTA exclusions do not apply to this host; '
                     'retaining the full reference for the non-CTA comparison.')
@@ -279,7 +284,7 @@ def predict_epitopes(
 
     antigen_self_matches = self_reference_matches(
         predictions_df["peptide"], antigen, genome,
-        germline_variants=germline_variants,
+        **germline_kwargs,
     )
 
     # Evaluate the score expression once; indexed by
