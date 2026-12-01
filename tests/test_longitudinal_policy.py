@@ -9,7 +9,7 @@ from vaxrank.cli.entry_point import run_cli
 from vaxrank.compare import compare_runs, load_run_bundle, render_comparison_ascii, render_comparison_html
 from vaxrank.epitope_dataset import EpitopeDataset
 from vaxrank.longitudinal_observations import AssayObservation, observation_report
-from vaxrank.longitudinal_policy import LongitudinalPolicy, apply_longitudinal_policy
+from vaxrank.longitudinal_policy import LongitudinalPolicy, apply_longitudinal_policy, policy_from_args
 
 
 def source_table(tsv_path):
@@ -193,3 +193,110 @@ def test_carried_forward_secondary_window_cannot_displace_current_window():
         LongitudinalPolicy(name="latest_assessed_support", carry_forward=True), SimpleNamespace())
     assert strong.combined_score > current.combined_score
     assert [ws[0].amino_acids for _, ws in rank_assembly_windows(ranked)] == [current.amino_acids, strong.amino_acids]
+
+
+def test_persistence_unassessed_visits_and_single_required_timepoint():
+    from .test_source_windows_allocation import windows
+
+    _, choices = windows()
+    source = choices[0].antigen
+    window = choices[0]
+    seq = window.amino_acids
+    rows = [
+        AssayObservation(target_id=seq, target_resolution="exact_window", assay="bulk_dna",
+                         value=0.8, adequately_powered=True, timepoint="T1", region_id="R1"),
+        AssayObservation(target_id="OTHER", target_resolution="exact_window", assay="bulk_dna",
+                         value=0.5, adequately_powered=True, timepoint="T2", region_id="R2"),
+    ]
+    report = observation_report(rows)
+
+    # T1 positive + T2 unassessed is unresolved under persistence (not proven insufficient).
+    kept_excl, audit_excl = apply_longitudinal_policy(
+        [(source, [window])], report,
+        LongitudinalPolicy(name="persistence", required_assays=["bulk_dna"], unknown_handling="exclude"),
+        SimpleNamespace(),
+    )
+    assert not kept_excl
+    assert audit_excl["decisions"][0]["windows"][0]["assessments"][0]["status"] == "unassessed"
+
+    kept_ret, audit_ret = apply_longitudinal_policy(
+        [(source, [window])], report,
+        LongitudinalPolicy(name="persistence", required_assays=["bulk_dna"], unknown_handling="retain_lower_tier"),
+        SimpleNamespace(),
+    )
+    assert len(kept_ret) == 1
+    assert audit_ret["decisions"][0]["windows"][0]["tier"] == 2
+
+    # An adequate negative at T2 is measured insufficient persistence, not retained as unknown.
+    neg_report = observation_report(rows + [
+        AssayObservation(target_id=seq, target_resolution="exact_window", assay="bulk_dna",
+                         value=0.0, adequately_powered=True, timepoint="T2", region_id="R1"),
+    ])
+    kept_neg, audit_neg = apply_longitudinal_policy(
+        [(source, [window])], neg_report,
+        LongitudinalPolicy(name="persistence", required_assays=["bulk_dna"], unknown_handling="retain_lower_tier"),
+        SimpleNamespace(),
+    )
+    assert not kept_neg
+    assert audit_neg["decisions"][0]["windows"][0]["assessments"][0]["status"] == "insufficient_persistence"
+
+    # Positive at R1 in both T1 and T2 while R2 is unassessed leaves min_regions=2 unassessed.
+    pos_r1_both = observation_report(rows + [
+        AssayObservation(target_id=seq, target_resolution="exact_window", assay="bulk_dna",
+                         value=0.7, adequately_powered=True, timepoint="T2", region_id="R1"),
+    ])
+    kept_reg, audit_reg = apply_longitudinal_policy(
+        [(source, [window])], pos_r1_both,
+        LongitudinalPolicy(name="persistence", required_assays=["bulk_dna"], min_visits=2,
+                           min_regions=2, unknown_handling="retain_lower_tier"),
+        SimpleNamespace(),
+    )
+    assert len(kept_reg) == 1
+    assert audit_reg["decisions"][0]["windows"][0]["assessments"][0]["status"] == "unassessed"
+
+    # A single required timepoint defaults min_visits to 1 instead of silently requiring 2.
+    single_tp = LongitudinalPolicy(name="persistence", required_timepoints=["T1"], required_assays=["bulk_dna"])
+    assert single_tp.min_visits == 1
+    kept_single, _ = apply_longitudinal_policy([(source, [window])], report, single_tp, SimpleNamespace())
+    assert len(kept_single) == 1
+
+    # Replay overriding --longitudinal-required-timepoints recalculates min_visits unless explicitly set.
+    replayed = policy_from_args(
+        SimpleNamespace(longitudinal_required_timepoints="T1"),
+        {"name": "persistence", "min_visits": 2, "required_assays": ["bulk_dna"]},
+        report,
+    )
+    assert replayed.min_visits == 1 and replayed.required_timepoints == ["T1"]
+
+    with pytest.raises(ValueError, match="min_visits"):
+        LongitudinalPolicy(name="persistence", required_timepoints=["T1"], min_visits=2)
+
+
+def test_longitudinal_selection_ascii_report_does_not_html_escape(tmp_path):
+    source, obs = tmp_path / "inputs.tsv", tmp_path / "obs.json"
+    source_table(source)
+    obs.write_text(json.dumps([
+        dict(target_id="EARLY_LOST", target_resolution="allele", assay="bulk_dna",
+             measurement_type="dna&rna", unit="reads<10", timepoint="T1",
+             region_id="liver&lung", value=0.9, adequately_powered=True),
+        dict(target_id="EARLY_LOST", target_resolution="allele", assay="bulk_dna",
+             measurement_type="dna&rna", unit="reads<10", timepoint="T2",
+             region_id="brain", value=0.0, adequately_powered=True),
+    ]))
+    txt_report, html_report = tmp_path / "report.txt", tmp_path / "report.html"
+    run_cli([
+        "--input-topiary", str(source),
+        "--longitudinal-observations", str(obs),
+        "--longitudinal-policy", "latest_assessed_support",
+        "--no-processing-aware-annotation",
+        "--config-text", "epitopes.score_expr=1 / affinity.value",
+        "--output-dir", str(tmp_path / "out"),
+        "--output-ascii-report", str(txt_report),
+        "--output-html-report", str(html_report),
+    ])
+    txt = txt_report.read_text(encoding="utf-8")
+    html = html_report.read_text(encoding="utf-8")
+    assert "(dna&rna, reads<10)" in txt
+    assert "liver&lung" in txt
+    assert "&amp;" not in txt and "&lt;" not in txt
+    assert "dna&amp;rna" in html and "reads&lt;10" in html and "liver&amp;lung" in html
