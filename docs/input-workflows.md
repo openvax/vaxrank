@@ -447,3 +447,11 @@ A below-threshold call requires a value and either `adequately_powered: true` or
 cutoff in the units of the value. Supply `ci_lower`, `ci_upper`, and `uncertainty_notes` for
 reported uncertainty. The native prediction archive preserves the raw rows and their
 assessments for report replay.
+
+A negative measurement applies to the sampled site. For example, a positive baseline biopsy
+of the liver followed by an adequately powered negative lung biopsy leaves the liver finding
+unresolved. The report names both sites. The clonality gate leaves the patient's current
+fraction unknown in this case. A site-matched negative requires reassessment of the previously
+positive sites with the same measurement. Older archives retain their sampled-site results.
+When their regional totals cannot support the original loss call, replay keeps that original
+call in provenance and marks current clonality unassessed.

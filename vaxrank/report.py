@@ -1718,6 +1718,8 @@ class TemplateDataCreator(object):
 
 
 def _trajectory_label(row):
+    if row['trajectory'] == 'prior_sites_unassessed':
+        return 'Below threshold at sampled site. Earlier positive site unresolved.'
     if row['trajectory'] == 'lost_in_latest':
         return 'Below threshold at previously positive sites'
     return row['trajectory'].replace('_', ' ').capitalize()
@@ -1737,11 +1739,18 @@ def _assay_observations_view(selection):
                     f"{visit['regions_adequately_assessed']} positive, {visit['regions_unassessed']} "
                     f"unassessed, {visit['regions_discordant']} discordant")
                 for region in visit['regions']:
+                    if region['libraries']:
+                        site = region['region_key'] or 'unknown site'
+                        value = f" ({region['value']:.3g} {assessment['unit']})" if region['value'] is not None else ''
+                        visits[-1] += f", {site}: {region['state'].replace('_', ' ')}{value}"
                     for library in region['libraries']:
                         for index in library['observations']:
                             notes.update(report['observations'][index]['uncertainty_notes'])
             if assessment['geographic_sampling_changed']:
                 notes.add('Sampled regions changed between visits')
+            if assessment.get('unresolved_positive_regions'):
+                notes.add('Earlier positive sites awaiting reassessment: ' + ', '.join(
+                    r or 'unknown site' for r in assessment['unresolved_positive_regions']))
             if assessment['presence_only_ccf_unknown']:
                 notes.add('Alternate reads observed with unknown CCF')
             rows.append(dict(assessment, visits=visits, notes=sorted(notes),

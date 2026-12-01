@@ -470,12 +470,14 @@ class SampleClonalityObservation:
     sample_id: str
     timepoint_index: int = 0
     timepoint_label: str = "T0"
-    region_label: str = "primary"
+    region_label: str = ""
     genomic: GenomicClonality | None = None
     expressional: ExpressionalClonality | None = None
     depth: int | None = None
     alt_reads: int | None = None
     present: bool | None = None
+
+    provenance: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -488,6 +490,7 @@ class SampleClonalityObservation:
             "depth": self.depth,
             "alt_reads": self.alt_reads,
             "present": self.present,
+            "provenance": dict(self.provenance),
         }
 
 
@@ -524,6 +527,22 @@ class LongitudinalClonality:
     latest_clonality: float | None
     trajectory: str  # persistent | emergent_latest | lost_in_latest | expanding | contracting | latest_unassessed | single_timepoint
     per_timepoint_spatial: tuple[SpatialClonality, ...] = ()
+
+    def prior_sites_reassessed(self):
+        """Whether the archived regional totals support a site-matched negative."""
+        if len(self.per_timepoint_spatial) < 2:
+            return False
+        *earlier, latest = self.per_timepoint_spatial
+        positive_visits = [visit for visit in earlier if visit.regions_present]
+        return (
+            latest.timepoint_label == self.latest_timepoint and latest.regions_present == 0
+            and latest.regions_powered == latest.regions_sampled
+            and bool(positive_visits)
+            and all(visit.region_labels and all(visit.region_labels)
+                    and len(visit.region_labels) == visit.regions_sampled
+                    and set(visit.region_labels) <= set(latest.region_labels)
+                    for visit in positive_visits)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1636,13 +1655,18 @@ def combine_spatial_and_longitudinal(
       - ``emergent_latest``: absent earlier, present/clonal in ``T_latest``
         (retains full ``T_latest`` clonality!)
       - ``lost_in_latest``: present earlier, absent at adequate depth in ``T_latest``
-        (status becomes ``lost`` with ``effective_clonality=0.0``!)
+        at the previously positive sites with the same assay
+      - ``prior_sites_unassessed``: the sampled site was negative but earlier support remains unresolved
       - ``expanding`` / ``contracting``: monotonic trend across >=2 timepoints
       - ``latest_unassessed``: ``T_latest`` lacked adequate coverage/power
     """
     pol = policy or ClonalityPolicy()
     if not observations:
         return AntigenClonality(antigen_id=antigen_id, antigen_kind=antigen_kind)
+
+    from .longitudinal_observations import all_positive_sites_reassessed, sample_observations
+    measurements = [row for obs in observations for row in sample_observations(antigen_id, obs, pol)]
+    provenance = {"assay_observations": measurements}
 
     # Group by (timepoint_index, timepoint_label)
     by_tp: dict[tuple[int, str], list[SampleClonalityObservation]] = {}
@@ -1823,6 +1847,7 @@ def combine_spatial_and_longitudinal(
             expressional=latest_rep.expressional,
             spatial=latest_spatial if latest_spatial.regions_sampled > 1 else None,
             longitudinal=None,
+            provenance=provenance,
             effective_clonality=latest_eff,
             ci_lower=latest_rep.ci_lower,
             ci_upper=latest_rep.ci_upper,
@@ -1843,7 +1868,7 @@ def combine_spatial_and_longitudinal(
     if latest_present is None:
         trajectory = "latest_unassessed"
     elif latest_present is False and earlier_present:
-        trajectory = "lost_in_latest"
+        trajectory = "lost_in_latest" if all_positive_sites_reassessed(measurements) else "prior_sites_unassessed"
     elif latest_present is True and not earlier_present and earlier_absent:
         trajectory = "emergent_latest"
     elif (
@@ -1884,6 +1909,11 @@ def combine_spatial_and_longitudinal(
         status = "lost"
         rule = "longitudinal_lost_in_latest"
         divergences.append("lost_in_latest_timepoint")
+    elif trajectory == "prior_sites_unassessed":
+        eff = None
+        status = "unassessed"
+        rule = "longitudinal_prior_sites_unassessed"
+        caveats.append("prior_positive_sites_not_reassessed_by_same_assay")
     elif trajectory == "latest_unassessed":
         eff = None
         status = "unassessed"
@@ -1901,9 +1931,10 @@ def combine_spatial_and_longitudinal(
         expressional=latest_rep.expressional,
         spatial=latest_spatial if latest_spatial.regions_sampled > 1 else None,
         longitudinal=longitudinal,
+        provenance=provenance,
         effective_clonality=eff,
-        ci_lower=0.0 if trajectory == "lost_in_latest" else latest_rep.ci_lower,
-        ci_upper=0.0 if trajectory == "lost_in_latest" else latest_rep.ci_upper,
+        ci_lower=0.0 if trajectory == "lost_in_latest" else (latest_rep.ci_lower if eff is not None else None),
+        ci_upper=0.0 if trajectory == "lost_in_latest" else (latest_rep.ci_upper if eff is not None else None),
         clonality_status=status,
         combination_rule=rule,
         divergences=tuple(sorted(set(divergences))),
@@ -2401,10 +2432,7 @@ def load_canonical_clonality_table(
             delim = "\t" if "\t" in sample_line else ","
             rows = list(csv.DictReader(handle, delimiter=delim))
 
-    from .longitudinal_observations import canonical_observations
-
     pol = policy or ClonalityPolicy()
-    measurements = {}
     grouped: dict[str, tuple[str, list[SampleClonalityObservation]]] = {}
     for row in rows:
         antigen_id = str(row.get("antigen_id") or row.get("mutation_id") or "").strip()
@@ -2480,15 +2508,24 @@ def load_canonical_clonality_table(
             depth=depth,
             alt_reads=alt_reads,
             present=present,
+            provenance={
+                **{k: row[k] for k in ("patient_id", "aliquot_id", "sorted_fraction", "library_id",
+                                       "pipeline_group", "target_resolution", "uncertainty_notes")
+                   if row.get(k)},
+                "source_receipt": row.get("source_receipt") or str(p),
+                "pipeline_group": row.get("pipeline_group") or row.get("source_tool") or "",
+                "specimen_id": row.get("specimen_id") or row.get("sample_id") or "",
+                "region_id": row.get("region_label") or "",
+                "timepoint": row.get("timepoint_label") or (tp_label if _safe_int(row.get("timepoint_index")) is not None else ""),
+                "timepoint_order": _safe_int(row.get("timepoint_index")),
+            },
         )
         if antigen_id not in grouped:
             grouped[antigen_id] = (antigen_kind, [])
         grouped[antigen_id][1].append(obs)
-        measurements.setdefault(antigen_id, []).extend(canonical_observations(row, p, pol))
 
     return {
-        aid: replace(combine_spatial_and_longitudinal(aid, akind, obs_list, policy=pol),
-                     provenance={"assay_observations": measurements[aid]})
+        aid: combine_spatial_and_longitudinal(aid, akind, obs_list, policy=pol)
         for aid, (akind, obs_list) in grouped.items()
     }
 
@@ -2730,6 +2767,20 @@ class ClonalityBundle:
                 caveats=tuple(rdict.get("caveats") or ()),
                 provenance=dict(rdict.get("provenance") or {}),
             )
+            rec = records[str(key)]
+            if (longitudinal and longitudinal.trajectory == "lost_in_latest"
+                    and "assay_observations" not in rec.provenance and not longitudinal.prior_sites_reassessed()):
+                # Old archives stored regional totals. They cannot identify the
+                # positive site when only some earlier regions were sampled again.
+                records[str(key)] = replace(
+                    rec, longitudinal=replace(longitudinal, trajectory="prior_sites_unassessed"),
+                    clonality_status="unassessed", effective_clonality=None, ci_lower=None, ci_upper=None,
+                    combination_rule="longitudinal_prior_sites_unassessed",
+                    divergences=tuple(d for d in rec.divergences if d != "lost_in_latest_timepoint"),
+                    caveats=rec.caveats + ("archived_loss_lacks_site_and_assay_measurements",),
+                    provenance={**rec.provenance, "archived_trajectory": "lost_in_latest",
+                                "archived_effective_clonality": rec.effective_clonality},
+                )
         return cls(policy=pol, records=records)
 
 

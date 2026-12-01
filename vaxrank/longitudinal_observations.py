@@ -294,13 +294,19 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
         last = assessed[-1] if assessed and chronological else None
         detected = positive[-1] if positive and chronological else None
 
-        def sites(visit, state):
-            return {
-                r["region_key"]
-                for r in visit["regions"]
-                if r["state"] == state and r["region_key"]
-            }
-
+        # A later sample can resolve a prior detection only at the same named site.
+        outstanding = set()
+        for visit in timeline:
+            if not visit["timepoint"]:
+                continue
+            for region in visit["regions"]:
+                site = region["region_key"]
+                if region["state"] == OBS_STATE_DETECTED:
+                    outstanding.add(site)
+                elif region["state"] == OBS_STATE_BELOW_THRESHOLD and site:
+                    outstanding.discard(site)
+        latest_positive = {r["region_key"] for t in timeline if t["timepoint"] == latest
+                           for r in t["regions"] if r["state"] == OBS_STATE_DETECTED}
         geographic_change = len({frozenset(sampled[t]) for t in ordered if sampled[t]}) > 1
         if not chronological:
             trajectory = "visit_order_unknown"
@@ -312,14 +318,14 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
         elif not last or last["timepoint"] != latest:
             trajectory = "latest_unassessed"
         elif last is detected:
-            trajectory = "persistent" if len(positive) > 1 else "detected_in_latest"
-        elif (
-            detected
-            and sites(detected, OBS_STATE_DETECTED)
-            and sites(detected, OBS_STATE_DETECTED)
-            <= sites(last, OBS_STATE_BELOW_THRESHOLD)
-        ):
-            trajectory = "lost_in_latest"
+            if len(positive) > 1:
+                trajectory = "persistent"
+            elif any(t["state"] == OBS_STATE_BELOW_THRESHOLD for t in assessed[:-1]):
+                trajectory = "emergent_latest"
+            else:
+                trajectory = "detected_in_latest"
+        elif detected:
+            trajectory = "prior_sites_unassessed" if outstanding else "lost_in_latest"
         else:
             trajectory = "assessed_below_threshold"
         targets[target].append(
@@ -337,6 +343,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
                 else None,
                 latest_detected_timepoint=detected["timepoint"] if detected else None,
                 geographic_sampling_changed=geographic_change,
+                unresolved_positive_regions=sorted(outstanding - latest_positive),
                 presence_only_ccf_unknown=any(
                     o.presence_only_ccf_unknown
                     for rows in groups.values()
@@ -363,76 +370,48 @@ def observation_report(observations, *, patient_id=None, min_power=None):
     )
 
 
-def canonical_observations(row, source_receipt, policy):
-    """Extract the measured quantities before the clonality loader aggregates regions."""
-    common = {
-        key: row[key]
-        for key in (
-            "patient_id",
-            "aliquot_id",
-            "sorted_fraction",
-            "library_id",
-            "pipeline_group",
-            "source_receipt",
-            "uncertainty_notes",
-        )
-        if key in row
-    }
-    common["metadata"] = {"input_type": "canonical_clonality"}
-    order = row.get("timepoint_index")
-    common.update(
-        target_id=row.get("antigen_id") or row.get("mutation_id"),
-        timepoint=row.get("timepoint_label")
-        or (f"T{order}" if not cells.missing(order) else ""),
-        timepoint_order=order,
-        region_id=row.get("region_label"),
-        specimen_id=row.get("specimen_id") or row.get("sample_id"),
-    )
-    common.setdefault("source_receipt", str(source_receipt))
-    common.setdefault("pipeline_group", row.get("source_tool"))
-    alt = cells.first(row, "alt_reads")
-    depth = cells.first(row, "depth")
-    ccf = cells.first(row, "dna_ccf", "ccf")
-    mt = cells.first(row, "mt_heteroplasmy_tumor")
-    rows = []
-    if any(v is not None for v in (ccf, depth, alt, mt)):
-        dna = dict(
-            common,
-            target_resolution=row.get("target_resolution") or "allele",
-            assay="bulk_dna",
-            measurement_type="heteroplasmy" if mt is not None else "dna_ccf",
-            unit="fraction",
-            value=mt if mt is not None else ccf,
-            numerator=alt,
-            denominator=depth,
-            coverage_or_power=depth,
-            minimum_power=policy.min_latest_depth_for_loss,
-            ci_lower=row.get("ci_lower"),
-            ci_upper=row.get("ci_upper"),
-        )
-        if ccf is None and mt is None and alt is not None:
-            dna["presence_only_ccf_unknown"] = float(alt) > 0
-            if (
-                float(alt) == 0
-                and depth is not None
-                and float(depth) >= policy.min_latest_depth_for_loss
-            ):
-                dna["explicit_state"] = OBS_STATE_BELOW_THRESHOLD
-        rows.append(dna)
-    if cells.first(row, "scrna_clonality", "scrna_power") is not None:
-        rows.append(
-            dict(
-                common,
-                target_resolution=row.get("scrna_level") or "allele_or_junction",
-                assay=row.get("scrna_platform") or "scrna",
-                measurement_type="scrna_clonality",
-                unit="fraction",
-                value=row.get("scrna_clonality"),
-                coverage_or_power=row.get("scrna_power"),
-                minimum_power=policy.min_scrna_detection_power,
-            )
-        )
-    return rows
+def sample_observations(target_id, sample, policy):
+    """Read the assay values of one clonality input before regional aggregation."""
+    common = dict(target_id=target_id, timepoint=sample.timepoint_label, timepoint_order=sample.timepoint_index,
+                  region_id=sample.region_label, specimen_id=sample.sample_id,
+                  metadata={"input_type": "canonical_clonality"})
+    common.update(sample.provenance)
+    dna, rna = sample.genomic, sample.expressional
+    alt = sample.alt_reads if sample.alt_reads is not None else getattr(dna, "alt_reads", None)
+    depth = sample.depth if sample.depth is not None else getattr(dna, "depth", None)
+    if dna is not None or depth is not None or alt is not None or (rna is None and sample.present is not None):
+        mt = dna is not None and dna.compartment == "mitochondrial"
+        value = getattr(dna, "mt_heteroplasmy_tumor" if mt else "dna_ccf", None)
+        state = ""
+        if value is None:
+            if sample.present is True or (alt or 0) > 0:
+                state = OBS_STATE_DETECTED
+            elif (sample.present is False or alt == 0) and depth is not None and depth >= policy.min_latest_depth_for_loss:
+                state = OBS_STATE_BELOW_THRESHOLD
+        yield dict(common, assay="bulk_dna", target_resolution=common.get("target_resolution", "allele"),
+                   measurement_type="heteroplasmy" if mt else "dna_ccf", unit="fraction",
+                   value=value, numerator=alt, denominator=depth, coverage_or_power=depth,
+                   minimum_power=policy.min_latest_depth_for_loss, explicit_state=state,
+                   presence_only_ccf_unknown=bool(value is None and not mt and (alt or 0) > 0),
+                   ci_lower=getattr(dna, "ci_lower", None), ci_upper=getattr(dna, "ci_upper", None))
+    if rna:
+        covered = rna.n_covered_tumor_cells or None
+        yield dict(common, assay=rna.assay_platform, target_resolution=rna.measurement_level,
+                   measurement_type="scrna_clonality", unit=rna.selected_scale,
+                   value=rna.selected_clonality, coverage_or_power=rna.detection_power,
+                   numerator=rna.n_expressing_tumor_cells if covered else None, denominator=covered,
+                   ci_lower=rna.selected_ci_lower, ci_upper=rna.selected_ci_upper,
+                   minimum_power=policy.min_scrna_detection_power)
+
+
+def all_positive_sites_reassessed(rows):
+    observations = [AssayObservation.from_dict(row) for row in rows]
+    if any(o.resolved_state() == OBS_STATE_DETECTED and not (o.region_id and o.timepoint) for o in observations):
+        return False
+    assessments = summarize_observations(observations)
+    previously_detected = [s for series in assessments["targets"].values() for s in series
+                           if s["latest_detected_timepoint"]]
+    return bool(previously_detected) and all(s["trajectory"] == "lost_in_latest" for s in previously_detected)
 
 
 def collect_observations(paths, saved, clonality, patient_id):
@@ -464,6 +443,9 @@ def candidate_assessments(report, antigen, source):
         getattr(antigen, "source_identifier", ""),
         getattr(source, "short_description", ""),
     }
+    if getattr(source, "contig", None) and getattr(source, "start", None) is not None:
+        from .clonality import _variant_key
+        sources.add(_variant_key(source.contig, source.start, source.ref, source.alt))
     sequence = getattr(antigen, "amino_acids", "")
     matches = []
     for target in (genes | transcripts | sources | {sequence}) - {"", None}:

@@ -447,16 +447,29 @@ def test_longitudinal_directed_trajectories_and_multi_sequencing_per_timepoint()
     assert emergent.effective_clonality == pytest.approx(0.95)
     assert emergent.clonality_status == "clonal"
 
-    # 3) Lost in T3 (clonal in T0 & T1, absent at 80x depth in T3) -> effective=0.0, status="lost"!
-    lost = combine_spatial_and_longitudinal("LOST_IN_T3", "mutation", [
-        _obs("t0", 0, "T0", "resection", 0.93, depth=90, present=True),
-        _obs("t1", 1, "T1", "met1", 0.85, depth=80, present=True),
-        _obs("t3", 3, "T3", "met2", None, depth=80, present=False),
-    ])
+    # A negative on met2 measures met2. The earlier positive met1 is still unresolved.
+    prior = _obs("t1", 1, "T1", "met1", 0.85, depth=80, present=True)
+    other = _obs("t3", 3, "T3", "met2", None, depth=80, present=False)
+    unresolved = combine_spatial_and_longitudinal("target", "mutation", [prior, other])
+    assert unresolved.longitudinal.present_in_latest is False
+    assert unresolved.longitudinal.trajectory == "prior_sites_unassessed"
+    assert unresolved.effective_clonality is None
+    assert unresolved.clonality_status == "unassessed"
+    assert unresolved.passes_gate(ClonalityPolicy(mode="gate"))
+    same = _obs("t3b", 3, "T3", "met1", None, depth=80, present=False)
+    lost = combine_spatial_and_longitudinal("target", "mutation", [prior, other, same])
     assert lost.longitudinal.trajectory == "lost_in_latest"
     assert lost.effective_clonality == 0.0
     assert lost.clonality_status == "lost"
-    assert "lost_in_latest_timepoint" in lost.divergences
+
+    archived = ClonalityBundle(records={"target": lost}).to_dict()
+    archived["records"]["target"].pop("provenance")
+    assert ClonalityBundle.from_dict(archived).records["target"].clonality_status == "lost"
+    archived["records"]["target"]["longitudinal"]["per_timepoint_spatial"][-1]["region_labels"] = ["met2"]
+    replayed = ClonalityBundle.from_dict(archived).records["target"]
+    assert replayed.effective_clonality is None
+    assert replayed.provenance["archived_trajectory"] == "lost_in_latest"
+    assert replayed.longitudinal.present_in_latest is False
 
     # 4) Low depth at T3 (depth=4, present=None) -> latest_unassessed (never falsely called lost!)
     unassessed_latest = combine_spatial_and_longitudinal("LOW_COV_T3", "mutation", [
@@ -668,8 +681,8 @@ def test_canonical_longitudinal_clonality_preserves_alt_reads_zero_and_missing(t
     # 2) Explicit measured zero (alt_reads=0 at depth=40 >= 20) -> lost_in_latest
     zero_alt_json = tmp_path / "zero_alt.json"
     zero_alt_json.write_text(json.dumps([
-        {"antigen_id": "example", "timepoint_index": 0, "timepoint_label": "T0", "dna_ccf": 0.9, "depth": 50},
-        {"antigen_id": "example", "timepoint_index": 1, "timepoint_label": "T1", "depth": 40, "alt_reads": 0},
+        {"antigen_id": "example", "region_label": "left", "timepoint_index": 0, "timepoint_label": "T0", "dna_ccf": 0.9, "depth": 50},
+        {"antigen_id": "example", "region_label": "left", "timepoint_index": 1, "timepoint_label": "T1", "depth": 40, "alt_reads": 0},
     ]), encoding="utf-8")
     loaded_zero = load_canonical_clonality_table(zero_alt_json)["example"]
     assert loaded_zero.longitudinal is not None

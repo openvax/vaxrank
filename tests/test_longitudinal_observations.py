@@ -55,11 +55,16 @@ def test_power_conflicts_and_changed_sampling():
     base = visits()[0]
     for depth, region, trajectory in [(2, "R1", "latest_unassessed"),
                                       (30, "R1", "lost_in_latest"),
-                                      (30, "R2", "assessed_below_threshold")]:
+                                      (30, "R2", "prior_sites_unassessed")]:
         latest = replace(base, timepoint="T2", value=0, coverage_or_power=depth, region_id=region)
         result = observation_report([base, latest])["summary"]["targets"]["TARGET_A"][0]
         assert result["trajectory"] == trajectory
         assert result["geographic_sampling_changed"] == (region == "R2")
+    # A second positive site does not erase an earlier unresolved site.
+    history = [base, replace(base, timepoint="T2", region_id="R2"),
+               replace(base, timepoint="T3", region_id="R2", value=0)]
+    series = observation_report(history)["summary"]["targets"]["TARGET_A"][0]
+    assert series["trajectory"] == "prior_sites_unassessed" and series["unresolved_positive_regions"] == ["R1"]
     conflict = observation_report([base, replace(base, value=0, pipeline_group="caller2")])
     assert conflict["summary"]["targets"]["TARGET_A"][0]["trajectory"] == "discordant"
     unknown = observation_report([replace(base, region_id="")])["summary"]["targets"]["TARGET_A"][0]
