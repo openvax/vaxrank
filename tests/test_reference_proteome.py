@@ -1154,3 +1154,163 @@ def test_from_genome_caches_by_dataset_identity_without_rescanning_transcripts(t
     assert refreshed.contains("QRSTVWYA")
     assert not refreshed.contains("LMNPQRST")
     assert genome.transcripts.call_count == 2
+
+
+def test_germline_proteome_overlay_and_cache_isolation_colo829_prc1():
+    """#1011: GermlineProteomeOverlay extends ReferenceProteome and self_reference_matches
+    without mutating shared Ensembl reference caches, and honors gene exclusions."""
+    from pyensembl import EnsemblRelease
+    import varcode
+    from vaxrank.reference_proteome import GermlineProteomeOverlay, self_reference_matches
+    from vaxrank.vaccine_antigen import (
+        ATTESTATION_ADMITTED,
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+
+    grch38 = EnsemblRelease(93)
+    germ = varcode.Variant("15", 90970444, "T", "C", genome=grch38)  # PRC1 p.Y511C
+    germline_peptide = "GTVCHSPVS"  # carries germline C511 (reference has Y511)
+    somatic_neoepitope = "PIFEGTVCH"  # carries somatic E507 + germline C511
+
+    ref_plain = ReferenceProteome(grch38, min_kmer_length=9, max_kmer_length=9)
+    assert not ref_plain.contains(germline_peptide)
+
+    overlay = GermlineProteomeOverlay.from_variants([germ])
+    ref_with_germ = ReferenceProteome(
+        grch38, min_kmer_length=9, max_kmer_length=9, germline_variants=overlay
+    )
+    assert ref_with_germ.contains(germline_peptide)
+    assert not ref_with_germ.contains(somatic_neoepitope)
+
+    # Shared Ensembl reference cache must remain untouched for germline-free callers.
+    ref_plain_again = ReferenceProteome(grch38, min_kmer_length=9, max_kmer_length=9)
+    assert not ref_plain_again.contains(germline_peptide)
+
+    # Excluding PRC1 excludes its germline-translated peptides as well (CTA parity).
+    prc1_gene_id = germ.transcripts[0].gene_id
+    ref_excl = ReferenceProteome.from_genome(
+        grch38,
+        exclude_gene_ids={prc1_gene_id},
+        min_kmer_length=9,
+        max_kmer_length=9,
+        germline_variants=overlay,
+    )
+    assert not ref_excl.contains(germline_peptide)
+
+    antigen = VaccineAntigen(
+        kind="mutation",
+        amino_acids="NATANSSIRPIFEGTVCHSPVSRLP",
+        targetable_mask=TargetableMask((AminoAcidInterval(12, 13),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status=ATTESTATION_ADMITTED,
+            evidence_kind="somatic_variant",
+            evidence_source="test",
+            patient_specific=True,
+            rationale_code="somatic",
+        ),
+        gene_name="PRC1",
+        gene_id=prc1_gene_id,
+        source_identifier="PRC1_G507E",
+    )
+    matches = self_reference_matches(
+        [germline_peptide, somatic_neoepitope], antigen, grch38, germline_variants=overlay
+    )
+    assert matches[germline_peptide].occurs is True
+    assert any(
+        s.gene_id == prc1_gene_id and s.reference_entry == f"germline:{germ.short_description}"
+        for s in matches[germline_peptide].sources
+    )
+    assert matches[somatic_neoepitope].occurs is False
+
+
+def test_predict_epitopes_germline_cis_flank_and_trans_collision_colo829_prc1(tmp_path):
+    """#1011: predict_epitopes marks both cis-germline flanking peptides and
+    trans-germline exact-self collisions as occurs_in_reference=True."""
+    from mhctools import RandomBindingPredictor
+    from pyensembl import EnsemblRelease
+    import varcode
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_logic import predict_epitopes
+    from vaxrank.mutant_protein_fragment import MutantProteinFragment
+    from vaxrank.vaccine_antigen import (
+        ATTESTATION_ADMITTED,
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+
+    grch38 = EnsemblRelease(93)
+    somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)  # PRC1 p.G507E
+    hom_vcf = tmp_path / "prc1_hom.vcf"
+    hom_vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tNORMAL\n"
+        "chr15\t90970444\t.\tT\tC\t.\tPASS\t.\tGT\t1/1\n",
+        encoding="utf-8",
+    )
+    hom_germline = varcode.load_vcf(str(hom_vcf), genome=grch38)
+    germ_var = hom_germline[0]
+
+    predictor = RandomBindingPredictor(alleles=["HLA-A*01:01"], default_peptide_lengths=[9])
+    ep_cfg = EpitopeConfig(min_epitope_score=1e-100, binding_affinity_cutoff=1e9)
+
+    # 1) Cis-germline PRC1 fragment: somatic neoepitope stays non-self, flanking germline peptide is self.
+    frag = MutantProteinFragment.from_variant_dna(somatic, 25, germline=hom_germline)
+    assert frag is not None and "GTVCHSPVS" in frag.amino_acids and "PIFEGTVCH" in frag.amino_acids
+    eps_with = {
+        ep.sequence: ep
+        for ep in predict_epitopes(
+            predictor, protein_fragment=frag, epitope_config=ep_cfg,
+            genome=grch38, germline_variants=hom_germline,
+        )
+    }
+    assert eps_with["PIFEGTVCH"].overlaps_mutation is True
+    assert eps_with["PIFEGTVCH"].occurs_in_reference is False
+    assert eps_with["GTVCHSPVS"].overlaps_mutation is False
+    assert eps_with["GTVCHSPVS"].occurs_in_reference is True
+    assert eps_with["GTVCHSPVS"].occurs_in_non_CTA_reference is True
+    assert eps_with["GTVCHSPVS"].self_reference_match.occurs is True
+    assert any(
+        s.reference_entry == f"germline:{germ_var.short_description}"
+        for s in eps_with["GTVCHSPVS"].self_reference_match.sources
+    )
+
+    # 2) Trans-germline collision: somatic neoepitope in another gene matching germline PRC1 C511.
+    other_antigen = VaccineAntigen(
+        kind="mutation",
+        amino_acids="AAAAAGTVCHSPVSAAAAA",
+        targetable_mask=TargetableMask((AminoAcidInterval(8, 9),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status=ATTESTATION_ADMITTED,
+            evidence_kind="somatic_variant",
+            evidence_source="test",
+            patient_specific=True,
+            rationale_code="somatic",
+        ),
+        gene_name="TP53",
+        gene_id="ENSG00000141510",
+        source_identifier="TP53_trans_collision",
+    )
+    trans_no_germ = {
+        ep.sequence: ep
+        for ep in predict_epitopes(
+            predictor, antigen=other_antigen, epitope_config=ep_cfg, genome=grch38,
+        )
+    }
+    assert trans_no_germ["GTVCHSPVS"].occurs_in_reference is False
+
+    trans_with_germ = {
+        ep.sequence: ep
+        for ep in predict_epitopes(
+            predictor, antigen=other_antigen, epitope_config=ep_cfg,
+            genome=grch38, germline_variants=hom_germline,
+        )
+    }
+    assert trans_with_germ["GTVCHSPVS"].occurs_in_reference is True
+    assert trans_with_germ["GTVCHSPVS"].occurs_in_non_CTA_reference is True
+    assert trans_with_germ["GTVCHSPVS"].self_reference_match.occurs is True

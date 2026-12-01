@@ -96,7 +96,8 @@ def predict_epitopes(
         antigen: Optional[VaccineAntigen] = None,
         policy_evaluations=None,
         patient_background=None,
-        annotate=None) -> list[CandidateEpitope]:
+        annotate=None,
+        germline_variants=None) -> list[CandidateEpitope]:
     """
     Parameters
     ----------
@@ -263,19 +264,22 @@ def predict_epitopes(
         genome,
         min_kmer_length=min_peptide_length,
         max_kmer_length=max_peptide_length,
+        germline_variants=germline_variants,
     )
     from .input_scope import InputScope, resolve_host_scope
     if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
         non_cta_reference_proteome = ReferenceProteome.from_genome(
             genome, exclude_cta_genes=True,
-            min_kmer_length=min_peptide_length, max_kmer_length=max_peptide_length)
+            min_kmer_length=min_peptide_length, max_kmer_length=max_peptide_length,
+            germline_variants=germline_variants)
     else:
         logger.info('Human CTA exclusions do not apply to this host; '
                     'retaining the full reference for the non-CTA comparison.')
         non_cta_reference_proteome = reference_proteome
 
     antigen_self_matches = self_reference_matches(
-        predictions_df["peptide"], antigen, genome
+        predictions_df["peptide"], antigen, genome,
+        germline_variants=germline_variants,
     )
 
     # Evaluate the score expression once; indexed by
