@@ -1,13 +1,13 @@
 <section class="appendix" id="ms-evidence">
 <h2>Mass-spectrometry (MS) immunopeptidomics evidence</h2>
-<p class="note">Summary of captured public MS ligand observations across queried distinct short peptides. Measured observations and score contributions (including <code>+0</code> zero contribution) are reported separately; shared emitted antigen sequences are deduplicated once per unique emitted window while preserving every contributing source row.</p>
+<p class="note">Each peptide counts once per scope. A shared emitted sequence can represent several ranked sources.</p>
 
 <table class="pure-table pure-table-bordered ms-counts-table">
 <thead>
 <tr>
   <th style="width: 22%;">Scope</th>
   <th>Queried peptides</th>
-  <th>Eligible public obs.</th>
+  <th>Peptides with evidence</th>
   <th>Typed-source overlap</th>
   <th>Direct matching</th>
   <th>Diff.-allele monoallelic</th>
@@ -18,7 +18,7 @@
 </thead>
 <tbody>
 <tr>
-  <td><strong>Run-level (all ranked targets)</strong></td>
+  <td><strong>Run</strong></td>
   <td>{{ ms_report.run_counts.queried_distinct_peptides }}</td>
   <td>{{ ms_report.run_counts.with_eligible_public_observations }}</td>
   <td>{{ ms_report.run_counts.with_typed_source_overlap }}</td>
@@ -53,7 +53,7 @@
   <th style="width: 11%;">Peptide</th>
   <th style="width: 13%;">Source gene(s)</th>
   <th style="width: 19%;">Strongest captured evidence</th>
-  <th style="width: 15%;">Credited / observed allele</th>
+  <th style="width: 15%;">Evaluated / observed allele</th>
   <th style="width: 19%;">Score &amp; eligibility impact</th>
   <th style="width: 23%;">Assay / study citation</th>
 </tr>
@@ -64,8 +64,8 @@
   <td><code>{{ row.peptide | e }}</code></td>
   <td>{{ row.genes | join(', ') | e if row.genes else '—' }}</td>
   <td>{% if row.badge_class %}<span class="badge {{ row.badge_class }}">{{ row.label | e }}</span>{% else %}{{ row.label | e }}{% endif %}</td>
-  <td>{% if row.tier == 'different_allele_monoallelic' and row.observed_allele %}<strong>{{ row.observed_allele | e }}</strong> (different from patient {{ row.credited_allele | e }}){% elif row.credited_allele %}{{ row.credited_allele | e }}{% else %}—{% endif %}</td>
-  <td>Observation: {{ 'yes' if row.has_eligible_observation else ('unavailable' if row.unavailable else 'none') }} &middot; Score: <strong>{{ row.score_increment_display | e }}</strong> &middot; {{ 'Admitted via MS' if row.affected_eligibility else 'Eligibility unchanged' }}</td>
+  <td>{% if row.tier == 'different_allele_monoallelic' and row.observed_allele %}<strong>{{ row.observed_allele | e }}</strong> (evaluated for {{ row.credited_allele | e }}){% elif row.credited_allele %}{{ row.credited_allele | e }}{% else %}—{% endif %}</td>
+  <td>Observation: {{ 'yes' if row.has_eligible_observation else ('unavailable' if row.unavailable else 'none') }} &middot; Allele score change: <strong>{{ row.score_increment_display | e }}</strong> &middot; {{ row.eligibility_label | e }}</td>
   <td>{% if row.citation %}{% if row.citation_url %}<a href="{{ row.citation_url | e }}">{{ row.citation | e }}</a>{% else %}{{ row.citation | e }}{% endif %}{% else %}—{% endif %}</td>
 </tr>
 {% endfor %}

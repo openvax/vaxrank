@@ -827,7 +827,7 @@ def test_printable_ms_attribution_badges_counts_and_pdf_745(tmp_path):
     rc = ms_report['run_counts']
     assert rc['queried_distinct_peptides'] == 4
     assert rc['with_eligible_public_observations'] == 3
-    assert rc['with_typed_source_overlap'] == 2
+    assert rc['with_typed_source_overlap'] == 1
     assert rc['with_direct_matching_restriction'] == 1
     assert rc['with_different_allele_monoallelic'] == 1
     assert rc['unavailable_queries'] == 1
@@ -840,11 +840,21 @@ def test_printable_ms_attribution_badges_counts_and_pdf_745(tmp_path):
     dc = ms_report['designs'][0]['counts']
     assert dc['queried_distinct_peptides'] == 4
     assert dc['with_eligible_public_observations'] == 3
-    assert dc['with_typed_source_overlap'] == 2
+    assert dc['with_typed_source_overlap'] == 1
     assert dc['with_direct_matching_restriction'] == 1
     assert dc['unavailable_queries'] == 1
     assert dc['source_rows_with_score_gain'] == 3
     assert dc['unique_emitted_windows_with_score_gain'] == 2
+
+    from vaxrank.ms_report import build_ms_report_summary
+    assert build_ms_report_summary(ranked, [], {})['run_counts']['unique_emitted_windows_with_score_gain'] == 0
+    minimal = assemble_peptide_constructs(ranked, PeptideConstructConfig(
+        antigen_content='minimal_epitope', min_antigen_length_aa=8, max_antigen_length_aa=12,
+        max_constructs=10, antigens_per_construct=1))
+    minimal_data = TemplateDataCreator(ranked, PatientInfo('P-MS-745'), '', '',
+        args_for_report={'manufacturability': False, 'wt_epitopes': False}, input_json_file=None,
+        products={'peptide': minimal}).compute_template_data()
+    assert minimal_data['ms_report']['designs'][0]['counts']['unique_emitted_windows_with_score_gain'] == 2
 
     html_path = tmp_path / 'ms_report.html'
     txt_path = tmp_path / 'ms_report.txt'
@@ -900,3 +910,29 @@ def test_printable_ms_attribution_badges_counts_and_pdf_745(tmp_path):
     # Also verify PDF prints cleanly within A4 width bounds
     assert max_overflow_px <= 2.0, f'Printable PDF overflowed page width by {max_overflow_px:.1f}px'
 
+
+
+def test_annotation_only_ms_uses_query_scope_and_reported_restriction():
+    from vaxrank.ms_report import build_ms_report_summary, captured_summaries
+
+    observed = dict(peptide='GILGFVFTL', has_ptm=False, mhc_species='Homo sapiens',
+                    mhc_class='I', peptide_mhc_restriction=A, restriction_evidence='predicted',
+                    source_assay_id='fixture-assay')
+    query = dict(status='captured', query=dict(peptides=['GILGFVFTL', 'AAAAAAAAA'],
+                     mhc_species=['Homo sapiens']),
+                 species_observations={'Homo sapiens': {'rows': [observed]}})
+    stale = dict(status='stale', query=dict(peptides=['CCCCCCCCC'], mhc_species=['Homo sapiens']))
+    captures = captured_summaries({'hitlist_local_queries': [query, stale]}, {}, [A])
+    row = captures['GILGFVFTL']
+    assert row['tier'] == 'exact_ligand_observed_elsewhere'
+    assert row['score_increment'] == 0
+    assert row['citation'] == 'fixture-assay'
+    assert captures['CCCCCCCCC']['unavailable']
+    assert captures['AAAAAAAAA']['tier'] == 'none'
+    counts = build_ms_report_summary([], [], captures)['run_counts']
+    assert counts['queried_distinct_peptides'] == 3
+    assert counts['with_typed_source_overlap'] == counts['with_direct_matching_restriction'] == 0
+    assert counts['with_eligible_public_observations'] == counts['unavailable_queries'] == 1
+    assert counts['unique_emitted_windows_with_score_gain'] == 0
+    wrong_species = captured_summaries({'hitlist_local_queries': [query]}, {}, ['H2-K*b'])
+    assert wrong_species['GILGFVFTL']['unavailable']

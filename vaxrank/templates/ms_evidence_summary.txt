@@ -1,5 +1,5 @@
 === Mass-spectrometry (MS) immunopeptidomics evidence ===
-Measured observations and score contributions (including +0 zero contribution) are reported separately; shared emitted antigen sequences are deduplicated once per unique emitted window while preserving every contributing source row.
+Each peptide counts once per scope. A shared emitted sequence can represent several ranked sources.
 Run-level counts:
   Queried distinct short peptides: {{ ms_report.run_counts.queried_distinct_peptides }}
   With eligible public observations: {{ ms_report.run_counts.with_eligible_public_observations }}

@@ -184,8 +184,6 @@ def support_features(observations, allele, *, prediction_qualifies=False, parame
             restriction=o.get('restriction') or '',
             restriction_basis=o.get('restriction_basis') or '',
             monoallelic_verified=bool(o.get('monoallelic_verified') is True),
-            matched_patient_allele=bool(match),
-            typed_patient_allele=bool(typed),
             different_allele_monoallelic=different_allele_mono,
             typed_alleles=list(_texts(o.get('typed_alleles'))),
             references=list(_texts(o.get('references'))),
@@ -401,14 +399,12 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
         avail_status = availability_by_peptide.get(
             peptide_seq, 'captured' if peptide_seq in captured else 'unqueried'
         )
-        score_inc = max(0.0, float(adjusted) - float(b0))
         affected_elig = bool(
             (not passed)
             and (bool(computed[key].get('ms_direct_admission')) or float(adjusted) > 0.0)
         )
         r = dict(evidence[key], base=float(b) if pd.notna(b) else None,
                  adjusted=float(adjusted), baseline=b0,
-                 score_increment=score_inc,
                  affected_eligibility=affected_elig,
                  availability=avail_status,
                  mass=computed[key]['ms_mass'], strength=computed[key]['ms_strength'],
