@@ -114,7 +114,17 @@ class AssayObservation:
         return cls(**kwargs, metadata={**metadata, **values})
 
     def resolved_state(self, min_power=None):
-        if self.explicit_state and not (min_power is not None and self.explicit_state == OBS_STATE_BELOW_THRESHOLD):
+        required = self.minimum_power
+        if min_power is not None:
+            required = max(required, min_power) if required is not None else min_power
+        measured_power = self.coverage_or_power is not None and required is not None
+        powered = self.adequately_powered is not False and (
+            self.coverage_or_power >= required if measured_power else self.adequately_powered is True)
+        if min_power is not None and (not measured_power or not powered):
+            return OBS_STATE_UNASSESSED
+        if self.explicit_state == OBS_STATE_BELOW_THRESHOLD and not powered:
+            return OBS_STATE_UNASSESSED
+        if self.explicit_state:
             return self.explicit_state
         if self.presence_only_ccf_unknown and (self.numerator or 0) > 0:
             return OBS_STATE_DETECTED
@@ -130,17 +140,7 @@ class AssayObservation:
         )
         if detected:
             return OBS_STATE_DETECTED
-        limit = self.minimum_power if min_power is None else min_power
-        if self.adequately_powered is True and min_power is None:
-            return OBS_STATE_BELOW_THRESHOLD
-        if (
-            self.adequately_powered is not False
-            and self.coverage_or_power is not None
-            and limit is not None
-            and self.coverage_or_power >= limit
-        ):
-            return OBS_STATE_BELOW_THRESHOLD
-        return OBS_STATE_UNASSESSED
+        return OBS_STATE_BELOW_THRESHOLD if powered else OBS_STATE_UNASSESSED
 
 
 def load_longitudinal_observations(path):
@@ -227,7 +227,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
                 raise ValueError(f"Conflicting order for visit {o.timepoint!r}")
         if o.region_id:
             sampled[o.timepoint].add(o.region_id)
-        key = o.target_id, o.target_resolution, o.assay, o.measurement_type, o.unit
+        key = o.target_id, o.target_resolution, o.assay, o.measurement_type, o.unit, o.threshold
         series[key][o.timepoint, o.region_id].append((i, o))
     ordered = sorted(
         visits, key=lambda t: (order.get(t, float("inf")), _timepoint_sort_key(t))
@@ -236,7 +236,9 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
     chronological = not order or (len(order) == len(visits) and len(set(order.values())) == len(order))
     latest = ordered[-1] if ordered and chronological else None
     targets = defaultdict(list)
-    for (target, resolution, assay, measure, unit), groups in sorted(series.items()):
+    for key, groups in sorted(series.items(), key=lambda item: (
+            item[0][:-1], item[0][-1] is not None, item[0][-1])):
+        target, resolution, assay, measure, unit, threshold = key
         timeline = []
         for tp in ordered + ([""] if any(not t for t, _ in groups) else []):
             region_ids = sampled[tp] | {r for t, r in groups if t == tp}
@@ -332,7 +334,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
             dict(
                 target_id=target,
                 assay=assay,
-                target_resolution=resolution,
+                target_resolution=resolution, threshold=threshold,
                 measurement_type=measure,
                 unit=unit,
                 timepoints=timeline,

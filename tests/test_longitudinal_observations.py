@@ -60,6 +60,13 @@ def test_power_conflicts_and_changed_sampling():
         result = observation_report([base, latest])["summary"]["targets"]["TARGET_A"][0]
         assert result["trajectory"] == trajectory
         assert result["geographic_sampling_changed"] == (region == "R2")
+    explicit = replace(base, explicit_state="assessed_below_threshold", value=0, adequately_powered=False)
+    assert explicit.resolved_state() == "unassessed"
+    assert replace(base, coverage_or_power=2).resolved_state(min_power=30) == "unassessed"
+    changed_limit = [base, replace(base, timepoint="T2", value=base.value, threshold=.9)]
+    limits = observation_report(changed_limit)["summary"]["targets"]["TARGET_A"]
+    assert [(r["threshold"], r["trajectory"]) for r in limits] == [
+        (.1, "latest_unassessed"), (.9, "assessed_below_threshold")]
     # A second positive site does not erase an earlier unresolved site.
     history = [base, replace(base, timepoint="T2", region_id="R2"),
                replace(base, timepoint="T3", region_id="R2", value=0)]

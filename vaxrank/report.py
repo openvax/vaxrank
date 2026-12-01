@@ -1760,6 +1760,8 @@ def _assay_observations_view(selection):
                     for library in region['libraries']:
                         for index in library['observations']:
                             notes.update(report['observations'][index]['uncertainty_notes'])
+            if assessment.get('threshold') is not None:
+                notes.add(f"Detection threshold {assessment['threshold']:.3g} {assessment['unit']}")
             if assessment['geographic_sampling_changed']:
                 notes.add('Sampled regions changed between visits')
             if assessment.get('unresolved_positive_regions'):
