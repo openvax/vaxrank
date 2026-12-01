@@ -1643,6 +1643,7 @@ class TemplateDataCreator(object):
             self.patient_info,
         )
         self.template_data['longitudinal_support'] = longitudinal
+        self.template_data['longitudinal_selection'] = self.selection.get('longitudinal_selection')
         self.template_data['assay_observations'] = (
             _assay_observations_view(self.selection)
         )

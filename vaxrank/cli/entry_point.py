@@ -2139,6 +2139,21 @@ def _run_parsed_cli(args, args_list):
             dataset.selection['longitudinal_observations'] = observations
         data.setdefault('selection', {})['longitudinal_observations'] = observations
 
+    from ..longitudinal_policy import apply_longitudinal_policy, policy_from_args
+
+    selection = dataset.selection if dataset is not None else data.get('selection') or {}
+    saved_audit = selection.get('longitudinal_selection') or {}
+    visit_policy = policy_from_args(args, saved_audit.get('policy'), observations)
+    if visit_policy is not None:
+        ranked_variants_with_vaccine_peptides, audit = apply_longitudinal_policy(
+            ranked_variants_with_vaccine_peptides, observations, visit_policy, args)
+        data['variants'] = ranked_variants_with_vaccine_peptides
+        selection['longitudinal_selection'] = audit
+        data.setdefault('selection', {})['longitudinal_selection'] = audit
+        if 'run_configuration' in selection:
+            selection['run_configuration']['effective_longitudinal_policy'] = audit['policy']
+            selection['run_configuration']['longitudinal_selection'] = audit
+
     # AI-ready tumor_board_dossier.json + audited --selection-overrides replay (#922, #932)
     tumor_board_dossier = None
     tumor_board_overrides_audit = None

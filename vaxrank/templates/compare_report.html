@@ -141,5 +141,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monos
 {% endif %}
 {% endif %}
 {% endfor %}
+{% if comparison.longitudinal_selection %}{% set l = comparison.longitudinal_selection %}
+<h2>Longitudinal selection</h2>
+<p>{{ l.policy_a | e }} → {{ l.policy_b | e }}</p>
+{% if not l.matched_inputs_and_design %}<p>Candidate evidence, rankings or design settings differ or lack provenance.</p>{% endif %}
+{% for modality, changes in l.modalities.items() %}<h3>{{ modality | e }} antigen windows</h3>
+<table><thead><tr><th>Window</th><th>Change</th><th>Run A</th><th>Run B</th></tr></thead><tbody>
+{% for c in changes %}<tr><td><code>{{ c.sequence | e }}</code></td><td>{{ c.change }}</td><td>{{ c.decisions_a | default([]) | join(' · ') | e }}</td><td>{{ c.decisions_b | default([]) | join(' · ') | e }}</td></tr>{% endfor %}
+</tbody></table>{% endfor %}{% endif %}
 </body>
 </html>

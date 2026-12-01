@@ -221,9 +221,12 @@ def rank_assembly_windows(ranked):
     ranked = list(ranked)
     if not any('source_window' in p.window_selection_audit for _, ps in ranked for p in ps):
         return ranked
-    return rank_constructs([entry for source, peptides in ranked for entry in (
+    ordered = rank_constructs([entry for source, peptides in ranked for entry in (
         [(source, [p]) for p in peptides] if peptides and all(
             'source_window' in p.window_selection_audit for p in peptides) else [(source, peptides)])])
+    # Preserve the longitudinal support tier when individual source windows compete.
+    return sorted(ordered, key=lambda entry: entry[1][0].window_selection_audit.get("longitudinal_tier", 0)
+                  if entry[1] else 0)
 
 
 def antigens_for_assembly(ranked, options, modality, *, source_evidence=None):

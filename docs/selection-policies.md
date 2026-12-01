@@ -192,3 +192,48 @@ The explicit minimum-score override and model-default resolution described
 above still apply. Epitope evidence/scoring is separate from RNA-weighted
 vaccine-window ranking and product assembly; the native run configuration
 records all three.
+
+## Select candidates using longitudinal observations
+
+Pass the same patient's [assay observations](input-workflows.md) with
+`--longitudinal-observations visits.tsv`. The default `any_time_discovery`
+policy preserves the original candidate scores and order. Two policies use
+those scores to order candidates within each support tier.
+
+- `latest_assessed_support` requires a positive measurement at the latest
+  scheduled visit. With `--longitudinal-carry-forward`, an earlier positive
+  can qualify in a lower tier if the required measurement is missing at that
+  visit. A subsequent adequate negative or conflict prevents carry-forward.
+  A negative in a different lesion describes that lesion. The status of the
+  earlier positive site remains unknown until it is reassessed.
+- `persistence` requires positive measurements at two distinct visits by
+  default. Set `--longitudinal-min-visits` or name visits with
+  `--longitudinal-required-timepoints`. Set `--longitudinal-min-regions`
+  for a minimum number of distinct positive sites, or name the sites required
+  at each qualifying visit with `--longitudinal-required-regions`.
+
+For example, replay saved predictions and require DNA evidence at two visits:
+
+```sh
+vaxrank --input-epitopes discovery/candidate_predictions.tsv \
+  --longitudinal-observations visits.tsv --longitudinal-policy persistence \
+  --longitudinal-required-assays bulk_dna --longitudinal-min-power bulk_dna=30 \
+  --longitudinal-min-visits 2 --output-dir persistent
+```
+
+Supply minimum power in the units recorded for the named assay. Each required
+assay must qualify independently. Observations with different target
+resolutions, measurement types, units or detection thresholds remain separate.
+An exact-window observation applies only to that sequence. Repeated pipeline
+calls from one library count once. By default, unknown and conflicting
+measurements cannot qualify a window. Use `--longitudinal-unknown-handling
+retain_lower_tier` or `--longitudinal-conflict-handling retain_with_flag`
+to keep them for review after measured positives.
+
+The native predictions retain the observations, original scores, decisions
+and effective policy. Replaying them with a different named policy allows
+previously excluded candidates to qualify again. The printable report shows
+the measured visits and selection reasons. Compare two run directories with
+`vaxrank compare` to see which exact sequences their peptide and mRNA
+manifests share, gain or lose. Policy attribution requires matching candidate
+inputs, observations, scoring configuration and construct budgets.

@@ -786,6 +786,69 @@ def _diff_modality_slots(
     }
 
 
+def _emitted_policy_windows(entries):
+    """Index exact antigen sequences and contributing candidate windows from a manifest."""
+    windows = {}
+    for product in entries:
+        antigens = product.get("antigens")
+        if not antigens:
+            # A legacy multi-antigen sequence can include linkers.
+            if product.get("modality") != "peptide" or len(product.get("antigen_names", ())) != 1:
+                return None
+            antigens = [dict(aa=product.get("sequence"))]
+        for antigen in antigens:
+            if not antigen.get("aa"):
+                return None
+            sources = windows.setdefault(antigen["aa"], set())
+            sources.update((s.get("source_identifier"), s.get("candidate_sequence")) for s in antigen.get("sources", ()))
+    return windows
+
+
+def _compare_longitudinal_selection(a, b):
+    configs = [run.get("policy") or {} for run in (a, b)]
+    audits = [cfg.get("longitudinal_selection") for cfg in configs]
+    if not all(audits):
+        return None
+    left, right = audits
+    same_inputs = all(left.get(k) and left[k] == right.get(k) for k in ("candidates_sha256", "observations_sha256"))
+    comparable = (a.get("ranking_basis") == b.get("ranking_basis") == SOURCE_ORDER and same_inputs
+                  and all(configs[0].get(k) == configs[1].get(k) for k in
+                          ("effective_vaccine_peptides", "effective_epitopes", "effective_design", "effective_constructs")))
+    indices = []
+    for audit in audits:
+        index = {}
+        for decision in audit["decisions"]:
+            for window in decision["windows"]:
+                key = window["source_identifier"], window["sequence"]
+                rank = decision["selected_rank"] if window["eligible"] else None
+                results = ", ".join(f"{r['assay']} {r['status']}" for r in window["assessments"])
+                label = f"{decision['source_identifier']}: {window['reason']}"
+                if rank:
+                    label += f" (source rank {rank})"
+                index.setdefault(key, set()).add(f"{label} [{results}]" if results else label)
+        indices.append(index)
+    result = dict(policy_a=left["policy"]["name"], policy_b=right["policy"]["name"],
+                  matched_inputs_and_design=bool(comparable), modalities={})
+    for modality in ("peptide", "mrna"):
+        key = modality + "_manifest"
+        if any(key not in run.get("files_loaded", {}) for run in (a, b)):
+            continue
+        emitted_a, emitted_b = (_emitted_policy_windows(run[key]) for run in (a, b))
+        if emitted_a is None or emitted_b is None:
+            continue
+        changes = []
+        for seq in sorted(emitted_a.keys() | emitted_b.keys()):
+            change = "shared" if seq in emitted_a and seq in emitted_b else "lost" if seq in emitted_a else "gained"
+            sources = emitted_a.get(seq, set()) | emitted_b.get(seq, set())
+            entry = dict(sequence=seq, change=change)
+            if comparable and sources:
+                for label, index in zip(("decisions_a", "decisions_b"), indices):
+                    entry[label] = sorted({r for source in sources for r in index.get(source, ())})
+            changes.append(entry)
+        result["modalities"][modality] = changes
+    return result
+
+
 def _policy_summary(policy_meta: dict[str, Any] | None) -> dict[str, Any]:
     if not policy_meta:
         return {}
@@ -834,7 +897,12 @@ def compare_runs(
     ranked_b = bundle_b["ranked"]
     basis_a = bundle_a.get("ranking_basis", SOURCE_ORDER)
     basis_b = bundle_b.get("ranking_basis", SOURCE_ORDER)
+    longitudinal_diff = _compare_longitudinal_selection(bundle_a, bundle_b)
     comparable = basis_a == basis_b and basis_a not in (MIXED_ORDER, UNSCORED)
+    if longitudinal_diff:
+        exprs = [_policy_summary(run.get("policy")).get("combined_score_expr") for run in (bundle_a, bundle_b)]
+        if all(exprs) and exprs[0] != exprs[1]:
+            comparable = False
     by_key_a = {r["target_key"]: r for r in ranked_a}
     by_key_b = {r["target_key"]: r for r in ranked_b}
 
@@ -916,11 +984,13 @@ def compare_runs(
         seq_b = rb["amino_acids"] if rb else ""
         seq_match = _sequence_match(ra, rb)
 
-        if basis_a == basis_b == SOURCE_ORDER:
+        if not comparable:
+            reasons = ["incomparable_rankings"]
+        elif longitudinal_diff and not longitudinal_diff["matched_inputs_and_design"]:
+            reasons = [status if status != "shared" else "source_rank_changed" if rank_delta else "same_source_rank"]
+        elif basis_a == basis_b == SOURCE_ORDER:
             reasons = _attribute_target_change(
                 ra, rb, policy=resolved_policy, policies_differ=policies_differ)
-        elif not comparable:
-            reasons = ["incomparable_rankings"]
         elif status == "shared" and rank_delta is None:
             reasons = ["missing_prediction_score"]
         elif status == "shared":
@@ -1020,6 +1090,7 @@ def compare_runs(
         "lost_from_top_k": lost_top_k,
         "notable_rank_movers": notable_movers,
         "shifted_window_targets": shifted_window_targets,
+        "longitudinal_selection": longitudinal_diff,
         "construct_diffs": {
             "peptide": peptide_diff,
             "mrna": mrna_diff,
@@ -1129,6 +1200,17 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
             lines.append(
                 f"  [dropped] {item['antigen_label']} ({item['construct_name']}): {item['sequence']}"
             )
+    longitudinal = comparison.get("longitudinal_selection")
+    if longitudinal:
+        lines.append(f"Longitudinal selection: {longitudinal['policy_a']} -> {longitudinal['policy_b']}")
+        if not longitudinal['matched_inputs_and_design']:
+            lines.append("Candidate evidence, rankings or design settings differ or lack provenance.")
+        for modality, changes in longitudinal['modalities'].items():
+            for change in changes:
+                lines.append(f"{modality} {change['change']}: {change['sequence']}")
+                for label in ('a', 'b'):
+                    for decision in change.get('decisions_' + label, ()):
+                        lines.append(f"  {label.upper()}: {decision}")
     return "\n".join(lines) + "\n"
 
 

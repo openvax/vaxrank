@@ -15,7 +15,7 @@
 import sys
 import os
 from functools import partial
-from argparse import SUPPRESS, Action, ArgumentParser, ArgumentTypeError
+from argparse import SUPPRESS, Action, BooleanOptionalAction, ArgumentParser, ArgumentTypeError
 from importlib.resources import files
 
 import argcomplete
@@ -636,6 +636,21 @@ def add_output_args(arg_parser):
         metavar="PATH",
         help="Assay measurements by target, visit and region (JSON, TSV or CSV). "
              "Repeat to include multiple files for the same patient.")
+    design_group.add_argument("--longitudinal-policy", choices=("any_time_discovery", "latest_assessed_support", "persistence"),
+                              help="Select windows using observations by visit. Discovery preserves the original ranking.")
+    design_group.add_argument("--longitudinal-required-assays", help="Comma-separated assays. Each must qualify independently.")
+    design_group.add_argument("--longitudinal-required-timepoints", help="Comma-separated visits required for persistence.")
+    design_group.add_argument("--longitudinal-required-regions", help="Comma-separated sites required in each qualifying visit.")
+    design_group.add_argument("--longitudinal-resolution", help="Required target resolution, such as gene or allele.")
+    design_group.add_argument("--longitudinal-measurement", help="Required measurement type, such as dna_ccf.")
+    design_group.add_argument("--longitudinal-min-power", action="append", metavar="ASSAY=NUMBER",
+                              help="Minimum measured power or coverage, in that assay's units. Repeat for different assays.")
+    design_group.add_argument("--longitudinal-min-visits", type=int, help="Minimum distinct positive visits for persistence (default 2).")
+    design_group.add_argument("--longitudinal-min-regions", type=int, help="Minimum distinct positive biological regions.")
+    design_group.add_argument("--longitudinal-carry-forward", action=BooleanOptionalAction, default=None,
+                              help="Allow an earlier positive when the latest visit lacks the required measurement.")
+    design_group.add_argument("--longitudinal-unknown-handling", choices=("exclude", "retain_lower_tier"))
+    design_group.add_argument("--longitudinal-conflict-handling", choices=("exclude", "retain_with_flag"))
     design_group.add_argument(
         "--clonality-input",
         action="append",
