@@ -520,7 +520,8 @@ def test_compare_parses_native_tsv_dataset_header_ic50_sort_and_linked_peptide_s
         "STRONG_p.A1V\tSTRONG\tSIINFEKL\tpMHC_affinity\t15.0\n"
         "WEAK_p.B2L\tWEAK\tAAAAAAAA\tpMHC_affinity\t25000.0\n"
     )
-    records, policy_meta = _load_predictions_tsv(tsv)
+    records, policy_meta, basis = _load_predictions_tsv(tsv)
+    assert basis == "Minimum prediction value (pmhc_affinity)"
     # Lower IC50 value (15 nM) MUST rank #1 ahead of 25,000 nM!
     assert [r["gene_name"] for r in records] == ["STRONG", "WEAK"]
     ps = _policy_summary(policy_meta)
@@ -545,3 +546,60 @@ def test_compare_parses_native_tsv_dataset_header_ic50_sort_and_linked_peptide_s
     assert [s["antigen_label"] for s in slots] == ["G1_p.A1V", "G2_p.B2L"]
     assert [s["sequence"] for s in slots] == ["ACDEFGHIK", "MNPQRSTVW"]
 
+
+
+def test_prediction_order_cannot_explain_source_rank_changes(tmp_path):
+    ranked = tmp_path / "ranked.csv"
+    _write_ranked_csv(ranked, [
+        {"source_identifier": "A", "source_rank": 1, "combined_score": 8},
+        {"source_identifier": "B", "source_rank": 2, "combined_score": 0.9},
+    ])
+    predictions = tmp_path / "predictions.tsv"
+    predictions.write_text("source_identifier\tscore\nA\t0.8\nB\t0.9\n")
+    result = compare_runs(ranked, predictions, policy={"primary_top_k": 1})
+    assert result["rank_preservation"]["shared_target_count"] == 2
+    assert result["rank_preservation"]["spearman_rho"] is None
+    assert result["rank_preservation"]["kendall_tau_b"] is None
+    assert result["targets"][0]["score_b"] == 0.8
+    assert all(row["attribution"] == ["incomparable_rankings"] for row in result["targets"])
+    for render in (render_comparison_ascii, render_comparison_html):
+        report = render(result)
+        assert "Recorded source ranking" in report
+        assert "Maximum prediction row score" in report
+
+
+def test_compare_uses_cli_recorded_source_ranking(tmp_path):
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from .test_source_windows_allocation import mixed_source_table
+
+    source = tmp_path / "source.tsv"
+    mixed_source_table(source)
+    ranked = tmp_path / "ranked.csv"
+    native = tmp_path / "predictions.tsv"
+    run_cli(["--input-topiary", str(source), "--output-csv", str(ranked),
+             "--output-epitopes", str(native), "--no-processing-aware-annotation",
+             "--config-text", "epitopes.score_expr=1 / affinity.value"])
+    result = compare_runs(ranked, native)
+    assert result["rank_preservation"]["spearman_rho"] == 1
+    assert result["run_a"]["ranked_count"] == result["run_b"]["ranked_count"] == 3
+    for row in result["targets"]:
+        assert row["attribution"] == ["unchanged"]
+        assert row["score_b"] == pytest.approx(row["score_a"])
+        assert row["sequence_match"] == "exact"
+
+    # An explicitly empty selection still carries the original prediction rows.
+    dataset = EpitopeDataset.load(native)
+    dataset.selection["source_ranking"] = []
+    dataset.save(native)
+    assert load_run_bundle(native)["ranked"] == []
+
+
+def test_mixed_prediction_metrics_keep_identity_without_assigning_ranks(tmp_path):
+    table = tmp_path / "mixed.tsv"
+    table.write_text("source_identifier\tkind\tvalue\nA\tpMHC_affinity\t300\nB\tpresentation\t0.8\n")
+    result = compare_runs(table, table)
+    assert result["rank_preservation"]["shared_target_count"] == 2
+    assert result["rank_preservation"]["spearman_rho"] is None
+    assert result["run_a"]["ranked_count"] == 0
+    assert all(row["rank_a"] is None and row["score_b"] is None for row in result["targets"])

@@ -2252,7 +2252,11 @@ def _run_parsed_cli(args, args_list):
                          report_df.attrs['epitope_dataset'], products,
                          predictor=report_df.attrs.get('cta_predictor'))
     if getattr(args, '_design_dataset', None) is not None and args.output_epitopes:
-        args._design_dataset.save(args.output_epitopes)
+        from ..report import recorded_source_ranking
+        dataset = args._design_dataset
+        dataset.selection['source_ranking'] = recorded_source_ranking(
+            ranked_variants_with_vaccine_peptides, dataset.selection.get('source_evidence', {}))
+        dataset.save(args.output_epitopes)
     if getattr(args, 'output_antigens', None):
         from ..antigen_input import AntigenDataset
         dataset = getattr(args, '_design_dataset', None)

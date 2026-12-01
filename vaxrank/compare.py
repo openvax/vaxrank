@@ -26,6 +26,11 @@ from typing import Any
 from .text_io import DATASET_METADATA
 
 
+SOURCE_ORDER = "Recorded source ranking"
+MIXED_ORDER = "Mixed prediction metrics"
+UNSCORED = "No ranking scores"
+
+
 @dataclass(frozen=True)
 class ComparePolicy:
     """Explicit per-trial policy governing ``vaxrank compare`` thresholds.
@@ -147,7 +152,7 @@ def _target_key_from_row(row: dict[str, Any]) -> str:
     return f"{gene}:{aa}" if gene else aa
 
 
-def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None, str]:
     """Load target rankings and optional embedded policy metadata from a TSV
     prediction table (``candidate_predictions.tsv`` / ``neoepitopes.tsv``)."""
     with open(tsv_path, encoding="utf-8") as handle:
@@ -188,13 +193,17 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
     policy_meta = (payload.get("selection") or {}).get("run_configuration")
     if policy_meta is None:
         policy_meta = payload.get("run_configuration", payload) or None
+    selection = payload.get("selection") or {}
+    if "source_ranking" in selection:
+        return _source_records(selection["source_ranking"]), policy_meta, SOURCE_ORDER
+
     native_fields = {}
     if "antigens" in payload or "mutation_fragments" in payload:
         from .epitope_dataset import native_target_fields
         native_fields = native_target_fields(payload, tsv_path)
     by_key: dict[str, dict[str, Any]] = {}
-    used_value_only = False
-    used_higher_is_better = False
+    bases = set()
+    ascending = False
     for row in reader:
         # Native scoring and provenance use the consumer ID when provided,
         # then the observation ID, then the historical prediction ID.
@@ -203,22 +212,21 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
         key = _target_key_from_row(row)
         if not key:
             continue
-        raw_score = _parse_float(
-            row.get("combined_score")
-            or row.get("score")
-            or row.get("target_epitope_score")
-        )
-        if raw_score is not None:
-            score = raw_score
-            lower_is_better = False
-            used_higher_is_better = True
+        score = None
+        lower_is_better = False
+        for field in ("combined_score", "score", "target_epitope_score"):
+            score = _parse_float(row.get(field))
+            if score is not None:
+                bases.add(f"Maximum prediction row {field}")
+                break
         else:
             score = _parse_float(row.get("value"))
             kind = str(row.get("kind") or "").strip().lower()
-            # Raw pMHC_affinity IC50 ``value`` is lower-is-better.
-            lower_is_better = bool(score is not None and (not kind or "affinity" in kind or "ic50" in kind))
-            if lower_is_better:
-                used_value_only = True
+            if score is not None:
+                lower_is_better = not kind or "affinity" in kind or "ic50" in kind
+                metric = " ".join(filter(None, (kind, str(row.get("unit") or "").strip())))
+                bases.add(f"{'Minimum' if lower_is_better else 'Maximum'} prediction value ({metric or 'unspecified'})")
+                ascending = lower_is_better
         expr = _parse_float(
             row.get("expression_score") or row.get("Variant allele RNA read count")
         )
@@ -229,7 +237,7 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
         if existing is None:
             better = True
         elif score is not None:
-            prev = existing["combined_score"]
+            prev = existing["prediction_score"]
             if prev is None:
                 better = True
             elif lower_is_better:
@@ -247,67 +255,76 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
                 "rna_product": str(row.get("rna_product") or "").strip(),
                 "amino_acids": aa,
                 "sequence_kind": "window" if row.get("amino_acids") else "epitope",
-                "combined_score": score,
+                "prediction_score": score,
+                "combined_score": None,
                 "expression_score": expr,
                 "target_epitope_score": _parse_float(row.get("target_epitope_score") or row.get("score")),
                 "biological_evidence": "",
                 "cta_targeting": "",
             }
 
-    ascending = used_value_only and not used_higher_is_better
+    if len(bases) > 1:
+        basis = MIXED_ORDER
+    else:
+        basis = next(iter(bases), UNSCORED)
     records = sorted(
         by_key.values(),
         key=lambda r: (
-            (r["combined_score"] if r["combined_score"] is not None else float("inf"))
+            (r["prediction_score"] if r["prediction_score"] is not None else float("inf"))
             if ascending
-            else -(r["combined_score"] if r["combined_score"] is not None else float("-inf")),
+            else -(r["prediction_score"] if r["prediction_score"] is not None else float("-inf")),
             r["target_key"],
         ),
     )
     for rank_idx, rec in enumerate(records, start=1):
-        rec["source_rank"] = rank_idx
-        rec["rank"] = rank_idx
-    return records, policy_meta
+        # A mixture of units cannot order targets. Keep their identities for overlap.
+        rank = rank_idx if basis != MIXED_ORDER and rec["prediction_score"] is not None else None
+        rec["source_rank"] = rec["rank"] = rank
+        if basis == MIXED_ORDER:
+            rec["prediction_score"] = None
+    return records, policy_meta, basis
 
 
 def _load_ranked_csv(csv_path: Path) -> list[dict[str, Any]]:
-    records_by_key: dict[str, dict[str, Any]] = {}
-    ordered_keys: list[str] = []
     with open(csv_path, newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         columns = set(reader.fieldnames or ())
         if not (columns & {"source_identifier", "variant", "gene_name", "amino_acids", "peptide"}
                 or {"chr", "pos", "ref", "alt"} <= columns):
             raise ValueError(f"Unrecognized ranked CSV header in {csv_path}")
-        for idx, row in enumerate(reader, start=1):
-            window_rank = _parse_int(row.get("window_rank"))
-            if window_rank is not None and window_rank > 1:
-                # Primary per-source record is window_rank == 1
-                continue
-            key = _target_key_from_row(row)
-            if not key or key in records_by_key:
-                continue
-            source_rank = _parse_int(row.get("source_rank"))
-            if source_rank is None:
-                source_rank = len(ordered_keys) + 1
-            rec = {
-                "target_key": key,
-                "source_rank": source_rank,
-                "source_identifier": str(row.get("source_identifier") or key).strip(),
-                "gene_name": str(row.get("gene_name") or "").strip(),
-                "source_kind": str(row.get("source_kind") or "").strip(),
-                "variant_types": str(row.get("variant_types") or "").strip(),
-                "rna_product": str(row.get("rna_product") or "").strip(),
-                "amino_acids": str(row.get("amino_acids") or "").strip(),
-                "combined_score": _parse_float(row.get("combined_score")),
-                "expression_score": _parse_float(row.get("expression_score")),
-                "target_epitope_score": _parse_float(row.get("target_epitope_score")),
-                "biological_evidence": str(row.get("biological_evidence") or "").strip(),
-                "cta_targeting": str(row.get("cta_targeting") or "").strip(),
-            }
-            records_by_key[key] = rec
-            ordered_keys.append(key)
-    records = [records_by_key[k] for k in ordered_keys]
+        return _source_records(reader)
+
+
+def _source_records(rows):
+    records_by_key: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        window_rank = _parse_int(row.get("window_rank"))
+        if window_rank is not None and window_rank > 1:
+            # Primary per-source record is window_rank == 1
+            continue
+        key = _target_key_from_row(row)
+        if not key or key in records_by_key:
+            continue
+        source_rank = _parse_int(row.get("source_rank"))
+        if source_rank is None:
+            source_rank = len(records_by_key) + 1
+        rec = {
+            "target_key": key,
+            "source_rank": source_rank,
+            "source_identifier": str(row.get("source_identifier") or key).strip(),
+            "gene_name": str(row.get("gene_name") or "").strip(),
+            "source_kind": str(row.get("source_kind") or "").strip(),
+            "variant_types": str(row.get("variant_types") or "").strip(),
+            "rna_product": str(row.get("rna_product") or "").strip(),
+            "amino_acids": str(row.get("amino_acids") or "").strip(),
+            "combined_score": _parse_float(row.get("combined_score")),
+            "expression_score": _parse_float(row.get("expression_score")),
+            "target_epitope_score": _parse_float(row.get("target_epitope_score")),
+            "biological_evidence": str(row.get("biological_evidence") or "").strip(),
+            "cta_targeting": str(row.get("cta_targeting") or "").strip(),
+        }
+        records_by_key[key] = rec
+    records = list(records_by_key.values())
     records.sort(key=lambda r: (r["source_rank"], r["target_key"]))
     for rank_idx, rec in enumerate(records, start=1):
         rec["rank"] = rank_idx
@@ -368,6 +385,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
     if not p.exists():
         raise FileNotFoundError(f"Comparison input path does not exist: {p}")
 
+    basis = SOURCE_ORDER
     resolved_label = label or p.name
     ranked: list[dict[str, Any]] = []
     peptide_manifest: list[dict[str, Any]] = []
@@ -381,7 +399,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
             ranked = _load_ranked_csv(p)
             files_loaded["ranked_csv"] = str(p)
         elif suffix == ".tsv":
-            ranked, policy_meta = _load_predictions_tsv(p)
+            ranked, policy_meta, basis = _load_predictions_tsv(p)
             files_loaded["predictions_tsv"] = str(p)
         elif suffix == ".json":
             entries = _load_manifest(p)
@@ -405,10 +423,11 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
 
         tsv_path = p / "candidate_predictions.tsv"
         if tsv_path.is_file():
-            tsv_ranked, tsv_policy = _load_predictions_tsv(tsv_path)
+            tsv_ranked, tsv_policy, tsv_basis = _load_predictions_tsv(tsv_path)
             files_loaded["predictions_tsv"] = str(tsv_path)
             if csv_path is None:
                 ranked = tsv_ranked
+                basis = tsv_basis
             if policy_meta is None and tsv_policy is not None:
                 policy_meta = tsv_policy
 
@@ -441,13 +460,16 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
                 else (p / "policy" / "selection_policy.json")
             )
 
-    if "ranked_csv" not in files_loaded and not (ranked or peptide_manifest or mrna_manifest):
+    if not ({"ranked_csv", "predictions_tsv"} & files_loaded.keys()):
+        basis = UNSCORED
+    if not (ranked or peptide_manifest or mrna_manifest or basis == SOURCE_ORDER):
         raise ValueError(
             f"No ranked candidates CSV or construct manifest.json found under {p}"
         )
 
     return {
         "label": resolved_label,
+        "ranking_basis": basis,
         "path": str(p),
         "ranked": ranked,
         "peptide_manifest": peptide_manifest,
@@ -810,6 +832,9 @@ def compare_runs(
 
     ranked_a = bundle_a["ranked"]
     ranked_b = bundle_b["ranked"]
+    basis_a = bundle_a.get("ranking_basis", SOURCE_ORDER)
+    basis_b = bundle_b.get("ranking_basis", SOURCE_ORDER)
+    comparable = basis_a == basis_b and basis_a not in (MIXED_ORDER, UNSCORED)
     by_key_a = {r["target_key"]: r for r in ranked_a}
     by_key_b = {r["target_key"]: r for r in ranked_b}
 
@@ -821,20 +846,23 @@ def compare_runs(
     only_a_keys = [k for k in keys_a if k not in set_b]
     only_b_keys = [k for k in keys_b if k not in set_a]
 
-    shared_ranks_a = [float(by_key_a[k]["rank"]) for k in shared_keys]
-    shared_ranks_b = [float(by_key_b[k]["rank"]) for k in shared_keys]
-    spearman = _spearman_rho(shared_ranks_a, shared_ranks_b)
-    kendall = _kendall_tau_b(shared_ranks_a, shared_ranks_b)
+    shared_ranked = [k for k in shared_keys if by_key_a[k]["rank"] is not None and by_key_b[k]["rank"] is not None]
+    shared_ranks_a = [by_key_a[k]["rank"] for k in shared_ranked]
+    shared_ranks_b = [by_key_b[k]["rank"] for k in shared_ranked]
+    spearman = _spearman_rho(shared_ranks_a, shared_ranks_b) if comparable else None
+    kendall = _kendall_tau_b(shared_ranks_a, shared_ranks_b) if comparable else None
 
     pol_a = _policy_summary(bundle_a.get("policy"))
     pol_b = _policy_summary(bundle_b.get("policy"))
     policies_differ = bool(pol_a and pol_b and pol_a != pol_b)
 
     # Top-K overlap statistics
+    ordered_a = [k for k in keys_a if by_key_a[k]["rank"] is not None]
+    ordered_b = [k for k in keys_b if by_key_b[k]["rank"] is not None]
     top_k_stats = {}
     for k in resolved_policy.top_k_values:
-        tk_a = set(keys_a[:k])
-        tk_b = set(keys_b[:k])
+        tk_a = set(ordered_a[:k])
+        tk_b = set(ordered_b[:k])
         overlap = tk_a & tk_b
         union = tk_a | tk_b
         matches = [_sequence_match(by_key_a[key], by_key_b[key]) for key in overlap]
@@ -852,8 +880,8 @@ def compare_runs(
 
     # Build unified per-target comparison table
     pk = resolved_policy.primary_top_k
-    pk_a = set(keys_a[:pk])
-    pk_b = set(keys_b[:pk])
+    pk_a = set(ordered_a[:pk])
+    pk_b = set(ordered_b[:pk])
     all_keys = list(dict.fromkeys([*keys_a, *keys_b]))
 
     target_rows = []
@@ -888,9 +916,17 @@ def compare_runs(
         seq_b = rb["amino_acids"] if rb else ""
         seq_match = _sequence_match(ra, rb)
 
-        reasons = _attribute_target_change(
-            ra, rb, policy=resolved_policy, policies_differ=policies_differ
-        )
+        if basis_a == basis_b == SOURCE_ORDER:
+            reasons = _attribute_target_change(
+                ra, rb, policy=resolved_policy, policies_differ=policies_differ)
+        elif not comparable:
+            reasons = ["incomparable_rankings"]
+        elif status == "shared" and rank_delta is None:
+            reasons = ["missing_prediction_score"]
+        elif status == "shared":
+            reasons = ["prediction_rank_shift" if rank_delta else "unchanged_prediction_rank"]
+        else:
+            reasons = [status]
         if in_pk_a or in_pk_b:
             for reason in reasons:
                 attribution_counts[reason] = attribution_counts.get(reason, 0) + 1
@@ -905,8 +941,10 @@ def compare_runs(
             "rank_a": rank_a,
             "rank_b": rank_b,
             "rank_delta": rank_delta,
-            "score_a": ra["combined_score"] if ra else None,
-            "score_b": rb["combined_score"] if rb else None,
+            "score_a": ra.get("prediction_score", ra["combined_score"]) if ra else None,
+            "ranking_basis_a": basis_a,
+            "score_b": rb.get("prediction_score", rb["combined_score"]) if rb else None,
+            "ranking_basis_b": basis_b,
             "expression_a": ra["expression_score"] if ra else None,
             "expression_b": rb["expression_score"] if rb else None,
             "epitope_score_a": ra["target_epitope_score"] if ra else None,
@@ -923,7 +961,7 @@ def compare_runs(
             gained_top_k.append(row)
         elif in_pk_a and not in_pk_b:
             lost_top_k.append(row)
-        elif (rank_delta is not None
+        elif (comparable and rank_delta is not None
               and abs(rank_delta) >= resolved_policy.rank_shift_highlight_threshold):
             notable_movers.append(row)
 
@@ -951,20 +989,23 @@ def compare_runs(
         "policy": resolved_policy.to_dict(),
         "run_a": {
             "label": bundle_a["label"],
+            "ranking_basis": basis_a,
             "path": bundle_a["path"],
-            "ranked_count": len(ranked_a),
+            "ranked_count": len(ordered_a),
             "files_loaded": bundle_a["files_loaded"],
             "policy": pol_a,
         },
         "run_b": {
             "label": bundle_b["label"],
+            "ranking_basis": basis_b,
             "path": bundle_b["path"],
-            "ranked_count": len(ranked_b),
+            "ranked_count": len(ordered_b),
             "files_loaded": bundle_b["files_loaded"],
             "policy": pol_b,
         },
         "policies_differ": policies_differ,
         "rank_preservation": {
+            "comparable": comparable,
             "total_unique_targets": len(all_keys),
             "shared_target_count": len(shared_keys),
             "only_in_a_count": len(only_a_keys),
@@ -1002,8 +1043,8 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
 
     lines = [
         "=== Vaxrank Run Comparison ===",
-        f"Run A: {ra['label']} ({ra['ranked_count']} ranked targets) — {ra['path']}",
-        f"Run B: {rb['label']} ({rb['ranked_count']} ranked targets) — {rb['path']}",
+        f"Run A: {ra['label']} ({ra['ranked_count']} ranked targets, {ra.get('ranking_basis', 'Ranking basis unavailable')}) — {ra['path']}",
+        f"Run B: {rb['label']} ({rb['ranked_count']} ranked targets, {rb.get('ranking_basis', 'Ranking basis unavailable')}) — {rb['path']}",
         "",
         "--- Rank Preservation ---",
         f"Shared targets: {rp['shared_target_count']} / {rp['total_unique_targets']} "
@@ -1011,6 +1052,8 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
         f"Spearman rho: {_fmt_num(rp['spearman_rho'])} | "
         f"Kendall tau-b: {_fmt_num(rp['kendall_tau_b'])}",
     ]
+    if rp.get("comparable") is False:
+        lines.append("Ranking bases do not support a rank correlation or cause of change.")
     for k_str, stats in rp["top_k"].items():
         lines.append(
             f"  Top-{k_str}: overlap {stats['overlap_count']} "
@@ -1132,7 +1175,7 @@ def write_comparison_outputs(
     fieldnames = [
         "target_key", "source_identifier", "gene_name", "source_kind",
         "status", "top_k_status", "rank_a", "rank_b", "rank_delta",
-        "score_a", "score_b", "expression_a", "expression_b",
+        "score_a", "score_b", "ranking_basis_a", "ranking_basis_b", "expression_a", "expression_b",
         "epitope_score_a", "epitope_score_b",
         "amino_acids_a", "amino_acids_b", "sequence_match", "attribution",
     ]
