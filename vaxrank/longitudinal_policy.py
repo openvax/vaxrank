@@ -21,7 +21,7 @@ class LongitudinalPolicy:
     required_regions: list[str] = field(default_factory=list)
     resolution: str = ""
     measurement: str = ""
-    min_visits: int = 2
+    min_visits: int | None = None
     min_regions: int = 0
     min_power: dict[str, float] = field(default_factory=dict)
     carry_forward: bool = False
@@ -31,8 +31,13 @@ class LongitudinalPolicy:
     def __post_init__(self):
         if self.name not in (DISCOVERY, LATEST, PERSISTENCE):
             raise ValueError(f"Unknown longitudinal policy {self.name!r}")
+        required_visit_count = len(set(self.required_timepoints))
+        if self.min_visits is None:
+            self.min_visits = required_visit_count if required_visit_count else 2
         if self.min_visits < 1 or self.min_regions < 0:
             raise ValueError("Longitudinal visit and region requirements must be positive visits and nonnegative regions")
+        if required_visit_count and self.min_visits > required_visit_count:
+            raise ValueError("min_visits cannot exceed the number of distinct required_timepoints")
         if any(not math.isfinite(v) or v < 0 for v in self.min_power.values()):
             raise ValueError("Minimum assay power must be finite and nonnegative")
         if self.unknown_handling not in ("exclude", "retain_lower_tier") or self.conflict_handling not in ("exclude", "retain_with_flag"):
@@ -53,6 +58,9 @@ def policy_from_args(args, saved, observations):
         if value is not None:
             used = True
             options[key] = [v.strip() for v in value.split(",") if v.strip()] if key.startswith("required_") else value
+    if (getattr(args, "longitudinal_required_timepoints", None) is not None
+            and getattr(args, "longitudinal_min_visits", None) is None):
+        options.pop("min_visits", None)
     power_args = getattr(args, "longitudinal_min_power", None)
     if power_args:
         used = True
@@ -79,14 +87,16 @@ def _visit_evidence(visit, required_regions):
     sites = {r["region_key"]: r["state"] for r in visit["regions"]}
     positive = {site for site, state in sites.items() if site and state == "detected"}
     if not required_regions:
-        return visit["state"], positive
+        unassessed = {site for site, state in sites.items() if site and state == "unassessed"}
+        return visit["state"], positive, unassessed
     positive.intersection_update(required_regions)
+    unassessed = {site for site in required_regions if sites.get(site, "unassessed") == "unassessed"}
     states = {sites.get(site, "unassessed") for site in required_regions}
     if "discordant" in states:
-        return "discordant", positive
+        return "discordant", positive, unassessed
     if "assessed_below_threshold" in states:
-        return "assessed_below_threshold", positive
-    return ("detected" if states == {"detected"} else "unassessed"), positive
+        return "assessed_below_threshold", positive, unassessed
+    return ("detected" if states == {"detected"} else "unassessed"), positive, unassessed
 
 
 def _series_decision(series, policy):
@@ -107,7 +117,15 @@ def _series_decision(series, policy):
     elif policy.name == PERSISTENCE:
         selected = [t for t in considered if state.get(t) == "detected"]
         sites = set().union(*(visits[t][1] for t in selected))
+        unassessed_visits = [t for t in considered if state.get(t, "unassessed") == "unassessed"]
+        unassessed_sites = set().union(*(visits[t][2] for t in considered if t in visits))
         required = {state.get(t, "unassessed") for t in policy.required_timepoints}
+        unresolved_gap = (
+            (len(set(selected)) < policy.min_visits and bool(unassessed_visits))
+            or (len(sites) < policy.min_regions and bool(unassessed_sites - sites))
+        )
+        can_meet_visits = len(set(selected)) + len(set(unassessed_visits)) >= policy.min_visits
+        can_meet_regions = len(sites | unassessed_sites) >= policy.min_regions
         if any(state.get(t) == "discordant" for t in considered):
             status = "discordant"
         elif "assessed_below_threshold" in required:
@@ -116,6 +134,8 @@ def _series_decision(series, policy):
             status = "unassessed"
         elif len(set(selected)) >= policy.min_visits and len(sites) >= policy.min_regions:
             status = "detected"
+        elif unresolved_gap and can_meet_visits and can_meet_regions:
+            status = "unassessed"
         else:
             status = "insufficient_persistence"
     elif latest_state == "unassessed" and policy.carry_forward and last and last == last_positive:
