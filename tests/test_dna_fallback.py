@@ -521,3 +521,141 @@ def test_dna_stop_loss_preserves_full_extension(genome):
     assert fragment.amino_acids == mut_protein[len(reference) - 17:]
     assert fragment.mutant_amino_acid_start_offset == 17
     assert fragment.mutant_amino_acid_end_offset == 67
+
+
+def _write_prc1_germline_vcf(path, gt):
+    path.write_text(
+        "##fileformat=VCFv4.2\n"
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tNORMAL\n"
+        f"chr15\t90970444\t.\tT\tC\t.\tPASS\t.\tGT\t{gt}\n",
+        encoding="utf-8",
+    )
+
+
+def test_dna_fallback_applies_germline_context_colo829_prc1(tmp_path):
+    """COLO829 PRC1 p.G507E + cis-germline p.Y511C (#1009, openvax/isovar#758).
+
+    - Without germline context, DNA fallback emits unphased reference Y511.
+    - With homozygous germline Y511C, DNA fallback emits C511 in both the mutant
+      fragment and its WT comparator and preserves the germline effect on replay.
+    - With unphased heterozygous germline Y511C, both trans and cis phase
+      hypotheses remain attached on annotated_effect.
+    """
+    from pyensembl import EnsemblRelease
+
+    grch38 = EnsemblRelease(93)
+    somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
+
+    # Without germline context -> reference Y511
+    frag_ref = MutantProteinFragment.from_variant_dna(somatic, 25)
+    assert frag_ref is not None
+    assert "FEGTVYHSP" in frag_ref.amino_acids
+    assert "FEGTVCHSP" not in frag_ref.amino_acids
+
+    # Homozygous germline Y511C -> guaranteed cis C511 in mutant and WT comparator
+    hom_vcf = tmp_path / "prc1_hom.vcf"
+    _write_prc1_germline_vcf(hom_vcf, "1/1")
+    hom_germline = varcode.load_vcf(str(hom_vcf), genome=grch38)
+
+    frag_hom = MutantProteinFragment.from_variant_dna(somatic, 25, germline=hom_germline)
+    assert frag_hom is not None
+    assert "FEGTVCHSP" in frag_hom.amino_acids
+    assert "FEGTVYHSP" not in frag_hom.amino_acids
+    assert frag_hom.annotated_effect is not None
+    wt = frag_hom.wildtype_peptide_at(frag_hom.mutant_amino_acid_start_offset - 2, 9)
+    assert wt == "IFGGTVCHS"
+    # Predicted effect lookup and JSON round-trip retain the germline-phased effect
+    assert frag_hom.predicted_effect() is not None
+    assert "FEGTVCHSP" in frag_hom.predicted_effect().mutant_protein_sequence
+    reloaded = MutantProteinFragment.from_json(frag_hom.to_json())
+    assert reloaded.amino_acids == frag_hom.amino_acids
+    assert reloaded.predicted_effect() is not None
+    assert "FEGTVCHSP" in reloaded.predicted_effect().mutant_protein_sequence
+
+    # Heterozygous unphased germline Y511C -> retains both trans and cis candidates
+    het_vcf = tmp_path / "prc1_het.vcf"
+    _write_prc1_germline_vcf(het_vcf, "0/1")
+    het_germline = varcode.load_vcf(str(het_vcf), genome=grch38)
+
+    frag_het = MutantProteinFragment.from_variant_dna(somatic, 25, germline=het_germline)
+    assert frag_het is not None
+    candidates = getattr(frag_het.annotated_effect, "candidates", ()) or ()
+    phases = {phase_rel for c in candidates for _, phase_rel in (getattr(c, "phase", None) or ())}
+    assert phases == {"cis", "trans"}
+
+
+def test_dna_only_cli_and_rna_fallback_honor_germline_vcf_colo829_prc1(tmp_path):
+    """Both DNA-only CLI (no --bam) and run_vaxrank fallback honor --germline-vcf (#1009)."""
+    from isovar import IsovarResult, ReadEvidence
+    from mhctools import RandomBindingPredictor
+    from pyensembl import EnsemblRelease
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.core_logic import run_vaxrank
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.vaccine_config import VaccineConfig
+
+    grch38 = EnsemblRelease(93)
+    somatic_vcf = tmp_path / "prc1_somatic.vcf"
+    somatic_vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr15\t90970456\t.\tC\tT\t.\tPASS\t.\n",
+        encoding="utf-8",
+    )
+    hom_vcf = tmp_path / "prc1_hom.vcf"
+    _write_prc1_germline_vcf(hom_vcf, "1/1")
+
+    # 1) DNA-only CLI (no --bam) with --germline-vcf emits germline-phased C511
+    txt_report = tmp_path / "dna_only_germline.txt"
+    run_cli([
+        "--vcf", str(somatic_vcf),
+        "--germline-vcf", str(hom_vcf),
+        "--allow-dna-only-fallback",
+        "--genome", "GRCh38",
+        "--ensembl-release", "93",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*01:01,HLA-B*08:01",
+        "--mhc-peptide-lengths", "9",
+        "--vaccine-peptide-length", "25",
+        "--padding-around-mutation", "0",
+        "--min-epitope-score", "1e-100",
+        "--no-processing-aware-annotation",
+        "--output-dir", str(tmp_path / "out_dna_only"),
+        "--output-ascii-report", str(txt_report),
+    ])
+    report_text = txt_report.read_text(encoding="utf-8")
+    assert "FEGTVCHSP" in report_text
+    assert "FEGTVYHSP" not in report_text
+
+    # 2) RNA-fallback path when IsovarResult carries an unphased predicted_effect
+    #    (simulating pre-isovar#758 run_isovar with 0 RNA reads at the locus)
+    somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
+    hom_germline = varcode.load_vcf(str(hom_vcf), genome=grch38)
+    unphased_effect = somatic.effects().top_priority_effect()
+    assert "FEGTVYHSP" in unphased_effect.mutant_protein_sequence
+    empty_isovar = IsovarResult(
+        variant=somatic,
+        read_evidence=ReadEvidence(
+            trimmed_base1_start=somatic.start, trimmed_ref="C", trimmed_alt="T",
+            ref_reads=[], alt_reads=[], other_reads=[],
+        ),
+        predicted_effect=unphased_effect,
+        sorted_protein_sequences=[],
+        filter_values={"rna_support": False},
+    )
+    res = run_vaxrank(
+        isovar_results=[empty_isovar],
+        mhc_predictor=RandomBindingPredictor(
+            alleles=["HLA-A*01:01", "HLA-B*08:01"], default_peptide_lengths=[9]
+        ),
+        vaccine_peptide_length=25,
+        vaccine_config=VaccineConfig(padding_around_mutation=0),
+        epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+        allow_dna_only_fallback=True,
+        germline_variants=hom_germline,
+    )
+    assert res.ranked_vaccine_peptides
+    top_vp = res.ranked_vaccine_peptides[0][1][0]
+    assert "FEGTVCHSP" in top_vp.amino_acids
+    assert "FEGTVYHSP" not in top_vp.amino_acids

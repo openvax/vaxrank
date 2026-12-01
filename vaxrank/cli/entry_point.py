@@ -2370,13 +2370,19 @@ def main(args_list=None):
             _LOGGING_SCOPE_LOCAL.in_main = previous
 
 
-def _dna_only_isovar_results(variants):
+def _dna_only_isovar_results(variants, germline_variants=None):
     """Build RNA-free IsovarResult shells for DNA-only direct runs without a BAM."""
     from isovar import IsovarResult, ReadEvidence
+    from ..mutant_protein_fragment import resolve_germline_context
 
+    germline_context = resolve_germline_context(germline_variants)
     results = []
     for variant in variants:
-        effects = variant.effects()
+        effects = (
+            variant.effects(germline=germline_context)
+            if germline_context is not None
+            else variant.effects()
+        )
         predicted_effect = effects.top_priority_effect() if effects else None
         read_evidence = ReadEvidence(
             trimmed_base1_start=variant.start,
@@ -2512,13 +2518,14 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         from ..construct_replay import pipeline_native_dataset
         epitope_dataset = pipeline_native_dataset(args, variants, epitope_config,
                                                  patient_background=prepared_background)
+    germline_variants = _lazy("germline_variants_from_args")(args, variants)
     if getattr(args, 'bam', None):
         with timed_step(
                 logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
                 "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants)):
             isovar_results = _lazy("run_isovar")(
                 variants=variants,
-                germline_variants=_lazy("germline_variants_from_args")(args, variants),
+                germline_variants=germline_variants,
                 alignment_file=_lazy("alignment_file_from_args")(args),
                 read_collector=_lazy("read_collector_from_args")(args),
                 protein_sequence_creator=protein_sequence_creator,
@@ -2529,7 +2536,9 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         with timed_step(
                 logger, "Annotating %d somatic variant(s) in DNA-only mode (no --bam supplied)",
                 "Annotated %d somatic variant(s) in DNA-only mode in %.0fs", len(variants)):
-            isovar_results = _dna_only_isovar_results(variants)
+            isovar_results = _dna_only_isovar_results(
+                variants, germline_variants=germline_variants,
+            )
 
     if args.output_isovar_csv:
         df = _lazy("isovar_results_to_dataframe")(isovar_results)
@@ -2597,6 +2606,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         **({'policy_evaluations': policy_evaluations} if epitope_config.selection_policy else {}),
         **({'patient_background': patient_background} if patient_background is not None else {}),
         **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
+        **({'germline_variants': germline_variants} if germline_variants is not None else {}),
     )
 
     from ..selection_policy import write_run_policy
