@@ -115,7 +115,9 @@ orfdata>=0.53.0,<1.0.0
 packaging>=21.0
 # Batched exact peptide containment in OncoRef sequence segments.
 pyahocorasick>=2.0,<3
-# Protein alignments in the biological report (display only).
-biopython>=1.83,<2
+# Independent CDS validation, reverse-complement/translation checks, and
+# biological-report display alignments (#691). Note: dnachisel still pulls in
+# biopython transitively for codon optimization; Vaxrank itself does not import Bio.
+biotite>=1.0,<3.0
 # Progress bars for slow CLI and reference-index steps (vaxrank/progress.py, #783).
 tqdm>=4.60.0
