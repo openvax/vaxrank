@@ -35,7 +35,12 @@ pyensembl>=2.35.0,<3.0.0
 # predictions and open rearrangement templates on MutantTranscript, and
 # preserves dna-annotator candidates across to_dict()/JSON round-trips
 # (openvax/varcode#778, openvax/vaxrank#945).
-varcode>=13.0.3,<14.0.0
+# 13.8.0 exposes typed MutantTranscript.protein_completeness (missing/unknown ->
+# UNKNOWN), Effect.local_modifies_protein_sequence, Effect.altered_protein_interval,
+# Candidate.has_enumerated_outcomes, paired candidate_provenance with signed
+# coordinate runs, and effect_serialization_classes(effect_graph_only=True)
+# (openvax/varcode#810, openvax/vaxrank#1006).
+varcode>=13.8.0,<14.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.

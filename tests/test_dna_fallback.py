@@ -231,10 +231,60 @@ def _set_primary_effects(effect, effects):
         effect._primary_effects = incoming
 
 
+def _mapped_fusion_model(
+    five,
+    three,
+    *,
+    left_aa,
+    right_aa,
+    protein,
+    insert_nt="",
+    frame_shift=0,
+    reference_transcript=None,
+    evidence=None,
+):
+    """Build a mapped two-partner MutantTranscript with cDNA segment boundaries."""
+    from varcode import MutantTranscript, ReferenceSegment
+
+    five_cds0 = min(five.start_codon_spliced_offsets)
+    three_cds0 = min(three.start_codon_spliced_offsets)
+    left_end = five_cds0 + 3 * left_aa
+    right_start = three_cds0 + 3 * right_aa + frame_shift
+    segments = [ReferenceSegment(source=five, start=0, end=left_end, strand="+", label="5prime")]
+    if insert_nt:
+        segments.append(
+            ReferenceSegment(
+                source="novel_insertion",
+                start=0,
+                end=len(insert_nt),
+                strand="+",
+                label="junction_insertion",
+            )
+        )
+    segments.append(
+        ReferenceSegment(
+            source=three,
+            start=right_start,
+            end=len(three.sequence),
+            strand="+",
+            label="3prime",
+        )
+    )
+    cdna = five.sequence[:left_end] + insert_nt + three.sequence[right_start:]
+    return MutantTranscript(
+        reference_transcript=reference_transcript or five,
+        reference_segments=tuple(segments),
+        cdna_sequence=cdna,
+        mutant_protein_sequence=protein,
+        annotator_name="synthetic-selection-fixture",
+        evidence={"protein_completeness": "start_to_stop"} if evidence is None else evidence,
+    )
+
+
 @pytest.fixture
 def fusion_candidates(genome, monkeypatch):
-    """Real Varcode objects with synthetic proteins, not patient observations."""
-    from varcode import MutantTranscript, StructuralVariant
+    """Real Varcode objects with mapped fusion boundaries, not patient observations."""
+    from varcode import StructuralVariant
     from varcode.effects import GeneFusion
     from varcode.effect_candidates import EffectCandidate
 
@@ -244,15 +294,41 @@ def fusion_candidates(genome, monkeypatch):
         "7", 117171168, "BND", mate_contig="17", mate_start=7577121,
         genome=genome)
     reference = transcript.protein_sequence
-    changed = reference[:40] + "WQWQWQWQWQ" + reference[50:]
+    changed = reference[:40] + "WQWQWQWQWQ" + partner.protein_sequence[50:]
 
-    def build(primary_protein, alternative_protein=changed, alternative_partner=partner):
-        def outcome(protein, partner):
-            model = None if protein is None else MutantTranscript(
-                reference_transcript=transcript, mutant_protein_sequence=protein,
-                annotator_name="synthetic-selection-fixture",
-                evidence={"protein_completeness": "start_to_stop"})
-            return GeneFusion(variant, transcript, partner, mutant_transcript=model)
+    def build(
+        primary_protein,
+        alternative_protein=changed,
+        alternative_partner=partner,
+        *,
+        left_aa=40,
+        right_aa=50,
+        insert_nt="TGGCAG" * 5,
+        frame_shift=0,
+    ):
+        def outcome(protein, partner_tx):
+            if protein is None:
+                model = None
+            elif "X" in protein:
+                # Ambiguous residue cannot establish a definite protein change.
+                from varcode import MutantTranscript
+                model = MutantTranscript(
+                    reference_transcript=transcript,
+                    mutant_protein_sequence=protein,
+                    annotator_name="synthetic-selection-fixture",
+                    evidence={"protein_completeness": "start_to_stop"},
+                )
+            else:
+                model = _mapped_fusion_model(
+                    transcript,
+                    partner_tx,
+                    left_aa=left_aa,
+                    right_aa=right_aa,
+                    protein=protein,
+                    insert_nt=insert_nt,
+                    frame_shift=frame_shift,
+                )
+            return GeneFusion(variant, transcript, partner_tx, mutant_transcript=model)
 
         primary = outcome(primary_protein, partner)
         alternative = outcome(alternative_protein, alternative_partner)
@@ -297,8 +373,8 @@ def test_dna_fusion_selects_usable_alternative(fusion_candidates, primary_kind):
         ("selection-fixture", {"junction": "synthetic", "rna_support": None}),
         ("varcode", {"sv_type": "BND"}),
     ]
-    assert selection["candidate_path"][0]["baseline"]["protein_sequence"] == reference
-    assert selection["candidate_path"][0]["mutant"]["protein_sequence"] == changed
+    assert selection["candidate_path"][0]["outcomes"][0]["baseline"]["protein_sequence"] == reference
+    assert selection["candidate_path"][0]["outcomes"][0]["mutant"]["protein_sequence"] == changed
     assert fragment.sequence_source == "varcode_translation"
     assert fragment.rna_evidence_method == fragment.rna_evidence_subject == ""
     assert fragment.n_alt_reads == fragment.n_alt_reads_supporting_protein_sequence == 0
@@ -421,14 +497,47 @@ def test_partial_fusion_observation_is_not_compared_as_a_whole_protein(fusion_ca
     build, _reference, changed, _transcript, _partner = fusion_candidates
     variant, _primary, alternative = build(None, changed[30:65])
     alternative.mutant_transcript = replace(
-        alternative.mutant_transcript, evidence={"protein_completeness": "partial"})
+        alternative.mutant_transcript, evidence={"protein_completeness": "partial_both"})
     assert MutantProteinFragment.from_variant_dna(variant, 35) is None
 
 
+@pytest.mark.parametrize(
+    "legacy_evidence",
+    [{}, None, {"protein_completeness": "unknown"}, {"protein_completeness": "unrecognized_state"}],
+)
+def test_legacy_model_without_declared_completeness_is_unknown_and_rejected(
+    fusion_candidates, genome, legacy_evidence
+):
+    """Missing or unrecognized completeness on a supplied MutantTranscript is UNKNOWN (#1006).
+
+    Effects with no MutantTranscript model (where the DNA effect itself
+    establishes the sequence) keep their existing behavior.
+    """
+    from dataclasses import replace
+    from varcode import ProteinCompleteness
+    from varcode.effects import Substitution
+
+    build, reference, changed, transcript, _partner = fusion_candidates
+    variant, _primary, alternative = build(None, changed)
+    legacy_model = replace(alternative.mutant_transcript, evidence=legacy_evidence)
+    assert legacy_model.protein_completeness == ProteinCompleteness.UNKNOWN
+    alternative.mutant_transcript = legacy_model
+    assert MutantProteinFragment.from_variant_dna(variant, 35) is None
+
+    # A DNA effect with no transcript model still works as before.
+    point_variant = varcode.Variant("7", 117171154, "T", "A", genome)
+    bare_effect = Substitution(point_variant, transcript, 158, reference[158], "W")
+    assert getattr(bare_effect, "mutant_transcript", None) is None
+    bare_fragment = MutantProteinFragment.from_variant_dna(point_variant, 35, effects=[bare_effect])
+    assert bare_fragment is not None
+    assert bare_fragment.dna_effect_selection["mutation_start"] == 158
+    assert bare_fragment.dna_effect_selection["mutation_end"] == 159
+
+
 def test_dna_wide_change_preserves_actual_window_coordinates(fusion_candidates):
-    build, reference, _changed, _transcript, _partner = fusion_candidates
-    changed = reference[:40] + "WQ" * 80 + reference[200:]
-    variant, _, alternative = build(None, changed)
+    build, reference, _changed, _transcript, partner = fusion_candidates
+    changed = reference[:40] + "WQ" * 80 + partner.protein_sequence[50:]
+    variant, _, alternative = build(None, changed, insert_nt="TGGCAG" * 80)
     fragment = MutantProteinFragment.from_variant_dna(variant, 35)
     start = fragment.global_start_pos()
     assert start == 23
@@ -466,11 +575,18 @@ def test_dna_long_frameshift_preserves_full_tail_and_coincidental_c_terminus(gen
 
 
 def test_dna_in_frame_fusion_centers_on_junction(fusion_candidates):
-    """In-frame A::B fusions trim the wildtype 3' partner suffix and center on the junction."""
+    """In-frame A::B fusions preserve the zero-width junction offset via Varcode (#1006)."""
     build, reference, _changed, _transcript, partner = fusion_candidates
     partner_seq = partner.protein_sequence
     fusion_protein = reference[:200] + partner_seq[100:]
-    variant, _, _ = build(None, fusion_protein)
+    variant, _, alternative = build(
+        None,
+        fusion_protein,
+        left_aa=200,
+        right_aa=100,
+        insert_nt="",
+    )
+    assert alternative.altered_protein_interval == (200, 200)
     fragment = MutantProteinFragment.from_variant_dna(variant, 35)
     assert fragment is not None
     assert fragment.dna_effect_selection["mutation_start"] == 200
@@ -486,13 +602,44 @@ def test_dna_in_frame_fusion_centers_on_junction(fusion_candidates):
     assert not fragment.interval_overlaps_mutation(8, 17)
 
 
+def test_dna_unmapped_fusion_interval_is_distinguished_from_known_junction(genome):
+    """A fusion without mapped partner coordinates has altered_protein_interval=None and is skipped (#1006)."""
+    from varcode import MutantTranscript, StructuralVariant
+    from varcode.effects import GeneFusion
+
+    five = genome.transcript_by_id("ENST00000003084")  # CFTR
+    three = genome.transcript_by_id("ENST00000269305")  # TP53
+    variant = StructuralVariant(
+        "7", 117171168, "BND", mate_contig="17", mate_start=7577121, genome=genome
+    )
+    fusion_protein = five.protein_sequence[:200] + three.protein_sequence[100:]
+    unmapped_model = MutantTranscript(
+        reference_transcript=five,
+        mutant_protein_sequence=fusion_protein,
+        annotator_name="unmapped-fusion",
+        evidence={"protein_completeness": "start_to_stop"},
+    )
+    unmapped_effect = GeneFusion(variant, five, three, mutant_transcript=unmapped_model)
+    assert unmapped_effect.local_modifies_protein_sequence is True
+    assert unmapped_effect.altered_protein_interval is None
+    assert MutantProteinFragment.from_variant_dna(variant, 35, effects=[unmapped_effect]) is None
+
+
 def test_dna_out_of_frame_fusion_preserves_full_novel_tail(fusion_candidates):
     """Out-of-frame fusions keep the full novel C-terminal tail plus 5' flank."""
     build, reference, _changed, _transcript, _partner = fusion_candidates
     # Include a coincidental reference[-1] at the C-terminus to ensure it is not trimmed.
     novel_tail = "WQ" * 29 + "W" + reference[-1]  # 60 novel residues
     fusion_protein = reference[:200] + novel_tail
-    variant, _, _ = build(None, fusion_protein)
+    variant, _, alternative = build(
+        None,
+        fusion_protein,
+        left_aa=200,
+        right_aa=100,
+        insert_nt="",
+        frame_shift=1,
+    )
+    assert alternative.altered_protein_interval == (200, 260)
     fragment = MutantProteinFragment.from_variant_dna(variant, 35)
     assert fragment is not None
     assert fragment.dna_effect_selection["mutation_start"] == 200

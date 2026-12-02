@@ -86,8 +86,8 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
         assert eff.short_description == "p.V600E"
 
     # Splice outcomes under default varcode.dna AND explicit transcript_model
-    # both omit raw per-base genomic_positions while retaining count + SHA-256
-    # + exon_runs.
+    # both use Varcode 13.8 paired candidate_provenance with compact signed
+    # coordinate runs (genomic_position_runs) rather than per-base arrays (#1006).
     splice_variant = varcode.Variant("7", 117171168, "G", "T", human_genome_grch37)
     splice_fragment = MutantProteinFragment.from_variant_dna(
         splice_variant,
@@ -97,9 +97,14 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
     assert splice_fragment is not None
     splice_keys = {k for k, _ in _walk_keys(splice_fragment.dna_effect_selection)}
     assert "genomic_positions" not in splice_keys
-    assert "genomic_positions_count" in splice_keys
-    assert "genomic_positions_sha256" in splice_keys
+    assert "genomic_position_runs" in splice_keys
     assert "exon_runs" in splice_keys
+    splice_native = to_native_json(splice_fragment)
+    assert '"genomic_positions"' not in splice_native
+    assert '"genomic_position_runs"' in splice_native
+    # Native JSON round-trip remains compact and preserves exact effect matching.
+    assert len(splice_native) < 600_000
+    assert from_native_json(splice_native, MutantProteinFragment).predicted_effect() is not None
 
     with varcode.use_annotator("transcript_model"):
         tm_fragment = MutantProteinFragment.from_variant_dna(
@@ -108,14 +113,71 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
             effects=[variant.effects().top_priority_effect()],
         )
     assert tm_fragment is not None
+    tm_path = tm_fragment.dna_effect_selection["candidate_path"]
+    assert tm_path and "outcomes" in tm_path[-1]
+    assert tm_path[-1]["outcomes"][0]["baseline"]["protein_sequence"]
+    assert tm_path[-1]["outcomes"][0]["mutant"]["protein_sequence"]
     tm_keys = {k for k, _ in _walk_keys(tm_fragment.dna_effect_selection)}
     assert "genomic_positions" not in tm_keys
-    assert "genomic_positions_count" in tm_keys
-    assert "genomic_positions_sha256" in tm_keys
+    assert "genomic_position_runs" in tm_keys
     assert "exon_runs" in tm_keys
     tm_native = to_native_json(tm_fragment)
     assert '"genomic_positions"' not in tm_native
-    assert '"genomic_positions_sha256"' in tm_native
+    assert '"genomic_position_runs"' in tm_native
+
+    # Long transcript (TTN, >100 kb cDNA) stays compact under transcript_model
+    # without per-base genomic_positions bloat (#908, #1006).
+    ttn_tx = human_genome_grch37.transcript_by_id("ENST00000589042")
+    ttn_cds_start = ttn_tx.start_codon_positions[0]
+    ttn_ref = ttn_tx.sequence[min(ttn_tx.start_codon_spliced_offsets)]
+    # Pick a missense substitution inside TTN coding exon on minus strand
+    ttn_exon = ttn_tx.exons[1]
+    ttn_pos = (ttn_exon.start + ttn_exon.end) // 2
+    from varcode import Variant as VarcodeVariant
+    # Find a coding substitution near the middle of exon 2
+    ttn_variant = None
+    for alt in ("A", "C", "G", "T"):
+        for ref_base in ("A", "C", "G", "T"):
+            if alt == ref_base:
+                continue
+            cand = VarcodeVariant(ttn_tx.contig, ttn_pos, ref_base, alt, human_genome_grch37)
+            try:
+                eff = cand.effect_on_transcript(ttn_tx)
+            except Exception:
+                continue
+            if getattr(eff, "modifies_protein_sequence", False) and getattr(eff, "mutant_protein_sequence", None):
+                ttn_variant = cand
+                break
+        if ttn_variant is not None:
+            break
+    assert ttn_variant is not None, f"Could not construct TTN coding variant near {ttn_cds_start}/{ttn_ref}"
+    with varcode.use_annotator("transcript_model"):
+        ttn_eff = ttn_variant.effect_on_transcript(ttn_tx)
+        ttn_fragment = MutantProteinFragment.from_variant_dna(
+            ttn_variant,
+            protein_sequence_length=35,
+            effects=[ttn_eff],
+        )
+    assert ttn_fragment is not None
+    ttn_keys = {k for k, _ in _walk_keys(ttn_fragment.dna_effect_selection)}
+    assert "genomic_positions" not in ttn_keys
+    assert "genomic_position_runs" in ttn_keys
+    ttn_native = to_native_json(ttn_fragment)
+    assert '"genomic_positions"' not in ttn_native
+    assert '"genomic_position_runs"' in ttn_native
+    # Compare compact candidate_provenance against explicit per-base genomic_positions
+    # export to verify signed runs eliminate the multi-MB coordinate bloat on TTN.
+    import json
+    from varcode import candidate_provenance, iter_candidate_paths
+    ttn_candidate = next(path[-1] for _, path in iter_candidate_paths(ttn_eff) if path)
+    compact_prov = json.dumps(candidate_provenance(ttn_candidate))
+    expanded_prov = json.dumps(
+        candidate_provenance(ttn_candidate, include_genomic_positions=True)
+    )
+    assert len(compact_prov) * 3 < len(expanded_prov)
+    restored_ttn = from_native_json(ttn_native, MutantProteinFragment)
+    assert restored_ttn.dna_effect_selection == ttn_fragment.dna_effect_selection
+    assert restored_ttn.predicted_effect() is not None
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +409,7 @@ def test_proxy_expression_weights_dna_only_and_preserves_provenance(human_genome
 def test_complex_fusion_uses_five_prime_upstream_gene_expression(human_genome_grch37, monkeypatch):
     """For a gene fusion anchored on the 3' mate, cohort proxy expression must
     resolve the 5' (upstream-of-breakpoint) promoter gene rather than the 3' partner."""
-    from varcode import MutantTranscript, StructuralVariant
+    from varcode import MutantTranscript, ReferenceSegment, StructuralVariant
     from varcode.effects import GeneFusion
 
     # Anchor the SV on TP53 (3' partner), with CFTR as the 5' upstream promoter gene
@@ -357,10 +419,24 @@ def test_complex_fusion_uses_five_prime_upstream_gene_expression(human_genome_gr
         "17", 7577121, "BND", mate_contig="7", mate_start=117171168,
         genome=human_genome_grch37,
     )
-    reference = three_prime_tx.protein_sequence
-    fusion_protein = reference[:40] + "WQWQWQWQWQ" + reference[50:]
+    five_cds0 = min(five_prime_tx.start_codon_spliced_offsets)
+    three_cds0 = min(three_prime_tx.start_codon_spliced_offsets)
+    left_end = five_cds0 + 3 * 40
+    right_start = three_cds0 + 3 * 50
+    ins_nt = "TGGCAG" * 5
+    fusion_protein = (
+        five_prime_tx.protein_sequence[:40]
+        + "WQWQWQWQWQ"
+        + three_prime_tx.protein_sequence[50:]
+    )
     model = MutantTranscript(
         reference_transcript=three_prime_tx,
+        reference_segments=(
+            ReferenceSegment(source=five_prime_tx, start=0, end=left_end, strand="+", label="5prime"),
+            ReferenceSegment(source="novel_insertion", start=0, end=len(ins_nt), strand="+", label="junction_insertion"),
+            ReferenceSegment(source=three_prime_tx, start=right_start, end=len(three_prime_tx.sequence), strand="+", label="3prime"),
+        ),
+        cdna_sequence=five_prime_tx.sequence[:left_end] + ins_nt + three_prime_tx.sequence[right_start:],
         mutant_protein_sequence=fusion_protein,
         annotator_name="synthetic-fusion-test",
         evidence={"protein_completeness": "start_to_stop"},

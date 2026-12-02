@@ -200,13 +200,15 @@ def test_real_splice_outcomes_survive_dna_fallback_and_reporting(
     assert last["source"] == "varcode.dna"
     assert last["mechanisms"] == ["exon_skip"]
     assert "splicing" in last["uncertainty"]
-    assert last["baseline"]["cdna_sequence"]
-    assert last["mutant"]["protein_sequence"] == priority.mutant_protein_sequence
-    assert last["mutant"]["evidence"]["splice_choices"]
-    assert last["mutant"]["evidence"]["exon_runs"]
-    assert "genomic_positions" not in last["mutant"]["evidence"]
-    assert last["mutant"]["evidence"]["genomic_positions_count"] > 0
-    assert last["mutant"]["evidence"]["genomic_positions_sha256"]
+    assert last["outcomes"]
+    outcome = last["outcomes"][0]
+    assert outcome["baseline"]["cdna_sequence"]
+    assert outcome["mutant"]["protein_sequence"] == priority.mutant_protein_sequence
+    assert outcome["mutant"]["evidence"]["splice_choices"]
+    assert outcome["mutant"]["evidence"]["exon_runs"]
+    assert "genomic_positions" not in outcome["mutant"]
+    assert "genomic_positions" not in outcome["mutant"]["evidence"]
+    assert outcome["mutant"]["genomic_position_runs"]
     restored = MutantProteinFragment.from_json(fragment.to_json())
     assert restored.dna_effect_selection == fragment.dna_effect_selection
     assert restored.predicted_effect().mutant_protein_sequence == priority.mutant_protein_sequence
