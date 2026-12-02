@@ -61,7 +61,7 @@ this repository permanently rather than pending migration:
   external-input, rescoring and report paths. Osteosarc publishes reads, not
   epitope tables.
 - `tests/data/siha_hpv16/` — bounded SiHa-1 cervical carcinoma (`GSM4785628` /
-  `SRR12611942`) HPV16 E7 viral RNA reads, SAM header, and HPV16 GDC reference
+  `SRR12650977`) HPV16 E7 viral RNA reads, SAM header, and HPV16 GDC reference
   copied verbatim from `openvax/isovar` for viral antigen provenance, admission,
   and partial-coding regressions (`tests/test_siha_hpv16.py`, `#656`).
 - `tests/data/hcc1395_colo829_original/` — bounded matched-normal human cancer
