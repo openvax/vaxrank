@@ -1,0 +1,20 @@
+##fileformat=VCFv4.1
+##SomaticSeq=v2.8.1-SEQC2
+##truth_set=v1.2.1
+##reference=file:/SEQC2_Resources/GRCh38.d1.vd1.fa
+##FILTER=<ID=PASS,Description="Calls considered to be a part of the truth set">
+##FILTER=<ID=HighConf,Description="highly confident that it is a real somatic mutation">
+##INFO=<ID=SOMATIC,Number=0,Type=Flag,Description="Denotes somatic mutation">
+##INFO=<ID=TVAF,Number=1,Type=Float,Description="tumor VAF combining 3 aligners">
+##INFO=<ID=NVAF,Number=1,Type=Float,Description="normal VAF combining 3 aligners">
+##contig=<ID=chr1,length=248956422>
+##contig=<ID=chr2,length=242193529>
+##contig=<ID=chr4,length=190214555>
+##contig=<ID=chr8,length=145138636>
+##contig=<ID=chr11,length=135086622>
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
+chr1	877772	chr1:877772:G>C	G	C	.	PASS;HighConf	SOMATIC
+chr2	46384706	chr2:46384706:C>G	C	G	.	PASS;HighConf	SOMATIC
+chr4	108650682	COSM32736	C	G	.	PASS;HighConf	SOMATIC;TVAF=0.490;NVAF=0.001
+chr8	123220221	chr8:123220221:A>AGGGCTAC	A	AGGGCTAC	.	PASS;HighConf	SOMATIC
+chr11	64320895	COSM32759	T	C	.	PASS;HighConf	SOMATIC;TVAF=0.442;NVAF=0.002
