@@ -94,6 +94,29 @@ class CTASequenceAssessment(DataclassSerializable):
 
 
 @dataclass(frozen=True)
+class CTACurrentSelectionAssessment(DataclassSerializable):
+    """Current OncoRef selection-policy eligibility plus independent patient expression."""
+
+    antigen: VaccineAntigen
+    policy: CTAAdmissionPolicy
+    tumor_expression: PatientTumorExpressionEvidence
+    selection_policy: str
+    policy_id: str
+    role_policy_id: str = ""
+    reference_id: str = ""
+    source_snapshot_id: str = ""
+    oncoref_version: str = ""
+    entity_id: str = ""
+    category: str = ""
+    classification: str = ""
+    assessment_status: str = ""
+    reasons: tuple[str, ...] = ()
+    shared_sequence: str = ""
+    legacy_cta_label: dict | None = None
+    reference_resolution: None = None
+
+
+@dataclass(frozen=True)
 class CTAExpressionDecision(DataclassSerializable):
     """One input feature, including rejected/unknown evidence and its reason."""
 
@@ -103,7 +126,7 @@ class CTAExpressionDecision(DataclassSerializable):
     gene_name: str = ""
     transcript_id: str = ""
     status: str = ""
-    assessment: "CTAAdmissionAssessment | SpeciesCTAAdmission | CTASequenceAssessment | None" = None
+    assessment: "CTAAdmissionAssessment | SpeciesCTAAdmission | CTASequenceAssessment | CTACurrentSelectionAssessment | None" = None
     reference_resolution: CTAReferenceResolution | None = None
     gene_identity: dict | None = None
 
@@ -148,16 +171,24 @@ class CTAExpressionResult(DataclassSerializable):
         reference_fingerprint = reference.fingerprint
         for decision in self.decisions:
             resolution = decision.reference_resolution
-            if resolution is None:
-                continue
-            if (resolution.annotation_reference_sha256 != reference_fingerprint
-                    or resolution.annotation_sha256 != reference.annotation_sha256
-                    or resolution.evidence.unfiltered_gene_ids_sha256 != reference.canonical_candidate_gene_ids_sha256
-                    or resolution.self_reference_excluded_gene_ids != reference.self_reference_excluded_gene_ids
-                    or resolution.gene_identity != decision.gene_identity
-                    or resolution.gene_identity["source_gene_id"] != decision.gene_id
-                    or (decision.assessment and decision.assessment.reference_resolution != resolution)):
-                raise ValueError("CTA decision and annotation identity evidence disagree")
+            if resolution is not None:
+                if (resolution.annotation_reference_sha256 != reference_fingerprint
+                        or resolution.annotation_sha256 != reference.annotation_sha256
+                        or resolution.evidence.unfiltered_gene_ids_sha256 != reference.canonical_candidate_gene_ids_sha256
+                        or resolution.self_reference_excluded_gene_ids != reference.self_reference_excluded_gene_ids
+                        or resolution.gene_identity != decision.gene_identity
+                        or resolution.gene_identity["source_gene_id"] != decision.gene_id
+                        or (decision.assessment and decision.assessment.reference_resolution != resolution)):
+                    raise ValueError("CTA decision and annotation identity evidence disagree")
+            elif isinstance(decision.assessment, CTACurrentSelectionAssessment):
+                antigen = decision.assessment.antigen
+                details = dict(antigen.tumor_specificity.evidence_records[0].details)
+                if (details.get("annotation_reference_sha256") != reference_fingerprint
+                        or details.get("source_exclusions_sha256") != reference.self_reference_excluded_gene_ids_sha256
+                        or antigen.self_reference_excluded_gene_ids != reference.self_reference_excluded_gene_ids
+                        or not decision.gene_identity
+                        or decision.gene_identity.get("source_gene_id") != decision.gene_id):
+                    raise ValueError("CTA decision and annotation identity evidence disagree")
 
     @property
     def admitted_antigens(self):
@@ -221,20 +252,425 @@ def _expression_rows(path, contract, *, normalize=_feature_id):
     return tuple(zip(identifiers, normalized, loaded[contract.value_column]))
 
 
+def _legacy_cta_label(canonical_gene_id):
+    """Return informational legacy OncoRef CTA metadata without affecting current eligibility."""
+    try:
+        from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
+        canonical_ids = {str(g).split(".")[0] for g in cta_gene_ids()}
+        unfiltered_ids = {str(g).split(".")[0] for g in cta_unfiltered_gene_ids()}
+        gid = str(canonical_gene_id).split(".")[0]
+        if gid not in unfiltered_ids and gid not in canonical_ids:
+            return None
+        frame = cta_evidence()
+        norm = frame["Ensembl_Gene_ID"].astype(str).str.split(".").str[0]
+        rows = frame.loc[norm == gid]
+        restriction = ""
+        specificity_status = ""
+        canonical_transcript_id = ""
+        if len(rows) == 1:
+            row = rows.iloc[0]
+            restriction = "" if pd.isna(row.get("restriction")) else str(row.get("restriction"))
+            specificity_status = "" if pd.isna(row.get("specificity_status")) else str(row.get("specificity_status"))
+            canonical_transcript_id = (
+                "" if pd.isna(row.get("Canonical_Transcript_ID")) else str(row.get("Canonical_Transcript_ID"))
+            )
+        return dict(
+            legacy_canonical_default=gid in canonical_ids,
+            legacy_unfiltered_candidate=gid in unfiltered_ids,
+            legacy_restriction=restriction,
+            legacy_specificity_status=specificity_status,
+            legacy_canonical_transcript_id=canonical_transcript_id,
+        )
+    except Exception:
+        return None
+
+
+def _admit_current_cta_expression(
+    path, *, input_contract, admission_policy, genome, exclusion_policy,
+    fingerprint, reference, rows, selection_policy, selection_index=None,
+    overrides=None,
+):
+    """Admit human CTA expression strictly under OncoRef's current selection policy."""
+    from oncoref import resolve_gene_identity
+    from .amino_acids import validate_amino_acid_sequence
+    from .cta_identity import identity_digest
+    from .cta_targeting import CURRENT_SELECTION_POLICIES, load_selection_index
+    from .vaccine_antigen import (
+        ANTIGEN_KIND_CTA,
+        ATTESTATION_ADMITTED,
+        ATTESTATION_HELD_OUT,
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        TumorSpecificityEvidence,
+    )
+
+    if overrides:
+        raise ValueError("Current OncoRef CTA selection policy cannot be combined with legacy admission overrides")
+    if selection_policy not in CURRENT_SELECTION_POLICIES:
+        raise ValueError(
+            f"Unknown CTA selection_policy {selection_policy!r}; expected one of "
+            f"{', '.join(CURRENT_SELECTION_POLICIES)} or 'legacy'"
+        )
+    selection = selection_index if selection_index is not None else load_selection_index(selection_policy)
+    allowed_categories = (
+        frozenset({"CTA", "Cancer Antigen only"})
+        if selection_policy == "target_selection_cancer_antigens"
+        else frozenset({"CTA"})
+    )
+    direct_cta_ids = frozenset(selection["direct_cta_gene_ids"])
+    if not direct_cta_ids:
+        raise ValueError("OncoRef current CTA selection returned an empty eligible CTA set")
+
+    annotation_reference = snapshot_cta_annotation(genome, candidate_gene_ids=direct_cta_ids)
+    transcript_ids = frozenset(genome.transcript_ids())
+    policy_id = selection.get("policy_id", "")
+    role_policy_id = selection.get("role_policy_id", "")
+    reference_id = selection.get("reference_id", "")
+    snapshot_id = selection.get("source_snapshot_id", "")
+    oncoref_version = selection.get("oncoref_version", "")
+
+    decisions = []
+    for identifier, feature_id, abundance in rows:
+        value = None if pd.isna(abundance) else float(abundance)
+        decision = CTAExpressionDecision(identifier, value)
+        transcript = None
+        gene_id = feature_id
+        if input_contract.measurement_level == "transcript":
+            if feature_id not in transcript_ids:
+                decisions.append(replace(decision, transcript_id=feature_id, status="unresolved_transcript"))
+                continue
+            transcript = genome.transcript_by_id(feature_id)
+            gene_id = transcript.gene_id
+        decision = replace(decision, gene_id=gene_id, transcript_id=feature_id if transcript else "")
+        identity = resolve_gene_identity(identifier if transcript is None else gene_id, genome=genome)
+        identity_dict = dict(identity.as_dict())
+        if not identity.verified:
+            status = (
+                "unverified_identity"
+                if identity.candidate_gene_ids or gene_id in direct_cta_ids
+                else "not_cta"
+            )
+            decisions.append(replace(decision, status=status, gene_identity=identity_dict))
+            continue
+
+        canonical_id = identity.canonical_gene_id
+        entry = selection["by_gene"].get(canonical_id)
+        legacy_label = _legacy_cta_label(canonical_id)
+        gene_name = (
+            (entry.get("protein_group_label") if entry else "")
+            or (genome.gene_by_id(gene_id).gene_name if gene_id in set(genome.gene_ids()) else "")
+        )
+
+        # Record current selection facts and legacy label strictly separately
+        identity_dict.update(
+            selection_policy=selection_policy,
+            selection_policy_id=policy_id,
+            selection_role_policy_id=role_policy_id,
+            selection_reference_id=reference_id,
+            selection_source_snapshot_id=snapshot_id,
+            oncoref_version=oncoref_version,
+            legacy_cta_label=legacy_label,
+        )
+        if entry is None or entry.get("category") == "Unassessed" or entry.get("assessment_status") == "unassessed":
+            identity_dict.update(
+                current_selection_category="Unassessed",
+                current_selection_classification="Unassessed",
+                current_selection_assessment_status=(entry.get("assessment_status") if entry else "unassessed"),
+                current_selection_reasons=list(entry.get("reasons", ())) if entry else [],
+            )
+            decisions.append(replace(
+                decision, gene_name=gene_name, status="unassessed_current_selection",
+                gene_identity=identity_dict,
+            ))
+            continue
+
+        category = entry["category"]
+        classification = entry.get("classification") or category
+        subtype = entry.get("subtype") or ""
+        shared_sequence = entry.get("shared_sequence") or ""
+        reasons = tuple(entry.get("reasons") or (
+            (entry["decision_reason"],) if entry.get("decision_reason") else ()
+        ))
+        identity_dict.update(
+            current_selection_entity_id=entry.get("entity_id", ""),
+            current_selection_category=category,
+            current_selection_subtype=subtype,
+            current_selection_classification=classification,
+            current_selection_assessment_status=entry.get("assessment_status", "screened"),
+            current_selection_reasons=list(reasons),
+            current_selection_shared_sequence=shared_sequence,
+            target_selection_policy_id=policy_id,
+            target_selection_category=category,
+            target_selection_classification=classification,
+            target_selection_reason="; ".join(reasons),
+        )
+
+        if category == "Unsafe" or shared_sequence == "exclude":
+            decisions.append(replace(
+                decision, gene_name=gene_name, status="unsafe_current_selection",
+                gene_identity=identity_dict,
+            ))
+            continue
+        if category == "Other":
+            decisions.append(replace(
+                decision, gene_name=gene_name, status="other_current_selection",
+                gene_identity=identity_dict,
+            ))
+            continue
+        eligible = category in allowed_categories and (
+            selection_policy != "cta_selection"
+            or (entry.get("direct_target_candidate") and shared_sequence == "allow")
+        )
+        if not eligible:
+            decisions.append(replace(
+                decision, gene_name=gene_name, status="not_current_cta",
+                gene_identity=identity_dict,
+            ))
+            continue
+
+        decision = replace(decision, gene_name=gene_name, gene_identity=identity_dict)
+        if exclusion_policy.excludes(gene_name):
+            decisions.append(replace(decision, status="excluded_target"))
+            continue
+        if value is None:
+            decisions.append(replace(decision, status="unknown_expression"))
+            continue
+
+        selection_mode = "measured_transcript" if transcript else "annotation_representative_transcript"
+        transcript_id = feature_id if transcript else ""
+        if transcript is None:
+            preferred_tid = ""
+            if legacy_label and gene_id == canonical_id:
+                preferred_tid = legacy_label.get("legacy_canonical_transcript_id") or ""
+            if preferred_tid:
+                transcript_id = preferred_tid
+                selection_mode = "oncoref_canonical"
+                if preferred_tid.split(".")[0] not in transcript_ids:
+                    decisions.append(replace(decision, transcript_id=transcript_id, status="unresolved_transcript"))
+                    continue
+                transcript = genome.transcript_by_id(preferred_tid.split(".")[0])
+            else:
+                gene_obj = genome.gene_by_id(gene_id)
+                try:
+                    transcript = representative_transcript(gene_obj.transcripts)
+                except AttributeError:
+                    coding = [t for t in gene_obj.transcripts if getattr(t, "protein_sequence", None)]
+                    transcript = (
+                        min(coding, key=lambda t: (-len(t.protein_sequence), getattr(t, "transcript_id", "")))
+                        if coding else None
+                    )
+                if transcript is None:
+                    decisions.append(replace(decision, status="no_protein_sequence"))
+                    continue
+                transcript_id = transcript.transcript_id
+                selection_mode = "annotation_representative_transcript"
+        decision = replace(decision, transcript_id=transcript_id)
+        if transcript.gene_id != gene_id:
+            raise ValueError(f"Selected transcript {transcript_id} belongs to a different gene")
+        versioned_id = identifier if input_contract.measurement_level == "transcript" else transcript_id
+        if "." in versioned_id:
+            version_str = versioned_id.split(".")[1]
+            if str(transcript.transcript_version) != version_str:
+                decisions.append(replace(decision, status="transcript_version_mismatch"))
+                continue
+        sequence = transcript.protein_sequence
+        if not sequence:
+            decisions.append(replace(decision, status="no_protein_sequence"))
+            continue
+        try:
+            validate_amino_acid_sequence(sequence, "CTA reference protein")
+        except ValueError:
+            decisions.append(replace(decision, status="noncanonical_protein_sequence"))
+            continue
+
+        expression_passes = value >= admission_policy.min_tumor_expression
+        measurement = PatientTumorExpressionEvidence(
+            gene_id=gene_id,
+            sample_id=input_contract.sample_id,
+            value=value,
+            unit=input_contract.expression_unit,
+            evidence_source=input_contract.evidence_source,
+            evidence_version=input_contract.evidence_version,
+            assay=input_contract.assay,
+            measurement_level=input_contract.measurement_level,
+            transcript_id=identifier if input_contract.measurement_level == "transcript" else "",
+            input_identifier=identifier,
+            input_sha256=fingerprint,
+        )
+        selection_details = [
+            ("canonical_gene_id", canonical_id),
+            ("selection_policy", selection_policy),
+            ("policy_id", policy_id),
+            ("category", category),
+            ("classification", classification),
+            ("entity_id", entry.get("entity_id", "")),
+            ("reference_id", reference_id),
+            ("source_snapshot_id", snapshot_id),
+            ("annotation_reference_sha256", annotation_reference.fingerprint),
+            ("source_exclusions_sha256", annotation_reference.self_reference_excluded_gene_ids_sha256),
+        ]
+        if role_policy_id:
+            selection_details.append(("role_policy_id", role_policy_id))
+        if shared_sequence:
+            selection_details.append(("shared_sequence", shared_sequence))
+        if reasons:
+            selection_details.append(("reasons", "; ".join(reasons)))
+        if legacy_label is not None:
+            selection_details.append(("legacy_canonical_default", str(legacy_label["legacy_canonical_default"])))
+            if legacy_label.get("legacy_restriction"):
+                selection_details.append(("legacy_restriction", legacy_label["legacy_restriction"]))
+
+        selection_record = TumorSpecificityEvidence(
+            evidence_kind="oncoref_current_cta_selection",
+            evidence_source=f"oncoref.{selection_policy}",
+            evidence_version=oncoref_version,
+            subject_id=gene_id,
+            passed=True,
+            details=tuple((k, v) for k, v in selection_details if v),
+        )
+        expression_record = TumorSpecificityEvidence(
+            evidence_kind="patient_tumor_expression",
+            evidence_source=measurement.evidence_source,
+            evidence_version=measurement.evidence_version,
+            subject_id=gene_id,
+            sample_id=measurement.sample_id,
+            patient_specific=True,
+            passed=expression_passes,
+            numeric_value=measurement.value,
+            unit=measurement.unit,
+            threshold=admission_policy.min_tumor_expression,
+            details=tuple(
+                (name, val)
+                for name, val in (
+                    ("assay", measurement.assay),
+                    ("measurement_level", measurement.measurement_level),
+                    ("transcript_id", measurement.transcript_id),
+                    ("input_identifier", measurement.input_identifier),
+                    ("input_sha256", measurement.input_sha256),
+                )
+                if val
+            ),
+        )
+        source_metadata = [
+            ("expression_id_namespace", input_contract.id_namespace),
+            ("reference_assembly", reference[0]),
+            ("annotation_name", reference[1]),
+            ("annotation_version", reference[2]),
+            ("sequence_selection", selection_mode),
+            ("oncoref_selection_policy", selection_policy),
+            ("oncoref_target_policy", selection_policy),
+            ("oncoref_target_selection_policy_id", policy_id),
+            ("oncoref_target_selection_category", category),
+            ("oncoref_target_selection_classification", classification),
+        ]
+        if role_policy_id:
+            source_metadata.append(("oncoref_role_policy_id", role_policy_id))
+        if reference_id:
+            source_metadata.append(("oncoref_selection_reference_id", reference_id))
+        if snapshot_id:
+            source_metadata.append(("oncoref_selection_snapshot_id", snapshot_id))
+        if entry.get("entity_id"):
+            source_metadata.append(("oncoref_entity_id", entry["entity_id"]))
+        if reasons:
+            source_metadata.append(("oncoref_target_selection_reason", "; ".join(reasons)))
+        if legacy_label is not None:
+            legacy_summary = (
+                f"{'legacy_canonical' if legacy_label['legacy_canonical_default'] else 'legacy_noncanonical'}"
+                + (f" ({legacy_label['legacy_restriction']})" if legacy_label.get("legacy_restriction") else "")
+            )
+            source_metadata.append(("legacy_cta_label", legacy_summary))
+
+        antigen = VaccineAntigen(
+            kind=ANTIGEN_KIND_CTA,
+            amino_acids=sequence,
+            targetable_mask=TargetableMask((AminoAcidInterval(0, len(sequence)),)),
+            tumor_specificity=TumorSpecificityAttestation(
+                status=ATTESTATION_ADMITTED if expression_passes else ATTESTATION_HELD_OUT,
+                evidence_kind="oncoref_current_cta_selection_and_patient_tumor_expression",
+                evidence_source=f"oncoref.{selection_policy} plus patient tumor expression",
+                evidence_version=oncoref_version,
+                patient_specific=True,
+                rationale_code="expressed_current_cta" if expression_passes else "cta_expression_below_threshold",
+                requires_review=not expression_passes,
+                evidence_records=(selection_record, expression_record),
+            ),
+            self_reference_excluded_gene_ids=annotation_reference.self_reference_excluded_gene_ids,
+            gene_name=gene_name,
+            gene_id=gene_id,
+            transcript_ids=(transcript_id,),
+            protein_ids=(transcript.protein_id,) if transcript.protein_id else (),
+            species="Homo sapiens",
+            source_identifier=f"{input_contract.sample_id}:{identifier}",
+            source_metadata=tuple(source_metadata),
+            source_protein_completeness="complete",
+        )
+        assessment = CTACurrentSelectionAssessment(
+            antigen=antigen,
+            policy=admission_policy,
+            tumor_expression=measurement,
+            selection_policy=selection_policy,
+            policy_id=policy_id,
+            role_policy_id=role_policy_id,
+            reference_id=reference_id,
+            source_snapshot_id=snapshot_id,
+            oncoref_version=oncoref_version,
+            entity_id=entry.get("entity_id", ""),
+            category=category,
+            classification=classification,
+            assessment_status=entry.get("assessment_status", "screened"),
+            reasons=reasons,
+            shared_sequence=shared_sequence,
+            legacy_cta_label=legacy_label,
+        )
+        status = "admitted" if antigen.tumor_specificity.admits_construct else "held_out"
+        decisions.append(replace(decision, status=status, assessment=assessment))
+
+    if fingerprint != file_sha256(path):
+        raise ValueError("Expression input changed during admission")
+    target_reference = dict(
+        schema="vaxrank.oncoref_cta_selection_reference.v1",
+        selection_policy=selection_policy,
+        policy_id=policy_id,
+        role_policy_id=role_policy_id,
+        reference_id=reference_id,
+        source_snapshot_id=snapshot_id,
+        oncoref_version=oncoref_version,
+        allowed_categories=sorted(allowed_categories),
+        direct_cta_gene_ids_sha256=identity_digest(sorted(direct_cta_ids)),
+    )
+    return CTAExpressionResult(
+        input_contract,
+        admission_policy,
+        exclusion_policy,
+        fingerprint,
+        *reference,
+        tuple(decisions),
+        annotation_reference,
+        target_reference=target_reference,
+    )
+
+
 def admit_cta_expression(path, *, input_contract, admission_policy, genome=None,
                          exclusion_policy=None, host_reference=None, overrides=None,
-                         evidence_snapshot=None, restriction_policy=None, restriction_evidence=None):
-    """Intersect patient gene/transcript expression with direct OncoRef CTAs.
+                         evidence_snapshot=None, restriction_policy=None, restriction_evidence=None,
+                         selection_policy=None, selection_index=None):
+    """Intersect patient gene/transcript expression with current OncoRef CTAs.
 
-    Canonical gene inputs choose the OncoRef canonical transcript. Alternate
-    genes choose the longest available protein in the source annotation, with
-    transcript ID breaking ties; this is reference selection, not isoform RNA.
-    Transcript inputs choose only the measured transcript. Measurements are
-    never pooled across features, including identical protein sequences.
-    Unresolvable transcripts are retained as held-out decisions. Reference
-    failures (e.g. missing genome caches) propagate rather than becoming empty
-    CTA categories. Human inputs use Ensembl identifiers and annotation;
-    nonhuman inputs use a mapped host-reference snapshot and species evidence.
+    Defaults to OncoRef's current versioned selection policy (``cta_selection``)
+    for human Ensembl inputs, keeping ``CTA``, ``Unsafe``, ``Other``, and
+    ``Unassessed`` strictly distinct and eliminating blanket legacy nomination
+    exemptions from the normal/self background. Pass ``selection_policy='legacy'``
+    only when explicitly exercising historical membership.
+
+    Canonical gene inputs choose the OncoRef canonical transcript (or longest
+    coding transcript in the source annotation). Alternate genes choose the
+    longest available protein in the source annotation, with transcript ID
+    breaking ties; this is reference selection, not isoform RNA. Transcript
+    inputs choose only the measured transcript. Measurements are never pooled
+    across features, including identical protein sequences. Human inputs use
+    Ensembl identifiers and annotation; nonhuman inputs use a mapped
+    host-reference snapshot and species evidence.
     """
     from oncoref import resolve_gene_identity
 
@@ -267,7 +703,23 @@ def admit_cta_expression(path, *, input_contract, admission_policy, genome=None,
     exclusion_policy = exclusion_policy or CTATargetExclusionPolicy()
     fingerprint = file_sha256(path)
     rows = _expression_rows(path, input_contract)
-    annotation_reference = snapshot_cta_annotation(genome)
+
+    effective_policy = "cta_selection" if selection_policy is None else selection_policy
+    if effective_policy != "legacy":
+        return _admit_current_cta_expression(
+            path,
+            input_contract=input_contract,
+            admission_policy=admission_policy,
+            genome=genome,
+            exclusion_policy=exclusion_policy,
+            fingerprint=fingerprint,
+            reference=reference,
+            rows=rows,
+            selection_policy=effective_policy,
+            selection_index=selection_index,
+            overrides=overrides,
+        )
+    annotation_reference = snapshot_cta_annotation(genome, legacy=True)
     candidate_ids = set(annotation_reference.canonical_candidate_gene_ids)
     if not candidate_ids:
         raise ValueError("OncoRef returned an empty CTA candidate universe")
