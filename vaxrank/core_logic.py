@@ -33,6 +33,7 @@ from .mutant_protein_fragment import (
     effect_needs_germline_reannotation,
     resolve_germline_context,
 )
+from .reference_proteome import GermlineProteomeOverlay
 from .ranking import rank_constructs, SOURCE_AGNOSTIC_RANKING_RULES as SOURCE_AGNOSTIC_RANKING_RULES
 from .vaccine_antigen import VaccineAntigen
 from .vaccine_peptide import VaccinePeptide
@@ -208,6 +209,7 @@ def create_vaccine_peptides_dict(
     before MHC or vaccine selection, independently of this dictionary.
     """
     germline_context = resolve_germline_context(germline_variants)
+    germline_overlay = GermlineProteomeOverlay.from_variants(germline_context)
     require_target_epitopes = (
         vaccine_config.require_target_epitopes_in_variant
         if vaccine_config is not None else True
@@ -236,6 +238,8 @@ def create_vaccine_peptides_dict(
                    if patient_background_contexts is not None else {}),
                 **({'germline_variants': germline_context}
                    if germline_context is not None else {}),
+                **({'germline_proteome_overlay': germline_overlay}
+                   if germline_overlay is not None else {}),
             )
 
             if not vaccine_peptides:
@@ -266,6 +270,7 @@ def vaccine_peptides_for_variant(
     patient_background=None,
     annotate=None,
     germline_variants=None,
+    germline_proteome_overlay=None,
 ):
     """
     Parameters
@@ -408,6 +413,11 @@ def vaccine_peptides_for_variant(
     if retained_protein_fragments is not None:
         retained_protein_fragments.append(long_protein_fragment)
 
+    self_germline = (
+        germline_proteome_overlay
+        if germline_proteome_overlay is not None
+        else GermlineProteomeOverlay.from_variants(germline_variants)
+    )
     epitopes = predict_epitopes(
         mhc_predictor=mhc_predictor,
         protein_fragment=long_protein_fragment,
@@ -416,6 +426,7 @@ def vaccine_peptides_for_variant(
         **({"annotate": annotate} if annotate is not None else {}),
         **({"policy_evaluations": policy_evaluations} if policy_evaluations is not None else {}),
         **({'patient_background': patient_background} if patient_background is not None else {}),
+        **({'germline_variants': self_germline} if self_germline is not None else {}),
     )
     if epitope_dataset is not None:
         epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)

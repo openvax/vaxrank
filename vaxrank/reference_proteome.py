@@ -603,11 +603,180 @@ def genome_protein_dict(genome, exclude_gene_ids=None):
     return proteins
 
 
+def _germline_altered_window(effect, ref_protein, mut_protein, max_kmer_length):
+    """Return the local germline-altered sequence slice covering all novel k-mers."""
+    if max_kmer_length is None or not ref_protein:
+        return mut_protein
+    from .mutant_protein_fragment import find_mutation_region
+
+    is_frameshift = "frameshift" in type(effect).__name__.lower()
+    start, end = find_mutation_region(
+        ref_protein, mut_protein, align_right=not is_frameshift
+    )
+    flank = max(0, max_kmer_length - 1)
+    win_start = max(0, start - flank)
+    win_end = min(len(mut_protein), end + flank)
+    return mut_protein[win_start:win_end]
+
+
+class GermlineProteomeOverlay:
+    """Lightweight per-run exact k-mer and provenance overlay from patient germline variants.
+
+    Never mutates shared Ensembl reference proteome caches. Indexes only local
+    protein windows altered by coding germline variants (unmodified reference
+    k-mers are already covered by ``ReferenceProteome``).
+    """
+
+    DEFAULT_MAX_KMER_LENGTH = 32
+
+    def __init__(self, variants=(), *, max_kmer_length: int = DEFAULT_MAX_KMER_LENGTH):
+        self._variants = tuple(variants)
+        self.max_kmer_length = max(1, int(max_kmer_length))
+        self._entries = self._build_entries(self._variants, self.max_kmer_length)
+        self._kmer_cache: dict[tuple[int, int, frozenset[str]], frozenset[str]] = {}
+
+    @classmethod
+    def from_variants(cls, germline_variants, *, max_kmer_length: int = DEFAULT_MAX_KMER_LENGTH):
+        """Normalize None, GermlineProteomeOverlay, GermlineContext, or variants."""
+        if germline_variants is None:
+            return None
+        if isinstance(germline_variants, cls):
+            if max_kmer_length > germline_variants.max_kmer_length:
+                return cls(germline_variants._variants, max_kmer_length=max_kmer_length)
+            return germline_variants
+        from varcode import GermlineContext
+
+        if isinstance(germline_variants, GermlineContext):
+            variants = tuple(germline_variants.variants)
+        else:
+            variants = tuple(germline_variants)
+        if not variants:
+            return None
+        return cls(variants, max_kmer_length=max_kmer_length)
+
+    @staticmethod
+    def _build_entries(variants, max_kmer_length: int):
+        sources_by_sequence: dict[str, set[SelfReferenceSource]] = {}
+        for variant in variants:
+            transcripts = getattr(variant, "transcripts", None) or ()
+            if not any(getattr(t, "protein_sequence", None) for t in transcripts):
+                continue
+            effects = variant.effects(raise_on_error=False)
+            variant_label = getattr(variant, "short_description", str(variant))
+            for effect in effects:
+                if getattr(effect, "modifies_protein_sequence", False) is not True:
+                    continue
+                transcript = getattr(effect, "transcript", None)
+                mut_protein = getattr(effect, "mutant_protein_sequence", None)
+                if transcript is None or not mut_protein:
+                    continue
+                ref_protein = (
+                    getattr(effect, "original_protein_sequence", None)
+                    or getattr(transcript, "protein_sequence", None)
+                )
+                if ref_protein == mut_protein:
+                    continue
+                window = _germline_altered_window(
+                    effect, ref_protein, mut_protein, max_kmer_length
+                )
+                if not window:
+                    continue
+                genome = getattr(transcript, "genome", None) or getattr(variant, "genome", None)
+                species = str(getattr(getattr(genome, "species", None), "latin_name", "") or "")
+                source = SelfReferenceSource(
+                    gene_id=transcript.gene_id,
+                    transcript_id=str(
+                        getattr(transcript, "id", "")
+                        or getattr(transcript, "transcript_id", "")
+                        or ""
+                    ),
+                    protein_id=str(getattr(transcript, "protein_id", "") or ""),
+                    gene_name=str(getattr(transcript, "gene_name", "") or ""),
+                    species=species,
+                    transcript_biotype=str(getattr(transcript, "biotype", "") or ""),
+                    reference_entry=f"germline:{variant_label}",
+                )
+                sources_by_sequence.setdefault(window, set()).add(source)
+        return tuple(
+            (
+                sequence,
+                tuple(sorted(
+                    sources,
+                    key=lambda source: (
+                        source.gene_id,
+                        source.transcript_id,
+                        source.protein_id,
+                        source.gene_name,
+                        source.species,
+                        source.transcript_biotype,
+                        source.reference_entry,
+                    ),
+                )),
+            )
+            for sequence, sources in sorted(sources_by_sequence.items())
+        )
+
+    def kmers(
+        self,
+        min_len: int,
+        max_len: int,
+        exclude_gene_ids: frozenset[str] = frozenset(),
+    ) -> frozenset[str]:
+        if max_len > self.max_kmer_length:
+            return GermlineProteomeOverlay(
+                self._variants, max_kmer_length=max_len
+            ).kmers(min_len, max_len, exclude_gene_ids)
+        key = (min_len, max_len, exclude_gene_ids)
+        cached = self._kmer_cache.get(key)
+        if cached is not None:
+            return cached
+        extracted: set[str] = set()
+        for sequence, sources in self._entries:
+            if exclude_gene_ids and not any(
+                s.gene_id not in exclude_gene_ids for s in sources
+            ):
+                continue
+            seq_len = len(sequence)
+            for k in range(min_len, min(max_len, seq_len) + 1):
+                for i in range(seq_len - k + 1):
+                    extracted.add(sequence[i : i + k])
+        result = frozenset(extracted)
+        self._kmer_cache[key] = result
+        return result
+
+    def matching_sources(
+        self,
+        peptides: Iterable[str],
+        exclude_gene_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, set[SelfReferenceSource]]:
+        unique_peptides = tuple(dict.fromkeys(peptides))
+        if not unique_peptides:
+            return {}
+        max_len = max(len(p) for p in unique_peptides)
+        if max_len > self.max_kmer_length:
+            return GermlineProteomeOverlay(
+                self._variants, max_kmer_length=max_len
+            ).matching_sources(unique_peptides, exclude_gene_ids)
+        matches: dict[str, set[SelfReferenceSource]] = {}
+        for sequence, sources in self._entries:
+            retained = (
+                tuple(s for s in sources if s.gene_id not in exclude_gene_ids)
+                if exclude_gene_ids
+                else sources
+            )
+            if not retained:
+                continue
+            for peptide in unique_peptides:
+                if peptide in sequence:
+                    matches.setdefault(peptide, set()).update(retained)
+        return matches
+
+
 def self_reference_matches(
         peptides: Iterable[str],
         antigen: VaccineAntigen,
-        genome=None, *, host_reference=None) -> dict[str, SelfReferenceMatch]:
-    """Find every retained Ensembl source of each exact peptide.
+        genome=None, *, host_reference=None, germline_variants=None) -> dict[str, SelfReferenceMatch]:
+    """Find every retained Ensembl (and optional patient germline) source of each exact peptide.
 
     The genome is traversed once for the batch. Source-gene exclusions come
     exclusively from ``antigen.self_reference_excluded_gene_ids``; excluding a
@@ -631,7 +800,7 @@ def self_reference_matches(
             for peptide in unique_peptides
         }
 
-    excluded_gene_ids = set(antigen.self_reference_excluded_gene_ids)
+    excluded_gene_ids = frozenset(antigen.self_reference_excluded_gene_ids)
     sources_by_peptide: dict[str, set[SelfReferenceSource]] = {
         peptide: set() for peptide in unique_peptides
     }
@@ -650,6 +819,16 @@ def self_reference_matches(
         for peptide in matching_peptides:
             sources_by_peptide[peptide].update(retained_sources)
 
+    germline_overlay = GermlineProteomeOverlay.from_variants(
+        germline_variants,
+        max_kmer_length=max(len(p) for p in unique_peptides),
+    )
+    if germline_overlay is not None:
+        for peptide, germ_sources in germline_overlay.matching_sources(
+            unique_peptides, excluded_gene_ids
+        ).items():
+            sources_by_peptide[peptide].update(germ_sources)
+
     result = {}
     for peptide, sources in sources_by_peptide.items():
         ordered_sources = tuple(sorted(
@@ -661,6 +840,7 @@ def self_reference_matches(
                 source.gene_name,
                 source.species,
                 source.transcript_biotype,
+                source.reference_entry,
             ),
         ))
         result[peptide] = SelfReferenceMatch(
@@ -687,6 +867,7 @@ class ReferenceProteome:
         genome,
         min_kmer_length: int = DEFAULT_MIN_KMER_LENGTH,
         max_kmer_length: int = DEFAULT_MAX_KMER_LENGTH,
+        germline_variants=None,
     ):
         """
         Backwards-compatible constructor: load from a pyensembl genome.
@@ -702,6 +883,10 @@ class ReferenceProteome:
 
         max_kmer_length : int
             Maximum peptide length to index
+
+        germline_variants : GermlineProteomeOverlay, GermlineContext, or iterable of Variant, optional
+            Patient germline variants whose coding translations are overlaid
+            into exact self-proteome membership without mutating shared caches.
         """
         self.genome = genome
         self.min_kmer_length = min_kmer_length
@@ -714,6 +899,14 @@ class ReferenceProteome:
             )
         else:
             self._kmer_set = set()
+        overlay = GermlineProteomeOverlay.from_variants(
+            germline_variants, max_kmer_length=max_kmer_length
+        )
+        self._germline_kmer_set = (
+            overlay.kmers(min_kmer_length, max_kmer_length)
+            if overlay is not None
+            else frozenset()
+        )
 
     @classmethod
     def from_sequences(cls, proteins, min_kmer_length=None, max_kmer_length=None,
@@ -754,6 +947,7 @@ class ReferenceProteome:
         obj.min_kmer_length = min_kmer_length
         obj.max_kmer_length = max_kmer_length
         obj._kmer_set = kmer_set
+        obj._germline_kmer_set = frozenset()
         obj.excluded_gene_ids = frozenset()
         return obj
 
@@ -761,7 +955,8 @@ class ReferenceProteome:
     def from_genome(cls, genome, exclude_gene_ids=None,
                     exclude_cta_genes=False, exclude_fasta=None,
                     epitope_lengths=None,
-                    min_kmer_length=None, max_kmer_length=None):
+                    min_kmer_length=None, max_kmer_length=None,
+                    germline_variants=None):
         """
         Build a ReferenceProteome from a pyensembl genome with optional
         exclusions.
@@ -779,6 +974,9 @@ class ReferenceProteome:
             Used to derive kmer range.
         min_kmer_length : int, optional
         max_kmer_length : int, optional
+        germline_variants : GermlineProteomeOverlay, GermlineContext, or iterable of Variant, optional
+            Patient germline variants whose non-excluded coding translations are
+            overlaid into exact self-proteome membership.
         """
         min_kmer_length, max_kmer_length = resolve_reference_kmer_lengths(
             min_kmer_length, max_kmer_length, epitope_lengths)
@@ -788,6 +986,7 @@ class ReferenceProteome:
                 None,
                 min_kmer_length=min_kmer_length,
                 max_kmer_length=max_kmer_length,
+                germline_variants=germline_variants,
             )
 
         all_exclude_ids = {
@@ -806,6 +1005,7 @@ class ReferenceProteome:
                 genome,
                 min_kmer_length=min_kmer_length,
                 max_kmer_length=max_kmer_length,
+                germline_variants=germline_variants,
             )
 
         frozen_exclude_ids = frozenset(all_exclude_ids)
@@ -873,12 +1073,21 @@ class ReferenceProteome:
         obj.min_kmer_length = min_kmer_length
         obj.max_kmer_length = max_kmer_length
         obj._kmer_set = kmer_set
+        overlay = GermlineProteomeOverlay.from_variants(
+            germline_variants, max_kmer_length=max_kmer_length
+        )
+        obj._germline_kmer_set = (
+            overlay.kmers(min_kmer_length, max_kmer_length, frozen_exclude_ids)
+            if overlay is not None
+            else frozenset()
+        )
         obj.excluded_gene_ids = frozen_exclude_ids
         return obj
 
     def contains(self, peptide: str) -> bool:
         """
-        Check if a peptide sequence exists in the reference proteome.
+        Check if a peptide sequence exists in the reference proteome (or
+        overlaid patient germline proteome).
 
         Parameters
         ----------
@@ -888,9 +1097,9 @@ class ReferenceProteome:
         Returns
         -------
         bool
-            True if the peptide exists in the reference proteome
+            True if the peptide exists in the reference or patient germline proteome
         """
-        return peptide in self._kmer_set
+        return peptide in self._kmer_set or peptide in self._germline_kmer_set
 
 
 def _read_fasta(path):
