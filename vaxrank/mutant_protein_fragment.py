@@ -270,9 +270,10 @@ def _preserves_downstream_alignment(effect):
     """Does this effect leave reference coordinates after it unchanged?
 
     Only when it consumed as many reference residues as it produced. A
-    length-preserving substitution does; an insertion, a deletion and a
-    frameshift all shift every downstream position, so no equal-length
-    reference window covers the same residues as the mutant window.
+    length-preserving substitution (including multi-variant cis-phased
+    substitutions) does; an insertion, a deletion and a frameshift all shift
+    every downstream position, so no equal-length reference window covers the
+    same residues as the mutant window.
     """
     if effect is None:
         return False
@@ -280,9 +281,13 @@ def _preserves_downstream_alignment(effect):
         return False
     aa_ref = getattr(effect, "aa_ref", None)
     aa_alt = getattr(effect, "aa_alt", None)
-    if aa_ref is None or aa_alt is None:
-        return False
-    return len(aa_ref) == len(aa_alt)
+    if aa_ref is not None and aa_alt is not None:
+        return len(aa_ref) == len(aa_alt)
+    ref_seq = getattr(effect, "original_protein_sequence", None)
+    mut_seq = getattr(effect, "mutant_protein_sequence", None)
+    if isinstance(ref_seq, str) and isinstance(mut_seq, str) and ref_seq:
+        return len(ref_seq) == len(mut_seq)
+    return False
 
 
 @dataclass
@@ -440,6 +445,10 @@ class MutantProteinFragment(DataclassSerializable):
     proxy_expression_cancer_code: str = ""
     proxy_expression_source: str = ""
     proxy_expression_gene_name: str = ""
+    # Additional cis-phased somatic variants consolidated into this fragment
+    # (e.g. split MNV VCF lines phased in RNA or DNA). Defaults to () for
+    # compatibility with earlier serialized fragments.
+    co_somatic_variants: tuple = ()
 
     def __post_init__(self):
         self.rna_support = validate_rna_support(self.rna_support, len(self.amino_acids))
@@ -486,13 +495,19 @@ class MutantProteinFragment(DataclassSerializable):
         return windowed, new_start, new_end
 
     @classmethod
-    def from_isovar_result(cls, isovar_result):
+    def from_isovar_result(cls, isovar_result, *, annotated_effect=None, co_somatic_variants=None):
         """
         Create a MutantProteinFragment from an isovar.IsovarResult object
 
         Parameters
         ----------
         isovar_result : isovar.IsovarResult
+        annotated_effect : varcode.MutationEffect, optional
+            Phased/germline-refined effect override (defaults to
+            ``isovar_result.predicted_effect``).
+        co_somatic_variants : iterable of varcode.Variant, optional
+            Additional cis-phased somatic variants consolidated into this
+            fragment.
 
         Returns
         -------
@@ -503,9 +518,45 @@ class MutantProteinFragment(DataclassSerializable):
         protein_sequence = isovar_result.top_protein_sequence
         if protein_sequence is None:
             return None
+        effect = (
+            annotated_effect
+            if annotated_effect is not None
+            else isovar_result.predicted_effect
+        )
+        if co_somatic_variants is None:
+            raw_co = list(
+                getattr(isovar_result, "co_somatic_variants_in_top_protein_sequence", None) or ()
+            )
+            eff_vars = getattr(effect, "variants", None) or ()
+            if len(eff_vars) > 1:
+                for v in eff_vars:
+                    if v != isovar_result.variant and v not in raw_co:
+                        raw_co.append(v)
+            resolved_co = tuple(raw_co)
+        else:
+            resolved_co = tuple(v for v in co_somatic_variants if v != isovar_result.variant)
+
+        # When a multi-variant phased HaplotypeEffect spans multiple codons,
+        # ``effect.aa_mutation_start_offset`` marks the N-most variant while
+        # ``protein_sequence.mutation_start_idx`` is anchored on
+        # ``isovar_result.variant``. Compute an explicit ``protein_start_offset``
+        # anchored on the focal variant so ``global_start_pos()`` stays exact.
+        protein_start_offset = None
+        eff_vars = getattr(effect, "variants", None) or ()
+        if len(eff_vars) > 1:
+            transcript = getattr(effect, "transcript", None)
+            if transcript is not None:
+                try:
+                    focal_eff = isovar_result.variant.effect_on_transcript(transcript)
+                    focal_start = getattr(focal_eff, "aa_mutation_start_offset", None)
+                    if focal_start is not None:
+                        protein_start_offset = focal_start - protein_sequence.mutation_start_idx
+                except Exception:
+                    protein_start_offset = None
+
         return cls(
             variant=isovar_result.variant,
-            annotated_effect=isovar_result.predicted_effect,
+            annotated_effect=effect,
             gene_name=protein_sequence.gene_name,
             amino_acids=protein_sequence.amino_acids,
             mutant_amino_acid_start_offset=protein_sequence.mutation_start_idx,
@@ -532,11 +583,19 @@ class MutantProteinFragment(DataclassSerializable):
             supporting_reference_protein_ids=tuple(sorted({
                 t.protein_id for t in protein_sequence.transcripts
                 if getattr(t, "protein_id", None)})),
-            supporting_reference_transcripts=protein_sequence.transcripts)
+            supporting_reference_transcripts=protein_sequence.transcripts,
+            protein_start_offset=protein_start_offset,
+            co_somatic_variants=resolved_co)
 
     @classmethod
     def from_variant_dna(
-        cls, variant, protein_sequence_length, *, effects=None, germline=None
+        cls,
+        variant,
+        protein_sequence_length,
+        *,
+        effects=None,
+        germline=None,
+        co_somatic_variants=(),
     ):
         """
         Create a MutantProteinFragment from DNA annotation alone (no RNA),
@@ -616,6 +675,13 @@ class MutantProteinFragment(DataclassSerializable):
         local_mut_start = max(0, mut_start - window_start)
         local_mut_end = min(len(amino_acids), mut_end - window_start)
 
+        resolved_co = list(v for v in co_somatic_variants if v != variant)
+        eff_vars = getattr(best_effect, "variants", None) or ()
+        if len(eff_vars) > 1:
+            for v in eff_vars:
+                if v != variant and v not in resolved_co:
+                    resolved_co.append(v)
+
         return cls(
             variant=variant,
             gene_name=transcript.gene.name,
@@ -638,6 +704,7 @@ class MutantProteinFragment(DataclassSerializable):
                 outcomes if (effects is not None or germline_context is not None) else None
             ),
             protein_start_offset=window_start,
+            co_somatic_variants=tuple(resolved_co),
         )
 
     # ── RNA evidence, in whichever unit the source actually has ──────────
@@ -953,6 +1020,47 @@ class MutantProteinFragment(DataclassSerializable):
             global_mutation_start_pos - self.mutant_amino_acid_start_offset
         )
 
+    def _upstream_mismatches_explained_by_cis_edits(
+        self, effect, reference, start, offset, upstream
+    ) -> bool:
+        """Verify coordinate alignment when an upstream cis edit differs from reference.
+
+        An upstream cis-germline or cis-somatic substitution legitimately differs
+        from ``effect.original_protein_sequence`` without invalidating the
+        computed ``start`` offset. Accept only when:
+        1. ``effect.mutant_protein_sequence`` itself explains the upstream slice
+           at the exact same length-preserving coordinates, OR
+        2. The effect is length-preserving and the surrounding fragment flanks
+           strongly align to ``reference[start : start + len(self.amino_acids)]``
+           (>=80% identity across >=5 unmutated flanking positions), distinguishing
+           isolated upstream cis substitutions from shifted/mismapped frames.
+        """
+        if not _preserves_downstream_alignment(effect):
+            return False
+        mutant_protein = getattr(effect, "mutant_protein_sequence", None)
+        if (
+            isinstance(mutant_protein, str)
+            and len(mutant_protein) == len(reference)
+            and start + offset + upstream <= len(mutant_protein)
+            and self.amino_acids[offset:offset + upstream]
+            == mutant_protein[start + offset:start + offset + upstream]
+        ):
+            return True
+        ref_slice = reference[start:start + len(self.amino_acids)]
+        if len(ref_slice) != len(self.amino_acids):
+            return False
+        mut_start = self.mutant_amino_acid_start_offset
+        mut_end = self.mutant_amino_acid_end_offset
+        flank_total = 0
+        flank_matches = 0
+        for idx, (aa_mut, aa_ref) in enumerate(zip(self.amino_acids, ref_slice)):
+            if mut_start <= idx < mut_end:
+                continue
+            flank_total += 1
+            if aa_mut == aa_ref:
+                flank_matches += 1
+        return flank_total >= 5 and (flank_matches / flank_total) >= 0.8
+
     def wildtype_peptide_at(self, offset, length):
         """Reference peptide covering the same protein positions, or None.
 
@@ -968,16 +1076,14 @@ class MutantProteinFragment(DataclassSerializable):
         Alignment is decided by the annotated effect, not by comparing
         residues. A mutant window may legitimately differ from the
         reference at more than the annotated position: co-occurring
-        variants in the same RNA context appear in the reconstructed
-        fragment while varcode annotates only one of them. Those windows
-        are still correctly aligned, and their reference counterpart is
-        exactly the comparator a reviewer wants.
+        cis-germline or cis-somatic variants in the same RNA or phased DNA
+        context can appear upstream or downstream of the focal mutation.
+        Those windows are still correctly aligned, and their reference
+        counterpart is the comparator a reviewer wants.
 
-        The residues upstream of the mutation are still checked, because
-        those must agree for the computed start to be right at all. A
-        caller that needs a comparator for every window must treat None
-        as "no length-matched wild-type peptide exists", not as a zero or
-        an empty string.
+        Upstream mismatches are verified against the phased mutant protein
+        or full-fragment flanking alignment so shifted/unaligned starts
+        still return None.
         """
         effect = self.predicted_effect()
         reference = getattr(effect, "original_protein_sequence", None)
@@ -992,10 +1098,10 @@ class MutantProteinFragment(DataclassSerializable):
         if (offset + length > mutation_start
                 and not _preserves_downstream_alignment(effect)):
             return None
-        # Upstream of the mutation the fragment is unmutated reference
-        # sequence, so a mismatch there means the computed start is wrong
-        # and nothing about this window can be trusted.
         upstream = min(length, max(0, mutation_start - offset))
         if window[:upstream] != wildtype[:upstream]:
-            return None
+            if not self._upstream_mismatches_explained_by_cis_edits(
+                effect, reference, start, offset, upstream
+            ):
+                return None
         return wildtype
