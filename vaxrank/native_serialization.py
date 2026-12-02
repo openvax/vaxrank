@@ -56,8 +56,8 @@ def _native_serializable_classes():
         CTAReferenceEvidence, CTAReferenceResolution, PatientTumorExpressionEvidence,
     )
     from .cta_expression import (
-        CTAExpressionInput, CTAExpressionDecision, CTAExpressionResult, CTASequenceAssessment,
-        CTATargetExclusionPolicy,
+        CTACurrentSelectionAssessment, CTAExpressionInput, CTAExpressionDecision,
+        CTAExpressionResult, CTASequenceAssessment, CTATargetExclusionPolicy,
     )
     from .cta_identity import CTAAnnotationReference
     from .species_cta import (
@@ -112,8 +112,9 @@ def _native_serializable_classes():
         **{(cls.__module__, cls.__name__): cls for cls in (
             CTAAdmissionAssessment, CTAAdmissionPolicy, CTAOverrideEvidence,
             CTAReferenceEvidence, CTAReferenceResolution, PatientTumorExpressionEvidence,
-            CTAExpressionInput, CTAExpressionDecision, CTAExpressionResult, CTASequenceAssessment,
-            CTATargetExclusionPolicy, SpeciesCTAAdmission, SpeciesCTAExpressionDecision,
+            CTACurrentSelectionAssessment, CTAExpressionInput, CTAExpressionDecision,
+            CTAExpressionResult, CTASequenceAssessment, CTATargetExclusionPolicy,
+            SpeciesCTAAdmission, SpeciesCTAExpressionDecision,
             SpeciesCTAExpressionInput, SpeciesCTAExpressionResult,
             CTARestrictionAssessment, CTARestrictionEvidence, CTARestrictionFinding,
             CTARestrictionObservation, CTARestrictionOccurrence, CTARestrictionPolicy)},

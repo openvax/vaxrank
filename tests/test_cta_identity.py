@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import oncoref
+import pandas as pd
 import pytest
 
 from vaxrank.cta_admission import CTAAdmissionError, resolve_cta_reference_evidence
@@ -67,15 +68,16 @@ class Annotation:
 @pytest.mark.parametrize("release", [93, 112])
 @pytest.mark.parametrize("primary_only", [True, False])
 def test_gene_admission_keeps_actual_sources_and_distinct_membership_hashes(tmp_path, release, primary_only):
+    from vaxrank.cta_targeting import load_cta_selection
     genome = Annotation(release, primary_only)
     result = run(tmp_path, genome, [(PRAME, 3), (ALTERNATE + ".2", 7)])
     assert [d.status for d in result.decisions] == ["admitted", "unverified_identity" if primary_only else "admitted"]
     reference = result.annotation_reference
     assert reference.identity_contract_version == 1
-    assert set(reference.canonical_candidate_gene_ids) == oncoref.cta.cta_unfiltered_gene_ids()
-    assert set(reference.self_reference_excluded_gene_ids) == ({PRAME} if primary_only else {PRAME, ALTERNATE})
+    assert set(reference.canonical_candidate_gene_ids) == load_cta_selection()["direct_cta_gene_ids"]
+    expected_excluded = {PRAME, PRAMEF10} if primary_only else {PRAME, PRAMEF10, ALTERNATE}
+    assert set(reference.self_reference_excluded_gene_ids) == expected_excluded
     assert reference.canonical_candidate_gene_ids_sha256 != reference.self_reference_excluded_gene_ids_sha256
-    assert PRAMEF10 not in reference.self_reference_excluded_gene_ids
     assert cta_source_gene_ids_for_genome(genome) == frozenset(reference.self_reference_excluded_gene_ids)
     if primary_only:
         assert result.decisions[1].gene_identity["status"] == "absent"
@@ -84,8 +86,8 @@ def test_gene_admission_keeps_actual_sources_and_distinct_membership_hashes(tmp_
     antigen = decision.assessment.antigen
     assert antigen.gene_id == ALTERNATE
     assert decision.assessment.tumor_expression.input_identifier == ALTERNATE + ".2"
-    assert decision.assessment.reference_evidence.gene_id == PRAME
-    assert decision.reference_resolution.gene_identity["input_gene_id"] == ALTERNATE + ".2"
+    assert decision.gene_identity["canonical_gene_id"] == PRAME
+    assert decision.gene_identity["input_gene_id"] == ALTERNATE + ".2"
     assert dict(antigen.source_metadata)["sequence_selection"] == "annotation_representative_transcript"
     assert antigen.transcript_ids == ("ENST00000539862",)
     assert antigen.protein_ids == ("ENSP00000445097",)
@@ -93,7 +95,6 @@ def test_gene_admission_keeps_actual_sources_and_distinct_membership_hashes(tmp_
     assert [d.value for d in result.decisions] == [3, 7]
     assert result.admitted_antigens[0].source_identifier != antigen.source_identifier
     evidence = dict(antigen.tumor_specificity.evidence_records[0].details)
-    assert json.loads(evidence["gene_identity"])["source_gene_id"] == ALTERNATE
     assert evidence["canonical_gene_id"] == PRAME
     assert evidence["source_exclusions_sha256"] == reference.self_reference_excluded_gene_ids_sha256
 
@@ -113,19 +114,29 @@ def test_measured_alternate_transcript_keeps_exact_translation(tmp_path, release
 
 @pytest.mark.parametrize("release", [93, 112])
 def test_exact_prame_exclusion_retains_real_non_cta_pramef_sources(tmp_path, release):
+    # Under explicit legacy CTA membership PRAMEF10 is non-CTA (7 shared 9-mers
+    # retained in self background); under current OncoRef selection PRAMEF10 is
+    # itself a current CTA (shared_sequence='allow').
     genome = Annotation(release)
-    antigen = run(tmp_path, genome, [(PRAME, 3)]).admitted_antigens[0]
+    path = tmp_path / "expression.tsv"
+    pd.DataFrame([(PRAME, 3)], columns=["feature_id", "patient_tpm"]).to_csv(
+        path, sep="\t", index=False)
+    from vaxrank.cta_admission import CTAAdmissionPolicy
+    from vaxrank.cta_expression import admit_cta_expression
+    antigen = admit_cta_expression(
+        path, input_contract=contract(), admission_policy=CTAAdmissionPolicy(2, "TPM"),
+        genome=genome, selection_policy="legacy",
+    ).admitted_antigens[0]
     peptides = {antigen.amino_acids[i:i + 9] for i in range(len(antigen.amino_acids) - 8)}
     assert len(peptides) == 501
     matches = self_reference_matches(peptides, antigen, genome)
-    # This pinned subset includes PRAMEF10 only. The full proteome contains 14
-    # genuine shared 9-mers across additional PRAMEF genes, checked by smoke.
     assert sum(m.occurs for m in matches.values()) == 7
     assert {s.gene_id for m in matches.values() for s in m.sources} == {PRAMEF10}
     assert {s.transcript_id for m in matches.values() for s in m.sources} == {"ENST00000235347"}
     assert all(m.source_provenance_complete for m in matches.values())
-    reference = ReferenceProteome.from_genome(genome, exclude_cta_genes=True,
-                                            min_kmer_length=9, max_kmer_length=9)
+    reference = ReferenceProteome.from_genome(
+        genome, exclude_cta_genes=True, cta_selection_policy="legacy",
+        min_kmer_length=9, max_kmer_length=9)
     assert sum(reference.contains(p) for p in peptides) == 7
 
 
@@ -135,8 +146,6 @@ def test_rejected_explicit_alias_stays_in_self_background(tmp_path, monkeypatch,
     if status == "annotation_conflict":
         genome.genes[ALTERNATE].contig = "22"
     else:
-        # Exercise the consumer boundary with an unresolved public API record;
-        # OncoRef owns validation of competing targets and unsupported methods.
         actual = oncoref.gene_identity.resolve_gene_identity
         def resolve(gid, *, genome):
             record = actual(gid, genome=genome)
@@ -146,7 +155,8 @@ def test_rejected_explicit_alias_stays_in_self_background(tmp_path, monkeypatch,
     result = run(tmp_path, genome, [(ALTERNATE, 10), (PRAME, 3)])
     assert result.decisions[0].status == "unverified_identity"
     assert result.decisions[0].gene_identity["status"] == status
-    assert result.annotation_reference.self_reference_excluded_gene_ids == (PRAME,)
+    assert ALTERNATE not in result.annotation_reference.self_reference_excluded_gene_ids
+    assert PRAME in result.annotation_reference.self_reference_excluded_gene_ids
     antigen = result.admitted_antigens[0]
     matches = self_reference_matches([antigen.amino_acids[:9]], antigen, genome)
     assert ALTERNATE in {s.gene_id for s in next(iter(matches.values())).sources}
@@ -316,9 +326,15 @@ def test_explicit_annotation_required():
 
 
 def test_old_native_admission_remains_explicitly_legacy(tmp_path, monkeypatch):
-    from vaxrank.cta_admission import CTAReferenceResolution
+    from vaxrank.cta_admission import CTAAdmissionPolicy, CTAReferenceResolution
+    from vaxrank.cta_expression import admit_cta_expression
     from vaxrank.native_serialization import to_native_json
-    result = run(tmp_path, Annotation(112, primary_only=True), [(PRAME, 3)])
+    path = tmp_path / "expression.tsv"
+    pd.DataFrame([(PRAME, 3)], columns=["feature_id", "patient_tpm"]).to_csv(
+        path, sep="\t", index=False)
+    result = admit_cta_expression(
+        path, input_contract=contract(), admission_policy=CTAAdmissionPolicy(2, "TPM"),
+        genome=Annotation(112, primary_only=True), selection_policy="legacy")
     decision = result.decisions[0]
     candidates = result.annotation_reference.canonical_candidate_gene_ids
     legacy_resolution = CTAReferenceResolution(decision.reference_resolution.evidence, candidates)

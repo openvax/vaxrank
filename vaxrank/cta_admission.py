@@ -258,7 +258,7 @@ def resolve_cta_reference_evidence(
     if not identity.verified:
         raise CTAAdmissionError(f"Unverified annotation identity for {gene_id}: {identity.status}")
     gene_id = identity.canonical_gene_id
-    annotation_reference = annotation_reference or snapshot_cta_annotation(genome)
+    annotation_reference = annotation_reference or snapshot_cta_annotation(genome, legacy=True)
     if (annotation_reference.annotation_assembly != identity.annotation_assembly
             or annotation_reference.annotation_release != identity.annotation_release
             or annotation_reference.annotation_species != identity.annotation_species):

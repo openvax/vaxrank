@@ -96,16 +96,33 @@ class CTAAnnotationReference(DataclassSerializable):
         return identity_digest({f.name: getattr(self, f.name) for f in fields(self)})
 
 
-def snapshot_cta_annotation(genome):
-    """Resolve once for admission, exclusions and the persisted audit."""
+def snapshot_cta_annotation(genome, *, candidate_gene_ids=None, legacy=False):
+    """Resolve once for admission, exclusions and the persisted audit.
+
+    Defaults to OncoRef's current CTA selection direct-target universe so
+    legacy Unsafe nominations are never exempted from the self background.
+    Pass ``candidate_gene_ids`` to scope to an explicit canonical set, or
+    ``legacy=True`` for historical ``cta_unfiltered_gene_ids()`` audits.
+    """
     species, assembly, release = cta_annotation_identity(genome)
     from oncoref import cta_annotation_gene_identities
     from oncoref.cta import cta_unfiltered_gene_ids
     from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
     from .reference_proteome import ensembl_dataset_cache_identity, _protein_source_snapshot
 
-    records = tuple(record.as_dict() for record in cta_annotation_gene_identities(genome))
-    candidates = tuple(sorted(cta_unfiltered_gene_ids()))
+    if candidate_gene_ids is None and legacy:
+        raw_candidates = cta_unfiltered_gene_ids()
+        records = tuple(record.as_dict() for record in cta_annotation_gene_identities(genome))
+    else:
+        if candidate_gene_ids is None:
+            from .cta_targeting import load_cta_selection
+            candidate_gene_ids = load_cta_selection()["direct_cta_gene_ids"]
+        raw_candidates = tuple(sorted({str(g).split(".")[0] for g in candidate_gene_ids if str(g).strip()}))
+        records = tuple(
+            record.as_dict()
+            for record in cta_annotation_gene_identities(genome, candidates=raw_candidates)
+        )
+    candidates = tuple(sorted(raw_candidates))
     excluded = tuple(sorted(record["source_gene_id"] for record in records
                             if record["status"] in {"canonical", "alias"}
                             and record["canonical_gene_id"] in candidates))

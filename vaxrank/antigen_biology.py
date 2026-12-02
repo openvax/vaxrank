@@ -376,12 +376,26 @@ def antigen_biology(antigen, *, source_evidence=None, peptides=(), protein_conte
     if antigen.kind == 'CTA':
         meta = dict(antigen.source_metadata)
         ts_cat = meta.get('oncoref_target_selection_category')
+        ts_cls = meta.get('oncoref_target_selection_classification')
         ts_policy = meta.get('oncoref_target_selection_policy_id')
         if ts_cat:
-            label = ts_cat + (f' ({ts_policy})' if ts_policy else '')
+            base = ts_cls if ts_cls and ts_cls != ts_cat else ts_cat
+            label = base + (f' ({ts_policy})' if ts_policy else '')
             facts.append(('OncoRef target class', label))
         elif ts_policy:
             facts.append(('OncoRef target policy', ts_policy))
+        ts_snapshot = meta.get('oncoref_selection_snapshot_id')
+        if ts_snapshot:
+            facts.append(('OncoRef snapshot', ts_snapshot))
+        legacy_label = meta.get('legacy_cta_label')
+        if legacy_label:
+            facts.append(('Legacy CTA label', legacy_label))
+        for rec in getattr(antigen.tumor_specificity, 'evidence_records', ()) or ():
+            if rec.evidence_kind in ('patient_tumor_expression', 'patient_expression'):
+                val = f'{rec.numeric_value:g} {rec.unit}' if rec.numeric_value is not None else 'missing'
+                thr = f' (threshold >= {rec.threshold:g} {rec.unit})' if rec.threshold is not None else ''
+                facts.append(('Patient tumor expression', f'{val}{thr}'))
+                break
 
     all_epitopes = [e for p in peptides for e in p.epitopes]
     ctx = protein_context or {}

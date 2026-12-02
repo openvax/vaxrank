@@ -50,29 +50,61 @@ REFERENCE_TRANSLATION_POLICY = "annotated-protein-sequences-v2"
 
 @lru_cache(maxsize=1)
 def oncoref_cta_source_gene_ids() -> frozenset[str]:
-    """Full human CTA candidate universe owned by oncoref.
+    """Current OncoRef CTA selection direct-target gene IDs (no Unsafe blanket).
 
-    The broad, unfiltered universe is intentional for self-reference source
-    exclusions: a valid CTA peptide must not cancel itself merely because the
-    same sequence occurs in a held-out CTA paralog. Target admission uses the
-    narrower ``oncoref.cta.cta_gene_ids()`` set in the antigen layer.
+    Replaces the historical unfiltered nomination universe (which exempted
+    over 1,700 current Unsafe genes from self screening) with OncoRef's
+    versioned current CTA selection (``category == 'CTA'`` and
+    ``shared_sequence == 'allow'``).
     """
-    from oncoref.cta import cta_unfiltered_gene_ids
+    from .cta_targeting import load_cta_selection
 
     return frozenset(
         normalize_ensembl_gene_id(gene_id)
-        for gene_id in cta_unfiltered_gene_ids()
+        for gene_id in load_cta_selection()["direct_cta_gene_ids"]
     )
 
 
-def cta_source_gene_ids_for_genome(genome) -> frozenset[str]:
-    """Human annotation-bound CTA exclusions; other hosts need mapped evidence."""
+def _cta_selection_cache_token(selection_policy: str) -> tuple[str, str, str]:
+    if selection_policy == "legacy":
+        from oncoref import __version__ as oncoref_version
+        return ("legacy", oncoref_version, "")
+    from .cta_targeting import load_selection_index
+    selection = load_selection_index(selection_policy)
+    return (
+        selection_policy,
+        selection.get("policy_id", ""),
+        selection.get("source_snapshot_id", ""),
+    )
+
+
+def cta_source_gene_ids_for_genome(genome, *, selection_policy: str = "cta_selection") -> frozenset[str]:
+    """Human annotation-bound CTA exclusions scoped to current OncoRef selection.
+
+    Other hosts need mapped species-specific host-reference evidence. Legacy
+    blanket exclusions are opt-in via ``selection_policy='legacy'``.
+    """
     from .input_scope import InputScope, resolve_host_scope
     if resolve_host_scope(InputScope(), genome).host_taxon_id != 9606:
         raise ValueError('Human CTA source exclusions require a human reference; '
                          'use mapped species-specific host-reference evidence')
-    from oncoref import cta_annotation_gene_ids
-    return frozenset(cta_annotation_gene_ids(genome, unfiltered=True))
+    import oncoref
+    if selection_policy == "legacy":
+        return frozenset(oncoref.cta_annotation_gene_ids(genome, unfiltered=True))
+    from .cta_targeting import load_selection_index
+    allowed = load_selection_index(selection_policy)["direct_cta_gene_ids"]
+    if oncoref.cta_annotation_gene_ids is not oncoref.gene_identity.cta_annotation_gene_ids:
+        return frozenset(
+            normalize_ensembl_gene_id(g)
+            for g in oncoref.cta_annotation_gene_ids(genome, unfiltered=False)
+            if normalize_ensembl_gene_id(g) in allowed
+        )
+    identities = oncoref.cta_annotation_gene_identities(genome, candidates=allowed)
+    return frozenset(
+        record.source_gene_id
+        for record in identities
+        if record.verified and record.canonical_gene_id in allowed
+    )
 
 # In-memory cache for loaded kmer indexes to avoid repeated disk reads
 # Key: (content identity, min_len, max_len) -> AbstractSet[str]
@@ -205,6 +237,8 @@ def clear_reference_proteome_caches() -> None:
         with lock:
             cache.clear()
     oncoref_cta_source_gene_ids.cache_clear()
+    from .cta_targeting import clear_cta_selection_caches
+    clear_cta_selection_caches()
 
 
 def _protein_source_snapshot(genome):
@@ -956,7 +990,8 @@ class ReferenceProteome:
                     exclude_cta_genes=False, exclude_fasta=None,
                     epitope_lengths=None,
                     min_kmer_length=None, max_kmer_length=None,
-                    germline_variants=None):
+                    germline_variants=None,
+                    cta_selection_policy="cta_selection"):
         """
         Build a ReferenceProteome from a pyensembl genome with optional
         exclusions.
@@ -967,7 +1002,9 @@ class ReferenceProteome:
         exclude_gene_ids : set of str, optional
             Ensembl gene IDs to exclude.
         exclude_cta_genes : bool
-            If True, exclude cancer-testis antigen (CTA) genes.
+            If True, exclude cancer-testis antigen (CTA) genes selected by
+            ``cta_selection_policy`` (defaults to current OncoRef CTA selection;
+            never exempts current Unsafe genes).
         exclude_fasta : str or Path, optional
             Path to a FASTA file whose sequences should be excluded.
         epitope_lengths : collection of int, optional
@@ -977,6 +1014,9 @@ class ReferenceProteome:
         germline_variants : GermlineProteomeOverlay, GermlineContext, or iterable of Variant, optional
             Patient germline variants whose non-excluded coding translations are
             overlaid into exact self-proteome membership.
+        cta_selection_policy : str
+            OncoRef CTA selection policy used when ``exclude_cta_genes=True``
+            (default ``'cta_selection'``).
         """
         min_kmer_length, max_kmer_length = resolve_reference_kmer_lengths(
             min_kmer_length, max_kmer_length, epitope_lengths)
@@ -994,8 +1034,12 @@ class ReferenceProteome:
             for gene_id in (exclude_gene_ids or [])
         }
 
+        cta_policy_token = None
         if exclude_cta_genes:
-            cta_gene_ids = cta_source_gene_ids_for_genome(genome)
+            cta_policy_token = _cta_selection_cache_token(cta_selection_policy)
+            cta_gene_ids = cta_source_gene_ids_for_genome(
+                genome, selection_policy=cta_selection_policy
+            )
             all_exclude_ids.update(cta_gene_ids)
 
         # With no exclusions this is exactly the ordinary reference proteome;
@@ -1021,6 +1065,7 @@ class ReferenceProteome:
                     GENE_IDENTITY_CONTRACT_VERSION,
                     "genome_identity",
                     genome_identity,
+                    cta_policy_token,
                     frozen_exclude_ids,
                     min_kmer_length,
                     max_kmer_length,
@@ -1031,7 +1076,10 @@ class ReferenceProteome:
         if kmer_set is None:
             if exclude_cta_genes:
                 logger.info(
-                    "Excluding %d oncoref CTA source gene IDs", len(cta_gene_ids))
+                    "Excluding %d oncoref CTA source gene IDs (policy=%s)",
+                    len(cta_gene_ids),
+                    cta_selection_policy,
+                )
             proteins = genome_protein_dict(
                 genome, exclude_gene_ids=all_exclude_ids)
             if not exclude_fasta:
@@ -1039,6 +1087,7 @@ class ReferenceProteome:
                 cache_key = (
                     GENE_IDENTITY_CONTRACT_VERSION,
                     _protein_content_digest(proteins),
+                    cta_policy_token,
                     frozen_exclude_ids,
                     min_kmer_length,
                     max_kmer_length,
