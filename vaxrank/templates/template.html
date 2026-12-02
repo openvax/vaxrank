@@ -40,6 +40,7 @@
                 {% if ms_report %}<a href="#ms-evidence">MS evidence</a> &middot; {% endif %}
                 {% if longitudinal_support %}<a href="#longitudinal-support">Longitudinal support</a> &middot; {% endif %}
                 {% if assay_observations %}<a href="#assay-observations">Cross-assay observations</a> &middot; {% endif %}
+                {% if tumor_single_cell %}<a href="#tumor-single-cell">Tumor single-cell</a> &middot; {% endif %}
                 {% if biological_candidates %}<a href="#antigen-biology">Antigen biology</a> &middot; {% endif %}
                 {% if selection_policy is defined %}<a href="#selection-rules">Selection rules</a> &middot; {% endif %}
                 {% if cta_targeting_summary %}<a href="#cta-targeting">CTA regions</a> &middot; {% endif %}
@@ -84,6 +85,7 @@
             {% if longitudinal_support %}{% include "templates/longitudinal_support.html" %}{% endif %}
             {% if longitudinal_selection %}{% include "templates/longitudinal_selection.html" %}{% endif %}
             {% if assay_observations %}{% include "templates/assay_observations.html" %}{% endif %}
+            {% if tumor_single_cell %}{% include "templates/tumor_single_cell.html" %}{% endif %}
             {% include "templates/antigen_biology.html" %}
             {% if selection_policy is defined %}<section class="appendix">{% include "templates/selection_policy.html" %}</section>{% endif %}
             {% if input_coverage %}{% include "templates/source_outcomes.html" %}{% endif %}

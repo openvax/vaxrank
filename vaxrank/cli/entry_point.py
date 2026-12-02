@@ -2133,7 +2133,46 @@ def _run_parsed_cli(args, args_list):
                 len(clonality_audit.get('dropped', ())),
             )
 
-    from ..longitudinal_observations import collect_observations
+    from ..longitudinal_observations import (
+        AssayObservation,
+        collect_observations,
+        observation_report,
+    )
+    from ..tumor_single_cell import (
+        TumorSingleCellReport,
+        build_incomplete_single_cell_report,
+        to_assay_observations,
+    )
+
+    sc_evidence_path = getattr(args, 'tumor_single_cell_evidence', None)
+    saved_sc = dataset.selection.get('tumor_single_cell') if dataset is not None else None
+    sc_report = None
+    if sc_evidence_path:
+        sc_report = TumorSingleCellReport.load(sc_evidence_path)
+    elif saved_sc:
+        sc_report = TumorSingleCellReport.from_dict(saved_sc)
+    elif getattr(args, 'require_tumor_single_cell', False):
+        expected_visits = tuple(
+            v.strip()
+            for v in (getattr(args, 'tumor_single_cell_expected_visits', 'T1,T2,T3') or '').split(',')
+            if v.strip()
+        ) or ('T1', 'T2', 'T3')
+        sc_report = build_incomplete_single_cell_report(
+            patient_id=getattr(patient_info, 'patient_id', '') or '',
+            expected_visits=expected_visits,
+            archived_scope_note=(
+                "Historical native-evidence replay without supplied tumor single-cell evidence."
+                if getattr(args, 'input_epitopes', None) else ""
+            ),
+        )
+    if sc_report is not None:
+        sc_dict = sc_report.to_dict()
+        if dataset is not None:
+            dataset.selection['tumor_single_cell'] = sc_dict
+        data.setdefault('selection', {})['tumor_single_cell'] = sc_dict
+        if getattr(args, 'output_dir', None):
+            sc_audit_path = os.path.join(args.output_dir, 'tumor_single_cell_audit.json')
+            sc_report.save(sc_audit_path)
 
     observations = collect_observations(
         getattr(args, 'longitudinal_observations', None) or (),
@@ -2141,6 +2180,26 @@ def _run_parsed_cli(args, args_list):
         clonality_bundle,
         getattr(patient_info, 'patient_id', None),
     )
+    if sc_report is not None and sc_report.target_evidence and sc_evidence_path:
+        sc_obs = to_assay_observations(sc_report)
+        if sc_obs:
+            existing_obs = [
+                AssayObservation.from_dict(row)
+                for row in (observations or {}).get('observations', ())
+            ]
+            seen_keys = {
+                (o.target_id, o.assay, o.specimen_id, o.sorted_fraction, o.timepoint, o.measurement_type)
+                for o in existing_obs
+            }
+            for o in sc_obs:
+                key = (o.target_id, o.assay, o.specimen_id, o.sorted_fraction, o.timepoint, o.measurement_type)
+                if key not in seen_keys:
+                    existing_obs.append(o)
+                    seen_keys.add(key)
+            observations = observation_report(
+                existing_obs,
+                patient_id=getattr(patient_info, 'patient_id', None),
+            )
     if observations:
         if dataset is not None:
             dataset.selection['longitudinal_observations'] = observations
