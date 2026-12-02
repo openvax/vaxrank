@@ -104,7 +104,7 @@ def test_gene_measurements_select_reference_proteins_and_preserve_unknowns(tmp_p
         (PRAME + ".8", 2), (HELD_OUT, 9), (MAGEA3, 100),
         (MAGEA4, 3), (NOT_CTA, 99)], suffix=suffix)
     assert [d.status for d in result.decisions] == [
-        "admitted", "held_out", "excluded_target", "admitted", "not_cta"]
+        "admitted", "other_current_selection", "excluded_target", "admitted", "not_cta"]
     assert result.input_sha256 == hashlib.sha256(
         (tmp_path / f"expression.{suffix}").read_bytes()).hexdigest()
     assert result.reference_assembly == "GRCh38"
@@ -147,7 +147,8 @@ def test_missing_expression_is_unknown_and_zero_is_measured(tmp_path, genome):
     assert result.decisions[0].status == "unknown_expression"
     assert result.decisions[0].value is None
     assert result.decisions[0].assessment is None
-    assert result.decisions[0].reference_resolution.evidence.gene_id == PRAME
+    assert result.decisions[0].gene_identity["canonical_gene_id"] == PRAME
+    assert result.decisions[0].gene_identity["current_selection_category"] == "CTA"
     zero = result.decisions[1]
     assert zero.status == "held_out"
     assert zero.assessment.tumor_expression.value == 0
@@ -160,11 +161,10 @@ def test_exclusion_exceptions_do_not_change_negative_reference(tmp_path, genome)
     allow_all = run(tmp_path, genome, rows, exclusion_policy=CTATargetExclusionPolicy((), ()))
     assert len(default.admitted_antigens) == 1
     assert len(allow_all.admitted_antigens) == 2
-    excluded = default.decisions[0].reference_resolution
-    assert excluded == allow_all.decisions[0].reference_resolution
+    assert default.annotation_reference == allow_all.annotation_reference
     assert default.admitted_antigens[0].self_reference_excluded_gene_ids == (
         allow_all.admitted_antigens[0].self_reference_excluded_gene_ids)
-    assert MAGEA3 in excluded.self_reference_excluded_gene_ids
+    assert MAGEA3 in default.annotation_reference.self_reference_excluded_gene_ids
 
 
 @pytest.mark.parametrize("value", [-1, float("inf"), -float("inf"), "broken", "True"])

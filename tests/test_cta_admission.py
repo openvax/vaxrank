@@ -70,22 +70,47 @@ def _frame():
 # checks and a literal cannot.
 def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
     monkeypatch.setattr("oncoref.__version__", STUB_ONCOREF_VERSION)
+    actual_frame = _frame() if frame is None else frame
+    actual_canonical = {PRAME} if canonical is None else canonical
+    actual_unfiltered = {PRAME, HELD_OUT, OTHER_CTA} if unfiltered is None else unfiltered
+    monkeypatch.setattr("oncoref.cta.cta_evidence", lambda: actual_frame)
+    monkeypatch.setattr("oncoref.cta.cta_gene_ids", lambda: actual_canonical)
+    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", lambda: actual_unfiltered)
+    # Match synthetic CTA curation on current cta_selection.sequence_dispositions too
+    disp_rows = []
+    for r in actual_frame.itertuples():
+        is_cta = r.Ensembl_Gene_ID in actual_canonical
+        disp_rows.append({
+            "taxon_id": 9606,
+            "species": "human",
+            "entity_id": f"PEG:stub:{r.Ensembl_Gene_ID}",
+            "entity_kind": "protein_equivalence_group",
+            "label": r.Symbol,
+            "gene_ids": (r.Ensembl_Gene_ID,),
+            "reference_id": "openvax:reference:v1:stub",
+            "category": "CTA" if is_cta else "Other",
+            "subtype": "" if is_cta else "Held",
+            "classification": "CTA" if is_cta else "Other:Held",
+            "assessment_status": "screened",
+            "policy_id": "oncoref.cta-selection.stub.1",
+            "reasons": () if is_cta else ("Low/held fixture",),
+            "evidence_flags": (),
+            "source_snapshot_id": "sha256:" + "a" * 64,
+            "direct_target_candidate": is_cta,
+            "shared_sequence": "allow" if is_cta else "review",
+            "role_policy_id": "oncoref.sequence-roles.stub.1",
+        })
+    disp_df = pd.DataFrame(disp_rows)
+    monkeypatch.setattr("oncoref.cta_selection.sequence_dispositions", lambda: disp_df)
+    from vaxrank.cta_targeting import _cached_cta_selection
     monkeypatch.setattr(
-        "oncoref.cta.cta_evidence", lambda: _frame() if frame is None else frame
-    )
-    monkeypatch.setattr(
-        "oncoref.cta.cta_gene_ids", lambda: {PRAME} if canonical is None else canonical
-    )
-    monkeypatch.setattr(
-        "oncoref.cta.cta_unfiltered_gene_ids",
-        lambda: {PRAME, HELD_OUT, OTHER_CTA}
-        if unfiltered is None else unfiltered,
+        "vaxrank.cta_targeting._cached_cta_selection",
+        getattr(_cached_cta_selection, "__wrapped__", _cached_cta_selection),
     )
     # The CTA curation above is synthetic; supply a matching synthetic primary
     # ID registry while exercising the real public annotation resolver.
     from vaxrank.cta_identity import identity_digest
-    rows = _frame() if frame is None else frame
-    by_id = {r.Ensembl_Gene_ID: (r.Symbol, "22", "115") for r in rows.itertuples()}
+    by_id = {r.Ensembl_Gene_ID: (r.Symbol, "22", "115") for r in actual_frame.itertuples()}
     monkeypatch.setattr("oncoref.gene_identity._reference", lambda: (
         {}, by_id, {s: {g} for g, (s, _, _) in by_id.items()},
         identity_digest([]), identity_digest(sorted(by_id.items())), ("115",)))

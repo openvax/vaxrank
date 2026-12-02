@@ -85,7 +85,8 @@ def cta_expression_contract(options, scope, location):
     """Validate per-source options without annotation, admission or prediction."""
     names = {f.name for f in fields(CTAExpressionInput)} - {'sample_id'}
     allowed = names | {'min_expression', 'exclusion_policy', 'hitlist_evidence_bundle', 'overrides',
-                       'evidence_snapshot', 'restriction_policy', 'restriction_evidence'}
+                       'evidence_snapshot', 'restriction_policy', 'restriction_evidence',
+                       'selection_policy'}
     if not isinstance(options, dict) or set(options) - allowed:
         raise ValueError(f'{location}: invalid or unknown cta_expression options')
     missing = sorted(names - set(options))
@@ -184,10 +185,14 @@ class CTAExpressionSource:
             admission = admit_expression(
                 path, contract, policy, target_reference, scope, target_policy=target_policy)
         else:
+            effective_selection_policy = options.get('selection_policy')
+            if effective_selection_policy is None and options.get('overrides'):
+                effective_selection_policy = 'legacy'
             admission = admit_cta_expression(path, input_contract=contract, admission_policy=policy,
                                         exclusion_policy=exclusions, genome=genome, host_reference=host_reference,
                                         overrides=cta_overrides(options), evidence_snapshot=options.get('evidence_snapshot'),
-                                        restriction_policy=restriction_policy, restriction_evidence=restriction_evidence)
+                                        restriction_policy=restriction_policy, restriction_evidence=restriction_evidence,
+                                        selection_policy=effective_selection_policy)
         bundle = load_hitlist_bundle(bundle_path, admission) if bundle_path else None
         identity = dict(admission=to_native_json(admission), scope=scope_dict(scope),
                         bundle_manifest=bundle['manifest'] if bundle is not None else None)
@@ -341,7 +346,7 @@ def predict_cta_source(source, predictor, *, genome, epitope_config=None, host_r
         d.assessment.antigen.source_identifier: asdict(d.assessment.antigen)
         for d in admission.decisions if d.assessment is not None})
     dataset.selection['cta_expression_admission'] = to_native_json(admission)
-    if getattr(admission, 'target_reference', None) is not None:
+    if getattr(admission, 'target_reference', None) is not None and 'bundle_id' in admission.target_reference:
         reference = admission.target_reference
         ref_record = dict(
             schema='vaxrank.oncoref_target_reference.v1', manifest=reference['manifest'],

@@ -106,11 +106,11 @@ def test_identical_rbmy_transcripts_retain_independent_expression_and_source_ide
         assert decision.assessment.antigen.transcript_ids == (transcript,)
         assert decision.assessment.tumor_expression.transcript_id == transcript
         assert decision.assessment.tumor_expression.value == value
-        evidence = decision.assessment.reference_evidence
-        assert evidence.gene_id == gene
-        assert evidence.oncoref_version == oncoref.__version__
-        assert evidence.oncoref_data_version == DATA_VERSION
-        assert evidence.oncoref_source_matrix_version == SOURCE_MATRIX_VERSION
+        assert decision.assessment.oncoref_version == oncoref.__version__
+        assert decision.assessment.category == "CTA"
+        assert decision.assessment.policy_id.startswith("oncoref.cta-selection.")
+        assert decision.assessment.source_snapshot_id.startswith("sha256:")
+        assert decision.assessment.reference_id
 
     path = tmp_path / "admission.json"
     result.save(path)

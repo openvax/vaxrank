@@ -12,8 +12,18 @@ from .vaccine_antigen import SelfReferenceMatch, SelfReferenceSource
 
 
 SCHEMA = 'vaxrank.cta_peptide_targeting.v1'
-CTA_TARGET_POLICIES = ('sequence_bundle', 'target_selection', 'target_selection_cancer_antigens')
+CTA_TARGET_POLICIES = (
+    'cta_selection',
+    'sequence_bundle',
+    'target_selection',
+    'target_selection_cancer_antigens',
+)
 TARGET_SELECTION_POLICIES = ('target_selection', 'target_selection_cancer_antigens')
+CURRENT_SELECTION_POLICIES = (
+    'cta_selection',
+    'target_selection',
+    'target_selection_cancer_antigens',
+)
 _ROLE_ORDER = {'allow': 0, 'review': 1, 'exclude': 2}
 _CATEGORY_PRIORITY = {
     'Unsafe': 5,
@@ -115,9 +125,122 @@ def _cached_target_selection():
     )
 
 
+@lru_cache(maxsize=1)
+def _cached_cta_selection():
+    from importlib.metadata import version
+    try:
+        from oncoref import cta_selection
+    except ImportError as error:
+        raise ImportError(
+            'cta_selection requires oncoref>=1.27.0'
+        ) from error
+
+    frame = cta_selection.sequence_dispositions()
+    policy_ids = set()
+    role_policy_ids = set()
+    reference_ids = set()
+    snapshot_ids = set()
+    by_gene = {}
+    for row in frame.to_dict(orient='records'):
+        category = _clean_text(row.get('category')) or 'Unassessed'
+        subtype = _clean_text(row.get('subtype'))
+        classification = _clean_text(row.get('classification')) or (
+            f'{category}:{subtype}' if category == 'Other' and subtype else category
+        )
+        policy_id = _clean_text(row.get('policy_id'))
+        role_policy_id = _clean_text(row.get('role_policy_id'))
+        reference_id = _clean_text(row.get('reference_id'))
+        snapshot_id = _clean_text(row.get('source_snapshot_id'))
+        if policy_id:
+            policy_ids.add(policy_id)
+        if role_policy_id:
+            role_policy_ids.add(role_policy_id)
+        if reference_id:
+            reference_ids.add(reference_id)
+        if snapshot_id:
+            snapshot_ids.add(snapshot_id)
+        shared_sequence = _clean_text(row.get('shared_sequence')) or (
+            'exclude' if category == 'Unsafe' else 'review'
+        )
+        direct_target = bool(row.get('direct_target_candidate'))
+        gene_ids = tuple(g.split('.')[0] for g in _parse_str_list(row.get('gene_ids')))
+        entry = dict(
+            entity_id=_clean_text(row.get('entity_id')),
+            protein_group_label=_clean_text(row.get('label')),
+            gene_ids=gene_ids,
+            category=category,
+            subtype=subtype,
+            classification=classification,
+            assessment_status=_clean_text(row.get('assessment_status')) or 'unassessed',
+            decision_reason='; '.join(_parse_str_list(row.get('reasons'))),
+            reasons=_parse_str_list(row.get('reasons')),
+            evidence_flags=_parse_str_list(row.get('evidence_flags')),
+            direct_target_candidate=direct_target,
+            shared_sequence=shared_sequence,
+            policy_id=policy_id,
+            role_policy_id=role_policy_id,
+            reference_id=reference_id,
+            source_snapshot_id=snapshot_id,
+        )
+        for canonical in gene_ids:
+            prior = by_gene.get(canonical)
+            if prior is None or _CATEGORY_PRIORITY.get(category, 3) > _CATEGORY_PRIORITY.get(prior['category'], 3):
+                by_gene[canonical] = entry
+    direct_cta_gene_ids = frozenset(
+        gene_id for gene_id, entry in by_gene.items()
+        if entry['category'] == 'CTA'
+        and entry['direct_target_candidate']
+        and entry['shared_sequence'] == 'allow'
+    )
+    return dict(
+        selection_policy='cta_selection',
+        policy_id=sorted(policy_ids)[0] if len(policy_ids) == 1 else ';'.join(sorted(policy_ids)),
+        role_policy_id=sorted(role_policy_ids)[0] if len(role_policy_ids) == 1 else ';'.join(sorted(role_policy_ids)),
+        reference_id=sorted(reference_ids)[0] if len(reference_ids) == 1 else ';'.join(sorted(reference_ids)),
+        source_snapshot_id=sorted(snapshot_ids)[0] if len(snapshot_ids) == 1 else ';'.join(sorted(snapshot_ids)),
+        oncoref_version=version('oncoref'),
+        by_gene=by_gene,
+        direct_cta_gene_ids=direct_cta_gene_ids,
+    )
+
+
+def load_cta_selection():
+    """Load OncoRef's current versioned cta_selection sequence dispositions."""
+    return _cached_cta_selection()
+
+
 def load_target_selection():
     """Load OncoRef's versioned target_selection catalog (cached per process)."""
     return _cached_target_selection()
+
+
+def load_selection_index(policy='cta_selection'):
+    """Return the versioned OncoRef selection catalog for a named current policy."""
+    if policy == 'cta_selection':
+        return load_cta_selection()
+    if policy in TARGET_SELECTION_POLICIES:
+        ts = load_target_selection()
+        allowed = _allowed_target_selection_categories(policy)
+        direct_ids = frozenset(
+            gene_id for gene_id, entry in ts['by_gene'].items()
+            if entry['category'] in allowed
+        )
+        return {
+            **ts,
+            'selection_policy': policy,
+            'role_policy_id': '',
+            'source_snapshot_id': ts.get('source_snapshot_id', ''),
+            'direct_cta_gene_ids': direct_ids,
+        }
+    raise ValueError(
+        f'Unknown CTA selection policy {policy!r}; expected one of {", ".join(CURRENT_SELECTION_POLICIES)}'
+    )
+
+
+def clear_cta_selection_caches():
+    """Clear process-level caches for OncoRef CTA selection tables."""
+    _cached_cta_selection.cache_clear()
+    _cached_target_selection.cache_clear()
 
 
 def _effective_occurrence_role(occurrence, fallback_role, target_selection_index, allowed_categories):
@@ -397,10 +520,25 @@ def recorded_target_policies(dataset):
     for antigen in dataset.antigens.values():
         if antigen.kind == 'CTA':
             policies.update(value for key, value in antigen.source_metadata
-                            if key == 'oncoref_target_policy')
+                            if key in ('oncoref_target_policy', 'oncoref_selection_policy'))
     for evidence in dataset.selection.get('source_evidence', {}).values():
+        if not isinstance(evidence, dict):
+            continue
         if evidence.get('schema') == 'vaxrank.oncoref_target_reference.v1' and evidence.get('target_policy'):
             policies.add(evidence['target_policy'])
+        elif evidence.get('schema') == 'vaxrank.oncoref_cta_selection_reference.v1' and evidence.get('selection_policy'):
+            policies.add(evidence['selection_policy'])
+        elif isinstance(evidence.get('cta_expression_admission'), str):
+            try:
+                from .cta_expression import load_cta_expression_result
+                adm = load_cta_expression_result(evidence['cta_expression_admission'])
+                tref = getattr(adm, 'target_reference', None) or {}
+                if tref.get('selection_policy'):
+                    policies.add(tref['selection_policy'])
+                elif tref.get('target_policy'):
+                    policies.add(tref['target_policy'])
+            except Exception:
+                pass
     return policies
 
 
