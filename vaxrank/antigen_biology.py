@@ -2,7 +2,9 @@
 
 import hashlib
 
-from Bio.Align import PairwiseAligner
+import numpy as np
+from biotite.sequence import Alphabet, GeneralSequence
+from biotite.sequence.align import SubstitutionMatrix, align_optimal
 
 from .coding_context import antigen_source_label, isovar_candidates
 from .report_display import (
@@ -154,10 +156,21 @@ def resolve_cta_protein_contexts(ranked_variants_with_vaccine_peptides, source_e
 def sequence_difference(tumor, reference, start=0, end=None):
     """Display a sequence alignment; no inference of ancestry or read phase."""
     if tumor and reference:
-        aligner = PairwiseAligner(mode='global', match_score=2, mismatch_score=-1,
-                                 open_gap_score=-3, extend_gap_score=-0.5)
-        alignment = aligner.align(tumor, reference)[0]
-        left, right = alignment[0], alignment[1]
+        # Scale affine scores by 2 (match=+4, mismatch=-2, open=-6, extend=-1)
+        # to preserve exact (+2, -1, -3, -0.5) relative weighting in Biotite's
+        # integer substitution matrix.
+        alphabet = Alphabet(sorted(set(tumor) | set(reference)))
+        scores = np.full((len(alphabet), len(alphabet)), -2, dtype=np.int32)
+        np.fill_diagonal(scores, 4)
+        matrix = SubstitutionMatrix(alphabet, alphabet, scores)
+        alignment = align_optimal(
+            GeneralSequence(alphabet, tumor),
+            GeneralSequence(alphabet, reference),
+            matrix,
+            gap_penalty=(-6, -1),
+            terminal_penalty=True,
+        )[0]
+        left, right = alignment.get_gapped_sequences()
     else:
         width = max(len(tumor), len(reference))
         left, right = tumor.ljust(width, '-'), reference.ljust(width, '-')

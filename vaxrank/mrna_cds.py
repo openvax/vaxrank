@@ -36,7 +36,7 @@ import shutil
 import subprocess
 from typing import Optional
 
-from Bio.Seq import Seq
+from biotite.sequence import NucleotideSequence
 from dnachisel import (
     AvoidChanges,
     AvoidPattern,
@@ -231,7 +231,9 @@ class MRNACDSOptimizationPolicy:
 
 
 def _reverse_complement(dna: str) -> str:
-    return str(Seq(dna).reverse_complement())
+    if not dna:
+        return ""
+    return str(NucleotideSequence(dna.upper()).reverse().complement())
 
 
 def _run_lineardesign_segment(aa: str, policy: MRNACDSOptimizationPolicy) -> str:
@@ -270,7 +272,7 @@ def _run_lineardesign_segment(aa: str, policy: MRNACDSOptimizationPolicy) -> str
         raise RuntimeError(
             f"Could not parse a {len(aa) * 3}-nt coding sequence from LinearDesign output"
         )
-    translated = str(Seq(seq_dna).translate())
+    translated = str(NucleotideSequence(seq_dna).translate(complete=True))
     if translated != aa:
         raise RuntimeError(
             "LinearDesign output did not translate back to the requested amino-acid sequence"

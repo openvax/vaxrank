@@ -1044,16 +1044,57 @@ def _validate_output_dir(output_dir):
             "(e.g. drop the .fasta suffix)." % output_dir)
 
 
+def translate_complete_cds(cds_nt: str) -> str:
+    """Strictly validate and translate a complete standard-table CDS via Biotite (#691).
+
+    Biotite's ``NucleotideSequence.translate(complete=True)`` translates every
+    codon verbatim without enforcing start/stop boundaries or rejecting internal
+    stops. Enforce all complete-CDS invariants explicitly:
+
+    - Non-empty unambiguous DNA sequence (A/C/G/T, case-insensitive)
+    - Length divisible by 3 and at least 6 nt (start + stop codon)
+    - Initiating codon in NCBI Standard Genetic Code Table 1 start codons
+      (``ATG``, ``CTG``, ``TTG``), translated as initiating methionine ``M``
+    - Terminal codon is a stop codon (``TAA``, ``TAG``, ``TGA``)
+    - Zero internal stop codons
+    """
+    from biotite.sequence import CodonTable, NucleotideSequence
+
+    if not isinstance(cds_nt, str) or not cds_nt:
+        raise ValueError("Construct provenance requires a complete valid CDS: empty CDS")
+    normalized = cds_nt.upper()
+    if len(normalized) < 6 or len(normalized) % 3 != 0:
+        raise ValueError(
+            f"Construct provenance requires a complete valid CDS: invalid length {len(normalized)}"
+        )
+    if any(base not in "ACGT" for base in normalized):
+        raise ValueError(
+            "Construct provenance requires a complete valid CDS: non-ACGT bases present"
+        )
+    table = CodonTable.load(1)
+    start_codon = normalized[:3]
+    if start_codon not in table.start_codons():
+        raise ValueError(
+            f"Construct provenance requires a complete valid CDS: disallowed start codon {start_codon!r}"
+        )
+    translated = str(NucleotideSequence(normalized).translate(complete=True, codon_table=table))
+    if not translated or translated[-1] != "*":
+        raise ValueError(
+            "Construct provenance requires a complete valid CDS: missing terminal stop codon"
+        )
+    body = translated[:-1]
+    if "*" in body:
+        raise ValueError(
+            "Construct provenance requires a complete valid CDS: internal stop codon"
+        )
+    # Alternative start codons (CTG/TTG) initiate as methionine in Table 1 CDS translation.
+    return "M" + body[1:]
+
+
 def validate_translated_construct(construct):
     """Check complete CDS translation, placements and all emitted nt views."""
-    from Bio.Data.CodonTable import TranslationError
-    from Bio.Seq import Seq
-
     validate_construct_placements(construct.construct_placements, construct.cds_aa, "mrna")
-    try:
-        translated = str(Seq(construct.cds_nt).translate(cds=True))
-    except TranslationError as error:
-        raise ValueError("Construct provenance requires a complete valid CDS") from error
+    translated = translate_complete_cds(construct.cds_nt)
     if translated != construct.cds_aa:
         raise ValueError("Encoded construct provenance disagrees with actual CDS translation")
     utr_5p = construct.elements.get('utr_5p', {}).get('nt', '')

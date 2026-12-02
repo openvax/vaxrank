@@ -5,12 +5,18 @@ import stat
 import sys
 from types import SimpleNamespace
 
-from Bio.Seq import Seq
+from biotite.sequence import NucleotideSequence
 import pytest
 
 from vaxrank.cli.arg_parser import make_vaxrank_arg_parser
 from vaxrank.config.loader import load_vaxrank_config
-from vaxrank.mrna import RNAConstructConfig, assemble_mrna_constructs, codon_optimize
+from vaxrank.mrna import (
+    RNAConstructConfig,
+    assemble_mrna_constructs,
+    codon_optimize,
+    translate_complete_cds,
+    validate_translated_construct,
+)
 from vaxrank.mrna_cds import (
     MRNACDSOptimizationPolicy,
     T7_CLASS_II_TERMINATOR,
@@ -75,7 +81,7 @@ def test_synthesis_safe_cds_enforces_gc_homopolymer_t7_restriction_and_u_depleti
         uridine_depletion_weight=2.0,
     )
     dna = codon_optimize(aa, species="h_sapiens", cds_optimization=policy)
-    assert str(Seq(dna).translate()) == aa
+    assert str(NucleotideSequence(dna).translate(complete=True)) == aa
 
     qc = compute_mrna_sequence_qc(dna + "TGA", species="h_sapiens", policy=policy)
     assert qc["min_window_gc"] >= 0.35
@@ -95,7 +101,7 @@ def test_impossible_gc_run_falls_back_gracefully_and_flags_qc():
     aa = "M" + ("G" * 25)
     policy = MRNACDSOptimizationPolicy(gc_min=0.30, gc_max=0.45, gc_window_nt=30)
     dna = codon_optimize(aa, species="h_sapiens", cds_optimization=policy)
-    assert str(Seq(dna).translate()) == aa
+    assert str(NucleotideSequence(dna).translate(complete=True)) == aa
     qc = compute_mrna_sequence_qc(dna + "TGA", species="h_sapiens", policy=policy)
     assert any("max_30nt_gc" in flag for flag in qc["synthesis_flags"])
 
@@ -118,7 +124,7 @@ def test_lineardesign_hook_with_frozen_segment_and_error_checks(tmp_path):
     aa = "MFLSFMLRAVSFFVKDAVLY"
     # Pin middle 3 residues (offset 6..9 = 'LRA') to a specific blessed DNA
     blessed = "TTACGCGCG"
-    assert str(Seq(blessed).translate()) == aa[6:9]
+    assert str(NucleotideSequence(blessed).translate(complete=True)) == aa[6:9]
     policy = MRNACDSOptimizationPolicy(
         optimizer="lineardesign",
         lineardesign_executable=str(fake_ld),
@@ -127,7 +133,7 @@ def test_lineardesign_hook_with_frozen_segment_and_error_checks(tmp_path):
     dna = codon_optimize(
         aa, species="h_sapiens", frozen_segments=[(6, 9, blessed)], cds_optimization=policy
     )
-    assert str(Seq(dna).translate()) == aa
+    assert str(NucleotideSequence(dna).translate(complete=True)) == aa
     assert dna[18:27] == blessed
 
     # Missing binary raises a clear RuntimeError
@@ -320,3 +326,102 @@ def test_lineardesign_warns_on_non_human_species_and_active_constraints(monkeypa
     assert dna == "ATGTTC"
     assert any("ignores requested codon_species" in rec.message for rec in caplog.records)
     assert any("does not enforce DnaChisel synthesis" in rec.message for rec in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# #691: Independent Biotite complete-CDS validation & zero direct Bio imports
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "cds_nt,expected_aa",
+    [
+        ("ATGGCCTAA", "MA"),
+        ("ATGGCCTAG", "MA"),
+        ("ATGGCCTGA", "MA"),
+        ("TTGGCCTAA", "MA"),  # Table 1 alternative start codon initiates as M
+        ("CTGGCCTAA", "MA"),  # Table 1 alternative start codon initiates as M
+        ("atggcctaa", "MA"),  # case-insensitive DNA
+        ("ATGTAA", "M"),
+    ],
+)
+def test_biotite_translate_complete_cds_valid(cds_nt, expected_aa):
+    assert translate_complete_cds(cds_nt) == expected_aa
+
+
+@pytest.mark.parametrize(
+    "bad_cds,reason",
+    [
+        ("", "empty CDS"),
+        ("ATG", "invalid length"),
+        ("TAA", "invalid length"),
+        ("ATGGCCTA", "invalid length"),
+        ("GCCTAA", "disallowed start codon"),
+        ("GTGGCCTAA", "disallowed start codon"),
+        ("ATGGCC", "missing terminal stop codon"),
+        ("ATGTAAGCCTAA", "internal stop codon"),
+        ("ATGGCCTAAATG", "missing terminal stop codon"),
+        ("ATGNNNTAA", "non-ACGT bases"),
+        ("ATGGCCUAATAA", "non-ACGT bases"),
+    ],
+)
+def test_biotite_translate_complete_cds_rejects_malformed(bad_cds, reason):
+    with pytest.raises(ValueError, match=reason):
+        translate_complete_cds(bad_cds)
+
+
+def test_validate_translated_construct_checks_cds_and_emitted_views():
+    from dataclasses import replace
+
+    ranked = _make_ranked(2)
+    constructs = assemble_mrna_constructs(
+        ranked, options=RNAConstructConfig(antigens_per_construct=2, codon_species="h_sapiens")
+    )
+    assert len(constructs) == 1
+    construct = constructs[0]
+    validate_translated_construct(construct)
+
+    # Corrupt terminal stop codon -> rejected
+    bad_stop = replace(construct, cds_nt=construct.cds_nt[:-3] + "GCC")
+    with pytest.raises(ValueError, match="missing terminal stop codon"):
+        validate_translated_construct(bad_stop)
+
+    # Corrupt internal codon to stop -> rejected
+    bad_internal = replace(construct, cds_nt=construct.cds_nt[:3] + "TAA" + construct.cds_nt[6:])
+    with pytest.raises(ValueError, match="internal stop codon"):
+        validate_translated_construct(bad_internal)
+
+    # Corrupt start codon -> rejected
+    bad_start = replace(construct, cds_nt="GCC" + construct.cds_nt[3:])
+    with pytest.raises(ValueError, match="disallowed start codon"):
+        validate_translated_construct(bad_start)
+
+    # Silent-free synonymous mismatch against cds_aa -> rejected
+    bad_aa = replace(construct, cds_aa="M" + ("A" * (len(construct.cds_aa) - 1)))
+    with pytest.raises(ValueError, match="disagrees with actual CDS translation"):
+        validate_translated_construct(bad_aa)
+
+    # Emitted full mRNA view disagrees with UTR + CDS + polyA -> rejected
+    bad_full = replace(construct, full_nt=construct.full_nt + "A")
+    with pytest.raises(ValueError, match="disagrees with emitted full mRNA sequence"):
+        validate_translated_construct(bad_full)
+
+
+def test_vaxrank_package_has_no_direct_biopython_imports():
+    """Vaxrank library modules must not import Bio directly (#691)."""
+    from pathlib import Path
+    import ast
+
+    pkg_root = Path(__file__).resolve().parents[1] / "vaxrank"
+    offenders = []
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "Bio" or alias.name.startswith("Bio."):
+                        offenders.append(f"{py_file.name}:{node.lineno}:{alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == "Bio" or mod.startswith("Bio."):
+                    offenders.append(f"{py_file.name}:{node.lineno}:{mod}")
+    assert offenders == []
