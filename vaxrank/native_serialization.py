@@ -12,7 +12,6 @@
 
 """Allowlisted JSON serialization for native epitope object graphs."""
 
-import hashlib
 import json
 from functools import lru_cache
 
@@ -33,38 +32,9 @@ _SERIALIZED_KEY_PREFIX = _SERIALIZED_KEYS_FIELD + "element_"
 @lru_cache(maxsize=1)
 def _varcode_graph_classes():
     """Current and historical archive keys for the Varcode types Vaxrank accepts."""
-    from varcode.effects import effect_classes
-    from varcode import (
-        AssembledAllele, EffectReference, PhasePartition, effect_hypotheses,
-        effect_serialization_classes, mutant_transcript,
-    )
-    from varcode.effect_candidates import EffectCandidate
-    from varcode.splice_outcomes import SpliceOutcomeSet
+    from varcode import effect_serialization_classes
 
-    names = (
-        "MutationEffect MultiOutcomeEffect TranscriptMutationEffect NonsilentCodingMutation "
-        "Failure GermlineAlleleOverlap Unresolved IncompleteTranscript "
-        "Intergenic Intragenic NoncodingTranscript Intronic ThreePrimeUTR FivePrimeUTR "
-        "Silent Substitution Insertion Deletion ComplexSubstitution AlternateStartCodon "
-        "IntronicSpliceSite ExonicSpliceSite StopLoss SpliceDonor SpliceAcceptor PrematureStop "
-        "FrameShiftTruncation StartLoss FrameShift ExonLoss CrypticExonCandidate GeneFusion "
-        "Inversion LargeDeletion LargeDuplication StructuralVariantEffect TranslocationToIntergenic "
-        "TranslocationToUnannotatedContig "
-        "SpliceMechanismEffect NormalSplicing ExonSkipping IntronRetention CrypticDonor "
-        "CrypticAcceptor PhaseCandidateSet HaplotypeEffect"
-    ).split()
-    classes = [getattr(effect_classes, name) for name in names]
-    classes += [getattr(effect_hypotheses, name) for name in (
-        "ClassifiedOutcome EffectHypothesis RealizedEffectCandidate RealizedTranscriptProduct "
-        "SpliceOption SplicePlan SpliceSiteKey SpliceAxis").split()]
-    classes += [getattr(mutant_transcript, name) for name in (
-        "MutantTranscript ReferenceSegment TranscriptEdit").split()]
-    reviewed = {
-        *classes, AssembledAllele, EffectCandidate, EffectReference,
-        PhasePartition, SpliceOutcomeSet,
-        getattr(effect_classes, "HypothesisLimit", effect_classes.Unresolved),
-    }
-    return {key: cls for key, cls in effect_serialization_classes().items() if cls in reviewed}
+    return dict(effect_serialization_classes(effect_graph_only=True))
 
 
 def _native_serializable_classes():
@@ -330,55 +300,10 @@ def _migrate_state(class_object, state):
         % (name or "<unnamed>",))
 
 
-def _compact_genomic_positions(value):
-    """Replace per-base ``genomic_positions`` arrays inside Varcode evidence dicts.
-
-    ``RealizedTranscriptProduct.evidence['genomic_positions']`` carries one
-    integer per cDNA nucleotide (up to ~220k ints for ``TTN`` across baseline
-    and mutant), bloating native serialized ``annotated_effect`` payloads to
-    multiple megabytes per variant even when ``exon_runs`` is already present
-    (openvax/vaxrank#908, openvax/topiary#624). Replacing it with its count
-    and SHA-256 preserves exact round-trip matching with
-    ``MutantProteinFragment.dna_effect_selection``.
-    """
-    if isinstance(value, list):
-        changed = False
-        for item in value:
-            if _compact_genomic_positions(item):
-                changed = True
-        return changed
-    if not isinstance(value, dict):
-        return False
-    changed = False
-    if "genomic_positions" in value and "exon_runs" in value:
-        raw = value["genomic_positions"]
-        seq = None
-        if isinstance(raw, list):
-            seq = raw
-        elif (
-            isinstance(raw, dict)
-            and raw.get(_CLASS_FIELD) == {"__module__": "builtins", "__name__": "tuple"}
-            and isinstance(raw.get(_VALUE_FIELD), list)
-        ):
-            seq = raw[_VALUE_FIELD]
-        if seq is not None:
-            encoded = json.dumps(seq, separators=(",", ":")).encode("ascii")
-            value.pop("genomic_positions")
-            value["genomic_positions_count"] = len(seq)
-            value["genomic_positions_sha256"] = hashlib.sha256(encoded).hexdigest()
-            changed = True
-    for item in value.values():
-        if _compact_genomic_positions(item):
-            changed = True
-    return changed
-
-
 def to_native_json(value):
     """Encode one native object after validating its complete class graph."""
     payload = to_json(value)
     parsed = _json_loads(payload)
-    if '"genomic_positions"' in payload and _compact_genomic_positions(parsed):
-        payload = json.dumps(parsed, allow_nan=False)
     restored = _decode_native_repr(
         parsed, _native_serializable_classes())
     if type(restored) is not type(value):

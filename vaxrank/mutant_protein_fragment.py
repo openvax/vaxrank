@@ -13,14 +13,18 @@
 
 import logging
 import hashlib
-import json
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from serializable import DataclassSerializable
-from varcode import iter_candidate_paths, classification_priority
+from varcode import (
+    ProteinCompleteness,
+    candidate_provenance,
+    classification_priority,
+    iter_candidate_paths,
+)
 from varcode.effects import top_priority_effect
-from topiary import FRAGMENTS, varcode_candidate_provenance
+from topiary import FRAGMENTS
 
 from .rna_support import RNAFeatureEvidence, slice_rna_support, validate_rna_support
 from .varcode_effects import (
@@ -74,89 +78,6 @@ def find_mutation_region(reference_protein, mutant_protein, *, align_right=True)
     return start, mut_i
 
 
-def _trim_three_prime_partner_suffix(protein, start, end, effect, *, min_match=5):
-    """Trim wildtype 3' partner suffix from an in-frame fusion protein.
-
-    For an in-frame fusion ``A[:j] + B[k:]``, comparing against the 5'
-    reference ``A`` marks all of ``B[k:]`` as altered (or trims a single
-    coincidental C-terminal residue if ``A[-1] == B[-1]``). Compare the
-    C-terminus of ``protein`` against the 3' partner's reference protein:
-    when at least ``min_match`` C-terminal residues match, trim that wildtype
-    suffix so only the novel junction (plus any chimeric breakpoint residues)
-    stays inside ``[start, end)``. Conversely, for cross-transcript fusions
-    whose C-terminus does not match the 3' partner (out-of-frame fusions),
-    undo tiny (< ``min_match``) coincidental C-terminal matches against the 5'
-    reference so the final out-of-frame residue(s) are not lost.
-    """
-    if end <= start:
-        return end
-    three_prime = (
-        getattr(effect, "three_prime_transcript", None)
-        or getattr(effect, "partner_transcript", None)
-    )
-    if three_prime is None or three_prime is getattr(effect, "transcript", None):
-        return end
-    partner_protein = getattr(three_prime, "protein_sequence", None)
-    if partner_protein:
-        mut_i = len(protein)
-        partner_i = len(partner_protein)
-        matched = 0
-        while mut_i > start and partner_i > 0:
-            if protein[mut_i - 1] == partner_protein[partner_i - 1]:
-                mut_i -= 1
-                partner_i -= 1
-                matched += 1
-            else:
-                break
-        if matched >= min_match:
-            return min(end, mut_i)
-    if 0 < len(protein) - end < min_match:
-        return len(protein)
-    return end
-
-
-def _compact_product_evidence(product):
-    """Replace per-base genomic_positions arrays with count + SHA-256."""
-    if not isinstance(product, dict):
-        return
-    product_ev = product.get("evidence")
-    if not isinstance(product_ev, dict):
-        return
-    positions = product_ev.get("genomic_positions")
-    if isinstance(positions, (list, tuple)):
-        encoded = json.dumps(positions, separators=(",", ":")).encode("ascii")
-        product_ev.pop("genomic_positions")
-        product_ev["genomic_positions_count"] = len(positions)
-        product_ev["genomic_positions_sha256"] = hashlib.sha256(encoded).hexdigest()
-
-
-def _compact_candidate_provenance(candidate):
-    """Retain candidate provenance without per-base genomic coordinate arrays.
-
-    Varcode's transcript-product ``evidence`` can carry a per-base
-    ``genomic_positions`` list with one entry per cDNA nucleotide (e.g. >200k
-    integers for ``TTN`` across baseline + mutant), while ``exon_runs`` already
-    records the exact exon coordinate intervals. Replacing ``genomic_positions``
-    with its length and SHA-256 keeps deterministic provenance matching while
-    avoiding multi-megabyte JSON bloat per variant (openvax/vaxrank#908).
-    """
-    record = varcode_candidate_provenance(candidate)
-    # Varcode 13+ EffectCandidate provenance puts baseline/mutant at top level.
-    for side in ("baseline", "mutant"):
-        _compact_product_evidence(record.get(side))
-    # Explicit transcript_model RealizedEffectCandidate provenance nests them
-    # under evidence.outcomes[*].
-    evidence = record.get("evidence")
-    outcomes = evidence.get("outcomes") if isinstance(evidence, dict) else None
-    if isinstance(outcomes, list):
-        for outcome in outcomes:
-            if not isinstance(outcome, dict):
-                continue
-            for side in ("baseline", "mutant"):
-                _compact_product_evidence(outcome.get(side))
-    return record
-
-
 def resolve_germline_context(germline):
     """Normalize an optional GermlineContext or variant iterable to GermlineContext.
 
@@ -201,8 +122,6 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
     variant to one transcript would substitute a different biological outcome.
     """
     from varcode.effects import StructuralVariantEffect, SpliceMechanismEffect
-    from varcode.effect_hypotheses import RealizedEffectCandidate
-    from varcode.effects.sequence_change import structural_sequence_changes
     from varcode.mutant_transcript import apply_variant_to_transcript
 
     germline_context = resolve_germline_context(germline)
@@ -227,40 +146,52 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
             reference = effect.original_protein_sequence
             if not reference:
                 continue
-            structural = isinstance(effect, StructuralVariantEffect)
-            changed = (structural_sequence_changes(effect)[1] if structural
-                       else effect.modifies_protein_sequence)
-            if changed is not True:
+            if effect.local_modifies_protein_sequence is not True:
                 continue
             model = getattr(effect, "mutant_transcript", None)
-            if model is not None and (model.evidence or {}).get(
-                    "protein_completeness", "start_to_stop") != "start_to_stop":
+            if (
+                model is not None
+                and model.protein_completeness != ProteinCompleteness.START_TO_STOP
+            ):
                 continue
+            structural = isinstance(effect, StructuralVariantEffect)
             protein = getattr(effect, "mutant_protein_sequence", None)
             if protein is None and model is not None:
                 protein = model.mutant_protein_sequence
             has_enumerated_outcome = any(
-                isinstance(c, RealizedEffectCandidate)
+                c.has_enumerated_outcomes
                 or bool(getattr(c, "mechanisms", None))
                 or bool(getattr(c, "uncertainty", None))
                 for c in path
             )
-            if (protein is None and not structural
-                    and not isinstance(effect, SpliceMechanismEffect)
-                    and not has_enumerated_outcome):
+            if (
+                protein is None
+                and not structural
+                and not isinstance(effect, SpliceMechanismEffect)
+                and not has_enumerated_outcome
+            ):
                 model = apply_variant_to_transcript(variant, transcript)
                 if model is not None:
+                    if model.protein_completeness != ProteinCompleteness.START_TO_STOP:
+                        continue
                     protein = model.mutant_protein_sequence
             if not protein or protein == reference:
                 continue
-            is_frameshift = "frameshift" in type(effect).__name__.lower()
-            start, end = find_mutation_region(
-                reference, protein, align_right=not is_frameshift
-            )
-            if structural:
-                end = _trim_three_prime_partner_suffix(protein, start, end, effect)
+            interval = effect.altered_protein_interval
+            if interval is not None:
+                start, end = interval
+            elif structural:
+                # Unmapped structural / fusion interval must remain
+                # distinguishable from a known zero-width junction.
+                continue
+            else:
+                is_frameshift = "frameshift" in type(effect).__name__.lower()
+                start, end = find_mutation_region(
+                    reference, protein, align_right=not is_frameshift
+                )
             # A terminal truncation supplies no altered residues or internal
-            # junction in the remaining protein. Internal deletions stay usable.
+            # junction in the remaining protein. Internal deletions and
+            # zero-width in-frame fusion junctions stay usable.
             if start >= len(protein):
                 continue
             provenance = dict(
@@ -273,7 +204,7 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
                 reference_protein_sha256=hashlib.sha256(reference.encode("ascii")).hexdigest(),
                 mutation_start=start,
                 mutation_end=end,
-                candidate_path=[_compact_candidate_provenance(c) for c in path],
+                candidate_path=[candidate_provenance(c) for c in path],
             )
             yield outcomes, effect, protein, provenance
 
