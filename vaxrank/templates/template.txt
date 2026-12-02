@@ -26,6 +26,7 @@ Direct DNA CCF purity: {{ '%.2f' % clonality_summary.direct_dna_provenance.purit
 {% if longitudinal_support %}{% include "templates/longitudinal_support.txt" %}{% endif %}
 {% if longitudinal_selection %}{% include "templates/longitudinal_selection.txt" %}{% endif %}
 {% if assay_observations %}{% include "templates/assay_observations.txt" %}{% endif %}
+{% if tumor_single_cell %}{% include "templates/tumor_single_cell.txt" %}{% endif %}
 {% include "templates/antigen_biology.txt" %}
 {% if selection_policy is defined %}{% include "templates/selection_policy.txt" %}{% endif %}
 {% if input_coverage %}{% include "templates/source_outcomes.txt" %}{% endif %}

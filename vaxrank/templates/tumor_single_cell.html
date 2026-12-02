@@ -1,0 +1,144 @@
+<section class="appendix" id="tumor-single-cell">
+<h2>Tumor single-cell evidence by timepoint</h2>
+{% if not tumor_single_cell.is_complete %}
+<div class="warning-box" style="border: 2px solid #b45309; background: #fffbeb; padding: 8px 10px; margin-bottom: 10px;">
+<strong>INCOMPLETE ASSESSMENT ({{ tumor_single_cell.completeness_status | replace('_', ' ') | upper | e }}):</strong>
+Tumor single-cell coverage is incomplete; a bulk-only or partial result must not stand in for a full multi-timepoint single-cell assessment.
+{% if tumor_single_cell.missing_or_incomplete_items %}
+<ul style="margin: 4px 0 0 18px;">
+{% for item in tumor_single_cell.missing_or_incomplete_items %}
+<li>{{ item | e }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% else %}
+<p class="note"><strong>Completeness:</strong> COMPLETE across expected visits ({{ tumor_single_cell.ordered_timepoints | join(' → ') | e }}). Sorted and unsorted populations, cell-level vs subcluster pseudobulk estimates, exact alternate support vs whole-gene expression, and long-read read/molecule/barcode/malignant-cell/region counts are reported distinctly.</p>
+{% endif %}
+{% if tumor_single_cell.archived_scope_note %}
+<p class="note"><strong>Archived replay scope:</strong> {{ tumor_single_cell.archived_scope_note | e }}</p>
+{% endif %}
+{% for lim in tumor_single_cell.limitations %}
+<p class="note"><strong>Limitation:</strong> {{ lim | e }}</p>
+{% endfor %}
+
+{% if tumor_single_cell.inventory %}
+<h3>Single-cell specimen &amp; assay inventory</h3>
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 9px;">
+<thead>
+<tr>
+  <th style="width: 10%;">Visit</th>
+  <th style="width: 20%;">Specimen / region</th>
+  <th style="width: 15%;">Assay</th>
+  <th style="width: 13%;">Population</th>
+  <th style="width: 12%;">Status</th>
+  <th style="width: 10%;">Used in ranking</th>
+  <th style="width: 20%;">Explanation &amp; limitations</th>
+</tr>
+</thead>
+<tbody>
+{% for item in tumor_single_cell.inventory %}
+<tr>
+  <td><strong>{{ item.timepoint | e }}</strong></td>
+  <td style="overflow-wrap: break-word;"><code>{{ item.specimen_id | e }}</code>{% if item.region_id %}<br><span class="note">region: {{ item.region_id | e }}</span>{% endif %}</td>
+  <td style="overflow-wrap: break-word;">{{ item.assay | e }}</td>
+  <td style="overflow-wrap: break-word;"><strong>{{ item.sorted_fraction | e }}</strong></td>
+  <td style="overflow-wrap: break-word;"><span class="badge">{{ item.status | replace('_', ' ') | e }}</span></td>
+  <td>{{ 'Yes' if item.used_in_ranking else 'No (inventory/context)' }}</td>
+  <td style="overflow-wrap: break-word;">{% if item.status_reason %}{{ item.status_reason | e }}{% endif %}{% if item.limitations %}{% if item.status_reason %}<br>{% endif %}{{ item.limitations | join('; ') | e }}{% endif %}{% if not item.status_reason and not item.limitations %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+
+{% if tumor_single_cell.malignant_assignments %}
+<h3>Malignant-cell barcode assignments &amp; QC</h3>
+<p class="note">A CD45-negative sort alone does not identify malignant cells; malignant confirmation requires transcriptional, CNV, or somatic-barcode assignment. Private per-barcode tables remain external; summary provenance and denominators are recorded here.</p>
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 9px;">
+<thead>
+<tr>
+  <th style="width: 18%;">Specimen (visit / pop.)</th>
+  <th style="width: 16%;">Annotation method</th>
+  <th style="width: 18%;">QC summary</th>
+  <th style="width: 18%;">Assayed denominator</th>
+  <th style="width: 12%;">Subclusters</th>
+  <th style="width: 18%;">Ambiguity &amp; limitations</th>
+</tr>
+</thead>
+<tbody>
+{% for a in tumor_single_cell.malignant_assignments %}
+<tr>
+  <td style="overflow-wrap: break-word;"><code>{{ a.specimen_id | e }}</code><br><span class="note">{{ a.timepoint | e }} · {{ a.sorted_fraction | e }}</span></td>
+  <td style="overflow-wrap: break-word;">{{ a.annotation_method | e }}<br><span class="note">{{ 'Annotated' if a.annotation_available else 'Unavailable / assay-level only' }}</span></td>
+  <td style="overflow-wrap: break-word;">{{ a.qc_summary or '—' | e }}</td>
+  <td style="overflow-wrap: break-word;">malignant={{ a.evaluable_malignant_cells if a.evaluable_malignant_cells is not none else 'n/a' }}; ambiguous={{ a.ambiguous_cells if a.ambiguous_cells is not none else 'n/a' }}; total={{ a.total_assayed_barcodes if a.total_assayed_barcodes is not none else 'n/a' }}</td>
+  <td style="overflow-wrap: break-word;">{% if a.malignant_subclusters %}{{ a.malignant_subclusters | join(', ') | e }}{% else %}—{% endif %}</td>
+  <td style="overflow-wrap: break-word;">{% if a.limitation %}{{ a.limitation | e }}{% endif %}{% if a.ambiguity_notes %}{% if a.limitation %}<br>{% endif %}{{ a.ambiguity_notes | join('; ') | e }}{% endif %}{% if a.assay_level_summary %}<br><span class="note">Assay-level: {{ a.assay_level_summary | e }}</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+
+{% if tumor_single_cell.target_rows %}
+<h3>Target &times; timepoint single-cell evidence</h3>
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 8.5px;">
+<thead>
+<tr>
+  <th style="width: 18%;">Target &amp; attribution</th>
+  {% for tp in tumor_single_cell.ordered_timepoints %}
+  <th>{{ tp | e }}</th>
+  {% endfor %}
+</tr>
+</thead>
+<tbody>
+{% for row in tumor_single_cell.target_rows %}
+<tr>
+  <td style="overflow-wrap: break-word;">
+    <strong>{{ row.gene_name | e }}</strong> ({{ row.target_kind | e }})<br>
+    <code>{{ row.target_id | e }}</code><br>
+    <span class="note">{{ 'Used in ranking' if row.used_in_ranking else 'Context/inventory only' }}</span>
+    {% if row.ambiguity_flags %}<br><span class="badge">{{ row.ambiguity_flags | join(', ') | e }}</span>{% endif %}
+    {% if row.shared_product_genes %}<br><span class="note">Shared product: {{ row.shared_product_genes | join(', ') | e }}</span>{% endif %}
+    {% if row.notes %}<br><span class="note">{{ row.notes | join('; ') | e }}</span>{% endif %}
+  </td>
+  {% for cell in row.cells %}
+  <td style="overflow-wrap: break-word;">{{ cell | e }}</td>
+  {% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+
+{% if tumor_single_cell.design_comparison %}
+{% set dc = tumor_single_cell.design_comparison %}
+<h3>Baseline vs single-cell-informed design (same declared budget)</h3>
+<p class="note"><strong>{{ dc.baseline_label | e }}</strong> vs <strong>{{ dc.single_cell_label | e }}</strong>{% if dc.policy_name %} (policy: <code>{{ dc.policy_name | e }}</code>){% endif %} · Budget: <code>{{ dc.declared_budget | tojson | e }}</code>.<br>{{ dc.summary_note | e }}</p>
+{% if dc.changes %}
+<table class="pure-table pure-table-bordered" style="table-layout: fixed; width: 100%; font-size: 9px;">
+<thead>
+<tr>
+  <th style="width: 20%;">Target</th>
+  <th style="width: 12%;">Change</th>
+  <th style="width: 14%;">Rank (base → sc)</th>
+  <th style="width: 24%;">Sequence</th>
+  <th style="width: 30%;">Reason</th>
+</tr>
+</thead>
+<tbody>
+{% for ch in dc.changes %}
+<tr>
+  <td style="overflow-wrap: break-word;"><code>{{ ch.target_id | e }}</code></td>
+  <td><span class="badge">{{ ch.change_type | e }}</span></td>
+  <td>{{ ch.baseline_rank if ch.baseline_rank is not none else '—' }} → {{ ch.single_cell_rank if ch.single_cell_rank is not none else '—' }}</td>
+  <td style="overflow-wrap: break-word;"><code>{{ ch.sequence or '—' | e }}</code></td>
+  <td style="overflow-wrap: break-word;">{{ ch.reason | e }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endif %}
+</section>

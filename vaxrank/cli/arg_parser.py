@@ -636,6 +636,25 @@ def add_output_args(arg_parser):
         metavar="PATH",
         help="Assay measurements by target, visit and region (JSON, TSV or CSV). "
              "Repeat to include multiple files for the same patient.")
+    design_group.add_argument(
+        "--tumor-single-cell-evidence",
+        default=None,
+        metavar="PATH",
+        help="Tumor single-cell evidence JSON (schema vaxrank.tumor_single_cell_report.v1) "
+             "covering per-visit inventory, malignant-cell barcode assignments, target x "
+             "timepoint metrics, and optional same-budget design comparison (#995).")
+    design_group.add_argument(
+        "--require-tumor-single-cell",
+        action="store_true",
+        default=False,
+        help="Require tumor single-cell coverage; when no single-cell input is supplied, "
+             "prominently flag an incomplete assessment so bulk-only results cannot silently "
+             "stand in for a full standard report.")
+    design_group.add_argument(
+        "--tumor-single-cell-expected-visits",
+        default="T1,T2,T3",
+        metavar="VISITS",
+        help="Comma-separated expected tumor single-cell visits (default: T1,T2,T3).")
     design_group.add_argument("--longitudinal-policy", choices=("any_time_discovery", "latest_assessed_support", "persistence"),
                               help="Select windows using observations by visit. Discovery preserves the original ranking.")
     design_group.add_argument("--longitudinal-required-assays", help="Comma-separated assays. Each must qualify independently.")

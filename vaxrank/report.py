@@ -1647,6 +1647,10 @@ class TemplateDataCreator(object):
         self.template_data['assay_observations'] = (
             _assay_observations_view(self.selection)
         )
+        from .tumor_single_cell import build_tumor_single_cell_view
+        self.template_data['tumor_single_cell'] = build_tumor_single_cell_view(
+            (self.selection or {}).get('tumor_single_cell')
+        )
         self.template_data['mhc_allele_status'] = self.mhc_allele_status
         self.template_data['clonality_summary'] = _build_clonality_report_view(self.selection)
         self.template_data['tumor_board_dossier'] = self.tumor_board_dossier

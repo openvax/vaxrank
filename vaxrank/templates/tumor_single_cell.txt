@@ -1,0 +1,44 @@
+=== Tumor single-cell evidence by timepoint ===
+Completeness: {{ 'COMPLETE' if tumor_single_cell.is_complete else 'INCOMPLETE ASSESSMENT (' + tumor_single_cell.completeness_status + ')' }}
+{% if not tumor_single_cell.is_complete %}
+WARNING: Tumor single-cell coverage is incomplete; bulk-only results cannot silently stand in for a full single-cell report.
+{% for item in tumor_single_cell.missing_or_incomplete_items %}
+  Missing/incomplete: {{ item }}
+{% endfor %}
+{% endif %}
+{% if tumor_single_cell.archived_scope_note %}
+Archived replay scope: {{ tumor_single_cell.archived_scope_note }}
+{% endif %}
+{% for lim in tumor_single_cell.limitations %}
+Limitation: {{ lim }}
+{% endfor %}
+{% if tumor_single_cell.inventory %}
+Single-cell inventory:
+{% for item in tumor_single_cell.inventory %}
+  - {{ item.timepoint }} | {{ item.specimen_id }} | {{ item.assay }} | population={{ item.sorted_fraction }} | status={{ item.status }} | used_in_ranking={{ 'yes' if item.used_in_ranking else 'no' }}{% if item.status_reason %} | {{ item.status_reason }}{% endif %}{% if item.limitations %} | limitations: {{ item.limitations | join('; ') }}{% endif %}{{ '' }}
+{% endfor %}
+{% endif %}
+{% if tumor_single_cell.malignant_assignments %}
+Malignant-cell barcode assignments:
+{% for a in tumor_single_cell.malignant_assignments %}
+  - {{ a.timepoint }} | {{ a.specimen_id }} ({{ a.sorted_fraction }}): method={{ a.annotation_method }}, annotated={{ 'yes' if a.annotation_available else 'no' }}, malignant={{ a.evaluable_malignant_cells if a.evaluable_malignant_cells is not none else 'n/a' }}, ambiguous={{ a.ambiguous_cells if a.ambiguous_cells is not none else 'n/a' }}, total={{ a.total_assayed_barcodes if a.total_assayed_barcodes is not none else 'n/a' }}{% if a.malignant_subclusters %}, subclusters={{ a.malignant_subclusters | join(',') }}{% endif %}{% if a.limitation %} | limitation: {{ a.limitation }}{% endif %}{{ '' }}
+{% endfor %}
+{% endif %}
+{% if tumor_single_cell.target_rows %}
+Target x timepoint single-cell evidence ({{ tumor_single_cell.ordered_timepoints | join(' -> ') }}):
+{% for row in tumor_single_cell.target_rows %}
+  {{ row.gene_name }} [{{ row.target_id }}, {{ row.target_kind }}, {{ 'used_in_ranking' if row.used_in_ranking else 'context_only' }}{% if row.ambiguity_flags %}, flags={{ row.ambiguity_flags | join(',') }}{% endif %}{% if row.shared_product_genes %}, shared_product={{ row.shared_product_genes | join(',') }}{% endif %}]:
+{% for cell in row.cells %}
+    {{ tumor_single_cell.ordered_timepoints[loop.index0] }}: {{ cell }}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% if tumor_single_cell.design_comparison %}
+{% set dc = tumor_single_cell.design_comparison %}
+Same-budget design comparison ({{ dc.baseline_label }} vs {{ dc.single_cell_label }}):
+  Budget: {{ dc.declared_budget | tojson }}{% if dc.policy_name %}; policy={{ dc.policy_name }}{% endif %}{{ '' }}
+  Summary: {{ dc.summary_note }}
+{% for ch in dc.changes %}
+  - {{ ch.target_id }}: {{ ch.change_type }} (rank {{ ch.baseline_rank if ch.baseline_rank is not none else 'none' }} -> {{ ch.single_cell_rank if ch.single_cell_rank is not none else 'none' }}){% if ch.sequence %} [{{ ch.sequence }}]{% endif %} | {{ ch.reason }}
+{% endfor %}
+{% endif %}
