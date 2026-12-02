@@ -171,11 +171,18 @@ def maybe_combine_cis_snvs(variants, args):
         samples = list(getattr(variants, "samples", ()))
         if len(samples) == 1:
             sample = samples[0]
+        elif len(samples) == 0:
+            raise ValueError(
+                "--combine-cis-snvs requires --tumor-sample-name with phased VCF "
+                "genotypes (GT/PS/PGT), but the input has 0 VCF sample(s) (site-only "
+                "VCF). Pre-merge cis MNV records or supply a tumor RNA --bam for "
+                "read-backed phasing."
+            )
         else:
             raise ValueError(
                 "--combine-cis-snvs requires --tumor-sample-name when the "
                 "input has %d VCF sample(s) (found: %s)"
-                % (len(samples), ", ".join(samples) if samples else "none")
+                % (len(samples), ", ".join(samples))
             )
     combined = combine_cis_snvs(variants, sample=sample)
     if len(combined) != len(variants):
@@ -2370,20 +2377,38 @@ def main(args_list=None):
             _LOGGING_SCOPE_LOCAL.in_main = previous
 
 
-def _dna_only_isovar_results(variants, germline_variants=None):
+def _dna_only_isovar_results(variants, germline_variants=None, phase_resolver=None):
     """Build RNA-free IsovarResult shells for DNA-only direct runs without a BAM."""
     from isovar import IsovarResult, ReadEvidence
     from ..mutant_protein_fragment import resolve_germline_context
 
     germline_context = resolve_germline_context(germline_variants)
+    phased_effects_by_variant = {}
+    if phase_resolver is not None and len(variants) > 0:
+        from varcode import VariantCollection
+        from isovar.effect_prediction import _top_phased_effect_for_variant
+
+        effect_kwargs = {"raise_on_error": False, "phase_resolver": phase_resolver}
+        if germline_context is not None:
+            effect_kwargs["germline"] = germline_context
+        collection = VariantCollection(list(variants))
+        all_effects = collection.effects(**effect_kwargs)
+        for variant in variants:
+            top = _top_phased_effect_for_variant(variant, all_effects)
+            if top is not None:
+                phased_effects_by_variant[variant] = top
+
     results = []
     for variant in variants:
-        effects = (
-            variant.effects(germline=germline_context)
-            if germline_context is not None
-            else variant.effects()
-        )
-        predicted_effect = effects.top_priority_effect() if effects else None
+        if variant in phased_effects_by_variant:
+            predicted_effect = phased_effects_by_variant[variant]
+        else:
+            effects = (
+                variant.effects(germline=germline_context)
+                if germline_context is not None
+                else variant.effects()
+            )
+            predicted_effect = effects.top_priority_effect() if effects else None
         read_evidence = ReadEvidence(
             trimmed_base1_start=variant.start,
             trimmed_ref=getattr(variant, 'ref', '') or '',

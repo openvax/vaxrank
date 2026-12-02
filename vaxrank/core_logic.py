@@ -23,6 +23,10 @@ from isovar import IsovarResult
 from mhctools.base_predictor import BasePredictor
 from topiary import TopiaryPredictor
 
+from .cis_phasing import (
+    reconcile_cis_somatic_isovar_results,
+    warn_if_focal_patient_background_with_cis_somatic,
+)
 from .epitope_config import EpitopeConfig
 from .vaccine_config import VaccineConfig
 from .manufacturability_config import ManufacturabilityConfig
@@ -58,6 +62,7 @@ def run_vaxrank(
     patient_background=None,
     annotate=None,
     germline_variants=None,
+    phase_resolver=None,
 ):
     """
     Parameters
@@ -122,6 +127,7 @@ def run_vaxrank(
         if patient_background.export['baseline_policy'] != epitope_config.patient_background_baseline:
             raise ValueError('Patient-background evidence and configured baseline disagree')
         isovar_results = list(isovar_results)
+        warn_if_focal_patient_background_with_cis_somatic(isovar_results, epitope_config)
         comparison_contexts = patient_background.contexts_for_results(isovar_results)
         if epitope_dataset is not None:
             epitope_dataset.selection.setdefault('source_evidence', {}).update(patient_background.source_evidence)
@@ -143,6 +149,7 @@ def run_vaxrank(
         patient_background_contexts=comparison_contexts,
         annotate=annotate,
         germline_variants=germline_variants,
+        **({"phase_resolver": phase_resolver} if phase_resolver is not None else {}),
     )
     ranked_list = ranked_vaccine_peptides(variant_to_vaccine_peptides_dict)
 
@@ -173,6 +180,7 @@ def create_vaccine_peptides_dict(
     patient_background_contexts=None,
     annotate=None,
     germline_variants=None,
+    phase_resolver=None,
 ):
     """
     Parameters
@@ -210,14 +218,22 @@ def create_vaccine_peptides_dict(
     """
     germline_context = resolve_germline_context(germline_variants)
     germline_overlay = GermlineProteomeOverlay.from_variants(germline_context)
+    reconciled = reconcile_cis_somatic_isovar_results(
+        isovar_results,
+        allow_dna_only_fallback=allow_dna_only_fallback,
+        germline_context=germline_context,
+        phase_resolver=phase_resolver,
+    )
     require_target_epitopes = (
         vaccine_config.require_target_epitopes_in_variant
         if vaccine_config is not None else True
     )
     vaccine_peptides_dict = {}
     with redirect_logging_for_progress():
-        for isovar_result in progress(isovar_results, "Selecting vaccine peptides", "variant"):
+        for isovar_result in progress(reconciled.results, "Selecting vaccine peptides", "variant"):
             variant = isovar_result.variant
+            effect_override = reconciled.effect_overrides.get(id(isovar_result))
+            co_somatic = reconciled.co_somatic_by_id.get(id(isovar_result), ())
             vaccine_peptides = vaccine_peptides_for_variant(
                 isovar_result=isovar_result,
                 mhc_predictor=mhc_predictor,
@@ -240,6 +256,10 @@ def create_vaccine_peptides_dict(
                    if germline_context is not None else {}),
                 **({'germline_proteome_overlay': germline_overlay}
                    if germline_overlay is not None else {}),
+                **({'predicted_effect_override': effect_override}
+                   if effect_override is not None else {}),
+                **({'co_somatic_variants': co_somatic}
+                   if co_somatic else {}),
             )
 
             if not vaccine_peptides:
@@ -271,6 +291,8 @@ def vaccine_peptides_for_variant(
     annotate=None,
     germline_variants=None,
     germline_proteome_overlay=None,
+    predicted_effect_override=None,
+    co_somatic_variants=(),
 ):
     """
     Parameters
@@ -305,7 +327,14 @@ def vaccine_peptides_for_variant(
     variant = isovar_result.variant
 
     if isovar_result.passes_all_filters:
-        long_protein_fragment = MutantProteinFragment.from_isovar_result(isovar_result)
+        from_isovar_kwargs = {}
+        if predicted_effect_override is not None:
+            from_isovar_kwargs["annotated_effect"] = predicted_effect_override
+        if co_somatic_variants:
+            from_isovar_kwargs["co_somatic_variants"] = co_somatic_variants
+        long_protein_fragment = MutantProteinFragment.from_isovar_result(
+            isovar_result, **from_isovar_kwargs
+        )
         if long_protein_fragment is None:
             logger.info(
                 "RNA assembly produced no protein fragment for %s",
@@ -318,7 +347,11 @@ def vaccine_peptides_for_variant(
         protein_sequence_length = (
             vc.preferred_peptide_length + 2 * vc.padding_around_mutation)
         germline_context = resolve_germline_context(germline_variants)
-        supplied_effect = isovar_result.predicted_effect
+        supplied_effect = (
+            predicted_effect_override
+            if predicted_effect_override is not None
+            else isovar_result.predicted_effect
+        )
         if effect_needs_germline_reannotation(variant, supplied_effect, germline_context):
             dna_effects = None
         elif supplied_effect is not None:
@@ -328,7 +361,8 @@ def vaccine_peptides_for_variant(
         long_protein_fragment = MutantProteinFragment.from_variant_dna(
             variant, protein_sequence_length,
             effects=dna_effects,
-            germline=germline_context)
+            germline=germline_context,
+            **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}))
         if long_protein_fragment is None:
             logger.info(
                 "DNA-only fallback produced no protein fragment for %s",
