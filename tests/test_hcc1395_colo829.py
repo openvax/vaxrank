@@ -36,7 +36,7 @@ def _grch38():
 def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     """HCC1395/BL SEQC2 chr11:64320895 T>C (PRDX5 p.F157L):
     - ONT cDNA SRR23456710 reconstructs local mutant protein GKVRLLADPTGALGKETDLLLDDSL
-      (L at [12, 13), 24 alt reads, 6 fragments) and produces ranked peptide windows
+      (L at [12, 13), 22 alt reads / 22 alt fragments, 6 supporting fragments) and produces ranked peptide windows
       containing the somatic L substitution.
     - ONT direct RNA SRR23456709 has 18 alt reads but 0 default translations,
       exercising the explicit no-RNA-protein path (0 ranked vaccine peptides).
@@ -152,7 +152,7 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
 def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypatch):
     """COLO829/BL SMaHT somatic calls + CCLE paired RNA SRR8615617:
     - NAXD p.P205S (chr13:110634738 C>T) reconstructs LWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAV
-      (S at [20, 21), 81 Isovar alt reads, 59 supporting fragments) and ranks with
+      (S at [20, 21), 94 alt reads / 78 alt fragments, 59 supporting fragments) and ranks with
       the somatic S residue inside the vaccine window.
     - SH3BP4 (chr2:235053593 C>T, 3 alt reads, 0 translated proteins) and an
       unexpressed locus control (0 RNA reads) stay excluded under RNA-backed ranking.
