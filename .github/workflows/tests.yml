@@ -47,6 +47,7 @@ jobs:
       PYENSEMBL_CACHE_DIR: ${{ github.workspace }}/.ci-cache/pyensembl
       VAXRANK_REF_PEPTIDES_DIR: ${{ github.workspace }}/.ci-cache/vaxrank
       OSTEOSARC_CACHE: ${{ github.workspace }}/.ci-cache/osteosarc
+      ONCOREF_CACHE_DIR: ${{ github.workspace }}/.ci-cache/oncoref
     strategy:
       fail-fast: true
       matrix:
@@ -112,6 +113,18 @@ jobs:
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
           key: openvax-v1-${{ steps.openvax-v1.outputs.manifest }}
+      - name: Key the OncoRef data bundle by its pinned release
+        id: oncoref-data
+        run: |
+          echo "version=$(python -c 'from oncoref.data_bundle import DATA_VERSION, SOURCE_MATRIX_VERSION; print(f"{DATA_VERSION}-{SOURCE_MATRIX_VERSION}")')" >> "$GITHUB_OUTPUT"
+      - name: Restore OncoRef data bundle
+        id: oncoref-data-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-cache/oncoref
+          key: oncoref-data-v1-${{ steps.oncoref-data.outputs.version }}
+      - name: Prefetch and verify OncoRef data bundle
+        run: python scripts/prefetch_oncoref_data.py
       - name: Install wkhtmltopdf
         timeout-minutes: 5
         run: bash scripts/install_wkhtmltopdf.sh
@@ -188,6 +201,12 @@ jobs:
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
           key: ${{ steps.openvax-v1-cache.outputs.cache-primary-key }}
+      - name: Save OncoRef data bundle
+        if: matrix.python-version == '3.12' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .ci-cache/oncoref
+          key: ${{ steps.oncoref-data-cache.outputs.cache-primary-key }}
       - name: Save Ensembl genome data
         if: matrix.python-version == '3.12' && steps.pyensembl-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
