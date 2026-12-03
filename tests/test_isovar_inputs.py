@@ -873,3 +873,50 @@ def test_annotated_orf_nullable_code_preserves_native_producer_semantics():
         _translation('ATGTTTTAA', 'MM', True, table=None)
     with pytest.raises(ValueError, match='Unsupported'):
         _translation('ATGTTTTAA', 'MF', True, table=999)
+
+
+def test_nc_orf_antigens_from_isovar_results_and_bundled_catalog_request(tmp_path, monkeypatch):
+    """Isovar 1.106+ nc_orf_result payloads adapt cleanly into AntigenDataset."""
+    from types import SimpleNamespace
+    import isovar
+    from vaxrank import nc_orf_antigens_from_isovar_results
+
+    variant_orfs_result = result('ncorf')
+    assessed = SimpleNamespace(
+        nc_orf_result=dict(
+            status='assessed',
+            overlapping_models=1,
+            bound_models=1,
+            unresolved_models=[],
+            result=variant_orfs_result,
+        )
+    )
+    unassessed = SimpleNamespace(nc_orf_result=None)
+    no_reads = SimpleNamespace(
+        nc_orf_result=dict(status='no_alt_reads', overlapping_models=1, bound_models=None, result=None)
+    )
+
+    dataset = nc_orf_antigens_from_isovar_results(
+        [unassessed, no_reads, assessed],
+        somatic=True,
+    )
+    assert len(dataset.source_evidence) == 1
+    assert len(dataset.antigens) == 1
+    antigen, = dataset.antigens.values()
+    assert antigen.amino_acids == variant_orfs_result['protein_candidates'][0]['protein_sequence']
+
+    # Bundled catalog request in _reconstruct_catalog_input uses resolve_nc_orf_catalog
+    # without requiring expected_sha256, and raises cleanly when genome doesn't match.
+    req_path = tmp_path / 'bundled_request.json'
+    req_path.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA,
+        somatic=True,
+        scope=dict(sample_id='sample'),
+        reconstruct=dict(
+            family='variant_orfs',
+            inputs=dict(vcf='somatic.vcf', bam='reads.bam', catalog='bundled'),
+        ),
+    )))
+    monkeypatch.setattr(isovar, 'resolve_nc_orf_catalog', lambda spec, genome=None: (None, None))
+    with pytest.raises(ValueError, match='Bundled ORFdata ncORF catalogue does not match'):
+        load_isovar_input(req_path, genome=SimpleNamespace(reference_name='GRCh37'))

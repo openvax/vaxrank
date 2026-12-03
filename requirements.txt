@@ -40,7 +40,9 @@ pyensembl>=2.35.0,<3.0.0
 # Candidate.has_enumerated_outcomes, paired candidate_provenance with signed
 # coordinate runs, and effect_serialization_classes(effect_graph_only=True)
 # (openvax/varcode#810, openvax/vaxrank#1006).
-varcode>=13.8.0,<15.0.0
+# 14.1.0 unifies EffectCandidate / outcomes and supports cis-phased reconstruction
+# alongside isovar>=1.106.0 and topiary>=5.126.0.
+varcode>=14.1.0,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.
@@ -55,7 +57,9 @@ varcode>=13.8.0,<15.0.0
 # 1.105.0 accepts germline_variants, co_somatic_variants, and KnownVariants in
 # reconstruct_variant_orfs and emits phasing provenance (openvax/isovar#768,
 # openvax/vaxrank#1012).
-isovar>=1.105.0,<2.0.0
+# 1.106.0 adopts varcode>=14.1.0 and enables default bundled orfdata GRCh38
+# ncORF/uORF screening in run_isovar (openvax/isovar#773).
+isovar>=1.106.0,<2.0.0
 # 3.33.5 makes bundled YAML loading independent of the host locale.
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 accepts separate --mhc-alleles arguments through the shared parser.
@@ -94,7 +98,9 @@ mhctools>=4.8.1,<5.0.0
 # protein resolution (vaxrank#836).
 # 5.113.6 lifts the varcode<12 cap to support varcode>=12.0.1.
 # 5.122.0 adopts varcode>=13.0.2 EffectCandidate / MutantTranscript provenance.
-topiary>=5.122.0,<6.0.0
+# 5.126.0 adopts varcode>=14.1.0, oncoref.cta_selection, and isovar>=1.106.0
+# phasing provenance and bundled ncORF screening.
+topiary>=5.126.0,<6.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable
@@ -110,7 +116,8 @@ serializable>=1.1.0,<2.0.0
 # evidence retains its original decisions for offline replay.
 oncoref>=1.38.0,<2.0.0
 # 0.53.0 returns native pyensembl.Genome instances from load_genome().
-orfdata>=0.53.0,<1.0.0
+# 0.63.4 ships the bundled human GRCh38 ncORF/uORF catalog used by isovar>=1.106.0.
+orfdata>=0.63.4,<1.0.0
 # vaxrank.peptide_context imports packaging.version for PEP 440 ordering
 # of predictor_version strings. Always pulled in transitively via setuptools
 # / pip, but pinned explicitly so minimal / --no-deps installs don't break

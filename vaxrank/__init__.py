@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     )
     from .isovar_input import (
         load_isovar_input as load_isovar_input,
+        nc_orf_antigens_from_isovar_results as nc_orf_antigens_from_isovar_results,
         reconstruct_isovar_antigens as reconstruct_isovar_antigens,
     )
     from .isovar_options import (
@@ -232,6 +233,7 @@ _LAZY_EXPORTS = {
     "fusion_antigens_from_isovar": (".isovar_fusion", "fusion_antigens_from_isovar"),
     "antigens_from_isovar": (".isovar_antigens", "antigens_from_isovar"),
     "load_isovar_input": (".isovar_input", "load_isovar_input"),
+    "nc_orf_antigens_from_isovar_results": (".isovar_input", "nc_orf_antigens_from_isovar_results"),
     "reconstruct_isovar_antigens": (".isovar_input", "reconstruct_isovar_antigens"),
     "IsovarAdmission": (".isovar_options", "IsovarAdmission"),
     "IsovarSourceOptions": (".isovar_options", "IsovarSourceOptions"),

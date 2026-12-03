@@ -34,6 +34,7 @@ def run_config(monkeypatch, tmp_path):
         captured["creator"] = kwargs["protein_sequence_creator"]
         captured["germline_variants"] = kwargs["germline_variants"]
         captured["phasing"] = {k: v for k, v in kwargs.items() if "phasing" in k}
+        captured["nc_orf_catalog"] = kwargs.get("nc_orf_catalog")
         return []
 
     monkeypatch.setattr(entry_point, "run_isovar", capture)
@@ -49,6 +50,7 @@ def run_config(monkeypatch, tmp_path):
         result = run_vaxrank_from_parsed_args(args)
         run.germline_variants = captured["germline_variants"]
         run.phasing = captured["phasing"]
+        run.nc_orf_catalog = captured["nc_orf_catalog"]
         return args, captured["creator"], result
 
     return run
@@ -252,3 +254,15 @@ def test_directional_phasing_calibration_reaches_isovar(run_config, monkeypatch,
                 "--phasing-error-rates", str(profile)])
     assert run_config.phasing == dict(phasing_error_rate=0.03, max_p_value_for_phasing=0.01,
                                      phasing_error_rates={variant: (0.1, 0.02)})
+
+
+def test_nc_orf_catalog_flag_reaches_isovar(run_config):
+    """--nc-orf-catalog defaults to 'bundled', supports 'none' opt-out, and forwards paths."""
+    run_config()
+    assert run_config.nc_orf_catalog == "bundled"
+
+    run_config(["--nc-orf-catalog", "none"])
+    assert run_config.nc_orf_catalog is None
+
+    run_config(["--nc-orf-catalog", "/tmp/custom-ncorfs.json.gz"])
+    assert run_config.nc_orf_catalog == "/tmp/custom-ncorfs.json.gz"

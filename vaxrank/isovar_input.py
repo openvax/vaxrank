@@ -203,7 +203,7 @@ def _request_inputs(family, inputs, genome, base, stack):
 
 
 def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
-    """Apply one pinned ORFdata catalogue to all overlapping VCF variants."""
+    """Apply a bundled or pinned ORFdata catalogue to all overlapping VCF variants."""
     import isovar
     from varcode import load_vcf
     from orfdata import load_catalog
@@ -211,14 +211,24 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     from isovar.default_parameters import NUM_RNA_DECOMPRESSION_THREADS
     from .antigen_input import AntigenDataset
     allowed = {'vcf', 'bam', 'catalog', 'expected_sha256', 'num_rna_decompression_threads', 'germline_vcf'}
-    if set(inputs) - allowed or not {'vcf', 'bam', 'catalog', 'expected_sha256'} <= set(inputs):
+    catalog_spec = inputs.get('catalog')
+    using_bundled = catalog_spec in ('bundled', True)
+    required = {'vcf', 'bam', 'catalog'} if using_bundled else {'vcf', 'bam', 'catalog', 'expected_sha256'}
+    if set(inputs) - allowed or not required <= set(inputs):
         raise ValueError(
-            'Catalogue reconstruction requires vcf, bam, catalog and expected_sha256 '
-            '(optional: germline_vcf, num_rna_decompression_threads)'
+            'Catalogue reconstruction requires vcf, bam, catalog (and expected_sha256 unless '
+            'catalog="bundled"; optional: germline_vcf, num_rna_decompression_threads)'
         )
     if genome is None:
         raise ValueError('Catalogue reconstruction requires a selected host annotation')
-    catalog = load_catalog(_resolve_path(inputs['catalog'], base), expected_sha256=inputs['expected_sha256'])
+    if using_bundled:
+        catalog, _index = isovar.resolve_nc_orf_catalog('bundled', genome=genome)
+        if catalog is None:
+            raise ValueError(
+                f'Bundled ORFdata ncORF catalogue does not match host annotation {getattr(genome, "reference_name", genome)!r}'
+            )
+    else:
+        catalog = load_catalog(_resolve_path(catalog_spec, base), expected_sha256=inputs['expected_sha256'])
     variants = load_vcf(_resolve_path(inputs['vcf'], base), genome=genome)
     germline_vcf = inputs.get('germline_vcf')
     germline_path = _resolve_path(germline_vcf, base) if germline_vcf is not None else None
@@ -315,3 +325,56 @@ def load_isovar_input(path, *, scope=None, genome=None, options=None, configured
         for evidence in dataset.source_evidence.values():
             evidence['reconstruction']['request'] = json.loads(json.dumps(request))
     return dataset
+
+
+def nc_orf_antigens_from_isovar_results(
+    isovar_results,
+    *,
+    scope=None,
+    species='',
+    somatic=False,
+    options=None,
+    tumor_specificity=None,
+    candidate_attestations=None,
+    normal_observations=(),
+    candidate_normal_observations=None,
+    normal_conflict_policy='hold_for_review',
+):
+    """Adapt bundled or explicit ``IsovarResult.nc_orf_result`` outputs into an ``AntigenDataset``.
+
+    In Isovar >= 1.106.0, ``run_isovar(..., nc_orf_catalog="bundled")`` screens
+    overlapping GRCh38 ORFdata ncORF/uORF models by default and attaches
+    ``result.nc_orf_result["result"]`` in the ``isovar.variant_orfs.v1`` schema.
+    This adapter validates and combines every assessed ncORF result through
+    :func:`antigens_from_isovar`, retaining read/fragment support, cis-phasing
+    provenance, and explicit admission evidence.
+    """
+    from .antigen_input import AntigenDataset
+
+    resolved_scope = scope or InputScope()
+    combined = AntigenDataset({}, scope=resolved_scope)
+    for isovar_result in isovar_results:
+        nc_orf_result = getattr(isovar_result, 'nc_orf_result', None)
+        if not isinstance(nc_orf_result, dict):
+            continue
+        inner = nc_orf_result.get('result')
+        if not isinstance(inner, dict):
+            continue
+        dataset = antigens_from_isovar(
+            inner,
+            scope=resolved_scope,
+            species=species,
+            somatic=somatic,
+            options=options,
+            tumor_specificity=tumor_specificity,
+            candidate_attestations=candidate_attestations,
+            normal_observations=normal_observations,
+            candidate_normal_observations=candidate_normal_observations,
+            normal_conflict_policy=normal_conflict_policy,
+        )
+        for name, antigen in dataset.antigens.items():
+            if name in combined.antigens and combined.antigens[name] != antigen:
+                raise ValueError('Isovar ncORF results produced conflicting candidate identities')
+            combined.antigens[name] = antigen
+        combined.source_evidence.update(dataset.source_evidence)
+    return combined
