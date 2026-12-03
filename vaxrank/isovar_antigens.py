@@ -165,7 +165,13 @@ def _variants(result):
                           competing_reference_frames=len(frames[row['rna_candidate_id']]),
                           sequence_extent=row['sequence_extent'], translation_table=table,
                           **({'translation_table_source': row['translation_table_source']}
-                             if result['schema'] == 'isovar.variant_rna_orfs.v2' else {})))
+                             if result['schema'] == 'isovar.variant_rna_orfs.v2' else {}),
+                          **{key: row[key] for key in (
+                              'observed_edits',
+                              'phased_germline_variants',
+                              'phased_co_somatic_variants',
+                              'unexplained_edit_count',
+                          ) if key in row}))
 
 
 def _sv_support(support, result, scope):

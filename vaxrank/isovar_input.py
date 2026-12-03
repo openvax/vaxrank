@@ -90,6 +90,7 @@ def reconstruct_isovar_antigens(family, *, inputs, options=None, scope=None, spe
                  'event_id', 'reference_name', 'donor', 'acceptor', 'regions', 'event_provenance',
                  'read_collector', 'protein_sequence_creator', 'isovar_results', 'alignment_header',
                  'library_index', 'read_filter_identity',
+                 'germline_variants', 'co_somatic_variants', 'known_variants',
                  'cell_labels', 'base_quality_policy', 'rna_support_scopes', 'scratch_dir', 'reference_cache')
     controls = producer_options(function, options.reconstruction, exclude=data_keys,
                                 nullable=('reference_profile',) if family == 'viral' else ())
@@ -162,6 +163,25 @@ def _request_inputs(family, inputs, genome, base, stack):
         from varcode import Variant
         data['reference_orfs'] = _reference_orfs(data['reference_orfs'], genome, base)
         data['variant'] = Variant(genome=genome, **data['variant'])
+        if 'germline_vcf' in data:
+            if 'germline_variants' in data or 'known_variants' in data:
+                raise ValueError('Declare germline_vcf without germline_variants or known_variants')
+            germline_vcf = data.pop('germline_vcf')
+            if germline_vcf is not None:
+                data['germline_variants'] = _resolve_path(germline_vcf, base)
+        if 'co_somatic_vcf' in data:
+            if 'co_somatic_variants' in data or 'known_variants' in data:
+                raise ValueError('Declare co_somatic_vcf without co_somatic_variants or known_variants')
+            co_somatic_vcf = data.pop('co_somatic_vcf')
+            if co_somatic_vcf is not None:
+                data['co_somatic_variants'] = _resolve_path(co_somatic_vcf, base)
+        elif 'co_somatic_variants' in data and data['co_somatic_variants'] is not None:
+            if 'known_variants' in data:
+                raise ValueError('Declare co_somatic_variants without known_variants')
+            data['co_somatic_variants'] = [
+                Variant(genome=genome, **entry) if isinstance(entry, dict) else entry
+                for entry in data['co_somatic_variants']
+            ]
     elif family == 'sv':
         from isovar.sv_rna import sv_rna_input_from_dict
         event = data.pop('event')
@@ -184,18 +204,30 @@ def _request_inputs(family, inputs, genome, base, stack):
 
 def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     """Apply one pinned ORFdata catalogue to all overlapping VCF variants."""
+    import isovar
     from varcode import load_vcf
     from orfdata import load_catalog
     from isovar.cli.rna_args import alignment_file_from_args
     from isovar.default_parameters import NUM_RNA_DECOMPRESSION_THREADS
     from .antigen_input import AntigenDataset
-    allowed = {'vcf', 'bam', 'catalog', 'expected_sha256', 'num_rna_decompression_threads'}
+    allowed = {'vcf', 'bam', 'catalog', 'expected_sha256', 'num_rna_decompression_threads', 'germline_vcf'}
     if set(inputs) - allowed or not {'vcf', 'bam', 'catalog', 'expected_sha256'} <= set(inputs):
-        raise ValueError('Catalogue reconstruction requires vcf, bam, catalog and expected_sha256')
+        raise ValueError(
+            'Catalogue reconstruction requires vcf, bam, catalog and expected_sha256 '
+            '(optional: germline_vcf, num_rna_decompression_threads)'
+        )
     if genome is None:
         raise ValueError('Catalogue reconstruction requires a selected host annotation')
     catalog = load_catalog(_resolve_path(inputs['catalog'], base), expected_sha256=inputs['expected_sha256'])
     variants = load_vcf(_resolve_path(inputs['vcf'], base), genome=genome)
+    germline_vcf = inputs.get('germline_vcf')
+    germline_path = _resolve_path(germline_vcf, base) if germline_vcf is not None else None
+    germline_variants = load_vcf(germline_path, genome=genome) if germline_path is not None else None
+    known_variants = (
+        isovar.KnownVariants(somatic=variants, germline=germline_variants or ())
+        if germline_variants is not None or len(variants) > 1
+        else None
+    )
     scope = adapter['scope']
     if not scope.sample_id:
         raise ValueError('Catalogue reconstruction requires a declared RNA sample_id')
@@ -205,9 +237,15 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
                                                     NUM_RNA_DECOMPRESSION_THREADS))) as bam:
         for variant in variants:
             references = [orf for transcript in variant.transcripts for orf in catalog.for_transcript(transcript)]
+            call_inputs = dict(variant=variant, bam=bam, reference_orfs=references,
+                               sample_id=scope.sample_id, source=str(inputs['bam']))
+            if known_variants is not None:
+                call_inputs['known_variants'] = known_variants
             dataset = reconstruct_isovar_antigens('variant_orfs', options=options, **adapter,
-                inputs=dict(variant=variant, bam=bam, reference_orfs=references,
-                            sample_id=scope.sample_id, source=str(inputs['bam'])))
+                inputs=call_inputs)
+            if germline_path is not None:
+                for evidence in dataset.source_evidence.values():
+                    evidence['reconstruction']['germline_vcf'] = germline_path
             for name, antigen in dataset.antigens.items():
                 if name in result.antigens and result.antigens[name] != antigen:
                     raise ValueError('Catalogue variants produced conflicting candidate identities')

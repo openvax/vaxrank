@@ -52,7 +52,10 @@ varcode>=13.8.0,<14.0.0
 # 1.102.0 forwards GermlineContext to top_varcode_effect and refines
 # predicted_effect with MolecularPhaseResolver after RNA read phasing
 # (openvax/isovar#758, #760; openvax/vaxrank#1009, #1010).
-isovar>=1.102.0,<2.0.0
+# 1.105.0 accepts germline_variants, co_somatic_variants, and KnownVariants in
+# reconstruct_variant_orfs and emits phasing provenance (openvax/isovar#768,
+# openvax/vaxrank#1012).
+isovar>=1.105.0,<2.0.0
 # 3.33.5 makes bundled YAML loading independent of the host locale.
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 accepts separate --mhc-alleles arguments through the shared parser.
