@@ -502,6 +502,189 @@ def test_one_catalog_request_reconstructs_vcf_without_per_variant_envelopes(vari
     assert evidence['reconstruction']['request']['inputs']['vcf'] == 'somatic.vcf'
 
 
+def test_catalog_and_single_variant_requests_forward_germline_and_co_somatic_phasing(variant_inputs, tmp_path):
+    import hashlib
+    import pysam
+    from isovar import KnownVariants
+    from orfdata import ORFCatalog, ORFRecord
+
+    reference, = variant_inputs['reference_orfs']
+    genome = variant_inputs['variant'].genome
+    catalog_path = tmp_path / 'catalog.json'
+    exported = reference.to_dict()
+    record = ORFRecord(
+        orf_id='catalog-orf', gene_id='G', gene_name='NONCODING', transcript_id='T',
+        contig='1', strand='+', coding_blocks=tuple(map(tuple, exported['coding_blocks'])),
+        protein_sequence=exported['protein_sequence'], biotype='lncRNA_ORF', ribosome_studies=(), peptides=(),
+        genome_build=reference.context.genome_build, species=reference.context.species,
+        taxon_id=reference.context.taxon_id, reference_context=reference.context, source='synthetic',
+    )
+    ORFCatalog([record], dict(
+        genome_build=reference.context.genome_build, species=reference.context.species,
+        taxon_id=reference.context.taxon_id, coordinates='1-based-inclusive',
+        sources=['synthetic'],
+    )).save(catalog_path)
+    catalog_sha = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+
+    # Build RNA reads carrying focal somatic 1:134 C>T, cis co-somatic 1:137 C>T,
+    # and cis germline 1:140 C>T on the same haplotype (protein MAAAAAVVVAA).
+    base_seq = list(variant_inputs['read_evidence'].alt_reads[0].sequence)
+    assert base_seq[34] == 'T' and base_seq[37] == 'C' and base_seq[40] == 'C'
+    base_seq[37] = 'T'
+    base_seq[40] = 'T'
+    phased_seq = ''.join(base_seq)
+    bam_path = tmp_path / 'phased.bam'
+    with pysam.AlignmentFile(bam_path, 'wb', header={'SQ': [{'SN': '1', 'LN': 1000}]}) as bam:
+        for index in range(2):
+            read = pysam.AlignedSegment(bam.header)
+            read.query_name, read.query_sequence = 'read' + str(index), phased_seq
+            read.reference_id, read.reference_start = 0, 99
+            read.cigarstring, read.mapping_quality = str(len(phased_seq)) + 'M', 60
+            read.query_qualities = [30] * len(phased_seq)
+            bam.write(read)
+    pysam.index(str(bam_path))
+
+    vcf_header = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+    (tmp_path / 'single_somatic.vcf').write_text(vcf_header + '1\t134\t.\tC\tT\t.\tPASS\t.\n')
+    (tmp_path / 'pair_somatic.vcf').write_text(
+        vcf_header + '1\t134\t.\tC\tT\t.\tPASS\t.\n1\t137\t.\tC\tT\t.\tPASS\t.\n'
+    )
+    (tmp_path / 'germline.vcf').write_text(vcf_header + '1\t140\t.\tC\tT\t.\tPASS\t.\n')
+    (tmp_path / 'overlap_germline.vcf').write_text(vcf_header + '1\t134\t.\tC\tT\t.\tPASS\t.\n')
+
+    # 1. Without germline/co-somatic context, both cis edits remain unexplained.
+    unphased_req = tmp_path / 'unphased.json'
+    unphased_req.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA, somatic=True, scope=dict(sample_id='sample'),
+        options=dict(protein=dict(min_variant_sequence_coverage=1, max_transcript_mismatches=4)),
+        reconstruct=dict(family='variant_orfs', inputs=dict(
+            vcf='single_somatic.vcf', bam='phased.bam',
+            catalog=catalog_path.name, expected_sha256=catalog_sha,
+        )),
+    )))
+    unphased = load_isovar_input(unphased_req, genome=genome)
+    assert unphased.antigens
+    for unphased_antigen in unphased.antigens.values():
+        unphased_cand = json.loads(dict(unphased_antigen.source_metadata)['isovar_candidate'])
+        assert unphased_antigen.amino_acids == 'MAAAAAVVVAA'
+        assert unphased_cand['unexplained_edit_count'] == 2
+        assert unphased_cand['phased_germline_variants'] == []
+        assert unphased_cand['phased_co_somatic_variants'] == []
+    unphased_ev, = unphased.source_evidence.values()
+    assert unphased_ev['isovar_result']['phasing_context']['supplied'] is False
+
+    # 2. Catalogue reconstruction with germline_vcf + paired somatic VCF attributes
+    #    both cis edits cleanly and preserves phasing provenance across save/reload.
+    phased_req = tmp_path / 'phased.json'
+    phased_req.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA, somatic=True, scope=dict(sample_id='sample'),
+        options=dict(protein=dict(min_variant_sequence_coverage=1, max_transcript_mismatches=4)),
+        reconstruct=dict(family='variant_orfs', inputs=dict(
+            vcf='pair_somatic.vcf', germline_vcf='germline.vcf', bam='phased.bam',
+            catalog=catalog_path.name, expected_sha256=catalog_sha,
+        )),
+    )))
+    phased = load_isovar_input(phased_req, genome=genome)
+    assert len(phased.source_evidence) == 2
+    assert len(phased.antigens) >= 2
+    observed_co_somatic_starts = set()
+    for antigen in phased.antigens.values():
+        assert antigen.amino_acids == 'MAAAAAVVVAA'
+        cand = json.loads(dict(antigen.source_metadata)['isovar_candidate'])
+        assert cand['unexplained_edit_count'] == 0
+        assert [v['start'] for v in cand['phased_germline_variants']] == [140]
+        assert len(cand['phased_co_somatic_variants']) == 1
+        observed_co_somatic_starts.add(cand['phased_co_somatic_variants'][0]['start'])
+        assert {e['origin'] for e in cand['observed_edits']} == {
+            'nominated_variant', 'germline_variant', 'co_somatic_variant',
+        }
+    assert observed_co_somatic_starts == {134, 137}
+    for evidence in phased.source_evidence.values():
+        pctx = evidence['isovar_result']['phasing_context']
+        assert pctx['supplied'] is True
+        assert pctx['num_germline_variants'] == 1
+        assert pctx['num_co_somatic_variants'] == 1
+        assert [v['start'] for v in pctx['observed_germline_variants']] == [140]
+        assert evidence['reconstruction']['germline_vcf'] == str((tmp_path / 'germline.vcf').resolve())
+        assert evidence['reconstruction']['request']['inputs']['germline_vcf'] == 'germline.vcf'
+    saved_path = tmp_path / 'phased_antigens.json'
+    phased.save(saved_path)
+    assert AntigenDataset.load(saved_path) == phased
+
+    # 3. Single-variant variant_orfs request supports germline_vcf + co_somatic_variants.
+    single_req = tmp_path / 'single_request.json'
+    single_req.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA, somatic=True,
+        options=dict(protein=dict(min_variant_sequence_coverage=1, max_transcript_mismatches=4)),
+        reconstruct=dict(family='variant_orfs', inputs=dict(
+            bam='phased.bam', variant=dict(contig='1', start=134, ref='C', alt='T'),
+            germline_vcf='germline.vcf',
+            co_somatic_variants=[dict(contig='1', start=137, ref='C', alt='T')],
+            reference_orfs=[dict(transcript_id='T', start=15, orf_id='noncoding_orf', source='synthetic')],
+            sample_id='sample', source='synthetic',
+        )),
+    )))
+    single_phased = load_isovar_input(single_req, genome=genome)
+    single_ev, = single_phased.source_evidence.values()
+    assert single_ev['isovar_result']['phasing_context']['germline_source'] == str((tmp_path / 'germline.vcf').resolve())
+    assert single_phased.antigens
+    for single_antigen in single_phased.antigens.values():
+        single_cand = json.loads(dict(single_antigen.source_metadata)['isovar_candidate'])
+        assert single_cand['unexplained_edit_count'] == 0
+        assert [v['start'] for v in single_cand['phased_germline_variants']] == [140]
+        assert [v['start'] for v in single_cand['phased_co_somatic_variants']] == [137]
+
+    # 4. Direct Python API accepts known_variants and rejects phasing keys in options.reconstruction.
+    germline_var = Variant('1', 140, 'C', 'T', genome)
+    co_somatic_var = Variant('1', 137, 'C', 'T', genome)
+    known = KnownVariants(somatic=[variant_inputs['variant'], co_somatic_var], germline=[germline_var])
+    with pysam.AlignmentFile(bam_path, 'rb') as bam:
+        direct = reconstruct_isovar_antigens(
+            'variant_orfs',
+            inputs=dict(
+                variant=variant_inputs['variant'], bam=bam,
+                reference_orfs=variant_inputs['reference_orfs'],
+                sample_id='sample', source='synthetic', known_variants=known,
+            ),
+            options=dict(protein=dict(min_variant_sequence_coverage=1, max_transcript_mismatches=4)),
+            tumor_specificity=attestation(),
+        )
+    assert direct.antigens
+    for direct_antigen in direct.antigens.values():
+        direct_cand = json.loads(dict(direct_antigen.source_metadata)['isovar_candidate'])
+        assert direct_cand['unexplained_edit_count'] == 0
+        assert [v['start'] for v in direct_cand['phased_germline_variants']] == [140]
+        assert [v['start'] for v in direct_cand['phased_co_somatic_variants']] == [137]
+    with pytest.raises(ValueError, match='unknown or inapplicable'):
+        reconstruct_isovar_antigens(
+            'variant_orfs', inputs=variant_inputs,
+            options=dict(reconstruction=dict(germline_variants=[germline_var])),
+        )
+
+    # 5. Catalogue validation rejects overlapping somatic/germline variants and unknown keys.
+    overlap_req = tmp_path / 'overlap.json'
+    overlap_req.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA, somatic=True, scope=dict(sample_id='sample'),
+        reconstruct=dict(family='variant_orfs', inputs=dict(
+            vcf='single_somatic.vcf', germline_vcf='overlap_germline.vcf', bam='phased.bam',
+            catalog=catalog_path.name, expected_sha256=catalog_sha,
+        )),
+    )))
+    with pytest.raises(ValueError, match='both somatic and germline'):
+        load_isovar_input(overlap_req, genome=genome)
+
+    bogus_req = tmp_path / 'bogus.json'
+    bogus_req.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA, somatic=True, scope=dict(sample_id='sample'),
+        reconstruct=dict(family='variant_orfs', inputs=dict(
+            vcf='single_somatic.vcf', bam='phased.bam',
+            catalog=catalog_path.name, expected_sha256=catalog_sha, bogus=1,
+        )),
+    )))
+    with pytest.raises(ValueError, match='Catalogue reconstruction requires'):
+        load_isovar_input(bogus_req, genome=genome)
+
+
 def test_isovar_manifest_combines_fresh_sequences_and_saved_predictions(inputs, dependencies, tmp_path):
     from topiary import TopiaryPredictor
     from vaxrank.epitope_config import EpitopeConfig
