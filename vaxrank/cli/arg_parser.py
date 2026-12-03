@@ -1321,6 +1321,10 @@ def add_external_rescoring_args(arg_parser):
                             help='Predict from an Isovar result or vaxrank.isovar_input.v1 request. '
                                  'Controls: --set isovar.sources.FAMILY.admission.allow_partial=true, '
                                  'or source-specific reconstruction controls in the input file.')
+    arg_parser.add_argument('--nc-orf-catalog', default='bundled', metavar='CATALOG',
+                            help='ORFdata ncORF/uORF catalog passed to isovar.run_isovar '
+                                 '("bundled" default for GRCh38, "none"/"false" to disable, '
+                                 'or path to an ORFdata catalog JSON/JSON.gz).')
     arg_parser.add_argument('--output-antigens', metavar='JSON',
                             help='Experimental: export resolved source antigens and admission evidence, without predictions.')
     cta = arg_parser.add_argument_group('Patient CTA expression input')

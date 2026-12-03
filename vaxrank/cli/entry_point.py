@@ -2607,6 +2607,9 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         with timed_step(
                 logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
                 "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants)):
+            nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
+            if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
+                nc_orf_catalog_arg = None
             isovar_results = _lazy("run_isovar")(
                 variants=variants,
                 germline_variants=germline_variants,
@@ -2614,6 +2617,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                 read_collector=_lazy("read_collector_from_args")(args),
                 protein_sequence_creator=protein_sequence_creator,
                 filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
+                nc_orf_catalog=nc_orf_catalog_arg,
                 **_lazy("phasing_parameters_from_args")(args, variants),
             )
     else:

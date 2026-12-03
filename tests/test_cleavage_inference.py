@@ -81,8 +81,8 @@ def test_unreadable_weights_are_explicit_and_do_not_crash_the_audit(tmp_path):
     with patch("vaxrank.cleavage_inference.util.find_spec", return_value=SimpleNamespace(
             origin=str(tmp_path / "__init__.py"))), \
             patch("vaxrank.cleavage_inference.metadata.version", return_value="fixture"), \
-            patch("pathlib.Path.open", side_effect=PermissionError("weights not readable")), \
-            patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run:
+            patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run, \
+            patch("pathlib.Path.open", side_effect=PermissionError("weights not readable")):
         p, = audit_pepsickle_inputs([PeptideInput("ACDE")])
     run.assert_not_called()
     assert p.status == "unassessed" and p.error_message == "weights not readable"
