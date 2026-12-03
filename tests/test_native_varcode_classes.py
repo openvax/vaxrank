@@ -3,7 +3,8 @@
 from dataclasses import replace
 from pathlib import Path
 
-from varcode import PhasePartition, Unresolved, effect_serialization_classes
+from varcode import Unresolved, effect_serialization_classes
+from varcode.germline_phasing import PhasePartition
 from varcode.effects import Substitution, TranslocationToUnannotatedContig
 
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
@@ -19,9 +20,10 @@ ARCHIVES = Path(__file__).parent / "data" / "native-archives"
 def test_reviewed_graph_types_retain_varcode_archive_names():
     native = _varcode_graph_classes()
     registry = effect_serialization_classes()
-    for name in ("Substitution", "TranslocationToUnannotatedContig", "HypothesisLimit"):
-        key = ("varcode.effects.effect_classes", name)
-        assert native[key] is registry[key]
+    for name, cls in (("Substitution", Substitution),
+                      ("TranslocationToUnannotatedContig", TranslocationToUnannotatedContig),
+                      ("HypothesisLimit", Unresolved)):
+        assert native[("varcode.effects.effect_classes", name)] is cls
     assert TranslocationToUnannotatedContig in native.values()
     assert native[("varcode.germline", "PhasePartition")] is PhasePartition
     assert ("varcode.germline", "GermlineContext") in registry
@@ -34,9 +36,7 @@ def test_read_old_fragment_and_replay_phase_limit():
     assert type(fragment.annotated_effect) is Substitution
     assert fragment.annotated_effect.short_description == "p.L159M"
 
-    # The class named by the old writer depends on the installed Varcode.
-    cap_type = effect_serialization_classes()[("varcode.effects.effect_classes", "HypothesisLimit")]
-    limit = from_native_json((ARCHIVES / "limit-varcode-13.1.json").read_text(), cap_type)
+    limit = from_native_json((ARCHIVES / "limit-varcode-13.1.json").read_text(), Unresolved)
     current = replace(fragment, annotated_effect=limit)
     replayed = from_native_json(to_native_json(current), MutantProteinFragment)
     effect = replayed.annotated_effect
