@@ -100,7 +100,8 @@ def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_
         "torch>=2.0.0",
     ]
     expected = ([["-m", "pip", "install", "--upgrade", "pip"],
-                 ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov", "ruff"],
+                 ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov", "ruff",
+                  "ty>=1.1,<2", "pandas-stubs>=3,<4"],
                  cpu_torch,
                  ["-m", "pip", "install", ".", "topiary[weirdo]>=5.95.0,<6"],
                  ["-m", "pip", "install", "--no-cache-dir", ".", "topiary[weirdo]>=5.95.0,<6"]]
