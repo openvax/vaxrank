@@ -610,7 +610,7 @@ def log_args_summary(args):
 
     verbose = bool(getattr(args, 'verbose', False))
 
-    grouped: dict[str, list[tuple[str, object]]] = {}
+    grouped: dict[str, list[tuple[str, object, bool]]] = {}
     consumed: set[str] = set()
     for section_name, keys in _ARG_GROUPS:
         rows = []
@@ -1638,7 +1638,7 @@ def resolve_ensembl_release(args):
             import varcode.reference as varcode_reference
             split_release = (
                 getattr(varcode_reference, 'split_release', None)
-                or varcode_reference._split_release
+                or getattr(varcode_reference, '_split_release')
             )
             reference = resolve_input_genome(requested)
             pinned_release = (split_release(requested)[1] if isinstance(requested, str)
@@ -1980,12 +1980,15 @@ def _run_parsed_cli(args, args_list):
                 detected_mhc_apm_bundle, user_bundle
             )
             mhc_policy = _lazy("load_vaxrank_config")(args).get('mhc_allele_status')
-        else:
+        elif saved_mhc_bundle_dict is not None:
             status_bundle = bundle_from_dict(saved_mhc_bundle_dict)
             mhc_policy = (
-                dataset.selection.get('mhc_allele_status_policy')
+                (dataset.selection.get('mhc_allele_status_policy') if dataset is not None else None)
                 or _lazy("load_vaxrank_config")(args).get('mhc_allele_status')
             )
+        else:
+            status_bundle = None
+            mhc_policy = None
         if status_bundle is not None and not status_bundle.is_empty():
             ranked_variants_with_vaccine_peptides, mhc_status_audit = (
                 apply_mhc_allele_status_to_ranked(
@@ -2050,7 +2053,7 @@ def _run_parsed_cli(args, args_list):
         if saved_clonality_dict and not (clonality_inputs or direct_dna_requested):
             restored_bundle = ClonalityBundle.from_dict(saved_clonality_dict)
             loaded_maps.append(restored_bundle.records)
-            clonality_audit = dict(dataset.selection.get('clonality_audit') or {})
+            clonality_audit = dict((dataset.selection.get('clonality_audit') if dataset is not None else None) or {})
         else:
             for cpath in clonality_inputs:
                 loaded_maps.append(detect_and_load_clonality_file(cpath, policy=clonality_policy))
@@ -2256,7 +2259,7 @@ def _run_parsed_cli(args, args_list):
             _lazy("load_vaxrank_config")(args).get('tumor_board')
             if overrides_path or not saved_overrides_dict
             else (
-                dataset.selection.get('tumor_board_policy')
+                (dataset.selection.get('tumor_board_policy') if dataset is not None else None)
                 or _lazy("load_vaxrank_config")(args).get('tumor_board')
             )
         )
@@ -2282,15 +2285,15 @@ def _run_parsed_cli(args, args_list):
             longitudinal_observations=observations,
             policy=tb_cfg,
         )
-        if overrides_path or saved_overrides_dict:
-            loaded_overrides = (
-                load_tumor_board_overrides(overrides_path)
-                if overrides_path
-                else overrides_from_dict(
+        if overrides_path or saved_overrides_dict is not None:
+            if overrides_path:
+                loaded_overrides = load_tumor_board_overrides(overrides_path)
+            else:
+                assert saved_overrides_dict is not None
+                loaded_overrides = overrides_from_dict(
                     saved_overrides_dict,
                     source_label='dataset.selection.tumor_board_overrides_bundle',
                 )
-            )
             ranked_variants_with_vaccine_peptides, tumor_board_overrides_audit = (
                 validate_and_apply_overrides(
                     ranked_variants_with_vaccine_peptides,
@@ -2332,7 +2335,7 @@ def _run_parsed_cli(args, args_list):
                 longitudinal_observations=observations,
                 policy=tb_cfg,
             )
-        if dossier_path:
+        if dossier_path and tumor_board_dossier is not None:
             write_tumor_board_dossier(tumor_board_dossier, dossier_path)
             logger.info("Wrote tumor board dossier to %s", dossier_path)
     prediction_configuration = effective_prediction_configuration(
@@ -2447,11 +2450,12 @@ def _dna_only_isovar_results(variants, germline_variants=None, phase_resolver=No
         from varcode import VariantCollection
         from isovar.effect_prediction import _top_phased_effect_for_variant
 
-        effect_kwargs = {"raise_on_error": False, "phase_resolver": phase_resolver}
-        if germline_context is not None:
-            effect_kwargs["germline"] = germline_context
         collection = VariantCollection(list(variants))
-        all_effects = collection.effects(**effect_kwargs)
+        all_effects = collection.effects(
+            raise_on_error=False,
+            phase_resolver=phase_resolver,
+            germline=germline_context,
+        )
         for variant in variants:
             top = _top_phased_effect_for_variant(variant, all_effects)
             if top is not None:
@@ -2704,7 +2708,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         record_direct_coverage(epitope_dataset, vaxrank_results, loaded_variants,
                                window_selection_performed=capture_native,
                                filter_thresholds=_lazy("filter_threshold_dict_from_args")(args))
-    if capture_native:
+    if capture_native and epitope_dataset is not None:
         from ..construct_replay import initialize_construct_replay, capture_direct_sources
         from ..epitope_dataset import EpitopeDataset
         epitope_dataset.result = EpitopeDataset.from_predictions(epitope_dataset.epitopes).result

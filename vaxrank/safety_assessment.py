@@ -810,6 +810,7 @@ def safety_assessment_from_prediction_frame(
                 raise SafetyAssessmentError(
                     "Self-reference evidence is missing or disagrees with antigen policy")
         else:
+            assert reference_proteome is not None
             match = antigen.self_reference_match(
                 peptide, reference_proteome.contains(peptide),
                 genome_release=genome_release)

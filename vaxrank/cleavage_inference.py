@@ -78,12 +78,16 @@ def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
     if not peptides:
         return ()
     model, digest, identity_error = _pepsickle_model_identity(human_only)
-    provenance = dict(
-        backend_version=mhctools.__version__, model_asset_sha256=digest,
-        settings=(("human_only", str(human_only)), ("threshold", str(threshold)),
-                  ("model_type", "epitope"), ("proteasome_type", "agnostic"),
-                  ("upstream_context", "8"), ("downstream_context", "8"),
-                  ("isolate_subprocess", "True")))
+    backend_version = mhctools.__version__
+    settings = (
+        ("human_only", str(human_only)),
+        ("threshold", str(threshold)),
+        ("model_type", "epitope"),
+        ("proteasome_type", "agnostic"),
+        ("upstream_context", "8"),
+        ("downstream_context", "8"),
+        ("isolate_subprocess", "True"),
+    )
     eligible = tuple(dict.fromkeys(p.sequence for p in peptides
                                   if p.n_term == p.c_term == "free"))
     outputs, batch_error = {}, None
@@ -101,25 +105,28 @@ def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
         if peptide.n_term != "free" or peptide.c_term != "free":
             profile = CleavageProfile(
                 peptide, model, "unassessed", reason_codes=("unsupported_terminal_chemistry",),
-                **provenance)
+                backend_version=backend_version, model_asset_sha256=digest, settings=settings)
         elif not digest:
             profile = CleavageProfile(
                 peptide, model, "unassessed", reason_codes=("pepsickle_model_assets_unavailable",),
                 error_message=identity_error,
-                **provenance)
+                backend_version=backend_version, model_asset_sha256=digest, settings=settings)
         elif batch_error is not None:
             profile = CleavageProfile(
                 peptide, model, "failed", reason_codes=("processing_prediction_failed",),
-                error_message=batch_error, **provenance)
+                error_message=batch_error,
+                backend_version=backend_version, model_asset_sha256=digest, settings=settings)
         else:
             try:
                 profile = profile_from_residue_scores(
                     peptide, model, outputs[peptide.sequence],
-                    upstream_context=8, downstream_context=8, **provenance)
+                    upstream_context=8, downstream_context=8,
+                    backend_version=backend_version, model_asset_sha256=digest, settings=settings)
             except (TypeError, ValueError) as error:
                 profile = CleavageProfile(
                     peptide, model, "failed", reason_codes=("invalid_processing_output",),
-                    error_message=str(error), **provenance)
+                    error_message=str(error),
+                    backend_version=backend_version, model_asset_sha256=digest, settings=settings)
         profiles.append(profile)
     return tuple(profiles)
 

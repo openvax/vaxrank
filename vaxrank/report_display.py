@@ -198,7 +198,7 @@ def excluded_self_intervals(antigen, epitopes=(), *, extra_excluded=(), extra_ge
 
     source = antigen.amino_acids
     is_cta = antigen.kind == 'CTA'
-    spans = list(extra_excluded or ())
+    spans: list[tuple[int, int]] = list(extra_excluded or ())
     genes = set(extra_genes or ())
 
     for epitope in epitopes or ():

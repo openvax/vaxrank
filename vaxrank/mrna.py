@@ -881,7 +881,7 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
             cds_optimization=options.cds_optimization,
             stop_codon=(
                 STOP_CODON
-                if (cds_policy.has_active_constraints or options.avoid_patterns)
+                if (cds_policy.has_active_constraints() or options.avoid_patterns)
                 else ""
             ),
         )

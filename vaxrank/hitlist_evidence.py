@@ -3,6 +3,7 @@
 import hashlib
 from importlib.metadata import version
 import json
+from typing import Any, cast
 
 import pandas as pd
 from mhcgnomes import parse
@@ -23,11 +24,13 @@ def capture_local_hitlist_evidence(sequences, alleles):
     )
 
     peptides = sorted(set(sequences))
-    species = sorted({parse(parse_prediction_allele(allele),
-                            infer_class2_pairing=False).species.name for allele in alleles if allele})
-    evidence = dict(schema_version=1, hitlist_version=version('hitlist'),
-                    query=dict(peptides=peptides, mhc_species=species),
-                    status='not_installed', species_observations={})
+    species = sorted({cast(Any, parse(parse_prediction_allele(allele),
+                                      infer_class2_pairing=False)).species.name for allele in alleles if allele})
+    species_observations: dict[str, Any] = {}
+    evidence: dict[str, Any] = dict(
+        schema_version=1, hitlist_version=version('hitlist'),
+        query=dict(peptides=peptides, mhc_species=species),
+        status='not_installed', species_observations=species_observations)
     if not peptides or not species:
         evidence['status'] = 'no_candidates'
         return evidence
@@ -98,7 +101,7 @@ def hitlist_annotations(sequences, bundle, alleles=None, *, local_evidence=None)
         measured = observations.get(sequence, ())
         if not bundle and local_evidence and local_evidence['status'] == 'captured' and allele:
             if allele not in species_by_allele:
-                species_by_allele[allele] = parse(allele, infer_class2_pairing=False).species.name
+                species_by_allele[allele] = cast(Any, parse(allele, infer_class2_pairing=False)).species.name
             species = species_by_allele[allele]
             if sequence in queried_peptides and species in queried_species:
                 measured = local_observations.get((species, sequence), ())
@@ -183,8 +186,8 @@ class LocalHitlistLookup:
     def annotate_captured(self, frame):
         """Restore annotations on exported predictions without querying Hitlist."""
         species = frame.allele.fillna('').map(
-            lambda allele: parse(parse_prediction_allele(allele),
-                                 infer_class2_pairing=False).species.name if allele else '')
+            lambda allele: cast(Any, parse(parse_prediction_allele(allele),
+                                           infer_class2_pairing=False)).species.name if allele else '')
         for evidence in self.queries:
             query = evidence['query']
             selected = frame.peptide.isin(query['peptides']) & (species.isin(query['mhc_species']) | species.eq(''))

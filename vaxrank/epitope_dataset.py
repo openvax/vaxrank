@@ -4,10 +4,12 @@ Topiary owns the table and its encoding. Native Vaxrank objects supplement it;
 they never replace source rows or reconstruct missing biological evidence.
 """
 
+from collections import OrderedDict
 from copy import deepcopy
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import msgspec
 import pandas as pd
@@ -185,8 +187,8 @@ class EpitopeDataset:
     construction_reports: list = field(default_factory=list)
     direct_sources: list = field(default_factory=list)
     policy_evaluations: list = field(default_factory=list)
-    native_references: object = field(default=None, repr=False, compare=False)
-    host_reference: object = field(default=None, repr=False, compare=False)
+    native_references: Any = field(default=None, repr=False, compare=False)
+    host_reference: Any = field(default=None, repr=False, compare=False)
 
     def add_mutation(self, fragment, epitopes):
         """Capture direct predictions before vaccine windows discard context."""
@@ -490,7 +492,7 @@ class EpitopeDataset:
                 for key in keys_by_slot[slot]:
                     metadata[map_field][key] = pointer
             metadata[shared_field] = by_digest
-        extra = dict(self.result.extra)
+        extra = OrderedDict(self.result.extra)
         extra[DATASET_METADATA] = metadata
         result = TopiaryResult(self.result.df.copy(), metadata=self.result.metadata)
         result.extra = extra
@@ -682,7 +684,7 @@ def read_epitope_report(path, *, source_format, scope_declarations=None, **_):
 def dataset_ranking_result(report, epitopes, genome=None, options=None):
     """Use explicit antigen evidence with the existing construct consumer."""
     from .external_input import (
-        ExternalRankingAccumulator, ExternalVariantEntry,
+        ExternalConstructOptions, ExternalRankingAccumulator, ExternalVariantEntry,
         source_agnostic_construct_options,
     )
     from .vaccine_peptide import VaccinePeptide
@@ -692,6 +694,8 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
     from .external_report import ExternalReport, ExternalRecord
     from .external_input import lens_ranking_result, pvacseq_ranking_result
 
+    if options is None:
+        options = ExternalConstructOptions()
     source_options = source_agnostic_construct_options(options)
     accumulator = ExternalRankingAccumulator(
         require_target_epitopes=options.require_target_epitopes_in_variant)

@@ -247,11 +247,12 @@ def attach_patient_background(epitopes, predictor, context, *, baseline='focal')
         record['prediction_context'] = 'peptide_only'
         record['prediction_state'] = 'comparison_unavailable'
         if record['state'] == 'available':
-            if lengths and len(record['sequence']) not in lengths:
+            seq = record['sequence']
+            if lengths and isinstance(seq, str) and len(seq) not in lengths:
                 record['prediction_state'] = 'outside_requested_peptide_lengths'
             else:
                 record['prediction_state'] = 'no_measurements_recorded'
-                inputs[str(index)] = record['sequence']
+                inputs[str(index)] = seq
         records[index] = record
     predictions = {}
     if inputs:

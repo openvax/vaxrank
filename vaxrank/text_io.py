@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 from os import PathLike
 from pathlib import Path
+from typing import Literal
 
 GZIP_MAGIC = b"\x1f\x8b"
 DATASET_METADATA = "vaxrank_epitope_dataset"
@@ -46,7 +47,7 @@ def is_tsv_path(path: str | PathLike[str]) -> bool:
     return name.endswith(".tsv")
 
 
-def pandas_compression(path: str | PathLike[str]) -> str:
+def pandas_compression(path: str | PathLike[str]) -> Literal["gzip", "infer"]:
     """Return ``'gzip'`` when *path* has gzip magic bytes, else ``'infer'``."""
     return "gzip" if is_gzip_file(path) else "infer"
 

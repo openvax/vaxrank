@@ -87,7 +87,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass, field, replace as _dc_replace
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from packaging.version import InvalidVersion, Version
 from serializable import DataclassSerializable
@@ -282,7 +282,7 @@ class Peptide(DataclassSerializable):
     offset: int = 0
     # Nested storage; flat ``list[Prediction]`` is auto-grouped on
     # construction. Shape documented in the module docstring.
-    predictions: dict = field(default_factory=dict)
+    predictions: Any = field(default_factory=dict)
 
     def __post_init__(self):
         # ``object.__setattr__`` is the escape hatch for writing to
@@ -920,7 +920,7 @@ def candidate_epitopes_from_rows(rows) -> list["CandidateEpitope"]:
         peptide = row['peptide']
         prediction_id = row.get('prediction_id') or ''
         key = (prediction_id, peptide, row['source'], row['offset'])
-        slot = groups.get(key)
+        slot: dict[str, Any] | None = groups.get(key)
         if slot is None:
             slot = {
                 'peptide': peptide,

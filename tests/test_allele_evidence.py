@@ -460,7 +460,7 @@ def test_a_narrowing_policy_changes_the_scores(tmp_path, policy_text,
         source,
         epitope_config=EpitopeConfig(
             allele_free_evidence=policy_text,
-            score_expr="processing[mhcflurry].score")).epitopes
+            score_expr="peptide_view(processing[mhcflurry].score)")).epitopes
 
     # A*02:01 is the better binder, so it is the one 'selected' credits.
     assert scored.per_allele_scores[A] == pytest.approx(0.8)

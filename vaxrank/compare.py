@@ -807,15 +807,15 @@ def _emitted_policy_windows(entries):
 def _compare_longitudinal_selection(a, b):
     configs = [run.get("policy") or {} for run in (a, b)]
     audits = [cfg.get("longitudinal_selection") for cfg in configs]
-    if not all(audits):
-        return None
     left, right = audits
+    if not left or not right:
+        return None
     same_inputs = all(left.get(k) and left[k] == right.get(k) for k in ("candidates_sha256", "observations_sha256"))
     comparable = (a.get("ranking_basis") == b.get("ranking_basis") == SOURCE_ORDER and same_inputs
                   and all(configs[0].get(k) == configs[1].get(k) for k in
                           ("effective_vaccine_peptides", "effective_epitopes", "effective_design", "effective_constructs")))
     indices = []
-    for audit in audits:
+    for audit in (left, right):
         index = {}
         for decision in audit["decisions"]:
             for window in decision["windows"]:
@@ -827,8 +827,10 @@ def _compare_longitudinal_selection(a, b):
                     label += f" (source rank {rank})"
                 index.setdefault(key, set()).add(f"{label} [{results}]" if results else label)
         indices.append(index)
-    result = dict(policy_a=left["policy"]["name"], policy_b=right["policy"]["name"],
-                  matched_inputs_and_design=bool(comparable), modalities={})
+    modalities: dict[str, Any] = {}
+    result: dict[str, Any] = dict(
+        policy_a=left["policy"]["name"], policy_b=right["policy"]["name"],
+        matched_inputs_and_design=bool(comparable), modalities=modalities)
     for modality in ("peptide", "mrna"):
         key = modality + "_manifest"
         if any(key not in run.get("files_loaded", {}) for run in (a, b)):
@@ -840,12 +842,12 @@ def _compare_longitudinal_selection(a, b):
         for seq in sorted(emitted_a.keys() | emitted_b.keys()):
             change = "shared" if seq in emitted_a and seq in emitted_b else "lost" if seq in emitted_a else "gained"
             sources = emitted_a.get(seq, set()) | emitted_b.get(seq, set())
-            entry = dict(sequence=seq, change=change)
+            entry: dict[str, Any] = dict(sequence=seq, change=change)
             if comparable and sources:
                 for label, index in zip(("decisions_a", "decisions_b"), indices):
                     entry[label] = sorted({r for source in sources for r in index.get(source, ())})
             changes.append(entry)
-        result["modalities"][modality] = changes
+        modalities[modality] = changes
     return result
 
 
@@ -880,18 +882,18 @@ def compare_runs(
 ) -> dict[str, Any]:
     """Compare two vaxrank runs and return a structured comparison summary."""
     resolved_policy = ComparePolicy.resolve(policy)
-    bundle_a = (
-        run_a if isinstance(run_a, dict) and "ranked" in run_a
+    bundle_a: dict[str, Any] = (
+        run_a if isinstance(run_a, dict)
         else load_run_bundle(run_a, label=label_a)
     )
-    bundle_b = (
-        run_b if isinstance(run_b, dict) and "ranked" in run_b
+    bundle_b: dict[str, Any] = (
+        run_b if isinstance(run_b, dict)
         else load_run_bundle(run_b, label=label_b)
     )
     if label_a:
-        bundle_a = dict(bundle_a, label=label_a)
+        bundle_a = {**bundle_a, "label": label_a}
     if label_b:
-        bundle_b = dict(bundle_b, label=label_b)
+        bundle_b = {**bundle_b, "label": label_b}
 
     ranked_a = bundle_a["ranked"]
     ranked_b = bundle_b["ranked"]
@@ -1001,11 +1003,13 @@ def compare_runs(
             for reason in reasons:
                 attribution_counts[reason] = attribution_counts.get(reason, 0) + 1
 
-        row = {
+        ref_row = rb if rb is not None else ra
+        assert ref_row is not None
+        row: dict[str, Any] = {
             "target_key": key,
-            "source_identifier": (rb or ra)["source_identifier"],
-            "gene_name": (rb or ra)["gene_name"],
-            "source_kind": (rb or ra)["source_kind"],
+            "source_identifier": ref_row["source_identifier"],
+            "gene_name": ref_row["gene_name"],
+            "source_kind": ref_row["source_kind"],
             "status": status,
             "top_k_status": top_k_status,
             "rank_a": rank_a,
@@ -1037,7 +1041,7 @@ def compare_runs(
 
     gained_top_k.sort(key=lambda r: (r["rank_b"] or 10**9, r["target_key"]))
     lost_top_k.sort(key=lambda r: (r["rank_a"] or 10**9, r["target_key"]))
-    notable_movers.sort(key=lambda r: (-abs(r["rank_delta"] or 0), r["target_key"]))
+    notable_movers.sort(key=lambda r: (-abs(int(r["rank_delta"] or 0)), r["target_key"]))
     shifted_window_targets.sort(key=lambda r: (r["rank_b"] or 10**9, r["target_key"]))
 
     # Construct diffs

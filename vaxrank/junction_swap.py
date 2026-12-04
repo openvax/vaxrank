@@ -189,6 +189,8 @@ class JunctionSwapResult:
     cleavage_status: str = 'disabled'
     total_cost: float | None = None
     default_total_cost: float | None = None
+    default_burden: int | None = None
+    default_strong_burden: int | None = None
     policy: dict | None = None
 
     def linker_names(self):
@@ -468,6 +470,7 @@ def optimize_linkers(
             per_cand_keys.append(key)
             if best is None or key < best[0]:
                 best = (key, cand, rows)
+        assert best is not None
         key, cand, rows = best
         prediction_metadata['junction_decisions'].append(dict(
             junction_index=j, preferred_linker=cand.name,
@@ -944,6 +947,7 @@ def optimize_antigen_order_and_linkers(
                 tie_key = (cost, strong, mild, -worst, c_idx)
                 if best is None or tie_key < best[0]:
                     best = (tie_key, (cost, c_idx, strong, mild, worst, c_pen, rows))
+            assert best is not None
             edge_cost[i][j] = best[1][0]
             best_pair_choice[(i, j)] = best[1]
 
@@ -962,6 +966,7 @@ def optimize_antigen_order_and_linkers(
                 tie_key = (cost, strong, mild, -worst, c_idx)
                 if best is None or tie_key < best[0]:
                     best = (tie_key, (cost, c_idx, strong, mild, worst, c_pen, rows))
+            assert best is not None
             end_cost[i] = best[1][0]
             best_mitd_choice[i] = best[1]
 

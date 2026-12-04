@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -66,7 +66,7 @@ class ExternalRecord:
 
     key: ExternalPredictionKey
     row: dict
-    epitope: object = None
+    epitope: Any = None
 
     def with_epitope(self, epitope) -> "ExternalRecord":
         """Return a copy bound to a scored candidate epitope."""

@@ -4,16 +4,17 @@ from bisect import bisect_right
 from collections import defaultdict
 from functools import cached_property
 import hashlib
+import importlib
 import json
 from pathlib import Path
 import threading
-
-import ahocorasick
 
 from .file_digest import is_sha256_digest
 from .input_scope import InputScope, combine_scopes
 from .reference_coverage import DISCOVER_CATALOGUES, reference_coverage, validate_catalogues
 from .vaccine_antigen import SelfReferenceMatch, SelfReferenceSource
+
+ahocorasick = importlib.import_module("ahocorasick")
 
 
 class HostReference:

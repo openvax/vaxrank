@@ -1163,7 +1163,7 @@ def test_lens_processing_dsl_scores_every_patient_allele(tmp_path):
 
     scored = attach_per_allele_scores(
         epitopes,
-        EpitopeConfig(score_expr="processing[mhcflurry].score"))
+        EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)"))
     assert scored[0].per_allele_scores == {
         "HLA-A*02:01": pytest.approx(0.8),
         "HLA-B*07:02": pytest.approx(0.8),
@@ -1204,7 +1204,7 @@ def test_lens_processing_only_rows_preserve_alleles_scores_and_report_rows(
     topiary_df = epitopes_to_topiary_df(epitopes)
     assert set(topiary_df["allele"]) == {""}
     config = EpitopeConfig(
-        score_expr="processing[mhcflurry].score")
+        score_expr="peptide_view(processing[mhcflurry].score)")
     scored = attach_per_allele_scores(epitopes, config)
     assert scored[0].per_allele_scores == {
         "HLA-A*02:01": pytest.approx(0.8),
@@ -1292,7 +1292,7 @@ def test_lens_report_anchors_mixed_evidence_per_allele_and_predictor(tmp_path):
     epitopes = list(_loaded.epitopes)
     epitope = attach_per_allele_scores(
         epitopes,
-        EpitopeConfig(score_expr="processing[mhcflurry].score"),
+        EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)"),
     )[0]
     row_inputs = epitope_report_row_inputs(epitope)
     assert [
@@ -1353,7 +1353,7 @@ def test_lens_context_scores_merge_by_source_position(tmp_path):
         csv_report_path=str(csv_path),
         epitope_config=EpitopeConfig(score_expr=(
             "presentation[mhcflurry].score + "
-            "processing[mhcflurry].score")),
+            "peptide_view(processing[mhcflurry].score)")),
     )
 
     import pandas as pd

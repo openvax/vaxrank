@@ -26,7 +26,7 @@ import tempfile
 import threading
 from collections.abc import Set as AbstractSet
 from functools import lru_cache
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional, cast
 
 from pyensembl import Genome
 from .compact_kmer_index import COMPACT_INDEX_MAGIC, CompactKmerIndex
@@ -418,7 +418,7 @@ def _read_kmer_index_file(
 
             reader = ProgressReader(raw_f, pbar)
             if compressed:
-                with gzip.GzipFile(fileobj=reader) as gz:
+                with gzip.GzipFile(fileobj=cast(Any, reader)) as gz:
                     payload = gz.read()
             else:
                 chunks = []

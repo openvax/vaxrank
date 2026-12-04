@@ -23,6 +23,7 @@ remain uncluttered.
 from collections import OrderedDict, defaultdict
 import json
 import re
+from typing import Any
 
 from varcode import Variant
 
@@ -256,7 +257,7 @@ def build_longitudinal_support_view(
         sample = sample_id or library_id or input_id or "unknown"
         library = library_id or sample
         key = (sample, library)
-        entry = libraries_by_key.get(key)
+        entry: dict[str, Any] | None = libraries_by_key.get(key)
         if entry is None:
             entry = dict(
                 key=f"{sample}:{library}" if library != sample else sample,
@@ -716,9 +717,9 @@ def build_longitudinal_support_view(
                             res = ev_rec["isovar_result"]
                             cands = res.get("protein_candidates") or res.get("candidates") or ()
                             frags = [
-                                (c.get("rna_support") or {}).get("fragments")
+                                frag
                                 for c in cands
-                                if (c.get("rna_support") or {}).get("fragments") is not None
+                                if (frag := (c.get("rna_support") or {}).get("fragments")) is not None
                             ]
                             if frags:
                                 parts.append(

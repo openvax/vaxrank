@@ -34,7 +34,7 @@ import logging
 import math
 import shutil
 import subprocess
-from typing import Optional
+from typing import Any, Optional
 
 from biotite.sequence import NucleotideSequence
 from dnachisel import (
@@ -172,7 +172,7 @@ class MRNACDSOptimizationPolicy:
     @classmethod
     def synthesis_safe(cls, **overrides) -> "MRNACDSOptimizationPolicy":
         """Preset enforcing DNA-template synthesis bounds, T7 avoidance, and U-depletion."""
-        defaults = dict(
+        defaults: dict[str, Any] = dict(
             gc_min=0.35,
             gc_max=0.68,
             gc_window_nt=50,
@@ -200,7 +200,7 @@ class MRNACDSOptimizationPolicy:
             raise ValueError(
                 f"Unknown mrna.cds_optimization keys: {', '.join(unknown)}"
             )
-        cleaned = {}
+        cleaned: dict[str, Any] = {}
         for k, v in value.items():
             if v is None:
                 continue
@@ -295,7 +295,7 @@ def optimize_cds_dna(
     if not amino_acids:
         return ""
     resolved = MRNACDSOptimizationPolicy.resolve(policy)
-    frozen_segments = sorted(frozen_segments)
+    frozen_segments = tuple(sorted(frozen_segments))
 
     if resolved.optimizer == "lineardesign":
         species_norm = str(species or "").strip().lower()
@@ -305,7 +305,7 @@ def optimize_cds_dna(
                 "and ignores requested codon_species=%r.",
                 species,
             )
-        if resolved.has_active_constraints or avoid_patterns:
+        if resolved.has_active_constraints() or avoid_patterns:
             logger.warning(
                 "LinearDesign external backend does not enforce DnaChisel synthesis "
                 "constraints or avoid_patterns; inspect sequence_qc on emitted constructs."
@@ -359,6 +359,7 @@ def optimize_cds_dna(
     stop_dna = str(stop_codon or "").strip().upper().replace("U", "T")
     initial = initial_coding + stop_dna
 
+    hard_constraints: list[Any]
     if stop_dna:
         hard_constraints = [
             EnforceTranslation(location=Location(0, coding_len)),
@@ -520,8 +521,10 @@ def _max_homopolymer(seq: str) -> tuple[int, str]:
 
 
 def _fold_mfe(dna_or_rna: str) -> tuple[Optional[float], str]:
+    import importlib
+
     try:
-        import RNA  # ViennaRNA optional dependency
+        RNA = importlib.import_module("RNA")  # ViennaRNA optional dependency
     except ImportError:
         return None, "viennarna_not_installed"
     rna = dna_or_rna.upper().replace("T", "U")

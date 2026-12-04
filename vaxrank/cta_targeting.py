@@ -135,7 +135,7 @@ def _cached_cta_selection():
             'cta_selection requires oncoref>=1.27.0'
         ) from error
 
-    frame = cta_selection.sequence_dispositions()
+    frame = cta_selection.sequence_dispositions()  # ty: ignore[missing-attribute]
     policy_ids = set()
     role_policy_ids = set()
     reference_ids = set()
@@ -266,7 +266,7 @@ def _effective_record_role(record, target_selection_index, allowed_categories):
     return max(
         (_effective_occurrence_role(o, record['shared_sequence'], target_selection_index, allowed_categories)
          for o in occurrences),
-        key=_ROLE_ORDER.get,
+        key=lambda role: _ROLE_ORDER.get(role, 0),
     )
 
 
@@ -454,7 +454,9 @@ def admit_expression(path, contract, policy, bundle, scope, *, target_policy=Non
 
 def peptide_containment(peptides, bundle, *, target_policy=None, target_selection_index=None):
     """Match all contiguous occurrences, preserving exclusion/review precedence."""
-    import ahocorasick
+    import importlib
+
+    ahocorasick = importlib.import_module("ahocorasick")
 
     target_policy = validate_target_policy(target_policy)
     allowed_categories = _allowed_target_selection_categories(target_policy)
@@ -476,7 +478,7 @@ def peptide_containment(peptides, bundle, *, target_policy=None, target_selectio
                 {**occ, 'shared_sequence': _effective_occurrence_role(occ, role, ts, allowed_categories)}
                 for occ in occurrences
             ]
-            role = max((occ['shared_sequence'] for occ in occurrences), key=_ROLE_ORDER.get) if occurrences else role
+            role = max((occ['shared_sequence'] for occ in occurrences), key=lambda r: _ROLE_ORDER.get(r, 0)) if occurrences else role
         for end, peptide in query.iter(segment['sequence']):
             matches[peptide].append(dict(
                 record_id=segment['record_id'], role=role,

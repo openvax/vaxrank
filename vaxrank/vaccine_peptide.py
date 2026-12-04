@@ -203,6 +203,7 @@ class VaccinePeptide(DataclassSerializable):
                     "mutation-only or unknown binding(s): %s"
                     % ", ".join(sorted(unavailable_bindings))
                 )
+            assert self.ranking_rules is not None
             mutation_rules = set(self.ranking_rules) & MUTATION_SPECIFIC_RANKING_RULES
             if mutation_rules:
                 raise ValueError(
@@ -299,6 +300,7 @@ class VaccinePeptide(DataclassSerializable):
     @property
     def amino_acids(self):
         """Amino-acid sequence of this vaccine candidate."""
+        assert self.antigen is not None
         return self.antigen.amino_acids
 
     def peptide_synthesis_difficulty_score_tuple(

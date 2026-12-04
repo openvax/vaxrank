@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from functools import lru_cache
+from typing import Any, cast
 
 from mhcgnomes import parse as parse_mhc
 
@@ -99,7 +100,7 @@ def _strongest(sequence, traces):
 
 @lru_cache(maxsize=512)
 def _allele_scope(allele):
-    molecule = parse_mhc(allele, infer_class2_pairing=False)
+    molecule = cast(Any, parse_mhc(allele, infer_class2_pairing=False))
     return molecule.species.name, 'I' if molecule.is_class1 else 'II'
 
 

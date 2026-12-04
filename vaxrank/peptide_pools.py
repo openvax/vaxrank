@@ -485,6 +485,7 @@ def partition_peptide_constructs(
                 best_delta = delta
                 best_size = len(pools[pi])
                 best_p = pi
+        assert best_p is not None
         pools[best_p].append(prof)
 
     # Deterministic steepest-descent 2-swap local search preserving exact

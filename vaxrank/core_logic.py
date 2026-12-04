@@ -120,11 +120,12 @@ def run_vaxrank(
     comparison_contexts = None
     if patient_background is not None:
         from .patient_background import PatientBackgroundPairs
-        if (epitope_config or EpitopeConfig()).comparison_reference != 'patient_background':
+        resolved_epitope_config = epitope_config or EpitopeConfig()
+        if resolved_epitope_config.comparison_reference != 'patient_background':
             raise ValueError('Patient-background evidence requires comparison_reference=patient_background')
         if not isinstance(patient_background, PatientBackgroundPairs):
             patient_background = PatientBackgroundPairs(patient_background)
-        if patient_background.export['baseline_policy'] != epitope_config.patient_background_baseline:
+        if patient_background.export['baseline_policy'] != resolved_epitope_config.patient_background_baseline:
             raise ValueError('Patient-background evidence and configured baseline disagree')
         isovar_results = list(isovar_results)
         warn_if_focal_patient_background_with_cis_somatic(isovar_results, epitope_config)
@@ -703,7 +704,7 @@ def vaccine_peptides_from_epitopes(
                 source_protein_offset=antigen.source_protein_offset + offset)
         candidate_vaccine_peptide = VaccinePeptide(
             mutant_protein_fragment=candidate_fragment,
-            **({'antigen': candidate_antigen} if candidate_antigen is not None else {}),
+            antigen=candidate_antigen,
             epitopes=subsequence_epitopes,
             num_target_epitopes_to_keep=vaccine_config.num_target_epitopes_to_keep,
             manufacturability_thresholds=mfg.thresholds_dict(),

@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 import logging
+from typing import Any
 
 import pandas as pd
 
@@ -109,7 +110,7 @@ def effective_prediction_configuration(args, ranked, predictions, products, proc
         policy['unqualified_methods'] = resolve_default_methods(cfg, identities)
         policy['unqualified_versions'] = [dict(kind=kind, model=model, version=version)
                                            for (kind, model), version in resolve_default_versions(cfg, identities).items()]
-    candidate = dict(
+    candidate: dict[str, Any] = dict(
         status=executed or 'recorded evidence; no new inference', models=_models(leaves),
         configured_model_runs=getattr(args, '_candidate_model_runs', getattr(
             args, '_recorded_prediction_configuration', {}).get('candidate', {}).get(

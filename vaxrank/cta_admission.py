@@ -251,11 +251,11 @@ def resolve_cta_reference_evidence(
     evidence row are fingerprinted in the returned immutable result.
     """
     import oncoref
-    from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
+    from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids  # ty: ignore[missing-module-member]
     from oncoref.version import DATA_VERSION, SOURCE_MATRIX_VERSION
 
     identity = oncoref.resolve_gene_identity(gene_id, genome=genome)
-    if not identity.verified:
+    if not identity.verified or identity.canonical_gene_id is None:
         raise CTAAdmissionError(f"Unverified annotation identity for {gene_id}: {identity.status}")
     gene_id = identity.canonical_gene_id
     annotation_reference = annotation_reference or snapshot_cta_annotation(genome, legacy=True)
@@ -479,7 +479,7 @@ def assess_cta_antigen(
         ) if value),
     )
     records = [reference_record, expression_record]
-    if status == ATTESTATION_OVERRIDDEN:
+    if status == ATTESTATION_OVERRIDDEN and override_evidence is not None:
         records.append(TumorSpecificityEvidence(
             evidence_kind="cta_admission_override",
             evidence_source=override_evidence.evidence_source,

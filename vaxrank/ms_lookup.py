@@ -5,6 +5,7 @@ import hashlib
 from importlib.metadata import version
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import pandas as pd
 
@@ -677,7 +678,7 @@ def capture_package(directory, sequences, alleles):
         raise ValueError(f'Hitlist package is missing manifest.json: {directory}')
     digest = file_sha256(manifest_path)
     envelope = json.loads(manifest_path.read_text(encoding='utf-8'))
-    species = sorted({parse(parse_prediction_allele(a), infer_class2_pairing=False).species.name
+    species = sorted({cast(Any, parse(parse_prediction_allele(a), infer_class2_pairing=False)).species.name
                       for a in alleles if a})
     peptides = sorted(set(sequences))
 
@@ -752,7 +753,7 @@ class MSLookup:
             if any(evidence.get(key) != previous.get(key) for key in identity):
                 raise ValueError('Hitlist data changed between MS queries')
         if self.config.get('lookup') == 'required' and evidence['status'] != 'captured':
-            raise ValueError('Required MS evidence is ' + evidence['status'])
+            raise ValueError('Required MS evidence is ' + str(evidence['status']))
         if evidence['status'] != 'disabled':
             annotate_hitlist_frame(rows, evidence)
         self._annotate_records(rows, evidence)

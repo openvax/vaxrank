@@ -10,11 +10,13 @@ import json
 from numbers import Integral, Real
 from pathlib import Path
 import re
+from typing import Any, cast
 
 import pandas as pd
 from mhcgnomes import ParseError
 from serializable import DataclassSerializable
 import yaml
+import yaml.resolver
 
 from . import cells
 from .allele_validation import parse_prediction_allele
@@ -52,8 +54,8 @@ class InputScope(DataclassSerializable):
             raise ValueError('host_reference_sha256 must be a SHA-256')
 
     @classmethod
-    def from_dict(cls, values):
-        return scope_from_mapping(values, 'Input scope')
+    def from_dict(cls, state_dict):
+        return scope_from_mapping(state_dict, 'Input scope')
 
 
 SCOPE_FIELDS = tuple(f.name for f in fields(InputScope))
@@ -599,11 +601,11 @@ def validate_host_taxon(scope, reference, location, observed_alleles=(), *, refe
     expected = ([Species.get(name) for name in scope.mhc_species]
                 if scope.mhc_species is not None else [host_species] if host_species else [])
     for allele in set(scope.mhc_alleles or ()) | set(observed_alleles):
-        species = parse(parse_prediction_allele(allele), infer_class2_pairing=False).species
+        species = cast(Any, parse(parse_prediction_allele(allele), infer_class2_pairing=False)).species
         if expected and not any(item.compatible_with(species) for item in expected):
             label = (f'mhc_species {scope.mhc_species}' if scope.mhc_species is not None else
                      f'host_taxon_id {scope.host_taxon_id}' if scope.host_taxon_id else
-                     f'host species {host_species.name}')
+                     f'host species {host_species.name if host_species is not None else "unknown"}')
             raise ValueError(f'{location}: allele {allele} conflicts with {label}. '
                              'For a chimeric/transgenic animal, declare its intended mhc_species.')
 

@@ -449,7 +449,8 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
         scopes = [{} for _ in inputs]
     if len(scopes) != len(inputs):
         raise ValueError("Each external input must have its own scope declaration")
-    reports, seen, pending = list(prepared_reports), set(), []
+    reports: list = list(prepared_reports)
+    seen, pending = set(), []
     # Read native evidence once, before predicting sequences. Its frozen host
     # reference applies equally when the native input appears last in a batch.
     native = {}
@@ -632,7 +633,11 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
             cta_admission_writer(cta_sources)
         if not needs_prediction and not loaded and len(cta_sources) == len(pending):
             raise ValueError('No admitted CTA proteins; inspect the CTA admission decisions')
-        predictor = antigen_predictor_factory(shared_scope) if needs_prediction else None
+        if needs_prediction:
+            assert antigen_predictor_factory is not None
+            predictor = antigen_predictor_factory(shared_scope)
+        else:
+            predictor = None
         for index, source, provenance in pending:
             if isinstance(source, CTAExpressionSource):
                 reports[index] = predict_cta_source(source, predictor, genome=genome, epitope_config=config,

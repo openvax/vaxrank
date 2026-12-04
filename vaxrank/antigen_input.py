@@ -284,8 +284,11 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         provenance = replace(provenance, scope=host_reference.validate(provenance.scope, genome=genome))
         for antigen in antigens.values():
             host_reference.validate_antigen(antigen)
-        def self_matcher(peptides, antigen, genome):
+
+        def _host_self_matcher(peptides, antigen, genome):
             return host_reference.matches(peptides, antigen)
+
+        self_matcher = _host_self_matcher
     elif provenance.scope.host_reference_sha256 is not None:
         raise ValueError('Prediction requires its declared host_reference snapshot')
     validate_input_scopes([provenance], genome=genome, host_reference=host_reference)

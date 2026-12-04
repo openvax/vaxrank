@@ -19,6 +19,7 @@ import math
 import os
 import sys
 import tempfile
+from typing import Any
 
 import jinja2
 import pandas as pd
@@ -320,7 +321,7 @@ class TemplateDataCreator(object):
             and (not k.startswith("_") or k in provenance_arguments)
         }
 
-        self.template_data = {
+        self.template_data: dict[str, Any] = {
             'args': sorted(args_to_display_in_report.items()),
             'reviewers': reviewers.split(',') if reviewers else [],
             'final_review': final_review,
@@ -1381,7 +1382,7 @@ class TemplateDataCreator(object):
                             excluded_title=prod_excl_title,
                         ) if modality == 'mrna' else None
                     ),
-                    display_name=' / '.join(dict.fromkeys(a['display_name'] for a in antigens)) or product.name,
+                    display_name=' / '.join(dict.fromkeys(str(a['display_name']) for a in antigens)) or product.name,
                     unit='aa' if modality == 'peptide' else 'nt',
                     protein=product.cds_aa if modality == 'mrna' else None,
                     sequence_qc=(
@@ -1447,6 +1448,7 @@ class TemplateDataCreator(object):
                 entity_label = 'Variant'
                 effect_label = 'Predicted Effect'
             else:
+                assert antigen is not None
                 variant_short_description = antigen.display_identifier
                 variant_data = self._antigen_data(top_peptide)
                 effect_data = self._antigen_effect_data(antigen)

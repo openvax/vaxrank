@@ -635,7 +635,7 @@ def test_cli_applies_external_score_config_before_ranking(
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "epitopes:\n"
-        "  score_expr: processing[mhcflurry].score\n")
+        "  score_expr: peptide_view(processing[mhcflurry].score)\n")
     csv_path = tmp_path / "neoepitopes.csv"
     captured = {}
 
