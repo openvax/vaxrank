@@ -3,8 +3,9 @@
 import hashlib
 
 import numpy as np
+import biotite.sequence.align as _biotite_align
 from biotite.sequence import Alphabet, GeneralSequence
-from biotite.sequence.align import SubstitutionMatrix, align_optimal
+from biotite.sequence.align import SubstitutionMatrix
 
 from .coding_context import antigen_source_label, isovar_candidates
 from .report_display import (
@@ -15,6 +16,9 @@ from .report_display import (
     marked_sequence,
     protein_context_key,
 )
+
+# Cython-backed in biotite; getattr avoids stub/extension skew across Python versions.
+align_optimal = getattr(_biotite_align, "align_optimal")
 
 
 def resolve_cta_protein_contexts(ranked_variants_with_vaccine_peptides, source_evidence=None, *,

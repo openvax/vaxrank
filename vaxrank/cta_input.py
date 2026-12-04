@@ -268,8 +268,10 @@ def write_cta_admissions(args, sources):
         if explicit:
             path = Path(explicit)
         elif len(sources) == 1:
+            assert directory is not None
             path = Path(directory) / 'cta_admission.json'
         else:
+            assert directory is not None
             digest = source.provenance.input_id.split(':', 1)[1]
             path = Path(directory) / 'cta_admissions' / (digest + '.json')
         path.parent.mkdir(parents=True, exist_ok=True)

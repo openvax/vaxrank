@@ -106,7 +106,7 @@ def snapshot_cta_annotation(genome, *, candidate_gene_ids=None, legacy=False):
     """
     species, assembly, release = cta_annotation_identity(genome)
     from oncoref import cta_annotation_gene_identities
-    from oncoref.cta import cta_unfiltered_gene_ids
+    from oncoref.cta import cta_unfiltered_gene_ids  # ty: ignore[missing-module-member]
     from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
     from .reference_proteome import ensembl_dataset_cache_identity, _protein_source_snapshot
 

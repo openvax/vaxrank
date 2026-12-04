@@ -139,5 +139,5 @@ def write_construct_audits(audits, *, json_path, html_path=None):
         )
         rendered = environment.get_template("construct_audit.html").render(audits=audits)
     Path(json_path).write_text(payload, encoding="utf8")
-    if rendered is not None:
+    if rendered is not None and html_path is not None:
         Path(html_path).write_text(rendered, encoding="utf8")

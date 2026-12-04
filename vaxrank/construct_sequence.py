@@ -185,6 +185,7 @@ class ConstructSequence(DataclassSerializable):
         if self.native_antigen is None:
             raise ValueError("A resolved construct requires its native antigen")
         _interval(self.native_start, self.native_end, "Native window")
+        assert self.native_start is not None and self.native_end is not None
         if self.native_start == self.native_end:
             raise ValueError("Native window must contain residues")
         if self.native_end > len(self.native_antigen.amino_acids):
@@ -194,6 +195,8 @@ class ConstructSequence(DataclassSerializable):
             raise ValueError("Recorded native window and edits do not reproduce final sequence")
 
     def _apply_sequence_edits(self):
+        assert self.native_antigen is not None
+        assert self.native_start is not None and self.native_end is not None
         native = self.native_antigen.amino_acids
         cursor = self.native_start
         parts, offsets = [], []
@@ -218,6 +221,7 @@ class ConstructSequence(DataclassSerializable):
     def native_sequence(self):
         if self.mapping_status != "resolved":
             return None
+        assert self.native_antigen is not None
         return self.native_antigen.amino_acids[self.native_start:self.native_end]
 
     @property
@@ -232,6 +236,7 @@ class ConstructSequence(DataclassSerializable):
         """Map retained target residues and intact native deletion junctions."""
         if self.mapping_status != "resolved":
             return TargetableMask()
+        assert self.native_antigen is not None
         offsets = self.native_residue_offsets
         native_mask = self.native_antigen.targetable_mask
         positions = [i for i, native in enumerate(offsets)
@@ -280,6 +285,7 @@ class ConstructSequence(DataclassSerializable):
         """Internal final-sequence boundaries created by the recorded edits."""
         if self.mapping_status != "resolved":
             return ()
+        assert self.native_start is not None
         boundaries = set()
         shift = -self.native_start
         for edit in self.sequence_edits:
@@ -317,6 +323,8 @@ class ConstructSequence(DataclassSerializable):
         reason = self.sequence_prediction_unassessed_reason
         if reason:
             raise ValueError(f"Construct sequence prediction is unassessed: {reason}")
+        assert self.native_antigen is not None
+        assert self.native_start is not None and self.native_end is not None
         attestation = self.native_antigen.tumor_specificity
         if self.removed_target_intervals:
             attestation = replace(

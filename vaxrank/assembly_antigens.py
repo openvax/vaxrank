@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+from typing import Any
 
 from varcode import Variant, StructuralVariant
 
@@ -56,14 +57,16 @@ def group_source_proteins(sources):
     Distinct complete proteins stay separate beneath a shared vaccine window.
     Partial or unassessed origins are never merged into one protein group.
     """
-    groups, complete_by_sha = [], {}
+    groups: list[dict[str, Any]] = []
+    complete_by_sha: dict[str, dict[str, Any]] = {}
     for index, source in enumerate(sources):
         protein = source.get('source_protein') or {'completeness': 'unassessed'}
         completeness = protein.get('completeness', 'unassessed')
         digest = protein.get('sha256') if completeness == 'complete' else None
+        group: dict[str, Any]
         if digest:
-            group = complete_by_sha.get(digest)
-            if group is None:
+            existing_group = complete_by_sha.get(digest)
+            if existing_group is None:
                 group = dict(
                     completeness='complete',
                     protein_sha256=digest,
@@ -77,6 +80,8 @@ def group_source_proteins(sources):
                 )
                 complete_by_sha[digest] = group
                 groups.append(group)
+            else:
+                group = existing_group
         else:
             group = dict(
                 completeness=completeness if completeness in ('partial', 'unassessed') else 'unassessed',

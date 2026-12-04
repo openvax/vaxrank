@@ -26,6 +26,7 @@ expression values such as TPM are not substituted for read counts.
 import dataclasses
 import logging
 import os
+from typing import Any
 
 import pandas as pd
 
@@ -890,18 +891,18 @@ class ExternalConstructOptions:
     """
 
     vaccine_peptide_length: int = 25
-    num_target_epitopes_to_keep: object = None
-    combined_score_expr: object = None
-    ranking_rules: object = None
+    num_target_epitopes_to_keep: int | None = None
+    combined_score_expr: str | None = None
+    ranking_rules: Any = None
     require_target_epitopes_in_variant: bool = True
     manufacturability_thresholds: dict = dataclasses.field(
         default_factory=dict)
-    manufacturability_rules: object = None
+    manufacturability_rules: Any = None
     included_lens_sources: tuple[str, ...] = (
         DEFAULT_INCLUDED_ANTIGEN_SOURCES
     )
-    vaccine_config: object = None
-    manufacturability_config: object = None
+    vaccine_config: Any = None
+    manufacturability_config: Any = None
 
     def __post_init__(self):
         if self.vaccine_config is not None:
@@ -1772,7 +1773,7 @@ def parse_pvacseq_variant(variant_id, genome=None):
         parts = s.split('.')
         if len(parts) == 4:
             contig, pos_s, ref, alt = parts
-    if contig is None:
+    if contig is None or pos_s is None:
         return None
     try:
         pos = int(pos_s)

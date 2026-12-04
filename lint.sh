@@ -11,5 +11,10 @@ if [[ -z "${PYTHON:-}" ]]; then
   fi
 fi
 
+PYTHON_EXE="$("${PYTHON}" -c 'import sys; print(sys.executable)')"
+
 "${PYTHON}" -m ruff check vaxrank tests release_deploy.py release_upload.py check_release_version.py examples/osteosarc_read_corpus
 echo 'Passes ruff check'
+
+"${PYTHON}" -m ty check --python "${PYTHON_EXE}" --error-on-warning
+echo 'Passes ty check'

@@ -5,6 +5,7 @@ from .version import __version__
 
 from collections import Counter
 from dataclasses import asdict
+from typing import Any
 
 from varcode import StructuralVariant, Variant
 
@@ -51,7 +52,7 @@ def ranking_coverage(dataset, reports, outcomes, ranked):
     """
     from .antigen_input import AntigenDataset, _antigen_from_dict
 
-    rows = {}
+    rows: dict[str, dict[str, Any]] = {}
     retained = Counter()
     target_overlap = Counter()
     ranked_keys = {report_source_key(source): i for i, (source, _) in enumerate(ranked, 1)}

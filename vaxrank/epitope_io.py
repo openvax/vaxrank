@@ -294,7 +294,7 @@ def load_predictions(path):
 
     if NATIVE_EPITOPE_COLUMN in df.columns:
         epitopes = []
-        for row_index, payload in df[NATIVE_EPITOPE_COLUMN].items():
+        for row_index, payload in enumerate(df[NATIVE_EPITOPE_COLUMN]):
             if cells.missing(payload):
                 continue
             try:
@@ -325,7 +325,7 @@ def load_predictions(path):
     has_generic_predictions = "prediction_kind" in df.columns
 
     rows = []
-    for row_number, (_, row) in enumerate(df.iterrows(), start=2):
+    for row_number, row in enumerate(df.to_dict(orient="records"), start=2):
         wt_ic50 = optional_float(row.get("wt_ic50"))
         percentile_rank = optional_float(row.get("percentile_rank"))
         peptide = row["peptide_sequence"]
@@ -713,8 +713,7 @@ def pvacseq_genomic_coordinates(path):
         path, sep="\t", low_memory=False, compression=compression,
         usecols=list(_PVACSEQ_COORDINATE_COLUMNS) + id_columns)
     coordinates = {}
-    for _, raw in frame.iterrows():
-        row = dict(raw)
+    for row in frame.to_dict(orient="records"):
         variant_id = pvacseq_variant_id(row)
         if not variant_id:
             continue
@@ -761,7 +760,7 @@ def read_pvacseq_report(path, epitope_config=None, *, score_epitopes=True):
     # raw TSV — so an identity built here and an identity used for construct
     # ranking are the same object rather than two derivations that have to be
     # kept in agreement.
-    rows = [dict(row) for _, row in topiary_df.iterrows()]
+    rows = topiary_df.to_dict(orient="records")
     coordinates = pvacseq_genomic_coordinates(path)
     records = []
     prediction_ids = []
@@ -1080,11 +1079,11 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
     # One materialization of the source rows. Construct ranking consumes
     # these same dicts, so LENS evidence columns (read counts, VAF, alleles)
     # never require a second read of the file.
-    rows = [dict(row) for _, row in df.iterrows()]
+    rows = df.to_dict(orient="records")
     records = []
     epitope_rows = []
     report_rows = []
-    processing_rows_by_position = {}
+    processing_rows_by_position: dict[tuple, dict] = {}
     # Rows whose peptide isn't a substring of a non-empty pep_context —
     # peptide and pep_context came from different isoforms / annotation
     # snapshots upstream. Dropped here (not carried into the report,
@@ -1650,6 +1649,7 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
     # below rather than silently broadcast.
     scores_by_key = {}
     for idx_tuple, score in score_series.items():
+        assert isinstance(idx_tuple, tuple)
         prediction_id, peptide, offset, allele = idx_tuple
         scores_by_key[(prediction_id, peptide, int(offset), allele)] = score
 
@@ -1669,7 +1669,7 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
     filter_passed = []
     rank_eligible = []
     exclusion_reasons = []
-    for _, row in report_df.iterrows():
+    for row in report_df.to_dict(orient="records"):
         offset = cells.number(row.get(offset_col))
         score_key = (
             (row.get(identity_col), row[peptide_col], int(offset),
@@ -1683,7 +1683,7 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
             and (epitope_config.selection_policy is not None or epitope_config.ms_evidence is not None
                  or float(score) >= epitope_config.min_epitope_score)
         )
-        scores.append(float(score) if passed else None)
+        scores.append(float(score) if passed and score is not None else None)
         filter_passed.append(passed)
         rank_eligible.append(eligible)
         exclusion_reasons.append(

@@ -20,6 +20,7 @@ import math
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Any
 
 from . import cells
 from .longitudinal_support import _timepoint_sort_key
@@ -87,7 +88,7 @@ class AssayObservation:
         metadata = dict(values.pop("metadata", {}) or {})
         if cells.missing(values.get("target_id")):
             raise ValueError("An assay observation needs a target_id")
-        kwargs = {}
+        kwargs: dict[str, Any] = {}
         for f in fields(cls):
             if f.name not in values:
                 continue
@@ -170,7 +171,7 @@ def _region(region, indexed, min_power):
         libraries[
             obs.specimen_id, obs.aliquot_id, obs.sorted_fraction, obs.library_id
         ].append((index, obs))
-    results = []
+    results: list[dict[str, Any]] = []
     for (specimen, aliquot, fraction, library), rows in sorted(libraries.items()):
         values = [o.value for _, o in rows if o.value is not None]
         state = _consensus(o.resolved_state(min_power) for _, o in rows)
@@ -240,7 +241,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
             item[0][:-1], item[0][-1] is not None, item[0][-1])):
         target, resolution, assay, measure, unit, threshold = key
         assay_power = min_power.get(assay) if isinstance(min_power, dict) else min_power
-        timeline = []
+        timeline: list[dict[str, Any]] = []
         for tp in ordered + ([""] if any(not t for t, _ in groups) else []):
             region_ids = sampled[tp] | {r for t, r in groups if t == tp}
             regions = [

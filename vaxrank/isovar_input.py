@@ -308,7 +308,7 @@ def load_isovar_input(path, *, scope=None, genome=None, options=None, configured
         dataset = antigens_from_isovar(result, options=resolved, **adapter)
     else:
         request = document['reconstruct']
-        if set(request) != {'family', 'inputs'} or request['family'] not in FAMILIES:
+        if not isinstance(request, dict) or set(request) != {'family', 'inputs'} or request['family'] not in FAMILIES:
             raise ValueError('Isovar reconstruct requires a known family and inputs')
         family = request['family']
         resolved = merge_options(document.get('options'), sources.get(family), options)

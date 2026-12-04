@@ -110,14 +110,19 @@ def _refine_cluster_effects(variants, *, germline_context=None, phase_resolver=N
     from isovar.effect_prediction import _top_phased_effect_for_variant
 
     resolver = phase_resolver or MolecularPhaseResolver(_ClusterCisSource(variants))
-    kwargs = {"raise_on_error": False, "phase_resolver": resolver}
-    if germline_context is not None:
-        kwargs["germline"] = germline_context
+    transcript_filter = None
     if transcript_whitelist:
         wl = set(transcript_whitelist)
-        kwargs["transcript_filter"] = lambda t, allowed=wl: t.id in allowed
+
+        def transcript_filter(t, allowed=wl):
+            return t.id in allowed
     try:
-        effects = VariantCollection(list(variants)).effects(**kwargs)
+        effects = VariantCollection(list(variants)).effects(
+            raise_on_error=False,
+            phase_resolver=resolver,
+            germline=germline_context,
+            transcript_filter=transcript_filter,
+        )
     except Exception as exc:
         logger.debug("Failed to refine phased haplotype effects for %s: %s", variants, exc)
         return {}
@@ -142,15 +147,23 @@ def _refine_germline_effect_for_rna_result(isovar_result, germline_context):
     transcripts = getattr(top, "transcripts", None) or ()
     transcript_ids = {t.id for t in transcripts if getattr(t, "id", None)}
     cis_germline = _germline_variants_in_rna(isovar_result)
-    kwargs = {"raise_on_error": False, "germline": germline_context}
-    if cis_germline:
-        kwargs["phase_resolver"] = MolecularPhaseResolver(
-            _ClusterCisSource((variant, *cis_germline))
-        )
-    if transcript_ids:
-        kwargs["transcript_filter"] = lambda t, allowed=transcript_ids: t.id in allowed
+    resolver = (
+        MolecularPhaseResolver(_ClusterCisSource((variant, *cis_germline)))
+        if cis_germline
+        else None
+    )
+    transcript_filter = (
+        (lambda t, allowed=transcript_ids: t.id in allowed)
+        if transcript_ids
+        else None
+    )
     try:
-        effects = VariantCollection([variant]).effects(**kwargs)
+        effects = VariantCollection([variant]).effects(
+            raise_on_error=False,
+            germline=germline_context,
+            phase_resolver=resolver,
+            transcript_filter=transcript_filter,
+        )
     except Exception as exc:
         logger.debug("Germline re-annotation failed for %s: %s", variant, exc)
         return None

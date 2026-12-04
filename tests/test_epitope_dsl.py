@@ -486,7 +486,7 @@ def test_allele_free_evidence_still_produces_per_allele_scores():
 
     [scored] = attach_per_allele_scores(
         [epitope],
-        EpitopeConfig(score_expr="processing[mhcflurry].score"))
+        EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)"))
     assert set(scored.per_allele_scores) == set(alleles)
     assert scored.epitope_score > 0
 
@@ -812,7 +812,7 @@ def test_every_allele_free_kind_reaches_every_patient_allele(kind):
 
     [scored] = attach_per_allele_scores(
         [epitope],
-        EpitopeConfig(score_expr="%s[mhcflurry].score" % canonical))
+        EpitopeConfig(score_expr="peptide_view(%s[mhcflurry].score)" % canonical))
 
     assert dict(scored.per_allele_scores) == {a: 0.8 for a in alleles}
 
@@ -859,7 +859,7 @@ def test_a_candidate_is_never_scored_against_another_candidates_alleles():
 
     scored = attach_per_allele_scores(
         epitopes,
-        EpitopeConfig(score_expr="proteasome_cleavage[mhcflurry].score"))
+        EpitopeConfig(score_expr="peptide_view(proteasome_cleavage[mhcflurry].score)"))
 
     # Each candidate scores against its own allele only. Under a frame-wide
     # union both would carry both alleles — four scores, two of them for

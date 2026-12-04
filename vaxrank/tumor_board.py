@@ -667,9 +667,11 @@ def build_tumor_board_dossier(
     # post-assembly interactive HTML export always produce the same hash.
     hash_candidates = []
     for cand in candidates:
+        mfg_layer = cand["construct_and_manufacturability"]
+        assert isinstance(mfg_layer, dict)
         mfg_copy = {
             k: v
-            for k, v in cand["construct_and_manufacturability"].items()
+            for k, v in mfg_layer.items()
             if k not in ("emitted_products", "peptide_pool")
         }
         hash_candidates.append({**cand, "construct_and_manufacturability": mfg_copy})

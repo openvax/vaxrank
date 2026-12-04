@@ -87,7 +87,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install 'setuptools>=77.0.3' pytest pytest-cov ruff
+          python -m pip install 'setuptools>=77.0.3' pytest pytest-cov ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
           # CPU-only Ubuntu runner: install official CPU PyTorch wheel first so
           # pip does not download multi-GB unused CUDA runtime packages (#732).
           # Keep GPU-equipped workflows explicit if any are added.
@@ -142,7 +142,7 @@ jobs:
           make -j2
           sudo make install
           samtools --version
-      - name: Lint with Ruff
+      - name: Lint with Ruff and ty
         run: |
           ./lint.sh
       - name: Restore Ensembl genome data

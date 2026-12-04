@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
+from typing import Any, cast
 
 from topiary import canonical_allele_name
 
@@ -326,7 +327,7 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
         peptide, allele = key[peptide_index], key[allele_index]
         if not allele:
             continue
-        molecule = parse_mhc(allele, infer_class2_pairing=False)
+        molecule = cast(Any, parse_mhc(allele, infer_class2_pairing=False))
         observed = json.loads(captured.get(peptide, '[]'))
         # A viral source organism does not change the restricting molecule's species.
         observations = [o for o in observed if o.get('mhc_species') == molecule.species.name
@@ -390,7 +391,9 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
                 {c['criterion']: c['value'] for c in row.criteria}
                 for row in evaluation.occurrences.itertuples()}
     records = {}
-    for key, adjusted in scores.items():
+    for raw_key, adjusted in scores.items():
+        assert isinstance(raw_key, tuple)
+        key = raw_key
         b = base.get(key)
         passed = bool(pd.notna(b) and b >= cfg.min_epitope_score
                       and pd.notna(baseline_decisions.get(key)) and baseline_decisions.get(key))

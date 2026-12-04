@@ -264,8 +264,10 @@ def load_scrna_counts(path: str | Path) -> SCRNACountMatrix:
         raise FileNotFoundError(f"scRNA counts input not found: {p}")
 
     if p.suffix.lower() == ".h5ad":
+        import importlib
+
         try:
-            import anndata
+            anndata = importlib.import_module("anndata")
         except ImportError as exc:
             raise ImportError(
                 "Reading .h5ad requires optional dependency 'anndata' (`pip install anndata`). "

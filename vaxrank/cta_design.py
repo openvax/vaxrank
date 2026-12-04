@@ -87,9 +87,6 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
                     {e.prediction_group_source for e in r['epitopes']},
                     {e.input_provenance.input_id for e in r['epitopes'] if e.input_provenance})]
                 region = matches[0] if len(matches) == 1 else None
-                mapping = (dict(native_antigen=region['antigen'], native_start=region['start'], native_end=region['end'])
-                           if region and sequence == region['sequence'] else
-                           dict(mapping_status='unresolved', mapping_reason='composite_or_changed_native_region_mapping'))
                 modifications = []
                 if modality == 'peptide':
                     for key, label, offset in (
@@ -97,8 +94,21 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
                             ('c_terminal_amidation', 'C-terminal amidation', len(sequence))):
                         if product.components.get(key):
                             modifications.append(ConstructChemicalModification(offset, offset, label, evidence))
-                record = ConstructSequence(name, sequence, modality, evidence,
-                                           chemical_modifications=tuple(modifications), **mapping)
+                if region and sequence == region['sequence']:
+                    record = ConstructSequence(
+                        name, sequence, modality, evidence,
+                        native_antigen=region['antigen'],
+                        native_start=region['start'],
+                        native_end=region['end'],
+                        chemical_modifications=tuple(modifications),
+                    )
+                else:
+                    record = ConstructSequence(
+                        name, sequence, modality, evidence,
+                        mapping_status='unresolved',
+                        mapping_reason='composite_or_changed_native_region_mapping',
+                        chemical_modifications=tuple(modifications),
+                    )
                 product_audits.append(audit_construct_sequence(
                     record, predictor, genome=args.genome, host_reference=dataset.host_reference,
                     mhc_species=mhc_species))

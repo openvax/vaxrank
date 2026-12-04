@@ -92,8 +92,9 @@ class SpeciesCTAAdmission(DataclassSerializable):
         if antigen.tumor_specificity.status != expected:
             raise ValueError('Species CTA selection requires expression and explicit evidence review')
         if (not antigen.tumor_specificity.requires_review or not antigen.tumor_specificity.patient_specific
-                or antigen.tumor_specificity.override_reason != (self.override_evidence.rationale
-                    if expected == 'overridden' else '')):
+                or antigen.tumor_specificity.override_reason != (
+                    self.override_evidence.rationale
+                    if expected == 'overridden' and self.override_evidence is not None else '')):
             raise ValueError('Species CTA review attestation disagrees with its evidence')
         expected_exclusions = (antigen.gene_id,) if expected in ('admitted', 'overridden') else ()
         if antigen.self_reference_excluded_gene_ids != expected_exclusions:
@@ -118,7 +119,7 @@ class SpeciesCTAExpressionResult(CTAExpressionResult):
         snapshot = CTAEvidenceSnapshot.from_dict(self.evidence_snapshot)
         reference, candidates = _snapshot_reference(snapshot)
         namespace = reference_namespace(reference)
-        if self.input_contract.namespace != namespace:
+        if not isinstance(self.input_contract, SpeciesCTAExpressionInput) or self.input_contract.namespace != namespace:
             raise ValueError('CTA expression namespace differs from its reference')
         if (reference['assembly_accession'] != self.reference_assembly
                 or reference['annotation_source'] != self.annotation_name
@@ -185,7 +186,8 @@ class SpeciesCTAExpressionResult(CTAExpressionResult):
                         or evidence.host_reference_sha256 != self.host_reference_sha256
                         or evidence.taxon_id != snapshot.taxon_id):
                     raise ValueError('Saved CTA restriction reference identity differs')
-                if (any(o.sequence_sha256 != decision.protein_sequence_sha256 for o in restriction.occurrences)
+                if (not isinstance(decision, SpeciesCTAExpressionDecision)
+                        or any(o.sequence_sha256 != decision.protein_sequence_sha256 for o in restriction.occurrences)
                         or not any((o.gene_id, o.transcript_id, o.entry_id) ==
                             (antigen.gene_id, decision.transcript_id, decision.protein_id)
                             for o in restriction.occurrences)

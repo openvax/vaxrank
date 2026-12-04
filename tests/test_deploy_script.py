@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import os
 import shutil
 import subprocess
@@ -21,8 +22,13 @@ import pytest
 
 def _write_fake_python(path):
     path.write_text(
-        "#!/bin/sh\n"
-        "printf '%s\\n' \"$@\" > \"$PYTHON_LOG\"\n",
+        "#!" + sys.executable + "\n"
+        "import json, os, sys\n"
+        "if sys.argv[1:] == ['-c', 'import sys; print(sys.executable)']:\n"
+        "    print(os.path.abspath(sys.argv[0]))\n"
+        "    sys.exit(0)\n"
+        "with open(os.environ['PYTHON_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n",
         encoding="utf-8",
     )
     path.chmod(0o755)
@@ -45,19 +51,22 @@ def test_deploy_rejects_non_release_branch():
 
 
 @pytest.mark.parametrize(
-    ("script", "extra_args", "expected_args"),
+    ("script", "extra_args", "expected_calls"),
     [
         (
             "lint.sh",
             [],
-            ["-m", "ruff", "check", "vaxrank", "tests", "release_deploy.py", "release_upload.py",
-             "check_release_version.py", "examples/osteosarc_read_corpus"],
+            [
+                ["-m", "ruff", "check", "vaxrank", "tests", "release_deploy.py", "release_upload.py",
+                 "check_release_version.py", "examples/osteosarc_read_corpus"],
+                ["-m", "ty", "check", "--python", "{python}", "--error-on-warning"],
+            ],
         ),
-        ("test.sh", ["-q"], ["-m", "pytest", "tests", "-q"]),
+        ("test.sh", ["-q"], [["-m", "pytest", "tests", "-q"]]),
     ],
 )
 def test_quality_scripts_use_the_configured_python(
-        tmp_path, script, extra_args, expected_args):
+        tmp_path, script, extra_args, expected_calls):
     repo_root = Path(__file__).resolve().parents[1]
     fake_python = tmp_path / "release-python"
     log_path = tmp_path / "python-args"
@@ -72,7 +81,12 @@ def test_quality_scripts_use_the_configured_python(
         check=True,
     )
 
-    assert log_path.read_text(encoding="utf-8").splitlines() == expected_args
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    expected = [
+        [arg.format(python=str(fake_python.resolve())) for arg in call]
+        for call in expected_calls
+    ]
+    assert calls == expected
 
 
 def test_quality_scripts_prefer_the_active_environment_over_local_venv(
@@ -94,9 +108,9 @@ def test_quality_scripts_prefer_the_active_environment_over_local_venv(
         check=True,
     )
 
-    assert log_path.read_text(encoding="utf-8").splitlines()[:3] == [
-        "-m", "ruff", "check",
-    ]
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert calls[0][:3] == ["-m", "ruff", "check"]
+    assert calls[1] == ["-m", "ty", "check", "--python", str(fake_python.resolve()), "--error-on-warning"]
 
 
 @pytest.mark.parametrize("arguments,valid", [
@@ -147,12 +161,15 @@ def test_deploy_version_arguments_never_mutate_git(tmp_path, arguments, valid):
         "import os, sys\n"
         "if sys.argv[1:] == ['-']:\n"
         "    os.execv(sys.executable, [sys.executable, '-'])\n"
+        "if sys.argv[1:] == ['-c', 'import sys; print(sys.executable)']:\n"
+        "    print(os.path.abspath(sys.argv[0]))\n"
+        "    sys.exit(0)\n"
         "with open(os.environ['PYTHON_LOG'], 'a') as log:\n"
         "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
         "if sys.argv[1:2] in (['release_deploy.py'], ['scripts/check_editable_metadata.py']):\n"
         "    sys.exit(0)\n"
         "if sys.argv[1:3] not in (['-m', 'pip'], ['-m', 'build'], "
-        "['-m', 'ruff'], ['-m', 'pytest']):\n"
+        "['-m', 'ruff'], ['-m', 'ty'], ['-m', 'pytest']):\n"
         "    sys.exit('Unexpected package publication command')\n",
         encoding="utf-8")
     fake_python.chmod(0o755)
@@ -173,6 +190,7 @@ def test_deploy_version_arguments_never_mutate_git(tmp_path, arguments, valid):
         )
         assert "release_deploy.py --project vaxrank --version 1.0.0 --dry-run" in commands
         assert any(command.startswith("-m ruff check") for command in commands)
+        assert any(command.startswith("-m ty check") for command in commands)
         assert "-m pytest tests" in commands
     else:
         assert result.returncode == 1, result.stderr

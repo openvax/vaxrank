@@ -430,6 +430,8 @@ def select_antigens_for_coverage(
                 best_i = i
         # If the best candidate adds no new coverage, the greedy
         # stage is done — fill remaining slots in score order.
+        if best_key is None or best_i is None:
+            break
         new_strong, new_medium, new_low = best_key[:3]
         if new_strong == 0 and new_medium == 0 and new_low == 0:
             break

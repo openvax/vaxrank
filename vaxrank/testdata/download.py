@@ -22,6 +22,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from typing import Any
 from urllib.parse import urlsplit
 
 import argcomplete
@@ -327,10 +328,10 @@ def run_args(args, parser):
     if args.verify_only and (args.output is None or args.repair_cache):
         parser.error("--verify-only requires --output and cannot repair the cache")
 
-    report = dict(dataset=None, data_version=None, assets=None,
-                  action="verify" if args.verify_only else "export",
-                  status="unavailable", output=None, cached_paths=None,
-                  files={}, error=None)
+    report: dict[str, Any] = dict(dataset=None, data_version=None, assets=None,
+                                  action="verify" if args.verify_only else "export",
+                                  status="unavailable", output=None, cached_paths=None,
+                                  files={}, error=None)
 
     def emit(code):
         """One JSON object on stdout whatever happened; exit non-zero on failure.
