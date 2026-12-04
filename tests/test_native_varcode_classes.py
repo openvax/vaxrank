@@ -23,9 +23,10 @@ def test_reviewed_graph_types_retain_varcode_archive_names():
     for name, cls in (("Substitution", Substitution),
                       ("TranslocationToUnannotatedContig", TranslocationToUnannotatedContig),
                       ("HypothesisLimit", Unresolved)):
-        assert native[("varcode.effects.effect_classes", name)] is cls
+        key = ("varcode.effects.effect_classes", name)
+        assert native[key] is registry[key] is cls
     assert TranslocationToUnannotatedContig in native.values()
-    assert native[("varcode.germline", "PhasePartition")] is PhasePartition
+    assert native[("varcode.germline", "PhasePartition")] is registry[("varcode.germline", "PhasePartition")] is PhasePartition
     assert ("varcode.germline", "GermlineContext") in registry
     assert ("varcode.germline", "GermlineContext") not in native
 
