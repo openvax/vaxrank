@@ -40,9 +40,10 @@ pyensembl>=2.35.0,<3.0.0
 # Candidate.has_enumerated_outcomes, paired candidate_provenance with signed
 # coordinate runs, and effect_serialization_classes(effect_graph_only=True)
 # (openvax/varcode#810, openvax/vaxrank#1006).
-# 14.1.0 unifies EffectCandidate / outcomes and supports cis-phased reconstruction
-# alongside isovar>=1.106.0 and topiary>=5.126.0.
-varcode>=14.1.0,<15.0.0
+# 14.2.3 unifies EffectCandidate / outcomes, fixes HaplotypeEffect sequence-change
+# flags (openvax/varcode#821), and restores Varcode 11.x-13.x archive class aliases
+# in effect_serialization_classes() and Unresolved.from_dict() (openvax/varcode#824).
+varcode>=14.2.3,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.

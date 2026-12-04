@@ -34,22 +34,7 @@ def _varcode_graph_classes():
     """Current and historical archive keys for the Varcode types Vaxrank accepts."""
     from varcode import effect_serialization_classes
 
-    from varcode.effects import effect_classes
-    from varcode.germline_phasing import PhasePartition
-    from varcode import Unresolved
-
-    registry = dict(effect_serialization_classes(effect_graph_only=True))
-    # Varcode 14 dropped the former module names used in Vaxrank archives.
-    # Only restore aliases for classes already admitted to the effect graph.
-    allowed = set(registry.values())
-    for name in effect_classes.__all__:
-        cls = getattr(effect_classes, name)
-        if isinstance(cls, type) and cls in allowed:
-            registry.setdefault(("varcode.effects.effect_classes", name), cls)
-    registry.setdefault(("varcode.germline", "PhasePartition"), PhasePartition)
-    for module in ("varcode.effects.base", "varcode.effects.effect_classes"):
-        registry.setdefault((module, "HypothesisLimit"), Unresolved)
-    return registry
+    return dict(effect_serialization_classes(effect_graph_only=True))
 
 
 def _native_serializable_classes():
@@ -278,11 +263,6 @@ def _decode_native_repr(value, registry):
             raise ValueError("Archived cleavage input has conflicting source names")
         if "source_id" in state:
             state["source_sequence_name"] = state.pop("source_id")
-    if (class_metadata["__name__"] == "HypothesisLimit"
-            and "max_hypotheses" in state and "mechanism" not in state):
-        from varcode.effects.hypothesis_limit import unresolved_hypothesis_limit
-
-        return unresolved_hypothesis_limit(**state)
     if hasattr(class_object, "from_dict"):
         return class_object.from_dict(state)
     state = _migrate_state(class_object, state)
