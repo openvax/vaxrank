@@ -6,7 +6,7 @@ set -euo pipefail
 
 WKHTMLTOPDF_DEB_URL="${WKHTMLTOPDF_DEB_URL:-https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6-1/wkhtmltox_0.12.6-1.bionic_amd64.deb}"
 WKHTMLTOPDF_DEB_PATH="${WKHTMLTOPDF_DEB_PATH:-wkhtmltox_0.12.6-1.bionic_amd64.deb}"
-WKHTMLTOPDF_APT_TIMEOUT="${WKHTMLTOPDF_APT_TIMEOUT:-120}"
+WKHTMLTOPDF_APT_TIMEOUT="${WKHTMLTOPDF_APT_TIMEOUT:-180}"
 WKHTMLTOPDF_DOWNLOAD_TIMEOUT="${WKHTMLTOPDF_DOWNLOAD_TIMEOUT:-120}"
 WKHTMLTOPDF_DPKG_TIMEOUT="${WKHTMLTOPDF_DPKG_TIMEOUT:-60}"
 WKHTMLTOPDF_CONNECT_TIMEOUT="${WKHTMLTOPDF_CONNECT_TIMEOUT:-20}"
@@ -64,7 +64,9 @@ APT_GET_CMD=()
 if [[ -n "${WKHTMLTOPDF_APT_GET_BIN:-}" ]]; then
     APT_GET_CMD=("${WKHTMLTOPDF_APT_GET_BIN}")
 else
-    APT_GET_CMD=(sudo apt-get)
+    # Skip Ubuntu's needrestart post-dpkg scan on ephemeral CI runners so font
+    # installation does not stall past WKHTMLTOPDF_APT_TIMEOUT.
+    APT_GET_CMD=(sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get)
 fi
 
 WGET_CMD="${WKHTMLTOPDF_WGET_BIN:-wget}"
