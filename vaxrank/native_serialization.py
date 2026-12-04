@@ -31,7 +31,7 @@ _SERIALIZED_KEY_PREFIX = _SERIALIZED_KEYS_FIELD + "element_"
 
 @lru_cache(maxsize=1)
 def _varcode_graph_classes():
-    """Current and historical archive keys for the Varcode types Vaxrank accepts."""
+    """Canonical Varcode 14 archive keys for the Varcode types Vaxrank accepts."""
     from varcode import effect_serialization_classes
 
     return dict(effect_serialization_classes(effect_graph_only=True))
