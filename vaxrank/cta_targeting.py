@@ -135,7 +135,7 @@ def _cached_cta_selection():
             'cta_selection requires oncoref>=1.27.0'
         ) from error
 
-    frame = cta_selection.sequence_dispositions()  # ty: ignore[missing-attribute]
+    frame = cta_selection.sequence_dispositions()
     policy_ids = set()
     role_policy_ids = set()
     reference_ids = set()
