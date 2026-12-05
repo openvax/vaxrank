@@ -278,9 +278,12 @@ def load_scrna_counts(path: str | Path) -> SCRNACountMatrix:
         barcodes = [str(b) for b in adata.obs_names]
         display_map = {g.upper(): g for g in genes}
         counts_by_barcode: dict[str, dict[str, float]] = {bc: {} for bc in barcodes}
-        X = adata.X
-        if hasattr(X, "tocoo"):
-            coo = X.tocoo()
+        X: Any = adata.X
+        if X is None:
+            raise ValueError(f"scRNA h5ad file has no expression matrix (adata.X is None): {p}")
+        tocoo = getattr(X, "tocoo", None)
+        if callable(tocoo):
+            coo: Any = tocoo()
             for r, c, v in zip(coo.row, coo.col, coo.data):
                 if v > 0:
                     bc = barcodes[int(r)]
