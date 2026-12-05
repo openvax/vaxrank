@@ -212,7 +212,7 @@ def resolve_tissue_risk_policy(
     allowed_reliabilities: tuple[str, ...] = DEFAULT_HPA_RELIABILITIES,
 ) -> TissueRiskPolicy:
     """Resolve selected group names through oncoref's live vocabulary."""
-    from oncoref.cta_tissues import SAFETY_TISSUE_GROUPS  # ty: ignore[missing-module-member]
+    from oncoref.cta_tissues import SAFETY_TISSUE_GROUPS
 
     if tissue_group_names is None:
         tissue_group_names = tuple(sorted(SAFETY_TISSUE_GROUPS))
@@ -274,7 +274,7 @@ def derive_tissue_risk_proteins(
     Genes in oncoref's full unfiltered CTA candidate universe are then removed
     by source identity only.
     """
-    from oncoref.cta import cta_unfiltered_gene_ids  # ty: ignore[missing-module-member]
+    from oncoref.cta import cta_unfiltered_gene_ids
     from oncoref.hpa import hpa_normal_tissue
 
     policy = resolve_tissue_risk_policy(

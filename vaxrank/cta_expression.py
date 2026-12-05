@@ -256,7 +256,7 @@ def _expression_rows(path, contract, *, normalize=_feature_id):
 def _legacy_cta_label(canonical_gene_id):
     """Return informational legacy OncoRef CTA metadata without affecting current eligibility."""
     try:
-        from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids  # ty: ignore[missing-module-member]
+        from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
         canonical_ids = {str(g).split(".")[0] for g in cta_gene_ids()}
         unfiltered_ids = {str(g).split(".")[0] for g in cta_unfiltered_gene_ids()}
         gid = str(canonical_gene_id).split(".")[0]

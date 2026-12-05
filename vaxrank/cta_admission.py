@@ -251,7 +251,7 @@ def resolve_cta_reference_evidence(
     evidence row are fingerprinted in the returned immutable result.
     """
     import oncoref
-    from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids  # ty: ignore[missing-module-member]
+    from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
     from oncoref.version import DATA_VERSION, SOURCE_MATRIX_VERSION
 
     identity = oncoref.resolve_gene_identity(gene_id, genome=genome)
