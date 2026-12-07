@@ -104,10 +104,40 @@ class _ClusterCisSource:
         return tuple(v for v in self._variants if v != variant)
 
 
+def _effect_covers_variant(effect, variant) -> bool:
+    members = getattr(effect, "variants", None)
+    if members:
+        return variant in members
+    return getattr(effect, "variant", None) == variant
+
+
+def top_collapsed_effect_for_variant(variant, effects, transcript_whitelist=None):
+    """Select the top effect for ``variant`` after collapsing cis haplotypes.
+
+    Uses Varcode's ``EffectCollection.collapse_cis_haplotypes()`` (idempotent,
+    keyed per ``(transcript_id, orf_id)``, and fail-closed on ``Failure`` /
+    ``Unresolved`` joint haplotypes rather than falling back to ghost single-SNV
+    effects).
+    """
+    collapsed = effects.collapse_cis_haplotypes()
+    selected = [e for e in collapsed if _effect_covers_variant(e, variant)]
+    if not selected:
+        return None
+    if transcript_whitelist:
+        wl = set(transcript_whitelist)
+        filtered = [
+            e
+            for e in selected
+            if getattr(getattr(e, "transcript", None), "id", None) in wl
+        ]
+        if filtered:
+            selected = filtered
+    return collapsed.clone_with_new_elements(selected).top_priority_effect()
+
+
 def _refine_cluster_effects(variants, *, germline_context=None, phase_resolver=None, transcript_whitelist=None):
     """Compute joint cis-phased Varcode effects for a somatic cluster."""
     from varcode import MolecularPhaseResolver, VariantCollection
-    from isovar.effect_prediction import _top_phased_effect_for_variant
 
     resolver = phase_resolver or MolecularPhaseResolver(_ClusterCisSource(variants))
     transcript_filter = None
@@ -122,16 +152,17 @@ def _refine_cluster_effects(variants, *, germline_context=None, phase_resolver=N
             phase_resolver=resolver,
             germline=germline_context,
             transcript_filter=transcript_filter,
+            collapse_cis=True,
         )
     except Exception as exc:
         logger.debug("Failed to refine phased haplotype effects for %s: %s", variants, exc)
         return {}
     refined = {}
     for variant in variants:
-        top = _top_phased_effect_for_variant(
+        top = top_collapsed_effect_for_variant(
             variant,
             effects,
-            transcript_id_whitelist=transcript_whitelist,
+            transcript_whitelist=transcript_whitelist,
         )
         if top is not None:
             refined[variant] = top
@@ -152,6 +183,21 @@ def _refine_germline_effect_for_rna_result(isovar_result, germline_context):
         if cis_germline
         else None
     )
+    predicted_effect = getattr(isovar_result, "predicted_effect", None)
+    predicted_tx = getattr(predicted_effect, "reference_transcript", None)
+    predicted_tx_id = getattr(predicted_tx, "id", None)
+    if predicted_effect is not None and predicted_tx is not None and (
+        not transcript_ids or predicted_tx_id in transcript_ids
+    ):
+        try:
+            return predicted_effect.refine(
+                phase_resolver=resolver,
+                germline=germline_context,
+            )
+        except Exception as exc:
+            logger.debug("Germline effect.refine() failed for %s: %s", variant, exc)
+            return None
+
     transcript_filter = (
         (lambda t, allowed=transcript_ids: t.id in allowed)
         if transcript_ids
@@ -163,26 +209,14 @@ def _refine_germline_effect_for_rna_result(isovar_result, germline_context):
             germline=germline_context,
             phase_resolver=resolver,
             transcript_filter=transcript_filter,
+            collapse_cis=True,
         )
     except Exception as exc:
         logger.debug("Germline re-annotation failed for %s: %s", variant, exc)
         return None
     if not effects:
         return None
-    # Prefer the phased candidate whose mutant sequence matches the assembled RNA
-    # when multiple cis/trans alternatives exist.
-    top_effect = effects.top_priority_effect()
-    if top_effect is None:
-        return None
-    amino_acids = getattr(top, "amino_acids", None)
-    candidates = getattr(top_effect, "candidates", None) or ()
-    if amino_acids and candidates:
-        for candidate in candidates:
-            cand_effect = getattr(candidate, "effect", None)
-            cand_seq = getattr(cand_effect, "mutant_protein_sequence", None)
-            if cand_seq and amino_acids in cand_seq:
-                return cand_effect
-    return top_effect
+    return effects.top_priority_effect()
 
 
 def _find_unphased_same_codon_dna_variants(dna_results, effect_overrides):

@@ -42,7 +42,9 @@ pyensembl>=2.35.0,<3.0.0
 # (openvax/varcode#810, openvax/vaxrank#1006).
 # 14.2.3 unifies EffectCandidate / outcomes and fixes HaplotypeEffect sequence-change
 # flags (openvax/varcode#821).
-varcode>=14.2.3,<15.0.0
+# 14.4.0 supplies EffectCollection.collapse_cis_haplotypes() / collapse_cis=True
+# and MutationEffect.refine(...) used by cis-somatic and germline refinement.
+varcode>=14.4.0,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.
