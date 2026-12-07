@@ -244,7 +244,7 @@ def load_hitlist_bundle(path, admission):
             # Pandas JSON normalizes nullable scalars and list-valued columns.
             frame = pd.read_parquet(io.BytesIO(raw))
             artifacts[name] = dict(columns=list(frame.columns),
-                                   rows=json.loads(frame.to_json(orient='records')))
+                                   rows=json.loads(frame.to_json(orient='records') or '[]'))
         else:
             artifacts[name] = raw.decode('utf8')
     # Catch concurrent edits between verification and capture.

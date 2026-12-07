@@ -24,7 +24,9 @@ from mhctools import RandomBindingPredictor
 from pyensembl import EnsemblRelease
 
 from vaxrank.cis_phasing import (
+    _refine_germline_effect_for_rna_result,
     reconcile_cis_somatic_isovar_results,
+    top_collapsed_effect_for_variant,
     warn_if_focal_patient_background_with_cis_somatic,
 )
 from vaxrank.cli.entry_point import _dna_only_isovar_results, maybe_combine_cis_snvs
@@ -127,9 +129,11 @@ def test_rna_split_cis_mnv_deduplicates_and_refines_effect(
 
     # Build the true cis-phased peptide sequence that Isovar RNA assembly emits
     resolver = MolecularPhaseResolver(_AlwaysCisSource(variants))
-    joint_effects = varcode.VariantCollection(variants).effects(phase_resolver=resolver)
-    from isovar.effect_prediction import _top_phased_effect_for_variant
-    joint_effect = _top_phased_effect_for_variant(v1, joint_effects)
+    joint_effects = varcode.VariantCollection(variants).effects(
+        phase_resolver=resolver,
+        collapse_cis=True,
+    )
+    joint_effect = top_collapsed_effect_for_variant(v1, joint_effects)
     assert joint_effect is not None
     assert joint_effect.short_description == expected_desc
 
@@ -403,3 +407,65 @@ def test_warns_when_focal_patient_background_used_with_cis_co_somatic(grch38, ca
     with caplog.at_level(logging.WARNING, logger="vaxrank.cis_phasing"):
         warn_if_focal_patient_background_with_cis_somatic([stub], hap_cfg)
     assert not caplog.records
+
+
+def test_top_collapsed_effect_fails_closed_on_unresolved_cis_haplotype(grch38):
+    """Unresolved/Failure joint cis haplotypes must absorb single-SNV ghost effects."""
+    from varcode.effects import Unresolved
+
+    v1 = varcode.Variant("9", 112297849, "G", "A", genome=grch38)
+    v2 = varcode.Variant("9", 112297850, "G", "A", genome=grch38)
+    tx = grch38.transcript_by_id("ENST00000458258")
+    ghost1 = v1.effect_on_transcript(tx)
+    ghost2 = v2.effect_on_transcript(tx)
+    unresolved = Unresolved(v1, tx, mechanism="unsupported_haplotype", reason="test")
+    unresolved.variants = (v1, v2)
+
+    effects = varcode.EffectCollection([ghost1, ghost2, unresolved])
+    for v in (v1, v2):
+        selected = top_collapsed_effect_for_variant(v, effects, transcript_whitelist={tx.id})
+        assert isinstance(selected, Unresolved)
+        assert set(selected.variants) == {v1, v2}
+
+
+def test_rna_germline_refinement_preserves_unphased_het_ambiguity_and_resolves_cis(grch38):
+    """_refine_germline_effect_for_rna_result uses effect.refine() without unwrapping ambiguous candidates."""
+    somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
+    het_germline = varcode.Variant("15", 90970444, "T", "C", genome=grch38)
+    gc = varcode.GermlineContext.from_variants([het_germline])
+    tx = grch38.transcript_by_id("ENST00000394249")
+    plain_eff = somatic.effect_on_transcript(tx)
+
+    # 1. When RNA has NOT established phase with the het germline SNP (germline_in_rna empty),
+    # short RNA amino_acids matches both cis and trans upstream/around G507E — refinement must
+    # keep both candidates and phase provenance rather than arbitrarily unwrapping candidate 0.
+    unphased_res = _fake_rna_isovar_result(
+        somatic,
+        gene_name="PRC1",
+        amino_acids="IRPIFEGT",
+        mut_start=5,
+        mut_end=6,
+        transcripts=[tx],
+        predicted_effect=plain_eff,
+        germline_in_rna=(),
+    )
+    refined_unphased = _refine_germline_effect_for_rna_result(unphased_res, gc)
+    assert refined_unphased is not None
+    cands = getattr(refined_unphased, "candidates", ()) or ()
+    assert len(cands) == 2
+
+    # 2. When RNA proves the het germline SNP is in cis, effect.refine() resolves to the single cis outcome.
+    cis_res = _fake_rna_isovar_result(
+        somatic,
+        gene_name="PRC1",
+        amino_acids="IRPIFEGTVCHSPV",
+        mut_start=5,
+        mut_end=6,
+        transcripts=[tx],
+        predicted_effect=plain_eff,
+        germline_in_rna=[het_germline],
+    )
+    refined_cis = _refine_germline_effect_for_rna_result(cis_res, gc)
+    assert refined_cis is not None
+    assert "FEGTVCHSP" in refined_cis.mutant_protein_sequence
+    assert "FGGTVCHSP" in refined_cis.original_protein_sequence

@@ -49,7 +49,7 @@ def capture_local_hitlist_evidence(sequences, alleles):
         for name in species:
             frame = load_ms_observations(peptide=peptides, species=name)
             evidence['species_observations'][name] = dict(
-                columns=list(frame.columns), rows=json.loads(frame.to_json(orient='records')))
+                columns=list(frame.columns), rows=json.loads(frame.to_json(orient='records') or '[]'))
         after = path.stat()
         if (metadata != metadata_path.read_bytes()
                 or (before.st_ino, before.st_size, before.st_mtime_ns)
