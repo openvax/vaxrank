@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 import gzip
 import json
 
@@ -118,6 +119,75 @@ def _resolve_path(value, base):
     return str((base / value).expanduser().resolve())
 
 
+def _catalog_records_by_transcript(catalog):
+    """Index ORFdata catalogue records by base transcript ID (primary + member transcripts)."""
+    by_tid: dict[str, list[tuple[Any, bool]]] = {}
+    for record in catalog.records:
+        primary_base = str(record.transcript_id).split('.')[0]
+        by_tid.setdefault(primary_base, []).append((record, False))
+        seen_members = {primary_base}
+        for member in getattr(record, 'members', ()) or ():
+            member_base = str(member.transcript_id).split('.')[0]
+            if member_base not in seen_members:
+                seen_members.add(member_base)
+                by_tid.setdefault(member_base, []).append((record, True))
+    return by_tid
+
+
+def _bind_catalog_orfs_for_transcript(catalog, transcript, *, records_by_tid=None):
+    """Bind matching ORFdata catalogue records to ``transcript`` via ``varcode.bind_orf_reference``.
+
+    Allows cross-annotation-release placement on the same genome assembly (e.g.
+    an Ensembl 107/115 bundled catalogue evaluated against Ensembl 93 GRCh38)
+    while still enforcing assembly, species, taxon, transcript-ID, spliced
+    coding-path, and translated-protein agreement.
+    """
+    from orfdata.model import match_transcript_id
+    from orfdata.reference import ReferenceContext, canonical_species
+    from varcode import bind_orf_reference
+
+    genome = transcript.genome
+    reference_name = getattr(genome, 'reference_name', None)
+    if reference_name != catalog.genome_build:
+        raise ValueError('Catalogue transcript assembly mismatch')
+    species = getattr(genome, 'species', None)
+    if species is not None and canonical_species(species) != canonical_species(catalog.species):
+        raise ValueError('Catalogue transcript species mismatch')
+    resolved = ReferenceContext.from_genome(genome)
+    if resolved.taxon_id != catalog.taxon_id:
+        raise ValueError('Catalogue transcript taxon mismatch')
+
+    index = records_by_tid if records_by_tid is not None else _catalog_records_by_transcript(catalog)
+    base_tid = str(transcript.id).split('.')[0]
+    candidates = index.get(base_tid, ())
+    bound = []
+    for record, is_member in candidates:
+        if not is_member:
+            if match_transcript_id(record.transcript_id, transcript) is not None:
+                bound.append(
+                    bind_orf_reference(
+                        record,
+                        transcript,
+                        reference_name,
+                        reference_context=resolved,
+                    )
+                )
+        elif any(
+            match_transcript_id(member.transcript_id, transcript) is not None
+            for member in (getattr(record, 'members', ()) or ())
+        ):
+            bound.append(
+                bind_orf_reference(
+                    record,
+                    transcript,
+                    reference_name,
+                    reference_context=resolved,
+                    any_transcript=True,
+                )
+            )
+    return tuple(bound)
+
+
 def _reference_orfs(entries, genome, base):
     from orfdata import TranscriptORF, load_catalog
     if genome is None:
@@ -131,7 +201,8 @@ def _reference_orfs(entries, genome, base):
             checksum = entry.pop('expected_sha256')
             if entry:
                 raise ValueError('Catalog ORFs accept transcript_id, catalog and expected_sha256 only')
-            references.extend(load_catalog(path, expected_sha256=checksum).for_transcript(transcript))
+            catalog = load_catalog(path, expected_sha256=checksum)
+            references.extend(_bind_catalog_orfs_for_transcript(catalog, transcript))
         elif entry.get('annotated') is True:
             if set(entry) != {'annotated'}:
                 raise ValueError('Annotated ORF requires only transcript_id and annotated: true')
@@ -242,11 +313,18 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     if not scope.sample_id:
         raise ValueError('Catalogue reconstruction requires a declared RNA sample_id')
     result = AntigenDataset({}, scope=scope)
+    records_by_tid = _catalog_records_by_transcript(catalog)
     with alignment_file_from_args(SimpleNamespace(bam=_resolve_path(inputs['bam'], base),
             num_rna_decompression_threads=inputs.get('num_rna_decompression_threads',
                                                     NUM_RNA_DECOMPRESSION_THREADS))) as bam:
         for variant in variants:
-            references = [orf for transcript in variant.transcripts for orf in catalog.for_transcript(transcript)]
+            references = [
+                orf
+                for transcript in variant.transcripts
+                for orf in _bind_catalog_orfs_for_transcript(
+                    catalog, transcript, records_by_tid=records_by_tid
+                )
+            ]
             call_inputs = dict(variant=variant, bam=bam, reference_orfs=references,
                                sample_id=scope.sample_id, source=str(inputs['bam']))
             if known_variants is not None:

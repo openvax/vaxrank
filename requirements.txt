@@ -42,9 +42,12 @@ pyensembl>=2.35.0,<3.0.0
 # (openvax/varcode#810, openvax/vaxrank#1006).
 # 14.2.3 unifies EffectCandidate / outcomes and fixes HaplotypeEffect sequence-change
 # flags (openvax/varcode#821).
-# 14.4.0 supplies EffectCollection.collapse_cis_haplotypes() / collapse_cis=True
-# and MutationEffect.refine(...) used by cis-somatic and germline refinement.
-varcode>=14.4.0,<15.0.0
+# 14.4.0 supplies EffectCollection.collapse_cis_haplotypes() / collapse_cis=True,
+# MutationEffect.refine(...), and varcode.bind_orf_reference(...) for cross-release
+# same-assembly ORFdata binding.
+# 14.4.1 treats overlapping multi-allelic germline variants as mutually exclusive
+# in phase partitioning (openvax/varcode#829).
+varcode>=14.4.1,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.
@@ -61,7 +64,9 @@ varcode>=14.4.0,<15.0.0
 # openvax/vaxrank#1012).
 # 1.106.0 adopts varcode>=14.1.0 and enables default bundled orfdata GRCh38
 # ncORF/uORF screening in run_isovar (openvax/isovar#773).
-isovar>=1.106.0,<2.0.0
+# 1.107.4 adopts varcode.bind_orf_reference (1.107.3, #783) and varcode
+# collapse_cis=True / effect.refine() fail-closed cis phasing (#784).
+isovar>=1.107.4,<2.0.0
 # 3.33.5 makes bundled YAML loading independent of the host locale.
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 accepts separate --mhc-alleles arguments through the shared parser.

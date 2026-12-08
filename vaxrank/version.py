@@ -1,4 +1,4 @@
-__version__ = "3.106.5"
+__version__ = "3.106.6"
 
 
 def print_version():
