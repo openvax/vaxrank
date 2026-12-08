@@ -920,3 +920,115 @@ def test_nc_orf_antigens_from_isovar_results_and_bundled_catalog_request(tmp_pat
     monkeypatch.setattr(isovar, 'resolve_nc_orf_catalog', lambda spec, genome=None: (None, None))
     with pytest.raises(ValueError, match='Bundled ORFdata ncORF catalogue does not match'):
         load_isovar_input(req_path, genome=SimpleNamespace(reference_name='GRCh37'))
+
+
+def test_catalog_requests_bind_across_annotation_releases_on_same_assembly(variant_inputs, tmp_path):
+    """Cross-release same-assembly ORFdata catalogs bind via varcode.bind_orf_reference."""
+    from dataclasses import replace
+    import hashlib
+    from types import SimpleNamespace
+    import pysam
+    from orfdata import ORFCatalog, ORFRecord
+    from vaxrank.isovar_input import _bind_catalog_orfs_for_transcript, _reference_orfs
+
+    reference, = variant_inputs['reference_orfs']
+    genome = variant_inputs['variant'].genome
+    transcript = genome.transcript_by_id('T')
+    other_release_ctx = replace(reference.context, annotation_version='999')
+    exported = reference.to_dict()
+    record = ORFRecord(
+        orf_id='cross-release-orf',
+        gene_id='G',
+        gene_name='NONCODING',
+        transcript_id='T',
+        contig='1',
+        strand='+',
+        coding_blocks=tuple(map(tuple, exported['coding_blocks'])),
+        protein_sequence=exported['protein_sequence'],
+        biotype='lncRNA_ORF',
+        ribosome_studies=(),
+        peptides=(),
+        genome_build=other_release_ctx.genome_build,
+        species=other_release_ctx.species,
+        taxon_id=other_release_ctx.taxon_id,
+        reference_context=other_release_ctx,
+        source='synthetic',
+    )
+    catalog_path = tmp_path / 'cross_release_catalog.json'
+    catalog = ORFCatalog(
+        [record],
+        dict(
+            genome_build=other_release_ctx.genome_build,
+            species=other_release_ctx.species,
+            taxon_id=other_release_ctx.taxon_id,
+            coordinates='1-based-inclusive',
+            sources=['synthetic'],
+        ),
+    )
+    catalog.save(catalog_path)
+    checksum = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+
+    # Strict orfdata catalog.for_transcript rejects the cross-release pinned context,
+    # whereas vaxrank's varcode.bind_orf_reference path binds it cleanly.
+    with pytest.raises(ValueError):
+        catalog.for_transcript(transcript)
+
+    bound = _bind_catalog_orfs_for_transcript(catalog, transcript)
+    assert len(bound) == 1
+    assert bound[0].orf_id == 'cross-release-orf'
+
+    # Single-variant _reference_orfs path succeeds across annotation releases.
+    refs = _reference_orfs(
+        [dict(transcript_id='T', catalog=catalog_path.name, expected_sha256=checksum)],
+        genome,
+        tmp_path,
+    )
+    assert len(refs) == 1
+    assert refs[0].orf_id == 'cross-release-orf'
+
+    # Full VCF + catalog _reconstruct_catalog_input path succeeds across annotation releases.
+    bam_path = tmp_path / 'cross_release.bam'
+    sequence = variant_inputs['read_evidence'].alt_reads[0].sequence
+    with pysam.AlignmentFile(bam_path, 'wb', header={'SQ': [{'SN': '1', 'LN': 1000}]}) as bam:
+        for index in range(2):
+            read = pysam.AlignedSegment(bam.header)
+            read.query_name, read.query_sequence = f'read{index}', sequence
+            read.reference_id, read.reference_start = 0, 99
+            read.cigarstring, read.mapping_quality = f'{len(sequence)}M', 60
+            read.query_qualities = [30] * len(sequence)
+            bam.write(read)
+    pysam.index(str(bam_path))
+    (tmp_path / 'somatic.vcf').write_text(
+        '##fileformat=VCFv4.2\n'
+        '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n'
+        '1\t134\t.\tC\tT\t.\tPASS\t.\n'
+    )
+    req_path = tmp_path / 'cross_release_request.json'
+    req_path.write_text(json.dumps(dict(
+        schema=ISOVAR_INPUT_SCHEMA,
+        somatic=True,
+        scope=dict(sample_id='sample'),
+        options=dict(protein=dict(min_variant_sequence_coverage=1)),
+        reconstruct=dict(
+            family='variant_orfs',
+            inputs=dict(
+                vcf='somatic.vcf',
+                bam='cross_release.bam',
+                catalog=catalog_path.name,
+                expected_sha256=checksum,
+            ),
+        ),
+    )))
+    data = load_isovar_input(req_path, genome=genome)
+    assert any(a.amino_acids == 'MAAAAAVAAAA' for a in data.antigens.values())
+
+    # Different assembly must still fail closed.
+    other_assembly_genome = SimpleNamespace(
+        reference_name='OTHER_BUILD',
+        species=genome.species,
+    )
+    with pytest.raises(ValueError, match='assembly mismatch'):
+        _bind_catalog_orfs_for_transcript(
+            catalog,
+            SimpleNamespace(id='T', genome=other_assembly_genome),
+        )
