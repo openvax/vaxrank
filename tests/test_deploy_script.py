@@ -228,3 +228,46 @@ def test_test_script_owns_only_its_automatic_temp_root(tmp_path, status, explici
     else:
         assert root.parent == tmp_path
         assert root.name.startswith("vaxrank-pytest.")
+
+
+@pytest.mark.parametrize("bad_args", [
+    ["-n", "auto"],
+    ["-nauto"],
+    ["--numprocesses=logical"],
+    ["-n", "99"],
+])
+def test_test_script_refuses_unsafe_xdist_worker_overrides(tmp_path, bad_args):
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, TEST_SH_MAX="1", TEST_SH_MIN="1", TEST_SH_ALLOW_CONCURRENT="1")
+    result = subprocess.run(
+        ["bash", "test.sh", *bad_args],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 64
+    assert "refusing -n" in result.stderr
+
+
+def test_test_script_disables_worker_restarts_for_safe_xdist_run(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    fake_python = tmp_path / "release-python"
+    log_path = tmp_path / "python-args"
+    _write_fake_python(fake_python)
+    env = dict(
+        os.environ,
+        PYTHON=str(fake_python),
+        PYTHON_LOG=str(log_path),
+        TEST_SH_MAX="2",
+        TEST_SH_MIN="1",
+        TEST_SH_ALLOW_CONCURRENT="1",
+    )
+    subprocess.run(
+        ["bash", "test.sh", "-n", "1", "-q"],
+        cwd=repo_root,
+        env=env,
+        check=True,
+    )
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert calls == [["-m", "pytest", "tests", "--max-worker-restart=0", "-n", "1", "-q"]]
