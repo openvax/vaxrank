@@ -263,6 +263,111 @@ def test_dna_only_with_phase_resolver_emits_single_phased_mnv(grch38):
     assert {frag.variant, *frag.co_somatic_variants} == {ptbp3_1, ptbp3_2}
 
 
+def test_dna_only_unphased_same_codon_snv_and_indel_fail_closed(grch38, caplog):
+    """Unphased SNV + indel in the same codon must fail closed on DNA-only path."""
+    snv = varcode.Variant("9", 112297850, "G", "A", genome=grch38)
+    indel = varcode.Variant("9", 112297849, "G", "", genome=grch38)
+    prc1 = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
+
+    dna_results = _dna_only_isovar_results([snv, indel, prc1])
+    predictor = RandomBindingPredictor(
+        alleles=["HLA-A*02:01", "HLA-A*01:01", "HLA-B*07:02"],
+        default_peptide_lengths=[9],
+    )
+    with caplog.at_level(logging.WARNING, logger="vaxrank.cis_phasing"):
+        res = run_vaxrank(
+            isovar_results=dna_results,
+            mhc_predictor=predictor,
+            vaccine_peptide_length=25,
+            vaccine_config=VaccineConfig(padding_around_mutation=0),
+            epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+            allow_dna_only_fallback=True,
+        )
+
+    assert [f.variant for f in res.retained_protein_fragments] == [prc1]
+    assert any(
+        "unphased same-codon somatic variants" in rec.message and "PTBP3" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_dna_only_unphased_same_codon_indels_and_multicodon_del_fail_closed(grch38, caplog):
+    """Unphased same-codon indels and multi-codon deletions overlapping an SNV fail closed."""
+    ins = varcode.Variant("9", 112297849, "", "A", genome=grch38)
+    del1 = varcode.Variant("9", 112297848, "A", "", genome=grch38)
+    prc1 = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
+
+    predictor = RandomBindingPredictor(
+        alleles=["HLA-A*02:01", "HLA-A*01:01", "HLA-B*07:02"],
+        default_peptide_lengths=[9],
+    )
+    with caplog.at_level(logging.WARNING, logger="vaxrank.cis_phasing"):
+        res_indels = run_vaxrank(
+            isovar_results=_dna_only_isovar_results([ins, del1, prc1]),
+            mhc_predictor=predictor,
+            vaccine_peptide_length=25,
+            vaccine_config=VaccineConfig(padding_around_mutation=0),
+            epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+            allow_dna_only_fallback=True,
+        )
+    assert [f.variant for f in res_indels.retained_protein_fragments] == [prc1]
+    assert any("unphased same-codon somatic variants" in rec.message for rec in caplog.records)
+
+    # 6-bp in-frame deletion spanning codons 43-44 + SNV in the second deleted codon (codon 44)
+    caplog.clear()
+    del6 = varcode.Variant("9", 112297845, "AGAAGG", "", genome=grch38)
+    snv_second_codon = varcode.Variant("9", 112297846, "G", "A", genome=grch38)
+    with caplog.at_level(logging.WARNING, logger="vaxrank.cis_phasing"):
+        res_del6 = run_vaxrank(
+            isovar_results=_dna_only_isovar_results([del6, snv_second_codon, prc1]),
+            mhc_predictor=predictor,
+            vaccine_peptide_length=25,
+            vaccine_config=VaccineConfig(padding_around_mutation=0),
+            epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+            allow_dna_only_fallback=True,
+        )
+    assert [f.variant for f in res_del6.retained_protein_fragments] == [prc1]
+    assert any("unphased same-codon somatic variants" in rec.message for rec in caplog.records)
+
+
+def test_dna_only_phased_same_codon_snv_and_indel_succeeds_and_distant_fs_not_flagged(grch38):
+    """Phased SNV+indel emits one haplotype; distant frameshift + SNV are not falsely dropped."""
+    from varcode import MolecularPhaseResolver
+
+    snv = varcode.Variant("9", 112297850, "G", "A", genome=grch38)
+    del1 = varcode.Variant("9", 112297848, "A", "", genome=grch38)
+    resolver = MolecularPhaseResolver(_AlwaysCisSource([snv, del1]))
+    predictor = RandomBindingPredictor(
+        alleles=["HLA-A*02:01", "HLA-A*01:01", "HLA-B*07:02"],
+        default_peptide_lengths=[9],
+    )
+
+    res_phased = run_vaxrank(
+        isovar_results=_dna_only_isovar_results([snv, del1], phase_resolver=resolver),
+        mhc_predictor=predictor,
+        vaccine_peptide_length=25,
+        vaccine_config=VaccineConfig(padding_around_mutation=0),
+        epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+        allow_dna_only_fallback=True,
+    )
+    assert len(res_phased.retained_protein_fragments) == 1
+    frag = res_phased.retained_protein_fragments[0]
+    assert {frag.variant, *frag.co_somatic_variants} == {snv, del1}
+
+    # Distant frameshift + SNV 5 codons apart in the same transcript must both survive
+    fs = varcode.Variant("9", 112297849, "G", "", genome=grch38)
+    distant_snv = varcode.Variant("9", 112297834, "T", "C", genome=grch38)
+    res_distant = run_vaxrank(
+        isovar_results=_dna_only_isovar_results([fs, distant_snv]),
+        mhc_predictor=predictor,
+        vaccine_peptide_length=25,
+        vaccine_config=VaccineConfig(padding_around_mutation=0),
+        epitope_config=EpitopeConfig(min_epitope_score=1e-100),
+        allow_dna_only_fallback=True,
+    )
+    assert {f.variant for f in res_distant.retained_protein_fragments} == {fs, distant_snv}
+
+
 def test_combine_cis_snvs_site_only_vcf_error_is_actionable(tmp_path):
     vcf = tmp_path / "site_only.vcf"
     vcf.write_text(

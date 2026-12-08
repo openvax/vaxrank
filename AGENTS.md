@@ -41,7 +41,7 @@ git tag "v${VERSION}" && git push --tags
 
 - `./develop.sh` — editable install (uses `uv` if available, else pip)
 - `./lint.sh` — `ruff check` + `ty check --error-on-warning` on `vaxrank/` (and `ruff check` on `tests/` and helper scripts)
-- `./test.sh` — pytest with coverage (handles macOS arm64 WeasyPrint DYLD)
+- `./test.sh` — pytest with coverage (handles macOS arm64 WeasyPrint DYLD, serializes concurrent local OpenVax test runs via `/tmp/openvax-pytest-<uid>.lock`, caps `-n` to available RAM, pins BLAS/OpenMP threads to 1, and adds `--max-worker-restart=0` under xdist). **Never run raw `pytest -n auto` locally** — use `./test.sh` (serial by default, or `./test.sh -n 2`).
 - `./deploy.sh [--dry-run] [version]` — optional version assertion → lint → test → build → twine upload → tag → push. Versions are bumped in PRs; dry runs stop before upload/tag/push.
 - `release_deploy.py` — coordinates build/upload/tag through an owned remote ref; verifies annotated release-tag artifact hashes before accepting an already published release. Never steal another deploy's claim or rebuild an interrupted release's original artifacts.
 - `bash scripts/pip_install.sh <pip install arguments>` — bounded CI install retries with unchanged requirements; retries bypass pip's cache.

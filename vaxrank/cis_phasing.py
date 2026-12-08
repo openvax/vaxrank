@@ -219,25 +219,84 @@ def _refine_germline_effect_for_rna_result(isovar_result, germline_context):
     return effects.top_priority_effect()
 
 
-def _find_unphased_same_codon_dna_variants(dna_results, effect_overrides):
-    """Identify DNA-fallback SNVs falling in the same coding codon without phase.
+def _affected_codons_for_effect(variant, tx, eff) -> set[int]:
+    """Return 0-based coding codon indices touched by ``variant`` on ``tx``."""
+    if getattr(tx, "is_protein_coding", True) is False:
+        return set()
+    codons: set[int] = set()
+    cds_start = None
+    cds_end = None
+    spliced_offset_fn = getattr(tx, "spliced_offset", None)
+    if getattr(tx, "complete", True) and callable(spliced_offset_fn):
+        try:
+            cds_start = getattr(tx, "first_start_codon_spliced_offset", None)
+            cds_end = getattr(tx, "last_stop_codon_spliced_offset", None)
+        except (AttributeError, ValueError):
+            cds_start = cds_end = None
+    if cds_start is not None and cds_end is not None and callable(spliced_offset_fn):
+        start = getattr(variant, "trimmed_base1_start", None)
+        end = getattr(variant, "trimmed_base1_end", None)
+        if start is None:
+            start = getattr(variant, "start", None)
+        if end is None:
+            end = getattr(variant, "end", None)
+        if start is not None and end is not None:
+            start_i, end_i = int(start), int(end)
+            ref = getattr(variant, "trimmed_ref", getattr(variant, "ref", None))
+            if ref == "":
+                # Pure insertion sits between start_i and start_i + 1 in 1-based
+                # genomic coordinates; map both flanking CDS bases to codons.
+                flank_codons: list[int] = []
+                for pos in (start_i, start_i + 1):
+                    try:
+                        off = spliced_offset_fn(pos)
+                    except (KeyError, ValueError):
+                        continue
+                    if cds_start <= off < cds_end:
+                        flank_codons.append((off - cds_start) // 3)
+                if len(flank_codons) == 2:
+                    # Inside a single codon both match; at a codon boundary
+                    # max(flank_codons) is the 3'-downstream codon in transcript order.
+                    codons.add(max(flank_codons))
+                elif flank_codons:
+                    codons.add(flank_codons[0])
+            elif 0 <= end_i - start_i <= 10_000:
+                for pos in range(start_i, end_i + 1):
+                    try:
+                        off = spliced_offset_fn(pos)
+                    except (KeyError, ValueError):
+                        continue
+                    if cds_start <= off < cds_end:
+                        codons.add((off - cds_start) // 3)
+    if not codons:
+        aa_start = getattr(eff, "aa_mutation_start_offset", None)
+        if aa_start is not None:
+            codons.add(int(aa_start))
+    return codons
 
-    When two or more unphased somatic SNVs without RNA support land in the same
-    coding codon of a shared transcript (e.g. UV CC>TT / GG>AA dinucleotide MNVs
-    like COLO829 PTBP3 or KATNA1 emitted as split VCF records without phasing),
-    emitting single-SNV translations produces nonexistent ghost peptides.
+
+def _find_unphased_same_codon_dna_variants(dna_results, effect_overrides):
+    """Identify unphased DNA-fallback variants landing in the same coding codon.
+
+    When two or more unphased somatic variants (SNVs, MNVs, or indels) without
+    RNA support touch the same coding codon of a shared transcript (e.g. UV
+    CC>TT / GG>AA dinucleotide MNVs like COLO829 PTBP3 or KATNA1 emitted as
+    split VCF records, or an unphased SNV + indel / indel + indel in the same
+    codon), emitting single-variant translations produces nonexistent ghost
+    peptides.
     """
     # Map (transcript_id, aa_offset) -> list of result indices
     codon_buckets: dict[tuple[str, int], list[int]] = {}
     for idx, result in enumerate(dna_results):
         variant = result.variant
-        if not _is_snv(variant):
+        if getattr(variant, "is_structural", False):
             continue
         effect = effect_overrides.get(id(result), getattr(result, "predicted_effect", None))
         if _has_joint_somatic_effect(effect):
             continue
-        # Inspect all protein-coding transcript effects for this SNV so we catch
-        # same-codon collisions even if two SNVs picked different top isoforms.
+        # Inspect all protein-coding transcript effects for this variant so we
+        # catch same-codon collisions even if two variants picked different top
+        # isoforms.
         try:
             effects = variant.effects()
         except Exception:
@@ -247,21 +306,19 @@ def _find_unphased_same_codon_dna_variants(dna_results, effect_overrides):
             if eff is None:
                 continue
             tx = getattr(eff, "transcript", None)
-            aa_start = getattr(eff, "aa_mutation_start_offset", None)
-            if tx is None or aa_start is None:
+            if tx is None:
                 continue
-            key = (tx.id, int(aa_start))
-            if key not in seen_keys:
-                seen_keys.add(key)
-                codon_buckets.setdefault(key, []).append(idx)
+            for aa_offset in _affected_codons_for_effect(variant, tx, eff):
+                key = (tx.id, aa_offset)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    codon_buckets.setdefault(key, []).append(idx)
 
     ambiguous_indices: set[int] = set()
     reported_clusters: set[tuple] = set()
     for (transcript_id, aa_offset), indices in sorted(codon_buckets.items()):
         if len(indices) < 2:
             continue
-        # Only flag distinct variants within the same codon (<=2 bp genomic span
-        # on the same contig, or same codon across a splice junction).
         variants_in_codon = sorted(
             {dna_results[i].variant for i in indices},
             key=_variant_sort_key,
@@ -281,15 +338,20 @@ def _find_unphased_same_codon_dna_variants(dna_results, effect_overrides):
                 or getattr(getattr(sample_effect, "transcript", None), "gene_name", None)
                 or transcript_id
             )
+            all_snvs = all(_is_snv(v) for v in variants_in_codon)
+            noun = "SNVs" if all_snvs else "variants"
+            single_noun = "single-SNV" if all_snvs else "single-variant"
             logger.warning(
-                "Skipping %d unphased same-codon somatic SNVs in %s (%s codon %d) on "
-                "DNA-only/fallback path to avoid emitting nonexistent single-SNV ghost "
+                "Skipping %d unphased same-codon somatic %s in %s (%s codon %d) on "
+                "DNA-only/fallback path to avoid emitting nonexistent %s ghost "
                 "peptides: %s. Supply RNA BAM phasing, phased VCF genotypes with "
-                "--combine-cis-snvs, or pre-merged MNV records.",
+                "--combine-cis-snvs, or pre-merged MNV/indel records.",
                 len(variants_in_codon),
+                noun,
                 gene_name,
                 transcript_id,
                 aa_offset + 1,
+                single_noun,
                 ", ".join(getattr(v, "short_description", str(v)) for v in variants_in_codon),
             )
     return ambiguous_indices
