@@ -77,6 +77,10 @@ def _native_serializable_classes():
         ConstructSequenceEdit,
     )
     from .construct_audit import ConstructAudit
+    from .construct_half_life import (
+        ConstructHalfLifeAssessment,
+        WholePeptideHalfLifeObservation,
+    )
     from .cleavage_profile import CleavageProfile, CleavageIntervalEvidence
     from .processing_prediction import ProcessingPrediction
     from .mrna import RNAConstruct
@@ -151,6 +155,8 @@ def _native_serializable_classes():
         ("vaxrank.construct_sequence", "ConstructChemicalModification"): ConstructChemicalModification,
         ("vaxrank.construct_sequence", "ConstructSequence"): ConstructSequence,
         ("vaxrank.construct_audit", "ConstructAudit"): ConstructAudit,
+        ("vaxrank.construct_half_life", "WholePeptideHalfLifeObservation"): WholePeptideHalfLifeObservation,
+        ("vaxrank.construct_half_life", "ConstructHalfLifeAssessment"): ConstructHalfLifeAssessment,
         ("vaxrank.safety_assessment", "ConstructBoundary"): ConstructBoundary,
         ("vaxrank.safety_assessment", "EmittedSafetyLigand"): EmittedSafetyLigand,
         ("vaxrank.safety_assessment", "SafetyPrediction"): SafetyPrediction,

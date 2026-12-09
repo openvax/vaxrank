@@ -211,6 +211,7 @@ def test_top_level_package_lazy_exports_preserve_public_api():
                 "--help",
             },
         ),
+        ("vaxrank audit --", {"--output-json", "--output-html", "--half-life-cache", "--pepsickle", "--serum-peptidases", "--plifepred2-verified-hours"}),
         ("vaxrank compare --", {"--output-dir", "--label-a", "--label-b", "--top-k", "--pdf", "--json"}),
         ("vaxrank mhc-status --", {"--output", "--config", "--tumor-purity", "--from-t1k", "--allele-fasta", "--scrna-counts"}),
         ("vaxrank help ", set(HELP_TOPICS) | {"all"}),

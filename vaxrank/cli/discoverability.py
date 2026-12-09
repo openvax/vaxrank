@@ -40,6 +40,7 @@ Examples:
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
 Other activities start with a word:
     vaxrank data COMMAND           inspect/prune caches or export test data (dirs, status, path, prune, test-data)
+    vaxrank audit FILE -o OUT.json audit final constructs (whole-peptide half-life, site cleavage profiles)
     vaxrank compare RUN_A RUN_B    diff two runs (ranks, Top-K attribution, constructs)
     vaxrank mhc-status -o FILE ... build cross-species MHC/APM status & scRNA tumor nTPM
     vaxrank policies [show NAME]   list the bundled selection policies, or show one
@@ -82,7 +83,7 @@ HELP_TOPICS = {
     "advanced": ("advanced options", ("Advanced options",)),
 }
 
-ACTIVITIES = ("run", "data", "compare", "mhc-status", "policies", "config", "replay", "help")
+ACTIVITIES = ("run", "data", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
 
 # Built once, after HELP_TOPICS: no literal "%" in the text can break import.
 EXAMPLES = _EXAMPLES_TEMPLATE.replace("@TOPICS@", ", ".join(HELP_TOPICS))
@@ -198,6 +199,10 @@ def resolve_command_line(args_list):
         if word == "data":
             from .data_cli import run as run_data_cli
             run_data_cli(rest)
+            return True, tokens
+        if word == "audit":
+            from .audit_cli import run as run_audit_cli
+            run_audit_cli(rest)
             return True, tokens
         if word == "compare":
             from .compare_cli import run as run_compare_cli

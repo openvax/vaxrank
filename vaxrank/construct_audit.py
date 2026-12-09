@@ -12,6 +12,11 @@ from typing import Optional
 import jinja2
 from serializable import DataclassSerializable
 
+from .cleavage_profile import CleavageProfile
+from .construct_half_life import (
+    ConstructHalfLifeAssessment,
+    assess_construct_half_life,
+)
 from .construct_sequence import ConstructSequence
 from .native_serialization import from_native_json, to_native_json
 from .safety_assessment import (
@@ -20,6 +25,35 @@ from .safety_assessment import (
     WindowSafetyAssessment,
     assess_vaccine_antigen_window,
 )
+
+ALL_PROCESSING_COMPARTMENTS = (
+    "proteasomal",
+    "extracellular_serum",
+    "endolysosomal",
+)
+
+_COMPARTMENT_ALIASES = {
+    "proteasomal": frozenset({"proteasomal"}),
+    "extracellular_serum": frozenset({"extracellular_serum", "extracellular", "serum", "plasma"}),
+    "endolysosomal": frozenset({"endolysosomal"}),
+}
+
+
+def _assessed_compartments(cleavage_profiles: tuple[CleavageProfile, ...]) -> set[str]:
+    observed: set[str] = set()
+    for profile in cleavage_profiles:
+        if profile.status != "observations_returned":
+            continue
+        model_compartments = set(profile.model.compartments)
+        for canonical, aliases in _COMPARTMENT_ALIASES.items():
+            if model_compartments & aliases:
+                observed.add(canonical)
+    return observed
+
+
+def _expected_unassessed_compartments(cleavage_profiles: tuple[CleavageProfile, ...]) -> tuple[str, ...]:
+    assessed = _assessed_compartments(cleavage_profiles)
+    return tuple(c for c in ALL_PROCESSING_COMPARTMENTS if c not in assessed)
 
 
 @dataclass(frozen=True)
@@ -36,13 +70,16 @@ class ConstructAudit(DataclassSerializable):
     mhc_assessment: Optional[WindowSafetyAssessment] = None
     reason_codes: tuple[str, ...] = field(default_factory=tuple)
     error_message: str = ""
-    unassessed_processing_compartments: tuple[str, ...] = (
-        "proteasomal", "extracellular_serum", "endolysosomal")
+    unassessed_processing_compartments: tuple[str, ...] = ALL_PROCESSING_COMPARTMENTS
+    half_life_assessment: Optional[ConstructHalfLifeAssessment] = None
+    cleavage_profiles: tuple[CleavageProfile, ...] = field(default_factory=tuple)
 
     def __post_init__(self):
         object.__setattr__(self, "reason_codes", tuple(self.reason_codes))
         object.__setattr__(self, "unassessed_processing_compartments",
                            tuple(self.unassessed_processing_compartments))
+        cleavage_profiles = tuple(self.cleavage_profiles)
+        object.__setattr__(self, "cleavage_profiles", cleavage_profiles)
         if not isinstance(self.construct, ConstructSequence):
             raise ValueError("Construct audit requires a ConstructSequence")
         if self.mhc_status not in {"unassessed", "failed", "no_predictions", "predictions_returned"}:
@@ -61,28 +98,74 @@ class ConstructAudit(DataclassSerializable):
                 raise ValueError("Audit MHC status disagrees with its prediction inventory")
         if self.mhc_status == "failed" and not self.error_message:
             raise ValueError("A failed construct audit requires an error message")
-        # This version has no site-evidence field. Do not allow a serialized
-        # record to remove a missing compartment and thereby imply assessment.
-        if set(self.unassessed_processing_compartments) != {
-                "proteasomal", "extracellular_serum", "endolysosomal"}:
+        if self.half_life_assessment is not None:
+            if not isinstance(self.half_life_assessment, ConstructHalfLifeAssessment):
+                raise ValueError("Construct audit half_life_assessment must be ConstructHalfLifeAssessment")
+            if (self.half_life_assessment.construct_identity != self.construct.cache_identity
+                    or self.half_life_assessment.sequence != self.construct.sequence):
+                raise ValueError("Half-life assessment does not describe the complete final construct")
+        for profile in cleavage_profiles:
+            if not isinstance(profile, CleavageProfile):
+                raise ValueError("Construct audit cleavage_profiles must contain CleavageProfile records")
+            if profile.peptide.sequence != self.construct.sequence:
+                raise ValueError("Cleavage profile does not describe the complete final construct")
+        # A compartment may only leave unassessed_processing_compartments when
+        # site-resolved CleavageProfile observations exist for it; MHC binding
+        # and whole-peptide half-life numbers never fill that gap.
+        required_unassessed = set(_expected_unassessed_compartments(cleavage_profiles))
+        if not required_unassessed.issubset(set(self.unassessed_processing_compartments)):
             raise ValueError("Processing remains unassessed without site-resolved evidence")
+        if not set(self.unassessed_processing_compartments).issubset(set(ALL_PROCESSING_COMPARTMENTS)):
+            raise ValueError("Unknown processing compartment in unassessed_processing_compartments")
 
 
-def audit_construct_sequence(construct, mhc_predictor=None, *, genome=None,
-                            reference_proteome=None, host_reference=None, mhc_species=None):
+def audit_construct_sequence(
+    construct,
+    mhc_predictor=None,
+    *,
+    genome=None,
+    reference_proteome=None,
+    host_reference=None,
+    mhc_species=None,
+    half_life_predictor=None,
+    cleavage_profiles=(),
+    plifepred2_value_verified_hours=False,
+):
     """Assess the actual final context through Topiary and existing self policy.
 
     Native-context predictions are deliberately not accepted as an argument.
     Genomes retain full self-source provenance; membership-only reference inputs
-    stay explicitly incomplete. No ranking, filtering or manufacturing occurs.
+    stay explicitly incomplete. Optional ``half_life_predictor`` scores the
+    complete final construct via ``TopiaryPredictor.predict_from_named_peptides``
+    without affecting MHC predictions or ranking. Optional site-resolved
+    ``cleavage_profiles`` are validated against the final construct sequence.
+    No ranking, filtering or manufacturing occurs.
     """
+    profiles = tuple(cleavage_profiles)
+    unassessed_compartments = _expected_unassessed_compartments(profiles)
+    half_life_assessment = (
+        assess_construct_half_life(
+            construct,
+            half_life_predictor,
+            plifepred2_value_verified_hours=plifepred2_value_verified_hours,
+        )
+        if half_life_predictor is not None
+        else None
+    )
     reason = construct.sequence_prediction_unassessed_reason
     if reason is None and mhc_predictor is None:
         reason = "mhc_predictor_not_requested"
     if reason is None and genome is None and reference_proteome is None and host_reference is None:
         reason = "self_reference_unavailable"
     if reason:
-        return ConstructAudit(construct, "unassessed", reason_codes=(reason,))
+        return ConstructAudit(
+            construct,
+            "unassessed",
+            reason_codes=(reason,),
+            unassessed_processing_compartments=unassessed_compartments,
+            half_life_assessment=half_life_assessment,
+            cleavage_profiles=profiles,
+        )
     if host_reference is not None:
         from .host_reference import HostReference
         host_reference = HostReference.load(host_reference)
@@ -98,11 +181,23 @@ def audit_construct_sequence(construct, mhc_predictor=None, *, genome=None,
             construct_boundaries=boundaries)
     except SafetyAssessmentError as error:
         return ConstructAudit(
-            construct, "failed", reason_codes=("mhc_prediction_failed",),
-            error_message=str(error))
+            construct,
+            "failed",
+            reason_codes=("mhc_prediction_failed",),
+            error_message=str(error),
+            unassessed_processing_compartments=unassessed_compartments,
+            half_life_assessment=half_life_assessment,
+            cleavage_profiles=profiles,
+        )
     return ConstructAudit(
-        construct, "predictions_returned" if assessment.ligands else "no_predictions",
-        mhc_assessment=assessment, reason_codes=assessment.reason_codes)
+        construct,
+        "predictions_returned" if assessment.ligands else "no_predictions",
+        mhc_assessment=assessment,
+        reason_codes=assessment.reason_codes,
+        unassessed_processing_compartments=unassessed_compartments,
+        half_life_assessment=half_life_assessment,
+        cleavage_profiles=profiles,
+    )
 
 
 def save_construct_sequences(constructs, path):
