@@ -270,3 +270,23 @@ def test_codonfm_cli_flags_and_yaml_schema_roundtrip(tmp_path):
     default_policy = MRNACDSOptimizationPolicy()
     assert default_policy.optimizer == "dnachisel"
     assert default_policy.has_active_constraints() is False
+
+
+def test_codonfm_worker_script_runtime_invariants():
+    from vaxrank.codonfm import _build_worker_script
+
+    src = _build_worker_script()
+    # Must parse cleanly as Python
+    compile(src, "<codonfm-worker>", "exec")
+    # Protocol stdout redirected so HF/Lightning logs never corrupt JSON
+    assert "sys.stdout = sys.stderr" in src
+    # Multiple-of-8 padding required by upstream CodonFM mha.py
+    assert "pad_len = (-len(full_ids)) % 8" in src
+    # CLS/SEP framing and idx + 1 offset for masked refinement
+    assert "tokenizer.cls_token_id" in src
+    assert "tokenizer.sep_token_id" in src
+    assert "full_ids[idx + 1] = mask_id" in src
+    # SDPA fallback when xformers/mslk is unavailable
+    assert "scaled_dot_product_attention" in src
+    # bf16 gated on Ampere+ (sm_80+) so Turing GPUs use fp16
+    assert "major >= 8" in src

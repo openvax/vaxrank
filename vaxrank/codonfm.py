@@ -240,10 +240,14 @@ def _verify_cds_translation(
 def _build_worker_script() -> str:
     """Self-contained isolated worker script invoking NVIDIA-BioNeMo/CodonFM."""
     return r"""
+import gc
 import json
 import os
 from pathlib import Path
 import sys
+
+_protocol_stdout = sys.stdout
+sys.stdout = sys.stderr
 
 payload = json.loads(sys.stdin.read())
 codonfm_home = payload.get("codonfm_home") or os.environ.get("CODONFM_HOME") or ""
@@ -251,8 +255,42 @@ if codonfm_home:
     sys.path.insert(0, str(Path(codonfm_home).expanduser().resolve()))
 
 try:
+    import types
     import torch
+    import torch.nn.functional as F
+
+    # Upstream CodonFM imports xformers.ops.memory_efficient_attention unconditionally.
+    # Fall back to PyTorch's native scaled_dot_product_attention when xformers or
+    # its optional mslk backend is unavailable (e.g. CPU, MPS, or mismatched CUDA wheels).
+    _need_xformers_shim = False
+    try:
+        import xformers.ops as _xops
+        _ = getattr(_xops, "memory_efficient_attention")
+    except Exception:
+        _need_xformers_shim = True
+
+    if _need_xformers_shim:
+        def _sdpa_memory_efficient_attention(query, key, value, attn_bias=None, p=0.0, scale=None, op=None):
+            q = query.transpose(1, 2)
+            k = key.transpose(1, 2)
+            v = value.transpose(1, 2)
+            out = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=attn_bias, dropout_p=p, scale=scale,
+            )
+            return out.transpose(1, 2).contiguous()
+
+        _xops_mod = types.ModuleType("xformers.ops")
+        _xops_mod.memory_efficient_attention = _sdpa_memory_efficient_attention
+        _xformers_mod = sys.modules.get("xformers")
+        if _xformers_mod is None:
+            _xformers_mod = types.ModuleType("xformers")
+            sys.modules["xformers"] = _xformers_mod
+        _xformers_mod.ops = _xops_mod
+        sys.modules["xformers.ops"] = _xops_mod
+
+    from src.data.metadata import MetadataFields
     from src.inference.encodon import EncodonInference
+    from src.inference.task_types import TaskTypes
 except ImportError as error:
     sys.stderr.write(
         "CodonFM backend unavailable: could not import NVIDIA-BioNeMo/CodonFM "
@@ -274,7 +312,12 @@ if not model_path.exists():
             f"is unavailable ({error}).\n"
         )
         raise SystemExit(2)
-    snap_dir = Path(snapshot_download(repo_id=model_ref))
+    snap_dir = Path(
+        snapshot_download(
+            repo_id=model_ref,
+            allow_patterns=["*.safetensors", "*.ckpt", "config.json"],
+        )
+    )
     safetensors = sorted(snap_dir.glob("*.safetensors"))
     ckpts = sorted(snap_dir.glob("*.ckpt"))
     if safetensors:
@@ -295,50 +338,59 @@ if device_req == "auto":
 else:
     device = device_req
 
+dtype = torch.float32
+if device == "cuda":
+    major, _ = torch.cuda.get_device_capability()
+    dtype = (
+        torch.bfloat16
+        if major >= 8 and torch.cuda.is_bf16_supported()
+        else torch.float16
+    )
+
 mode = payload["mode"]
+task_type = (
+    TaskTypes.FITNESS_PREDICTION
+    if mode == "score"
+    else TaskTypes.MASKED_LANGUAGE_MODELING
+)
+runner = EncodonInference(model_path=str(model_path), task_type=task_type)
+runner.configure_model()
+runner.model.to(device=device, dtype=dtype)
+runner.model.eval()
+tokenizer = runner.tokenizer
+
+
+def _make_batch(full_ids):
+    pad_len = (-len(full_ids)) % 8
+    padded_ids = full_ids + [tokenizer.pad_token_id] * pad_len
+    mask = [1] * len(full_ids) + [0] * pad_len
+    input_ids = torch.tensor([padded_ids], dtype=torch.long, device=device)
+    attention_mask = torch.tensor([mask], dtype=torch.long, device=device)
+    return {
+        MetadataFields.INPUT_IDS: input_ids,
+        MetadataFields.ATTENTION_MASK: attention_mask,
+    }
+
+
 if mode == "score":
     sequences = payload["sequences"]
-    runner = EncodonInference(model_path=str(model_path), task_type="fitness_prediction")
-    runner.configure_model()
-    if hasattr(runner, "model") and runner.model is not None:
-        runner.model.to(device)
-        runner.model.eval()
     scores = []
-    tokenizer = getattr(runner, "tokenizer", None)
     with torch.no_grad():
         for seq in sequences:
-            if hasattr(runner, "predict_fitness"):
-                val = float(runner.predict_fitness(seq))
-            elif hasattr(runner, "score_sequence"):
-                val = float(runner.score_sequence(seq))
-            else:
-                tokens = tokenizer.tokenize(seq) if tokenizer is not None else [
-                    seq[i:i + 3] for i in range(0, len(seq), 3)
-                ]
-                ids = tokenizer.convert_tokens_to_ids(tokens)
-                input_ids = torch.tensor([ids], dtype=torch.long, device=device)
-                outputs = runner.model(input_ids=input_ids)
-                logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
-                log_probs = torch.log_softmax(logits[0], dim=-1)
-                token_lp = log_probs[torch.arange(len(ids), device=device), input_ids[0]]
-                val = float(token_lp.mean().item())
-            scores.append(val)
-    sys.stdout.write(json.dumps({"scores": scores, "model": str(model_ref), "device": device}))
+            codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
+            full_ids = [tokenizer.cls_token_id] + tokenizer.convert_tokens_to_ids(codons) + [tokenizer.sep_token_id]
+            batch = _make_batch(full_ids)
+            out = runner.predict_fitness(batch)
+            scores.append(float(out.fitness[0]))
+    _protocol_stdout.write(json.dumps({"scores": scores, "model": str(model_ref), "device": device}))
+    _protocol_stdout.flush()
 elif mode == "refine":
     seq = payload["sequence"]
     amino_acids = payload["amino_acids"]
     synonymous = payload["synonymous_codons"]
     frozen_positions = set(payload.get("frozen_codon_indices", []))
     rounds = int(payload.get("rounds", 2))
-    runner = EncodonInference(model_path=str(model_path), task_type="masked_language_modeling")
-    runner.configure_model()
-    if hasattr(runner, "model") and runner.model is not None:
-        runner.model.to(device)
-        runner.model.eval()
-    tokenizer = runner.tokenizer
-    mask_id = getattr(tokenizer, "mask_token_id", None)
-    if mask_id is None:
-        mask_id = tokenizer.convert_tokens_to_ids(["<MASK>"])[0]
+    mask_id = tokenizer.mask_token_id
     codons = [seq[i:i + 3] for i in range(0, len(seq), 3)]
     with torch.no_grad():
         for _ in range(rounds):
@@ -349,24 +401,32 @@ elif mode == "refine":
                 options = synonymous[aa]
                 if len(options) <= 1:
                     continue
-                ids = tokenizer.convert_tokens_to_ids(codons)
-                ids[idx] = mask_id
-                input_ids = torch.tensor([ids], dtype=torch.long, device=device)
-                outputs = runner.model(input_ids=input_ids)
-                logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
-                pos_logits = logits[0, idx]
+                codon_ids = tokenizer.convert_tokens_to_ids(codons)
+                full_ids = [tokenizer.cls_token_id] + codon_ids + [tokenizer.sep_token_id]
+                full_ids[idx + 1] = mask_id
+                output = runner.model(_make_batch(full_ids))
+                pos_logits = output.logits[0, idx + 1].float()
                 opt_ids = tokenizer.convert_tokens_to_ids(list(options))
-                best_opt = max(zip(options, opt_ids), key=lambda pair: float(pos_logits[pair[1]].item()))[0]
+                best_opt = max(
+                    zip(options, opt_ids),
+                    key=lambda pair: float(pos_logits[pair[1]].item()),
+                )[0]
                 if best_opt != codons[idx]:
                     codons[idx] = best_opt
                     changed = True
             if not changed:
                 break
     refined = "".join(codons)
-    sys.stdout.write(json.dumps({"sequence": refined, "model": str(model_ref), "device": device}))
+    _protocol_stdout.write(json.dumps({"sequence": refined, "model": str(model_ref), "device": device}))
+    _protocol_stdout.flush()
 else:
     sys.stderr.write(f"Unknown CodonFM worker mode: {mode!r}\n")
     raise SystemExit(2)
+
+del runner
+gc.collect()
+if device == "cuda":
+    torch.cuda.empty_cache()
 """
 
 
