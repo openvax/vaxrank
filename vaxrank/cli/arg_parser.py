@@ -810,9 +810,23 @@ def add_mrna_output_args(group):
     group.add_argument(
         "--mrna-codon-optimizer",
         default=None,
-        choices=["dnachisel", "lineardesign"],
-        help="CDS optimization backend (dnachisel or optional external "
-             "LinearDesign CLI). Default: dnachisel.")
+        choices=["dnachisel", "lineardesign", "codonfm"],
+        help="CDS optimization backend (dnachisel, optional external "
+             "LinearDesign CLI, or optional isolated NVIDIA/Arc CodonFM). "
+             "Default: dnachisel.")
+    group.add_argument(
+        "--mrna-codonfm-model",
+        default=None,
+        help="CodonFM Encodon checkpoint alias (80m, 600m, 1b, 1b-cdwt, "
+             "5b, 5b-cdwt), Hugging Face repo ID, or local checkpoint "
+             "path (used when --mrna-codon-optimizer=codonfm; default: 80m).")
+    group.add_argument(
+        "--mrna-codonfm-mode",
+        default=None,
+        choices=["rerank", "iterative"],
+        help="CodonFM optimization mode: 'rerank' scores diverse synthesis-safe "
+             "DnaChisel candidates; 'iterative' runs bounded synonymous masked-"
+             "codon refinement with DnaChisel constraint repair (default: rerank).")
     group.add_argument(
         "--mrna-optimize-linkers",
         dest="mrna_optimize_linkers",

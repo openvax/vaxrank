@@ -365,9 +365,19 @@ mrna:
   codon_method: use_best_codon         # | match_codon_usage | harmonize_rca
   # Per-trial synthesis-safe mRNA CDS optimization & sequence QC policy.
   cds_optimization:
-    optimizer: dnachisel               # dnachisel | lineardesign
+    optimizer: dnachisel               # dnachisel | lineardesign | codonfm
     lineardesign_executable: lineardesign
     lineardesign_lambda: 0.0
+    codonfm_model: 80m                 # 80m | 600m | 1b | 1b-cdwt | 5b | 5b-cdwt | HF ID/path
+    codonfm_mode: rerank               # rerank | iterative
+    codonfm_device: auto               # auto | cuda | mps | cpu
+    codonfm_num_candidates: 8
+    codonfm_rounds: 2
+    codonfm_seed: 0
+    codonfm_executable: null
+    codonfm_python: null
+    codonfm_home: null
+    codonfm_timeout_seconds: 300.0
     gc_min: null                       # e.g. 0.35 (synthesis-safe preset)
     gc_max: null                       # e.g. 0.68 (synthesis-safe preset)
     gc_window_nt: 50

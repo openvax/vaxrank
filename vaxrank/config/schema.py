@@ -180,6 +180,16 @@ class MrnaCDSOptimizationSchema(
     optimizer: Optional[str] = None
     lineardesign_executable: Optional[str] = None
     lineardesign_lambda: Optional[float] = None
+    codonfm_model: Optional[str] = None
+    codonfm_mode: Optional[str] = None
+    codonfm_device: Optional[str] = None
+    codonfm_num_candidates: Optional[int] = None
+    codonfm_rounds: Optional[int] = None
+    codonfm_seed: Optional[int] = None
+    codonfm_executable: Optional[str] = None
+    codonfm_python: Optional[str] = None
+    codonfm_home: Optional[str] = None
+    codonfm_timeout_seconds: Optional[float] = None
     gc_min: Optional[float] = None
     gc_max: Optional[float] = None
     gc_window_nt: Optional[int] = None
