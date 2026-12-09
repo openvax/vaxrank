@@ -51,9 +51,10 @@ pyensembl>=2.35.0,<3.0.0
 # groupby_variant(include_haplotype_members=True), and
 # top_priority_effect_per_variant(include_haplotype_members=True) for
 # cis-haplotype member lookup (openvax/varcode#832, openvax/varcode#833).
-# 14.6.1 also fixes somatic-over-germline composition conflicts (#830) and
-# drops the sercol dependency.
-varcode>=14.6.1,<15.0.0
+# 14.6.2 also fixes somatic-over-germline composition conflicts (#830),
+# drops the sercol dependency (#835), and fixes collapse_cis=True when a
+# cis group contains a redundant MNV alongside its constituent SNVs (#836).
+varcode>=14.6.2,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.
