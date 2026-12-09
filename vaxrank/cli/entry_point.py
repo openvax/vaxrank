@@ -2448,7 +2448,6 @@ def _dna_only_isovar_results(variants, germline_variants=None, phase_resolver=No
     phased_effects_by_variant = {}
     if phase_resolver is not None and len(variants) > 0:
         from varcode import VariantCollection
-        from ..cis_phasing import top_collapsed_effect_for_variant
 
         collection = VariantCollection(list(variants))
         all_effects = collection.effects(
@@ -2457,10 +2456,11 @@ def _dna_only_isovar_results(variants, germline_variants=None, phase_resolver=No
             germline=germline_context,
             collapse_cis=True,
         )
-        for variant in variants:
-            top = top_collapsed_effect_for_variant(variant, all_effects)
-            if top is not None:
-                phased_effects_by_variant[variant] = top
+        phased_effects_by_variant = dict(
+            all_effects.top_priority_effect_per_variant(
+                include_haplotype_members=True,
+            )
+        )
 
     results = []
     for variant in variants:

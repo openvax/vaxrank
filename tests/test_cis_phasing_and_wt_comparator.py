@@ -244,6 +244,21 @@ def test_dna_only_with_phase_resolver_emits_single_phased_mnv(grch38):
     resolver = MolecularPhaseResolver(_AlwaysCisSource([ptbp3_1, ptbp3_2]))
 
     dna_results = _dna_only_isovar_results([ptbp3_1, ptbp3_2], phase_resolver=resolver)
+    assert len(dna_results) == 2
+    for dna_res in dna_results:
+        assert dna_res.predicted_effect is not None
+        assert dna_res.predicted_effect.short_description == "p.P43F"
+        assert set(dna_res.predicted_effect.variants) == {ptbp3_1, ptbp3_2}
+
+    # Untrimmed equivalent Variant instance for non-first cis member also hits
+    # top_priority_effect_per_variant(include_haplotype_members=True).
+    ptbp3_2_untrimmed = varcode.Variant("9", 112297850, "GA", "AA", genome=grch38)
+    dna_results_untrimmed = _dna_only_isovar_results(
+        [ptbp3_1, ptbp3_2_untrimmed],
+        phase_resolver=MolecularPhaseResolver(_AlwaysCisSource([ptbp3_1, ptbp3_2_untrimmed])),
+    )
+    assert len(dna_results_untrimmed) == 2
+    assert dna_results_untrimmed[1].predicted_effect.short_description == "p.P43F"
     predictor = RandomBindingPredictor(
         alleles=["HLA-A*02:01", "HLA-A*01:01", "HLA-B*07:02"],
         default_peptide_lengths=[9],
@@ -531,6 +546,13 @@ def test_top_collapsed_effect_fails_closed_on_unresolved_cis_haplotype(grch38):
         selected = top_collapsed_effect_for_variant(v, effects, transcript_whitelist={tx.id})
         assert isinstance(selected, Unresolved)
         assert set(selected.variants) == {v1, v2}
+
+    # Distinct equivalent Variant instance (including untrimmed allele form) for
+    # the non-first cis member resolves via Varcode 14.5.0's effects_for_variant().
+    v2_copy = varcode.Variant("9", 112297850, "GA", "AA", genome=grch38)
+    selected_copy = top_collapsed_effect_for_variant(v2_copy, effects, transcript_whitelist={tx.id})
+    assert isinstance(selected_copy, Unresolved)
+    assert set(selected_copy.variants) == {v1, v2}
 
 
 def test_rna_germline_refinement_preserves_unphased_het_ambiguity_and_resolves_cis(grch38):
