@@ -173,8 +173,13 @@ def _region(region, indexed, min_power):
         ].append((index, obs))
     results: list[dict[str, Any]] = []
     for (specimen, aliquot, fraction, library), rows in sorted(libraries.items()):
-        values = [o.value for _, o in rows if o.value is not None]
-        state = _consensus(o.resolved_state(min_power) for _, o in rows)
+        resolved_rows = [(i, o, o.resolved_state(min_power)) for i, o in rows]
+        state = _consensus(s for _, _, s in resolved_rows)
+        values = [
+            o.value
+            for _, o, s in resolved_rows
+            if o.value is not None and s == state and state != OBS_STATE_DISCORDANT
+        ]
         results.append(
             dict(
                 specimen=specimen,
@@ -182,7 +187,7 @@ def _region(region, indexed, min_power):
                 sorted_fraction=fraction,
                 library_id=library,
                 state=state,
-                observations=[i for i, _ in rows],
+                observations=[i for i, _, _ in resolved_rows],
                 resolution_rule="consensus across measurements of the same library",
                 value=values[0] if values and len(set(values)) == 1 else None,
             )
@@ -197,7 +202,11 @@ def _region(region, indexed, min_power):
         ):
             state = OBS_STATE_DETECTED
             rule = "detected in an enriched fraction only"
-    values = {r["value"] for r in results if r["value"] is not None}
+    values = {
+        r["value"]
+        for r in results
+        if r["value"] is not None and r["state"] == state
+    }
     return dict(
         region_key=region,
         state=state,
@@ -211,6 +220,7 @@ def _region(region, indexed, min_power):
 
 def summarize_observations(observations, *, min_power=None, patient_id=None):
     """Summarize one patient's visits. Each measurement keeps its resolution and units."""
+    observations = list(observations)
     patients = {o.patient_id for o in observations if o.patient_id}
     if len(patients) > 1 or (patient_id and patients and patient_id not in patients):
         raise ValueError(
@@ -363,6 +373,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
 
 
 def observation_report(observations, *, patient_id=None, min_power=None):
+    observations = list(observations)
     return dict(
         observations=[
             dict(asdict(o), uncertainty_notes=list(o.uncertainty_notes))

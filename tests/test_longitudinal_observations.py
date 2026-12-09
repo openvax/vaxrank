@@ -228,3 +228,66 @@ def test_dossier_badges_and_printed_report(tmp_path):
             bw = getattr(box, "width", None)
             if bx is not None and bw is not None and bw > 0:
                 assert (bx + bw) <= page.width + 2.0
+
+
+def test_observation_report_and_summarizer_materialize_iterators():
+    """Regression test for openvax/vaxrank#1046."""
+    from vaxrank.longitudinal_observations import summarize_observations
+
+    rows = [AssayObservation(target_id="x", patient_id="A", timepoint="T1", value=1)]
+    rep_list = observation_report(rows, patient_id="A")
+    rep_iter = observation_report(iter(rows), patient_id="A")
+    assert rep_iter == rep_list
+    assert list(rep_iter["summary"]["targets"]) == ["x"]
+    assert summarize_observations(iter(rows), patient_id="A") == rep_list["summary"]
+
+    mixed = rows + [AssayObservation(target_id="x", patient_id="B", timepoint="T2", value=1)]
+    with pytest.raises(ValueError, match="patient"):
+        observation_report(iter(mixed), patient_id="A")
+    with pytest.raises(ValueError, match="patient"):
+        summarize_observations(iter(mixed), patient_id="A")
+
+
+def test_qualitative_detection_does_not_inherit_unassessed_library_value():
+    """Regression test for openvax/vaxrank#1047."""
+    common = dict(
+        target_id="x",
+        assay="bulk_dna",
+        measurement_type="dna_ccf",
+        unit="fraction",
+        target_resolution="allele",
+        region_id="R",
+        timepoint="T1",
+    )
+    positive = AssayObservation(
+        **common,
+        library_id="positive",
+        numerator=3,
+        denominator=27,
+        presence_only_ccf_unknown=True,
+    )
+    unassessed = AssayObservation(
+        **common,
+        library_id="low_coverage",
+        value=0,
+        coverage_or_power=2,
+        minimum_power=30,
+    )
+
+    pos_visit = observation_report([positive])["summary"]["targets"]["x"][0]["timepoints"][0]
+    assert (pos_visit["state"], pos_visit["regions"][0]["value"], pos_visit["region_mean"]) == (
+        "detected", None, None
+    )
+
+    unass_visit = observation_report([unassessed])["summary"]["targets"]["x"][0]["timepoints"][0]
+    assert (unass_visit["state"], unass_visit["regions"][0]["value"], unass_visit["region_mean"]) == (
+        "unassessed", 0, None
+    )
+
+    combined = observation_report([positive, unassessed])["summary"]["targets"]["x"][0]["timepoints"][0]
+    assert combined["state"] == "detected"
+    assert combined["regions"][0]["value"] is None
+    assert combined["region_mean"] is None
+    by_lib = {lib["library_id"]: lib for lib in combined["regions"][0]["libraries"]}
+    assert by_lib["positive"]["state"] == "detected" and by_lib["positive"]["value"] is None
+    assert by_lib["low_coverage"]["state"] == "unassessed" and by_lib["low_coverage"]["value"] == 0
