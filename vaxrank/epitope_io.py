@@ -290,7 +290,13 @@ def load_predictions(path):
             from .epitope_dataset import EpitopeDataset
             return list(EpitopeDataset.load(path).epitopes)
     sep = native_table_separator(path, header)
-    df = pd.read_csv(path, sep=sep, compression=pandas_compression(path))
+    df = pd.read_csv(
+        path,
+        sep=sep,
+        compression=pandas_compression(path),
+        dtype=str,
+        keep_default_na=False,
+    )
 
     if NATIVE_EPITOPE_COLUMN in df.columns:
         epitopes = []
@@ -318,7 +324,7 @@ def load_predictions(path):
         return str(val)
 
     def optional_float(val):
-        if val is None or pd.isna(val):
+        if cells.missing(val):
             return None
         return float(val)
 
@@ -426,7 +432,7 @@ def load_predictions(path):
         per_allele_scores = (
             json.loads(per_allele_scores_raw)
             if per_allele_scores_raw else {})
-        occurs_in_ref = bool(row.get("occurs_in_reference", False))
+        occurs_in_ref = cells.boolean(row.get("occurs_in_reference"), default=False)
         # ``overlaps_targetable`` is tri-state: True / False / "producer did
         # not decide". A blank cell must reload as None, not as False.
         targetable_raw = row.get("overlaps_targetable")
@@ -445,19 +451,20 @@ def load_predictions(path):
             'n_flank': string_or_empty(row.get("n_flank", "")),
             'c_flank': string_or_empty(row.get("c_flank", "")),
             'prediction_id': string_or_empty(row.get("prediction_id", "")),
-            'offset': int(row.get("offset", 0)),
+            'offset': int(optional_float(row.get("offset")) or 0),
             'overlaps_targetable': overlaps_targetable,
             **reference_matches,
             'mutant': mutant,
             'wt': wt,
             'source_class': string_or_empty(
                 row.get("source_class", "")) or None,
-            'overlaps_mutation': bool(row.get("overlaps_mutation", True)),
+            'overlaps_mutation': cells.boolean(
+                row.get("overlaps_mutation"), default=True),
             'occurs_in_reference': occurs_in_ref,
             # Fall back to raw occurs_in_reference when the CSV is
             # from a pre-3.0 producer that didn't emit this column.
-            'occurs_in_non_CTA_reference': bool(
-                row.get("occurs_in_non_CTA_reference", occurs_in_ref)),
+            'occurs_in_non_CTA_reference': cells.boolean(
+                row.get("occurs_in_non_CTA_reference"), default=occurs_in_ref),
             'patient_alleles': patient_alleles,
             'per_allele_scores': per_allele_scores,
             'ms_scoring': json.loads(string_or_empty(row.get('ms_scoring', '')) or '{}'),

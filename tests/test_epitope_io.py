@@ -3006,3 +3006,35 @@ def test_an_annotation_never_overwrites_a_prediction_column(tmp_path):
         for record in loaded.records]
 
     assert list(attach_source_annotations(frame, hostile)["value"]) == original
+
+
+def test_legacy_csv_preserves_version_and_source_identifier_strings(tmp_path):
+    """Regression test for openvax/vaxrank#1039."""
+    p = tmp_path / "legacy.csv"
+    p.write_text(
+        "allele,peptide_sequence,ic50,prediction_method_name,predictor_version,source_name\n"
+        "HLA-A*02:01,AAAAAAAAA,30,netmhcpan,1.10,001\n",
+        encoding="utf-8",
+    )
+    (ep,) = load_predictions(p)
+    (pred,) = ep.predictions_flat()
+    assert (pred.predictor_version, ep.source_name) == ("1.10", "001")
+
+
+def test_legacy_csv_parses_blank_and_negative_reference_flags(tmp_path):
+    """Regression test for openvax/vaxrank#1040."""
+    p = tmp_path / "legacy_flags.csv"
+    p.write_text(
+        "allele,peptide_sequence,ic50,prediction_method_name,"
+        "occurs_in_reference,occurs_in_non_CTA_reference,overlaps_mutation\n"
+        "HLA-A*02:01,AAAAAAAAA,30,netmhcpan,False,no,false\n"
+        "HLA-A*02:01,CCCCCCCCC,40,netmhcpan,,yes,\n"
+        "HLA-A*02:01,GGGGGGGGG,50,netmhcpan,True,,true\n",
+        encoding="utf-8",
+    )
+    loaded = {ep.sequence: ep for ep in load_predictions(p)}
+    assert (loaded["AAAAAAAAA"].occurs_in_reference, loaded["AAAAAAAAA"].occurs_in_non_CTA_reference) == (False, False)
+    assert loaded["AAAAAAAAA"].overlaps_mutation is False
+    assert (loaded["CCCCCCCCC"].occurs_in_reference, loaded["CCCCCCCCC"].occurs_in_non_CTA_reference) == (False, True)
+    assert loaded["CCCCCCCCC"].overlaps_mutation is True
+    assert (loaded["GGGGGGGGG"].occurs_in_reference, loaded["GGGGGGGGG"].occurs_in_non_CTA_reference) == (True, True)

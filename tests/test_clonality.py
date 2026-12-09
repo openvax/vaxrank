@@ -894,3 +894,121 @@ def test_main_design_cli_direct_dna_ccf_provenance_missing_depth_and_replay(tmp_
         assert "9:82927102:G:T" in text
         assert "Missing DNA allele depth" in text
         assert "X:8125624:C:A" in text
+
+
+def test_isoquant_read_info_preamble_header_and_validation(tmp_path):
+    """Regression test for openvax/vaxrank#1042."""
+    header = (
+        "read_id chr strand gene_id gene_assignment_type isoform_id "
+        "isoform_assignment_type assignment_events classification exons "
+        "polyA CAGE canonical barcode umi cell_type groups additional"
+    )
+    row = "r1 1 + g unique tx unique . full_splice_match 1-100 True . . BC1 AAAA . . *"
+    body = "\n".join("\t".join(line.split()) for line in (header, row)) + "\n"
+    preamble = "# Command line: isoquant.py\n# IsoQuant version: test\n"
+
+    with_preamble = tmp_path / "with_preamble.read_info.tsv"
+    with_preamble.write_text(preamble + body, encoding="utf-8")
+    without_preamble = tmp_path / "without_preamble.read_info.tsv"
+    without_preamble.write_text(body, encoding="utf-8")
+
+    res_pre = load_isoquant_read_info(with_preamble)
+    res_plain = load_isoquant_read_info(without_preamble)
+    assert res_pre == res_plain == ({"tx": {"BC1": (1, 0)}}, True)
+
+    bad = tmp_path / "bad.read_info.tsv"
+    bad.write_text("col_a\tcol_b\n1\t2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unrecognizable IsoQuant read_info header"):
+        load_isoquant_read_info(bad)
+
+
+def test_isoquant_ambiguous_molecule_not_counted_as_isoform_positive(tmp_path):
+    """Regression test for openvax/vaxrank#1043."""
+    header = (
+        "read_id chr strand gene_id gene_assignment_type isoform_id "
+        "isoform_assignment_type assignment_events classification exons "
+        "polyA CAGE canonical barcode umi cell_type groups additional"
+    )
+    rows = [
+        "r1 1 + g unique tx1 ambiguous . . 1-100 True . . BC1 AAAA . . *",
+        "r1 1 + g unique tx2 ambiguous . . 1-100 True . . BC1 AAAA . . *",
+        "r2 1 + g unique tx_ctrl unique . . 1-100 True . . BC2 BBBB . . *",
+    ]
+    path = tmp_path / "ambig.read_info.tsv"
+    path.write_text(
+        "\n".join("\t".join(line.split()) for line in (header, *rows)) + "\n",
+        encoding="utf-8",
+    )
+    counts, is_sc = load_isoquant_read_info(path)
+    assert is_sc is True
+    for tx in ("tx1", "tx2"):
+        assert counts[tx]["BC1"] == (0, 1)
+        est = estimate_scrna_allele_expressional_clonality(
+            counts[tx], measurement_level="isoform"
+        )
+        assert est.n_covered_tumor_cells == 2
+        assert est.n_expressing_tumor_cells == 0
+    assert counts["tx_ctrl"]["BC2"] == (1, 0)
+    ctrl_est = estimate_scrna_allele_expressional_clonality(
+        counts["tx_ctrl"], measurement_level="isoform"
+    )
+    assert ctrl_est.n_expressing_tumor_cells == 1
+
+
+def test_isoquant_unbarcoded_reads_excluded_from_single_cell_counts(tmp_path):
+    """Regression test for openvax/vaxrank#1044."""
+    header = (
+        "read_id chr strand gene_id gene_assignment_type isoform_id "
+        "isoform_assignment_type assignment_events classification exons "
+        "polyA CAGE canonical barcode umi cell_type groups additional"
+    )
+    rows = [
+        "r1 1 + g unique control unique . . 1-100 True . . BC1 AAAA . . *",
+        "r2 1 + g unique target unique . . 1-100 True . . . . . . *",
+    ]
+    path = tmp_path / "mixed_bulk.read_info.tsv"
+    path.write_text(
+        "\n".join("\t".join(line.split()) for line in (header, *rows)) + "\n",
+        encoding="utf-8",
+    )
+    counts, is_sc = load_isoquant_read_info(path, tumor_barcodes={"BC1"})
+    assert is_sc is True
+    assert "__BULK__" not in counts["target"]
+    assert counts["target"] == {"BC1": (0, 1)}
+    est = estimate_scrna_allele_expressional_clonality(
+        counts["target"], n_total_tumor_cells=1, measurement_level="isoform"
+    )
+    assert est.n_covered_tumor_cells == 1
+    assert est.n_expressing_tumor_cells == 0
+
+
+def test_vartrix_and_cellsnp_reject_dimension_mismatches(tmp_path):
+    """Regression test for openvax/vaxrank#1045."""
+    vcf = "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\tPASS\t.\n"
+    (tmp_path / "v.vcf").write_text(vcf, encoding="utf-8")
+    header = "%%MatrixMarket matrix coordinate integer general\n"
+    (tmp_path / "alt.mtx").write_text(header + "1 2 1\n1 1 9\n", encoding="utf-8")
+    (tmp_path / "ref.mtx").write_text(header + "1 2 1\n1 2 7\n", encoding="utf-8")
+
+    (tmp_path / "cells_ok.tsv").write_text("A\nB\n", encoding="utf-8")
+    ok = load_vartrix_matrices(
+        tmp_path / "alt.mtx", tmp_path / "ref.mtx",
+        tmp_path / "cells_ok.tsv", tmp_path / "v.vcf",
+    )
+    assert ok == {"1:100:A:C": {"A": (9, 0), "B": (0, 7)}}
+
+    (tmp_path / "cells_short.tsv").write_text("B\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="1x2.*1 variant.*1 barcode"):
+        load_vartrix_matrices(
+            tmp_path / "alt.mtx", tmp_path / "ref.mtx",
+            tmp_path / "cells_short.tsv", tmp_path / "v.vcf",
+        )
+
+    cs_dir = tmp_path / "cellsnp_bad"
+    cs_dir.mkdir()
+    (cs_dir / "cellSNP.samples.tsv").write_text("B\n", encoding="utf-8")
+    (cs_dir / "cellSNP.base.vcf").write_text(vcf, encoding="utf-8")
+    (cs_dir / "cellSNP.tag.AD.mtx").write_text(header + "1 2 1\n1 1 9\n", encoding="utf-8")
+    (cs_dir / "cellSNP.tag.DP.mtx").write_text(header + "1 2 1\n1 1 9\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="1x2.*1 variant.*1 barcode"):
+        load_cellsnp_lite_dir(cs_dir)

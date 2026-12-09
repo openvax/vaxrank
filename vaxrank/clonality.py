@@ -2218,26 +2218,64 @@ def load_sequenza_segments(
     return segments, purity, ploidy
 
 
-def _read_matrix_market_int(path: str | Path) -> dict[tuple[int, int], int]:
-    """Pure-Python 1-based MatrixMarket integer coordinate matrix reader."""
+def _read_matrix_market_int(
+    path: str | Path,
+) -> tuple[dict[tuple[int, int], int], tuple[int, int]]:
+    """Pure-Python 1-based MatrixMarket integer coordinate matrix reader.
+
+    Returns ``(entries, (nrows, ncols))`` and rejects coordinates outside the
+    declared matrix dimensions.
+    """
     entries: dict[tuple[int, int], int] = {}
+    shape: tuple[int, int] | None = None
     with _open_text(path) as handle:
-        dims_seen = False
         for line in handle:
             s = line.strip()
             if not s or s.startswith("%"):
                 continue
-            if not dims_seen:
-                dims_seen = True
-                continue
             parts = s.split()
+            if shape is None:
+                if len(parts) < 3:
+                    raise ValueError(
+                        f"Malformed MatrixMarket dimension line in {path}: {s!r}"
+                    )
+                nrows, ncols = int(parts[0]), int(parts[1])
+                if nrows < 0 or ncols < 0:
+                    raise ValueError(
+                        f"Invalid MatrixMarket dimensions ({nrows}, {ncols}) in {path}"
+                    )
+                shape = (nrows, ncols)
+                continue
             if len(parts) < 3:
                 continue
             r, c = int(parts[0]) - 1, int(parts[1]) - 1
+            if r < 0 or r >= shape[0] or c < 0 or c >= shape[1]:
+                raise ValueError(
+                    f"MatrixMarket coordinate ({r + 1}, {c + 1}) out of bounds for "
+                    f"declared shape {shape} in {path}"
+                )
             v = int(round(float(parts[2])))
             if v != 0:
                 entries[(r, c)] = v
-    return entries
+    if shape is None:
+        raise ValueError(f"MatrixMarket file {path} is missing its dimension header")
+    return entries, shape
+
+
+def _validate_matrix_market_shape(
+    path: str | Path,
+    shape: tuple[int, int],
+    *,
+    n_variants: int,
+    n_barcodes: int,
+) -> None:
+    expected = (n_variants, n_barcodes)
+    if shape != expected:
+        raise ValueError(
+            f"MatrixMarket dimensions mismatch for {path}: declared shape "
+            f"{shape[0]}x{shape[1]} (variants x barcodes) does not match "
+            f"{n_variants} variant(s) x {n_barcodes} barcode(s)"
+        )
 
 
 def _read_vcf_variant_keys(vcf_path: str | Path) -> list[str]:
@@ -2271,14 +2309,18 @@ def load_vartrix_matrices(
     with _open_text(barcodes_path) as handle:
         barcodes = [ln.strip().split("\t")[0] for ln in handle if ln.strip()]
     variants = _read_vcf_variant_keys(variants_vcf)
-    alts = _read_matrix_market_int(alt_mtx)
-    refs = _read_matrix_market_int(ref_mtx)
+    alts, alt_shape = _read_matrix_market_int(alt_mtx)
+    refs, ref_shape = _read_matrix_market_int(ref_mtx)
+    _validate_matrix_market_shape(
+        alt_mtx, alt_shape, n_variants=len(variants), n_barcodes=len(barcodes)
+    )
+    _validate_matrix_market_shape(
+        ref_mtx, ref_shape, n_variants=len(variants), n_barcodes=len(barcodes)
+    )
 
     coords = set(alts.keys()) | set(refs.keys())
     result: dict[str, dict[str, tuple[int, int]]] = {v: {} for v in variants}
     for r, c in coords:
-        if r < 0 or r >= len(variants) or c < 0 or c >= len(barcodes):
-            continue
         bc = barcodes[c]
         if tumor_barcodes is not None and bc not in tumor_barcodes:
             continue
@@ -2305,14 +2347,18 @@ def load_cellsnp_lite_dir(
     with _open_text(samples_path) as handle:
         barcodes = [ln.strip().split("\t")[0] for ln in handle if ln.strip()]
     variants = _read_vcf_variant_keys(vcf_path)
-    ads = _read_matrix_market_int(ad_path)
-    dps = _read_matrix_market_int(dp_path)
+    ads, ad_shape = _read_matrix_market_int(ad_path)
+    dps, dp_shape = _read_matrix_market_int(dp_path)
+    _validate_matrix_market_shape(
+        ad_path, ad_shape, n_variants=len(variants), n_barcodes=len(barcodes)
+    )
+    _validate_matrix_market_shape(
+        dp_path, dp_shape, n_variants=len(variants), n_barcodes=len(barcodes)
+    )
 
     coords = set(ads.keys()) | set(dps.keys())
     result: dict[str, dict[str, tuple[int, int]]] = {v: {} for v in variants}
     for r, c in coords:
-        if r < 0 or r >= len(variants) or c < 0 or c >= len(barcodes):
-            continue
         bc = barcodes[c]
         if tumor_barcodes is not None and bc not in tumor_barcodes:
             continue
@@ -2321,6 +2367,17 @@ def load_cellsnp_lite_dir(
         ref_c = max(0, dp_c - alt_c)
         result[variants[r]][bc] = (alt_c, ref_c)
     return result
+
+
+def _is_ambiguous_isoquant_assignment(assignment_type: str) -> bool:
+    norm = assignment_type.strip().lower()
+    if not norm or norm == ".":
+        return False
+    return (
+        "ambiguous" in norm
+        or norm.startswith("inconsistent")
+        or norm in {"noninformative", "intergenic"}
+    )
 
 
 def load_isoquant_read_info(
@@ -2333,37 +2390,87 @@ def load_isoquant_read_info(
     Returns ``(isoform_counts, is_single_cell)``. When ``barcode`` is ``'.'``
     across all rows (IsoQuant bulk mode), ``is_single_cell`` is ``False`` so
     bulk long-read RNA is never confused with single-cell expressional clonality.
+    On single-cell files (where at least one barcoded read is present),
+    unbarcoded reads are excluded from the single-cell count map so they cannot
+    bypass ``tumor_barcodes`` or inflate cell counts. Molecules with ambiguous
+    or multi-isoform assignments preserve gene-level coverage without counting
+    as positive isoform-specific evidence for each competing isoform.
     """
-    # Track unique (gene, isoform, barcode, umi_or_read_id)
-    gene_iso_barcodes: dict[str, dict[str, set[str]]] = {}  # gene -> {barcode -> set of molecule ids}
-    iso_barcodes: dict[str, dict[str, set[str]]] = {}       # isoform -> {barcode -> set of molecule ids}
     iso_to_gene: dict[str, str] = {}
     saw_real_barcode = False
+    # Track barcoded (single-cell) and unbarcoded (bulk) molecules separately.
+    # Each maps (gene_id, bc, mol_id) -> set of isoform_ids touched, plus a set
+    # of keys explicitly flagged ambiguous/inconsistent by IsoQuant.
+    sc_mol_isoforms: dict[tuple[str, str, str], set[str]] = {}
+    sc_mol_ambiguous: set[tuple[str, str, str]] = set()
+    bulk_mol_isoforms: dict[tuple[str, str, str], set[str]] = {}
+    bulk_mol_ambiguous: set[tuple[str, str, str]] = set()
 
     with _open_text(path) as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        header_fields: list[str] | None = None
+        for raw_line in handle:
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("#"):
+                # Some IsoQuant tables prefix the column header with '#'
+                # (e.g. '#read_id\tchr\t...'), whereas standard read_info.tsv
+                # starts with '# Command line: ...' and '# IsoQuant version: ...'.
+                candidate = [col.strip() for col in raw_line.lstrip("#").rstrip("\r\n").split("\t")]
+                if {"gene_id", "isoform_id"}.issubset(candidate):
+                    header_fields = candidate
+                    break
+                continue
+            header_fields = [col.strip() for col in raw_line.rstrip("\r\n").split("\t")]
+            break
+
+        if not header_fields or not {"gene_id", "isoform_id"}.issubset(header_fields):
+            raise ValueError(
+                f"Unrecognizable IsoQuant read_info header in {path}: "
+                f"expected 'gene_id' and 'isoform_id' columns, got {header_fields!r}"
+            )
+
+        reader = csv.DictReader(handle, fieldnames=header_fields, delimiter="\t")
         for row in reader:
             bc = str(row.get("barcode") or "").strip()
             gene_id = str(row.get("gene_id") or "").strip()
             iso_id = str(row.get("isoform_id") or "").strip()
             if not gene_id or not iso_id or iso_id == ".":
                 continue
+            umi = str(row.get("umi") or "").strip()
+            mol_id = umi if (umi and umi != ".") else str(row.get("read_id") or "")
+            assign_type = str(row.get("isoform_assignment_type") or "").strip()
+            iso_to_gene[iso_id] = gene_id
             if bc and bc != ".":
                 saw_real_barcode = True
                 if tumor_barcodes is not None and bc not in tumor_barcodes:
                     continue
+                key = (gene_id, bc, mol_id)
+                sc_mol_isoforms.setdefault(key, set()).add(iso_id)
+                if _is_ambiguous_isoquant_assignment(assign_type):
+                    sc_mol_ambiguous.add(key)
             else:
-                bc = "__BULK__"
-            umi = str(row.get("umi") or "").strip()
-            mol_id = umi if (umi and umi != ".") else str(row.get("read_id") or "")
-            iso_to_gene[iso_id] = gene_id
-            gene_iso_barcodes.setdefault(gene_id, {}).setdefault(bc, set()).add(mol_id)
-            iso_barcodes.setdefault(iso_id, {}).setdefault(bc, set()).add(mol_id)
+                key = (gene_id, "__BULK__", mol_id)
+                bulk_mol_isoforms.setdefault(key, set()).add(iso_id)
+                if _is_ambiguous_isoquant_assignment(assign_type):
+                    bulk_mol_ambiguous.add(key)
+
+    mol_isoforms = sc_mol_isoforms if saw_real_barcode else bulk_mol_isoforms
+    mol_ambiguous = sc_mol_ambiguous if saw_real_barcode else bulk_mol_ambiguous
+
+    gene_barcodes: dict[str, dict[str, set[str]]] = {}
+    iso_barcodes: dict[str, dict[str, set[str]]] = {}
+    for key, isoforms in mol_isoforms.items():
+        gene_id, bc, mol_id = key
+        gene_barcodes.setdefault(gene_id, {}).setdefault(bc, set()).add(mol_id)
+        if key not in mol_ambiguous and len(isoforms) == 1:
+            unique_iso = next(iter(isoforms))
+            iso_barcodes.setdefault(unique_iso, {}).setdefault(bc, set()).add(mol_id)
 
     result: dict[str, dict[str, tuple[int, int]]] = {}
-    for iso_id, bc_map in iso_barcodes.items():
-        gene_id = iso_to_gene[iso_id]
-        gene_bcs = gene_iso_barcodes.get(gene_id, {})
+    for iso_id, gene_id in iso_to_gene.items():
+        bc_map = iso_barcodes.get(iso_id, {})
+        gene_bcs = gene_barcodes.get(gene_id, {})
         all_bcs = set(gene_bcs.keys()) | set(bc_map.keys())
         iso_dict: dict[str, tuple[int, int]] = {}
         for bc in all_bcs:
