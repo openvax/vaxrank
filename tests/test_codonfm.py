@@ -289,3 +289,32 @@ def test_codonfm_worker_script_runtime_invariants():
     assert "scaled_dot_product_attention" in src
     # bf16 gated on Ampere+ (sm_80+) so Turing GPUs use fp16
     assert "major >= 8" in src
+    # Local checkpoint directories resolved to *.safetensors/*.ckpt, and missing local paths fail without HF download
+    assert "if model_path.is_dir():" in src
+    assert "Local CodonFM checkpoint path does not exist" in src
+    # Indexed CUDA devices (e.g. cuda:1) handled alongside bare cuda
+    assert 'device.startswith("cuda:")' in src
+    # Helpful diagnostic if a user passes an incompatible TE checkpoint to the built-in worker
+    assert "TransformerEngine (TE) checkpoints" in src
+
+
+def test_codonfm_tilde_executable_and_unsupported_aa(tmp_path, monkeypatch):
+    from vaxrank.codonfm import refine_cds_with_codonfm
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    exe = _write_mock_sidecar(
+        tmp_path,
+        """
+import json, sys
+payload = json.loads(sys.stdin.read())
+sys.stdout.write(json.dumps({"scores": [0.5 for _ in payload["sequences"]]}))
+""",
+        name="tilde_codonfm.py",
+    )
+    assert score_cds_candidates_with_codonfm(
+        ["ATGAAAGCT"],
+        codonfm_executable=f"~/{exe.name}",
+    ) == [0.5]
+
+    with pytest.raises(ValueError, match="Unsupported amino acid"):
+        refine_cds_with_codonfm("ATGAAATGA", "MK*", codonfm_executable=str(exe))

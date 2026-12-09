@@ -266,7 +266,27 @@ except ImportError as error:
 
 model_ref = payload["model"]
 model_path = Path(model_ref).expanduser()
-if not model_path.exists():
+_looks_local = (
+    model_ref.startswith(("/", "./", "../", "~"))
+    or model_ref.endswith((".safetensors", ".ckpt"))
+)
+if model_path.exists():
+    if model_path.is_dir():
+        safetensors = sorted(model_path.glob("*.safetensors"))
+        ckpts = sorted(model_path.glob("*.ckpt"))
+        if safetensors:
+            model_path = safetensors[0]
+        elif ckpts:
+            model_path = ckpts[0]
+        else:
+            sys.stderr.write(
+                f"No .safetensors or .ckpt checkpoint found in local directory {model_path}.\n"
+            )
+            raise SystemExit(2)
+elif _looks_local:
+    sys.stderr.write(f"Local CodonFM checkpoint path does not exist: {model_path}\n")
+    raise SystemExit(2)
+else:
     try:
         from huggingface_hub import snapshot_download
     except ImportError as error:
@@ -288,7 +308,10 @@ if not model_path.exists():
     elif ckpts:
         model_path = ckpts[0]
     else:
-        model_path = snap_dir
+        sys.stderr.write(
+            f"No .safetensors or .ckpt checkpoint found in Hugging Face snapshot {snap_dir}.\n"
+        )
+        raise SystemExit(2)
 
 device_req = str(payload.get("device") or "auto").lower()
 if device_req == "auto":
@@ -301,9 +324,14 @@ if device_req == "auto":
 else:
     device = device_req
 
+is_cuda = device == "cuda" or device.startswith("cuda:")
+if is_cuda and not torch.cuda.is_available():
+    sys.stderr.write(f"Requested CodonFM device {device!r} but CUDA is unavailable.\n")
+    raise SystemExit(2)
+
 dtype = torch.float32
-if device == "cuda":
-    major, _ = torch.cuda.get_device_capability()
+if is_cuda:
+    major, _ = torch.cuda.get_device_capability(device)
     dtype = (
         torch.bfloat16
         if major >= 8 and torch.cuda.is_bf16_supported()
@@ -317,7 +345,19 @@ task_type = (
     else TaskTypes.MASKED_LANGUAGE_MODELING
 )
 runner = EncodonInference(model_path=str(model_path), task_type=task_type)
-runner.configure_model()
+try:
+    runner.configure_model()
+except RuntimeError as error:
+    msg = str(error)
+    if "layer_norm_weight" in msg or "Missing key(s) in state_dict" in msg:
+        sys.stderr.write(
+            f"Failed to load CodonFM checkpoint {model_ref!r} into EncodonInference ({msg}). "
+            "TransformerEngine (TE) checkpoints require bionemo-recipes + transformer_engine "
+            "via a custom codonfm_executable; use a standard Encodon checkpoint "
+            "(80m, 600m, 1b, 1b-cdwt, 5b, 5b-cdwt) with the built-in worker.\n"
+        )
+        raise SystemExit(2)
+    raise
 runner.model.to(device=device, dtype=dtype)
 runner.model.eval()
 tokenizer = runner.tokenizer
@@ -388,7 +428,7 @@ else:
 
 del runner
 gc.collect()
-if device == "cuda":
+if is_cuda:
     torch.cuda.empty_cache()
 """
 
@@ -408,8 +448,9 @@ def _invoke_codonfm_sidecar(
         or ""
     ).strip()
     if exe_setting:
-        resolved_exe = shutil.which(exe_setting) or (
-            exe_setting if Path(exe_setting).is_file() else None
+        expanded_exe = os.path.expanduser(exe_setting)
+        resolved_exe = shutil.which(expanded_exe) or (
+            expanded_exe if Path(expanded_exe).is_file() else None
         )
         if resolved_exe is None:
             raise RuntimeError(
@@ -423,8 +464,9 @@ def _invoke_codonfm_sidecar(
             or os.environ.get("CODONFM_PYTHON")
             or sys.executable
         )
-        resolved_py = shutil.which(py_setting) or (
-            py_setting if Path(py_setting).is_file() else None
+        expanded_py = os.path.expanduser(py_setting)
+        resolved_py = shutil.which(expanded_py) or (
+            expanded_py if Path(expanded_py).is_file() else None
         )
         if resolved_py is None:
             raise RuntimeError(
@@ -543,6 +585,11 @@ def refine_cds_with_codonfm(
     clean_seed = _verify_cds_translation(
         seed_dna, amino_acids, frozen_segments, label="CodonFM seed"
     )
+    unsupported = sorted({aa for aa in amino_acids if aa not in STANDARD_SYNONYMOUS_CODONS})
+    if unsupported:
+        raise ValueError(
+            f"Unsupported amino acid(s) {unsupported!r} for CodonFM synonymous refinement"
+        )
     resolved_model = resolve_codonfm_model(model)
     n_codons = len(amino_acids)
     if n_codons > CODONFM_MAX_CODONS:

@@ -574,18 +574,21 @@ def _run_codonfm_cds(
     while len(candidates) < resolved.codonfm_num_candidates and attempt < max_attempts:
         rng = random.Random(resolved.codonfm_seed + 1009 * (attempt + 1))
         attempt += 1
-        cand = _run_dnachisel_cds(
-            amino_acids,
-            species=species,
-            method=method,
-            avoid_patterns=avoid_patterns,
-            frozen_segments=frozen_segments,
-            resolved=resolved,
-            reverse_translate_fn=lambda seq, _rng=rng: random_synonymous_reverse_translate(seq, _rng),
-            stop_codon=stop_codon,
-            solve_objectives=False,
-        )
-        _add(cand)
+        try:
+            cand = _run_dnachisel_cds(
+                amino_acids,
+                species=species,
+                method=method,
+                avoid_patterns=avoid_patterns,
+                frozen_segments=frozen_segments,
+                resolved=resolved,
+                reverse_translate_fn=lambda seq, _rng=rng: random_synonymous_reverse_translate(seq, _rng),
+                stop_codon=stop_codon,
+                solve_objectives=False,
+            )
+            _add(cand)
+        except NoSolutionError as exc:
+            logger.debug("Skipping unresolvable random CodonFM seed %d: %s", attempt, exc)
 
     scores = score_cds_candidates_with_codonfm(
         candidates,
