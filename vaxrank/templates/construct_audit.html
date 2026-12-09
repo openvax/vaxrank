@@ -50,8 +50,38 @@ Target-mask overlap is not proof that a previously selected ligand is intact.</p
 <h3>Assessment coverage</h3>
 <p>MHC: {{ audit.mhc_status }}. {{ audit.reason_codes|join(', ') }} {{ audit.error_message }}</p>
 <p class="notice">Unassessed processing compartments:
-{{ audit.unassessed_processing_compartments|join(', ') }}.
-MHC predictions do not establish cleavage, serum stability, presentation or clinical safety.</p>
+{{ audit.unassessed_processing_compartments|join(', ') if audit.unassessed_processing_compartments else 'None (site-resolved observations recorded for listed compartments; not proof of cleavage or clinical safety)' }}.
+MHC predictions and whole-peptide half-life scores do not establish cleavage, serum stability, presentation or clinical safety.</p>
+{% if audit.half_life_assessment %}
+<h3>Whole-construct peptide half-life</h3>
+<p>Status: {{ audit.half_life_assessment.status }}.
+{{ audit.half_life_assessment.reason_codes|join(', ') }} {{ audit.half_life_assessment.error_message }}</p>
+<p>Whole-peptide half-life kinds (<code>serum_half_life</code>, <code>blood_half_life</code>,
+<code>plasma_half_life</code>, <code>peptide_half_life</code>) are allele-free complete-construct
+observations and remain distinct from allele-specific <code>pMHC_stability</code>.</p>
+{% if audit.half_life_assessment.observations %}
+<table><thead><tr><th>Kind</th><th>Predictor</th><th>Allele</th><th>Native score</th>
+<th>Value</th><th>Verified hours</th><th>Notes</th></tr></thead><tbody>
+{% for obs in audit.half_life_assessment.observations %}<tr>
+<td><code>{{ obs.kind }}</code></td>
+<td>{{ obs.predictor_name }} {{ obs.predictor_version }}</td>
+<td>{{ obs.allele or 'allele-free' }}</td>
+<td>{{ obs.score if obs.score is not none else '—' }}</td>
+<td>{{ obs.value if obs.value is not none else '—' }}{% if obs.value_units %} {{ obs.value_units }}{% endif %}</td>
+<td>{{ 'yes' if obs.value_is_verified_hours else 'no' }}</td>
+<td>{{ obs.notes }}</td>
+</tr>{% endfor %}</tbody></table>{% endif %}{% endif %}
+{% if audit.cleavage_profiles %}
+<h3>Site-resolved cleavage profiles</h3>
+<table><thead><tr><th>Model</th><th>Compartments</th><th>Status</th><th>Sites</th>
+<th>Details</th></tr></thead><tbody>
+{% for profile in audit.cleavage_profiles %}<tr>
+<td>{{ profile.model.name }} {{ profile.model.version }}</td>
+<td>{{ profile.model.compartments|join(', ') }}</td>
+<td>{{ profile.status }}</td>
+<td>{{ profile.sites|length }}</td>
+<td>{% if profile.sites %}{% for site in profile.sites[:10] %}bond {{ site.bond }} ({{ site.status }}{% if site.score is not none %}: {{ "%.3f"|format(site.score) }}{% endif %})<br>{% endfor %}{% else %}{{ profile.reason_codes|join(', ') }} {{ profile.error_message }}{% endif %}</td>
+</tr>{% endfor %}</tbody></table>{% endif %}
 {% if audit.mhc_assessment %}
 <p>Every returned ligand occurrence is retained below. Returned predictions do
 not establish complete coverage of all patient alleles, lengths or models.</p>

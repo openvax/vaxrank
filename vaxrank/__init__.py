@@ -55,6 +55,16 @@ if TYPE_CHECKING:
         save_construct_sequences as save_construct_sequences,
         write_construct_audits as write_construct_audits,
     )
+    from .construct_half_life import (
+        WHOLE_PEPTIDE_HALF_LIFE_KINDS as WHOLE_PEPTIDE_HALF_LIFE_KINDS,
+        ConstructHalfLifeAssessment as ConstructHalfLifeAssessment,
+        ConstructHalfLifeRankEntry as ConstructHalfLifeRankEntry,
+        HalfLifeAssessmentError as HalfLifeAssessmentError,
+        WholePeptideHalfLifeObservation as WholePeptideHalfLifeObservation,
+        assess_construct_half_life as assess_construct_half_life,
+        assess_constructs_half_life as assess_constructs_half_life,
+        rank_construct_audits_with_half_life as rank_construct_audits_with_half_life,
+    )
     from .construct_sequence import (
         ConstructChemicalModification as ConstructChemicalModification,
         ConstructEvidence as ConstructEvidence,
@@ -248,6 +258,14 @@ _LAZY_EXPORTS = {
     "load_construct_sequences": (".construct_audit", "load_construct_sequences"),
     "save_construct_sequences": (".construct_audit", "save_construct_sequences"),
     "write_construct_audits": (".construct_audit", "write_construct_audits"),
+    "WHOLE_PEPTIDE_HALF_LIFE_KINDS": (".construct_half_life", "WHOLE_PEPTIDE_HALF_LIFE_KINDS"),
+    "ConstructHalfLifeAssessment": (".construct_half_life", "ConstructHalfLifeAssessment"),
+    "ConstructHalfLifeRankEntry": (".construct_half_life", "ConstructHalfLifeRankEntry"),
+    "HalfLifeAssessmentError": (".construct_half_life", "HalfLifeAssessmentError"),
+    "WholePeptideHalfLifeObservation": (".construct_half_life", "WholePeptideHalfLifeObservation"),
+    "assess_construct_half_life": (".construct_half_life", "assess_construct_half_life"),
+    "assess_constructs_half_life": (".construct_half_life", "assess_constructs_half_life"),
+    "rank_construct_audits_with_half_life": (".construct_half_life", "rank_construct_audits_with_half_life"),
     "CleavageProfile": (".cleavage_profile", "CleavageProfile"),
     "CleavageIntervalEvidence": (".cleavage_profile", "CleavageIntervalEvidence"),
     "profile_from_cleavage_result": (".cleavage_profile", "profile_from_cleavage_result"),
