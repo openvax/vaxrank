@@ -32,11 +32,20 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields
 import logging
 import math
+import random
 import shutil
 import subprocess
 from typing import Any, Optional
 
 from biotite.sequence import NucleotideSequence
+from .codonfm import (
+    CODONFM_MAX_CODONS,
+    _verify_cds_translation,
+    random_synonymous_reverse_translate,
+    refine_cds_with_codonfm,
+    resolve_codonfm_model,
+    score_cds_candidates_with_codonfm,
+)
 from dnachisel import (
     AvoidChanges,
     AvoidPattern,
@@ -126,9 +135,19 @@ class MRNACDSOptimizationPolicy:
     :meth:`synthesis_safe`, or ``--mrna-cds-synthesis-safe``.
     """
 
-    optimizer: str = "dnachisel"  # 'dnachisel' | 'lineardesign'
+    optimizer: str = "dnachisel"  # 'dnachisel' | 'lineardesign' | 'codonfm'
     lineardesign_executable: str = "lineardesign"
     lineardesign_lambda: float = 0.0
+    codonfm_model: str = "80m"
+    codonfm_mode: str = "rerank"  # 'rerank' | 'iterative'
+    codonfm_device: str = "auto"  # 'auto' | 'cuda' | 'mps' | 'cpu'
+    codonfm_num_candidates: int = 8
+    codonfm_rounds: int = 2
+    codonfm_seed: int = 0
+    codonfm_executable: Optional[str] = None
+    codonfm_python: Optional[str] = None
+    codonfm_home: Optional[str] = None
+    codonfm_timeout_seconds: float = 300.0
     gc_min: Optional[float] = None
     gc_max: Optional[float] = None
     gc_window_nt: int = 50
@@ -143,12 +162,39 @@ class MRNACDSOptimizationPolicy:
 
     def __post_init__(self):
         opt = str(self.optimizer or "").strip().lower()
-        if opt not in ("dnachisel", "lineardesign"):
+        if opt not in ("dnachisel", "lineardesign", "codonfm"):
             raise ValueError(
-                f"MRNACDSOptimizationPolicy.optimizer must be 'dnachisel' or 'lineardesign'; got {self.optimizer!r}"
+                f"MRNACDSOptimizationPolicy.optimizer must be 'dnachisel', 'lineardesign', "
+                f"or 'codonfm'; got {self.optimizer!r}"
             )
         object.__setattr__(self, "optimizer", opt)
         _check_nonneg_float("lineardesign_lambda", self.lineardesign_lambda)
+        resolve_codonfm_model(self.codonfm_model)
+        cfm_mode = str(self.codonfm_mode or "").strip().lower()
+        if cfm_mode not in ("rerank", "iterative"):
+            raise ValueError(
+                f"MRNACDSOptimizationPolicy.codonfm_mode must be 'rerank' or 'iterative'; "
+                f"got {self.codonfm_mode!r}"
+            )
+        object.__setattr__(self, "codonfm_mode", cfm_mode)
+        cfm_device = str(self.codonfm_device or "").strip().lower()
+        if cfm_device not in ("auto", "cuda", "mps", "cpu"):
+            raise ValueError(
+                f"MRNACDSOptimizationPolicy.codonfm_device must be 'auto', 'cuda', 'mps', "
+                f"or 'cpu'; got {self.codonfm_device!r}"
+            )
+        object.__setattr__(self, "codonfm_device", cfm_device)
+        _check_pos_int("codonfm_num_candidates", self.codonfm_num_candidates)
+        _check_pos_int("codonfm_rounds", self.codonfm_rounds)
+        if isinstance(self.codonfm_seed, bool) or not isinstance(self.codonfm_seed, int):
+            raise ValueError(
+                f"MRNACDSOptimizationPolicy.codonfm_seed must be an integer; got {self.codonfm_seed!r}"
+            )
+        timeout = _check_nonneg_float("codonfm_timeout_seconds", self.codonfm_timeout_seconds)
+        if timeout <= 0:
+            raise ValueError(
+                f"MRNACDSOptimizationPolicy.codonfm_timeout_seconds must be > 0; got {timeout!r}"
+            )
         gmin = _check_prob("gc_min", self.gc_min)
         gmax = _check_prob("gc_max", self.gc_max)
         if gmin is not None and gmax is not None and gmin > gmax:
@@ -280,6 +326,280 @@ def _run_lineardesign_segment(aa: str, policy: MRNACDSOptimizationPolicy) -> str
     return seq_dna
 
 
+def _run_dnachisel_cds(
+    amino_acids: str,
+    *,
+    species: str,
+    method: str,
+    avoid_patterns: tuple[str, ...],
+    frozen_segments: tuple,
+    resolved: MRNACDSOptimizationPolicy,
+    reverse_translate_fn=reverse_translate,
+    stop_codon: str = "",
+    initial_coding_override: Optional[str] = None,
+    solve_objectives: bool = True,
+) -> str:
+    """Run DnaChisel constraint resolution (and optionally codon objectives)."""
+    frozen_nt_ranges: list[tuple[int, int]] = []
+    if initial_coding_override is not None:
+        initial_coding = initial_coding_override
+        for start_aa, end_aa, blessed_dna in frozen_segments:
+            if (end_aa - start_aa) * 3 != len(blessed_dna):
+                raise ValueError(
+                    "blessed DNA length %d does not match AA window %d:%d"
+                    % (len(blessed_dna), start_aa, end_aa)
+                )
+            frozen_nt_ranges.append((start_aa * 3, end_aa * 3))
+    else:
+        initial_parts = []
+        cursor = 0
+        nt_offset = 0
+        for start_aa, end_aa, blessed_dna in frozen_segments:
+            if start_aa < cursor:
+                raise ValueError("frozen_segments must not overlap")
+            if (end_aa - start_aa) * 3 != len(blessed_dna):
+                raise ValueError(
+                    "blessed DNA length %d does not match AA window %d:%d"
+                    % (len(blessed_dna), start_aa, end_aa)
+                )
+            prefix_aa = amino_acids[cursor:start_aa]
+            if prefix_aa:
+                prefix_dna = reverse_translate_fn(prefix_aa)
+                initial_parts.append(prefix_dna)
+                nt_offset += len(prefix_dna)
+            initial_parts.append(blessed_dna)
+            frozen_nt_ranges.append((nt_offset, nt_offset + len(blessed_dna)))
+            nt_offset += len(blessed_dna)
+            cursor = end_aa
+        suffix_aa = amino_acids[cursor:]
+        if suffix_aa:
+            initial_parts.append(reverse_translate_fn(suffix_aa))
+        initial_coding = "".join(initial_parts)
+    coding_len = len(initial_coding)
+    stop_dna = str(stop_codon or "").strip().upper().replace("U", "T")
+    initial = initial_coding + stop_dna
+
+    hard_constraints: list[Any]
+    if stop_dna:
+        hard_constraints = [
+            EnforceTranslation(location=Location(0, coding_len)),
+            AvoidChanges(location=Location(coding_len, len(initial))),
+        ]
+    else:
+        hard_constraints = [EnforceTranslation()]
+    for start_nt, end_nt in frozen_nt_ranges:
+        hard_constraints.append(AvoidChanges(location=Location(start_nt, end_nt)))
+    for pattern in avoid_patterns:
+        hard_constraints.append(AvoidPattern(pattern))
+
+    extra_constraints = []
+    if resolved.gc_min is not None or resolved.gc_max is not None:
+        win = min(resolved.gc_window_nt, len(initial))
+        extra_constraints.append(EnforceGCContent(
+            mini=resolved.gc_min if resolved.gc_min is not None else 0.0,
+            maxi=resolved.gc_max if resolved.gc_max is not None else 1.0,
+            window=win,
+        ))
+    if resolved.max_homopolymer_length is not None:
+        run_len = resolved.max_homopolymer_length + 1
+        for base in ("A", "T", "C", "G"):
+            extra_constraints.append(AvoidPattern(base * run_len))
+    if resolved.avoid_t7_terminator:
+        extra_constraints.append(AvoidPattern(T7_CLASS_II_TERMINATOR))
+    for site in resolved.avoid_restriction_sites:
+        motif = resolve_restriction_motif(site)
+        extra_constraints.append(AvoidPattern(motif))
+
+    objectives: list[Any] = []
+    if solve_objectives:
+        coding_loc = Location(0, coding_len, strand=1) if stop_dna else None
+        objectives = [
+            CodonOptimize(species=species, method=method, location=coding_loc)
+            if coding_loc is not None
+            else CodonOptimize(species=species, method=method)
+        ]
+        if resolved.uridine_depletion and resolved.uridine_depletion_weight > 0:
+            objectives.append(
+                AvoidPattern(
+                    "T",
+                    location=Location(0, coding_len, strand=1),
+                    strand=1,
+                    boost=resolved.uridine_depletion_weight,
+                )
+            )
+        if resolved.avoid_uu_dinucleotides:
+            objectives.append(
+                AvoidPattern(
+                    "TT",
+                    location=Location(0, coding_len, strand=1),
+                    strand=1,
+                    boost=max(resolved.uridine_depletion_weight, 1.0),
+                )
+            )
+
+    problem = DnaOptimizationProblem(
+        sequence=initial,
+        constraints=hard_constraints + extra_constraints,
+        objectives=objectives,
+        logger=None,
+    )
+    try:
+        problem.resolve_constraints()
+        if objectives:
+            problem.optimize()
+        return problem.sequence[:coding_len]
+    except NoSolutionError:
+        if not extra_constraints:
+            raise
+        logger.warning(
+            "Strict synthesis-safe CDS constraints could not all be satisfied simultaneously "
+            "(likely due to a low-complexity amino-acid run); relaxing synthesis constraints "
+            "to high-priority soft objectives."
+        )
+        soft_objectives = [
+            *(spec.copy_with_changes(boost=10.0) if hasattr(spec, "copy_with_changes") else spec
+              for spec in extra_constraints),
+            *objectives,
+        ]
+        relaxed = DnaOptimizationProblem(
+            sequence=initial,
+            constraints=hard_constraints,
+            objectives=soft_objectives,
+            logger=None,
+        )
+        relaxed.resolve_constraints()
+        if soft_objectives:
+            relaxed.optimize()
+        return relaxed.sequence[:coding_len]
+
+
+def _run_codonfm_cds(
+    amino_acids: str,
+    *,
+    species: str,
+    method: str,
+    avoid_patterns: tuple[str, ...],
+    frozen_segments: tuple,
+    resolved: MRNACDSOptimizationPolicy,
+    reverse_translate_fn=reverse_translate,
+    stop_codon: str = "",
+) -> str:
+    """Optimize CDS via isolated CodonFM (rerank or iterative mode) with synthesis guardrails."""
+    if len(amino_acids) > CODONFM_MAX_CODONS:
+        raise ValueError(
+            f"CDS length {len(amino_acids)} codons exceeds CodonFM context window "
+            f"({CODONFM_MAX_CODONS} codons)."
+        )
+    if resolved.codonfm_mode == "iterative":
+        seed_dna = _run_dnachisel_cds(
+            amino_acids,
+            species=species,
+            method=method,
+            avoid_patterns=avoid_patterns,
+            frozen_segments=frozen_segments,
+            resolved=resolved,
+            reverse_translate_fn=reverse_translate_fn,
+            stop_codon=stop_codon,
+            solve_objectives=True,
+        )
+        refined = refine_cds_with_codonfm(
+            seed_dna,
+            amino_acids,
+            frozen_segments=frozen_segments,
+            model=resolved.codonfm_model,
+            device=resolved.codonfm_device,
+            rounds=resolved.codonfm_rounds,
+            codonfm_executable=resolved.codonfm_executable,
+            codonfm_python=resolved.codonfm_python,
+            codonfm_home=resolved.codonfm_home,
+            timeout_seconds=resolved.codonfm_timeout_seconds,
+        )
+        has_hard_rules = bool(
+            avoid_patterns
+            or resolved.gc_min is not None
+            or resolved.gc_max is not None
+            or resolved.max_homopolymer_length is not None
+            or resolved.avoid_t7_terminator
+            or resolved.avoid_restriction_sites
+        )
+        if has_hard_rules:
+            refined = _run_dnachisel_cds(
+                amino_acids,
+                species=species,
+                method=method,
+                avoid_patterns=avoid_patterns,
+                frozen_segments=frozen_segments,
+                resolved=resolved,
+                reverse_translate_fn=reverse_translate_fn,
+                stop_codon=stop_codon,
+                initial_coding_override=refined,
+                solve_objectives=False,
+            )
+        return _verify_cds_translation(refined, amino_acids, frozen_segments)
+
+    # Rerank mode: generate diverse synthesis-safe DnaChisel candidates, then
+    # score all candidates in a single isolated CodonFM subprocess.
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(seq: str) -> None:
+        if seq not in seen:
+            seen.add(seq)
+            candidates.append(seq)
+
+    base_methods = list(dict.fromkeys((method, "use_best_codon", "match_codon_usage", "harmonize_rca")))
+    for cand_method in base_methods:
+        if len(candidates) >= resolved.codonfm_num_candidates:
+            break
+        try:
+            cand = _run_dnachisel_cds(
+                amino_acids,
+                species=species,
+                method=cand_method,
+                avoid_patterns=avoid_patterns,
+                frozen_segments=frozen_segments,
+                resolved=resolved,
+                reverse_translate_fn=reverse_translate_fn,
+                stop_codon=stop_codon,
+                solve_objectives=True,
+            )
+            _add(cand)
+        except Exception as exc:
+            if cand_method == method:
+                raise
+            logger.debug("Skipping CodonFM candidate method %s: %s", cand_method, exc)
+
+    attempt = 0
+    max_attempts = max(resolved.codonfm_num_candidates * 4, 16)
+    while len(candidates) < resolved.codonfm_num_candidates and attempt < max_attempts:
+        rng = random.Random(resolved.codonfm_seed + 1009 * (attempt + 1))
+        attempt += 1
+        cand = _run_dnachisel_cds(
+            amino_acids,
+            species=species,
+            method=method,
+            avoid_patterns=avoid_patterns,
+            frozen_segments=frozen_segments,
+            resolved=resolved,
+            reverse_translate_fn=lambda seq, _rng=rng: random_synonymous_reverse_translate(seq, _rng),
+            stop_codon=stop_codon,
+            solve_objectives=False,
+        )
+        _add(cand)
+
+    scores = score_cds_candidates_with_codonfm(
+        candidates,
+        model=resolved.codonfm_model,
+        device=resolved.codonfm_device,
+        codonfm_executable=resolved.codonfm_executable,
+        codonfm_python=resolved.codonfm_python,
+        codonfm_home=resolved.codonfm_home,
+        timeout_seconds=resolved.codonfm_timeout_seconds,
+    )
+    best_idx = max(range(len(candidates)), key=lambda i: (scores[i], -i))
+    return _verify_cds_translation(candidates[best_idx], amino_acids, frozen_segments)
+
+
 def optimize_cds_dna(
     amino_acids: str,
     *,
@@ -291,7 +611,7 @@ def optimize_cds_dna(
     reverse_translate_fn=reverse_translate,
     stop_codon: str = "",
 ) -> str:
-    """Optimize coding DNA under DnaChisel (with synthesis-safe rules) or LinearDesign."""
+    """Optimize coding DNA under DnaChisel, LinearDesign, or opt-in CodonFM."""
     if not amino_acids:
         return ""
     resolved = MRNACDSOptimizationPolicy.resolve(policy)
@@ -330,123 +650,29 @@ def optimize_cds_dna(
             parts.append(_run_lineardesign_segment(suffix_aa, resolved))
         return "".join(parts)
 
-    initial_parts = []
-    frozen_nt_ranges = []
-    cursor = 0
-    nt_offset = 0
-    for start_aa, end_aa, blessed_dna in frozen_segments:
-        if start_aa < cursor:
-            raise ValueError("frozen_segments must not overlap")
-        if (end_aa - start_aa) * 3 != len(blessed_dna):
-            raise ValueError(
-                "blessed DNA length %d does not match AA window %d:%d"
-                % (len(blessed_dna), start_aa, end_aa)
-            )
-        prefix_aa = amino_acids[cursor:start_aa]
-        if prefix_aa:
-            prefix_dna = reverse_translate_fn(prefix_aa)
-            initial_parts.append(prefix_dna)
-            nt_offset += len(prefix_dna)
-        initial_parts.append(blessed_dna)
-        frozen_nt_ranges.append((nt_offset, nt_offset + len(blessed_dna)))
-        nt_offset += len(blessed_dna)
-        cursor = end_aa
-    suffix_aa = amino_acids[cursor:]
-    if suffix_aa:
-        initial_parts.append(reverse_translate_fn(suffix_aa))
-    initial_coding = "".join(initial_parts)
-    coding_len = len(initial_coding)
-    stop_dna = str(stop_codon or "").strip().upper().replace("U", "T")
-    initial = initial_coding + stop_dna
-
-    hard_constraints: list[Any]
-    if stop_dna:
-        hard_constraints = [
-            EnforceTranslation(location=Location(0, coding_len)),
-            AvoidChanges(location=Location(coding_len, len(initial))),
-        ]
-    else:
-        hard_constraints = [EnforceTranslation()]
-    for start_nt, end_nt in frozen_nt_ranges:
-        hard_constraints.append(AvoidChanges(location=Location(start_nt, end_nt)))
-    for pattern in avoid_patterns:
-        hard_constraints.append(AvoidPattern(pattern))
-
-    extra_constraints = []
-    if resolved.gc_min is not None or resolved.gc_max is not None:
-        win = min(resolved.gc_window_nt, len(initial))
-        extra_constraints.append(EnforceGCContent(
-            mini=resolved.gc_min if resolved.gc_min is not None else 0.0,
-            maxi=resolved.gc_max if resolved.gc_max is not None else 1.0,
-            window=win,
-        ))
-    if resolved.max_homopolymer_length is not None:
-        run_len = resolved.max_homopolymer_length + 1
-        for base in ("A", "T", "C", "G"):
-            extra_constraints.append(AvoidPattern(base * run_len))
-    if resolved.avoid_t7_terminator:
-        extra_constraints.append(AvoidPattern(T7_CLASS_II_TERMINATOR))
-    for site in resolved.avoid_restriction_sites:
-        motif = resolve_restriction_motif(site)
-        extra_constraints.append(AvoidPattern(motif))
-
-    coding_loc = Location(0, coding_len, strand=1) if stop_dna else None
-    objectives = [
-        CodonOptimize(species=species, method=method, location=coding_loc)
-        if coding_loc is not None
-        else CodonOptimize(species=species, method=method)
-    ]
-    if resolved.uridine_depletion and resolved.uridine_depletion_weight > 0:
-        objectives.append(
-            AvoidPattern(
-                "T",
-                location=Location(0, coding_len, strand=1),
-                strand=1,
-                boost=resolved.uridine_depletion_weight,
-            )
-        )
-    if resolved.avoid_uu_dinucleotides:
-        objectives.append(
-            AvoidPattern(
-                "TT",
-                location=Location(0, coding_len, strand=1),
-                strand=1,
-                boost=max(resolved.uridine_depletion_weight, 1.0),
-            )
+    if resolved.optimizer == "codonfm":
+        return _run_codonfm_cds(
+            amino_acids,
+            species=species,
+            method=method,
+            avoid_patterns=avoid_patterns,
+            frozen_segments=frozen_segments,
+            resolved=resolved,
+            reverse_translate_fn=reverse_translate_fn,
+            stop_codon=stop_codon,
         )
 
-    problem = DnaOptimizationProblem(
-        sequence=initial,
-        constraints=hard_constraints + extra_constraints,
-        objectives=objectives,
-        logger=None,
+    return _run_dnachisel_cds(
+        amino_acids,
+        species=species,
+        method=method,
+        avoid_patterns=avoid_patterns,
+        frozen_segments=frozen_segments,
+        resolved=resolved,
+        reverse_translate_fn=reverse_translate_fn,
+        stop_codon=stop_codon,
+        solve_objectives=True,
     )
-    try:
-        problem.resolve_constraints()
-        problem.optimize()
-        return problem.sequence[:coding_len]
-    except NoSolutionError:
-        if not extra_constraints:
-            raise
-        logger.warning(
-            "Strict synthesis-safe CDS constraints could not all be satisfied simultaneously "
-            "(likely due to a low-complexity amino-acid run); relaxing synthesis constraints "
-            "to high-priority soft objectives."
-        )
-        soft_objectives = [
-            *(spec.copy_with_changes(boost=10.0) if hasattr(spec, "copy_with_changes") else spec
-              for spec in extra_constraints),
-            *objectives,
-        ]
-        relaxed = DnaOptimizationProblem(
-            sequence=initial,
-            constraints=hard_constraints,
-            objectives=soft_objectives,
-            logger=None,
-        )
-        relaxed.resolve_constraints()
-        relaxed.optimize()
-        return relaxed.sequence[:coding_len]
 
 
 def _compute_cai(coding_dna: str, species: Optional[str]) -> Optional[float]:
