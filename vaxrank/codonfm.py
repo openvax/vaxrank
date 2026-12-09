@@ -58,7 +58,6 @@ class CodonFMModelSpec:
     layers: int
     hidden_size: int
     masking: str
-    transformer_engine: bool = False
     max_codons: int = CODONFM_MAX_CODONS
 
 
@@ -110,42 +109,6 @@ CODONFM_MODELS: dict[str, CodonFMModelSpec] = {
         layers=24,
         hidden_size=4096,
         masking="codon_frequency_weighted",
-    ),
-    "te-80m": CodonFMModelSpec(
-        alias="te-80m",
-        repo_id="nvidia/NV-CodonFM-Encodon-TE-80M-v1",
-        params_millions=77,
-        layers=6,
-        hidden_size=1024,
-        masking="random_mlm",
-        transformer_engine=True,
-    ),
-    "te-600m": CodonFMModelSpec(
-        alias="te-600m",
-        repo_id="nvidia/NV-CodonFM-Encodon-TE-600M-v1",
-        params_millions=609,
-        layers=12,
-        hidden_size=2048,
-        masking="random_mlm",
-        transformer_engine=True,
-    ),
-    "te-1b": CodonFMModelSpec(
-        alias="te-1b",
-        repo_id="nvidia/NV-CodonFM-Encodon-TE-1B-v1",
-        params_millions=911,
-        layers=18,
-        hidden_size=2048,
-        masking="random_mlm",
-        transformer_engine=True,
-    ),
-    "te-1b-cdwt": CodonFMModelSpec(
-        alias="te-1b-cdwt",
-        repo_id="nvidia/NV-CodonFM-Encodon-TE-Cdwt-1B-v1",
-        params_millions=911,
-        layers=18,
-        hidden_size=2048,
-        masking="codon_frequency_weighted",
-        transformer_engine=True,
     ),
 }
 

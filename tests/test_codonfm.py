@@ -38,14 +38,13 @@ def _write_mock_sidecar(tmp_path: Path, body: str, name: str = "mock_codonfm.py"
         ("1b-cdwt", "nvidia/NV-CodonFM-Encodon-Cdwt-1B-v1"),
         ("5b", "nvidia/CodonFM-Encodon-5B-v1"),
         ("5b-cdwt", "nvidia/CodonFM-Encodon-5B-CDWT-v1"),
-        ("te-80m", "nvidia/NV-CodonFM-Encodon-TE-80M-v1"),
-        ("te-1b-cdwt", "nvidia/NV-CodonFM-Encodon-TE-Cdwt-1B-v1"),
     ],
 )
 def test_resolve_codonfm_model_aliases(alias, expected_repo):
     assert resolve_codonfm_model(alias) == expected_repo
     assert resolve_codonfm_model(alias.upper()) == expected_repo
     assert alias in CODONFM_MODELS
+    assert set(CODONFM_MODELS) == {"80m", "600m", "1b", "1b-cdwt", "5b", "5b-cdwt"}
 
 
 def test_resolve_codonfm_model_custom_repo_path_and_invalid(tmp_path):

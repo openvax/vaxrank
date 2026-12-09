@@ -818,7 +818,7 @@ def add_mrna_output_args(group):
         "--mrna-codonfm-model",
         default=None,
         help="CodonFM Encodon checkpoint alias (80m, 600m, 1b, 1b-cdwt, "
-             "5b, 5b-cdwt, te-*), Hugging Face repo ID, or local checkpoint "
+             "5b, 5b-cdwt), Hugging Face repo ID, or local checkpoint "
              "path (used when --mrna-codon-optimizer=codonfm; default: 80m).")
     group.add_argument(
         "--mrna-codonfm-mode",

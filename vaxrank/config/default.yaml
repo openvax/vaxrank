@@ -368,7 +368,7 @@ mrna:
     optimizer: dnachisel               # dnachisel | lineardesign | codonfm
     lineardesign_executable: lineardesign
     lineardesign_lambda: 0.0
-    codonfm_model: 80m                 # 80m | 600m | 1b | 1b-cdwt | 5b | 5b-cdwt | te-* | HF ID/path
+    codonfm_model: 80m                 # 80m | 600m | 1b | 1b-cdwt | 5b | 5b-cdwt | HF ID/path
     codonfm_mode: rerank               # rerank | iterative
     codonfm_device: auto               # auto | cuda | mps | cpu
     codonfm_num_candidates: 8
