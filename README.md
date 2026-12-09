@@ -1,10 +1,7 @@
 [![Tests](https://github.com/openvax/vaxrank/actions/workflows/tests.yml/badge.svg)](https://github.com/openvax/vaxrank/actions/workflows/tests.yml)
 [![Coverage Status](https://coveralls.io/repos/github/openvax/vaxrank/badge.svg?branch=main)](https://coveralls.io/github/openvax/vaxrank?branch=main)
-[![Docs](https://github.com/openvax/vaxrank/actions/workflows/docs.yml/badge.svg)](https://github.com/openvax/vaxrank/actions/workflows/docs.yml)
-[![GitHub Pages](https://github.com/openvax/vaxrank/actions/workflows/pages/pages-build-deployment/badge.svg)](https://github.com/openvax/vaxrank/actions/workflows/pages/pages-build-deployment)
-<a href="https://pypi.python.org/pypi/vaxrank/">
-    <img src="https://img.shields.io/pypi/v/vaxrank.svg?maxAge=1000" alt="PyPI" />
-</a>
+[![Docs](https://github.com/openvax/vaxrank/actions/workflows/docs.yml/badge.svg)](https://openvax.github.io/vaxrank/)
+[![PyPI](https://img.shields.io/pypi/v/vaxrank.svg?maxAge=1000)](https://pypi.org/project/vaxrank/)
 
 # Vaxrank
 
