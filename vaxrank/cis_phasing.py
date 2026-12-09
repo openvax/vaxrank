@@ -104,35 +104,26 @@ class _ClusterCisSource:
         return tuple(v for v in self._variants if v != variant)
 
 
-def _effect_covers_variant(effect, variant) -> bool:
-    members = getattr(effect, "variants", None)
-    if members:
-        return variant in members
-    return getattr(effect, "variant", None) == variant
-
-
 def top_collapsed_effect_for_variant(variant, effects, transcript_whitelist=None):
     """Select the top effect for ``variant`` after collapsing cis haplotypes.
 
     Uses Varcode's ``EffectCollection.collapse_cis_haplotypes()`` (idempotent,
     keyed per ``(transcript_id, orf_id)``, and fail-closed on ``Failure`` /
     ``Unresolved`` joint haplotypes rather than falling back to ghost single-SNV
-    effects).
+    effects) and ``EffectCollection.effects_for_variant()`` to match both
+    ``effect.variant`` and non-first cis haplotype members.
     """
-    collapsed = effects.collapse_cis_haplotypes()
-    selected = [e for e in collapsed if _effect_covers_variant(e, variant)]
+    selected = effects.collapse_cis_haplotypes().effects_for_variant(variant)
     if not selected:
         return None
     if transcript_whitelist:
         wl = set(transcript_whitelist)
-        filtered = [
-            e
-            for e in selected
-            if getattr(getattr(e, "transcript", None), "id", None) in wl
-        ]
+        filtered = selected.filter(
+            lambda e: getattr(getattr(e, "transcript", None), "id", None) in wl
+        )
         if filtered:
             selected = filtered
-    return collapsed.clone_with_new_elements(selected).top_priority_effect()
+    return selected.top_priority_effect()
 
 
 def _refine_cluster_effects(variants, *, germline_context=None, phase_resolver=None, transcript_whitelist=None):
