@@ -14,185 +14,203 @@
 Scoring functions for determining which sequences are easy to manufacture using
 solid-phase synthesis.
 
+Per-peptide physicochemical property computation is delegated to Topiary's
+``topiary.add_peptide_properties`` (``topiary>=5.127.0``, see
+openvax/vaxrank#360). Vaxrank owns the synthesis thresholds, configurable rule
+registry, and lexicographic sort policy.
+
 For more information see: https://github.com/hammerlab/vaxrank/issues/2
 """
 
 from collections import namedtuple
+from functools import lru_cache
+from typing import NamedTuple
 
-# Amino Acid Hydropathy Score
-# Table 2 from Kyte and Doolittle"s
-# "A Simple Method for Displaying the Hydropathic Character of a Protein"
+import pandas as pd
+from topiary import add_peptide_properties
 
-hydropathy_dict = {
-    "A": 1.8,
-    "C": 2.5,
-    "D": -3.5,
-    "E": -3.5,
-    "F": 2.8,
-    "G": -0.4,
-    "H": -3.2,
-    "I": 4.5,
-    "K": -3.9,
-    "L": 3.8,
-    "M": 1.9,
-    "N": -3.5,
-    "P": -1.6,
-    "Q": -3.5,
-    "R": -4.5,
-    "S": -0.8,
-    "T": -0.7,
-    "V": 4.2,
-    "W": -0.9,
-    "Y": -1.3
-}
+# Mapping from Vaxrank ManufacturabilityScores field name ->
+# (topiary.properties column name, native Python converter).
+_TOPIARY_MANUFACTURABILITY_FIELDS = (
+    ("cterm_7mer_gravy_score", "cterm_7mer_hydrophobicity", float),
+    ("max_7mer_gravy_score", "max_7mer_hydrophobicity", float),
+    ("difficult_n_terminal_residue", "difficult_nterm", bool),
+    ("c_terminal_cysteine", "c_terminal_cysteine", bool),
+    ("c_terminal_proline", "c_terminal_proline", bool),
+    ("cysteine_count", "cysteine_count", int),
+    ("n_terminal_asparagine", "n_terminal_asparagine", bool),
+    ("n_terminal_methionine", "n_terminal_methionine", bool),
+    ("aspartate_proline_bond_count", "asp_pro_bonds", int),
+)
+_TOPIARY_INCLUDE = [col for _, col, _ in _TOPIARY_MANUFACTURABILITY_FIELDS]
+_STANDARD_AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 
 
-def gravy_score(amino_acids):
-    """
-    Mean amino acid hydropathy averaged across residues of a peptide
-    or protein sequence.
-    """
+def _load_hydropathy_dict() -> dict[str, float]:
+    df = add_peptide_properties(
+        pd.DataFrame({"peptide": list(_STANDARD_AMINO_ACIDS)}),
+        include=["hydrophobicity"],
+    )
+    return {
+        aa: float(val)
+        for aa, val in zip(_STANDARD_AMINO_ACIDS, df["hydrophobicity"].tolist())
+    }
+
+
+# Amino Acid Hydropathy Score (Kyte & Doolittle 1982), sourced from Topiary.
+hydropathy_dict: dict[str, float] = _load_hydropathy_dict()
+
+
+class ManufacturabilityScores(NamedTuple):
+    """Per-peptide solid-phase synthesis properties sourced from Topiary."""
+
+    cterm_7mer_gravy_score: float
+    max_7mer_gravy_score: float
+    difficult_n_terminal_residue: bool
+    c_terminal_cysteine: bool
+    c_terminal_proline: bool
+    cysteine_count: int
+    n_terminal_asparagine: bool
+    n_terminal_methionine: bool
+    aspartate_proline_bond_count: int
+
+    @classmethod
+    def from_amino_acids(cls, amino_acids: str) -> "ManufacturabilityScores":
+        return _scores_for_peptide(str(amino_acids))
+
+    @classmethod
+    def from_amino_acids_batch(
+        cls, sequences
+    ) -> dict[str, "ManufacturabilityScores"]:
+        """Vectorized batch evaluation via ``topiary.add_peptide_properties``."""
+        unique = list(dict.fromkeys(str(seq) for seq in sequences))
+        if not unique:
+            return {}
+        return _compute_scores_batch(unique)
+
+
+def _compute_scores_batch(sequences: list[str]) -> dict[str, ManufacturabilityScores]:
+    df = add_peptide_properties(
+        pd.DataFrame({"peptide": sequences}),
+        include=_TOPIARY_INCLUDE,
+    )
+    cterm = df["cterm_7mer_hydrophobicity"].tolist()
+    max7 = df["max_7mer_hydrophobicity"].tolist()
+    diff_n = df["difficult_nterm"].tolist()
+    c_cys = df["c_terminal_cysteine"].tolist()
+    c_pro = df["c_terminal_proline"].tolist()
+    cys_n = df["cysteine_count"].tolist()
+    n_asn = df["n_terminal_asparagine"].tolist()
+    n_met = df["n_terminal_methionine"].tolist()
+    dp_n = df["asp_pro_bonds"].tolist()
+    results: dict[str, ManufacturabilityScores] = {}
+    for idx, seq in enumerate(sequences):
+        results[seq] = ManufacturabilityScores(
+            cterm_7mer_gravy_score=float(cterm[idx]),
+            max_7mer_gravy_score=float(max7[idx]),
+            difficult_n_terminal_residue=bool(diff_n[idx]),
+            c_terminal_cysteine=bool(c_cys[idx]),
+            c_terminal_proline=bool(c_pro[idx]),
+            cysteine_count=int(cys_n[idx]),
+            n_terminal_asparagine=bool(n_asn[idx]),
+            n_terminal_methionine=bool(n_met[idx]),
+            aspartate_proline_bond_count=int(dp_n[idx]),
+        )
+    return results
+
+
+@lru_cache(maxsize=8192)
+def _scores_for_peptide(amino_acids: str) -> ManufacturabilityScores:
+    return _compute_scores_batch([amino_acids])[amino_acids]
+
+
+def gravy_score(amino_acids: str) -> float:
+    """Mean amino acid hydropathy averaged across residues of a peptide."""
     if not amino_acids:
         return 0.0
-    total = sum(
-        hydropathy_dict[amino_acid] for amino_acid in amino_acids)
-    return total / len(amino_acids)
+    df = add_peptide_properties(
+        pd.DataFrame({"peptide": [amino_acids]}),
+        include=["hydrophobicity"],
+    )
+    return float(df["hydrophobicity"].iloc[0])
 
 
-def max_kmer_gravy_score(amino_acids, k):
-    """
-    Returns max GRAVY score of any kmer in the amino acid sequence,
-    used to determine if there are any extremely hydrophobic regions within a
-    longer amino acid sequence.
-    """
+def max_kmer_gravy_score(amino_acids: str, k: int) -> float:
+    """Max GRAVY score of any k-mer window in ``amino_acids``."""
+    if k == 7:
+        return ManufacturabilityScores.from_amino_acids(amino_acids).max_7mer_gravy_score
     if len(amino_acids) < k:
         return gravy_score(amino_acids)
-    return max(
-        gravy_score(amino_acids[i:i + k])
-        for i in range(len(amino_acids) - k + 1))
+    windows = [amino_acids[i:i + k] for i in range(len(amino_acids) - k + 1)]
+    df = add_peptide_properties(
+        pd.DataFrame({"peptide": windows}),
+        include=["hydrophobicity"],
+    )
+    return float(df["hydrophobicity"].max())
 
 
-def max_7mer_gravy_score(amino_acids):
-    return max_kmer_gravy_score(amino_acids, 7)
+def max_7mer_gravy_score(amino_acids: str) -> float:
+    return ManufacturabilityScores.from_amino_acids(amino_acids).max_7mer_gravy_score
 
 
-def cterm_kmer_gravy_score(amino_acids, k):
-    """
-    Mean hydropathy of last k residues on the C-terminus of the peptide.
-    """
-    n = len(amino_acids)
-    return gravy_score(amino_acids[n - k:n])
+def cterm_kmer_gravy_score(amino_acids: str, k: int) -> float:
+    """Mean hydropathy of last k residues on the C-terminus of the peptide."""
+    if k == 7:
+        return ManufacturabilityScores.from_amino_acids(amino_acids).cterm_7mer_gravy_score
+    if not amino_acids or k <= 0:
+        return 0.0
+    return gravy_score(amino_acids[-k:])
 
 
-def cterm_7mer_gravy_score(amino_acids):
-    return cterm_kmer_gravy_score(amino_acids, 7)
+def cterm_7mer_gravy_score(amino_acids: str) -> float:
+    return ManufacturabilityScores.from_amino_acids(amino_acids).cterm_7mer_gravy_score
 
 
-def difficult_n_terminal_residue(amino_acids):
-    """
-    Is the N-terminus one of {Gln, Glu, Cys}?
-    ---
-    Priority I: avoid N-terminal Gln, Glu, Cys
-    """
-    return amino_acids[0] in {"Q", "E", "C"}
+def difficult_n_terminal_residue(amino_acids: str) -> bool:
+    """Is the N-terminus one of {Gln, Glu, Cys}?"""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).difficult_n_terminal_residue
 
 
-def c_terminal_proline(amino_acids):
-    """
-    Is the right-most (C-terminal) amino acid a proline?
-    """
-    return amino_acids[-1] == "P"
+def c_terminal_proline(amino_acids: str) -> bool:
+    """Is the right-most (C-terminal) amino acid a proline?"""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).c_terminal_proline
 
 
-def c_terminal_cysteine(amino_acids):
-    """
-    Is the right-most (C-terminal) amino acid a cysteine?
-    """
-    return amino_acids[-1] == "C"
+def c_terminal_cysteine(amino_acids: str) -> bool:
+    """Is the right-most (C-terminal) amino acid a cysteine?"""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).c_terminal_cysteine
 
 
-def n_terminal_asparagine(amino_acids):
-    """
-    Asparagine at the N-terminus of a peptide is also hard
-    to synthesize, though not as bad as {Gln, Glu, Cys}
-    """
-    return amino_acids[0] == "N"
+def n_terminal_asparagine(amino_acids: str) -> bool:
+    """Is the N-terminal residue an asparagine?"""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).n_terminal_asparagine
 
 
-def n_terminal_methionine(amino_acids):
-    """
-    Methionine at the N-terminus is prone to oxidation during synthesis,
-    purification, and storage (per manufacturer guidance, vaxrank#188).
-    Not bundled into the default lexicographic sort to preserve legacy
-    scoring parity — opt in via the ``manufacturability.rules`` config
-    key when this concern matters for your production run.
-    """
-    return amino_acids[0] == "M"
+def n_terminal_methionine(amino_acids: str) -> bool:
+    """Is the N-terminal residue a methionine (oxidation risk, vaxrank#188)?"""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).n_terminal_methionine
 
 
-def aspartate_proline_bond_count(amino_acids):
-    """
-    Count the number of Aspartate/Asp/D-Proline/Pro/P bonds.
-    Asp-Pro bonds are particularly susceptible to non-enzymatic hydrolysis
-    under acidic conditions, which can spontaneously cleave the peptide.
-    """
-    return sum(
-        amino_acids[i:i + 2] == "DP"
-        for i in range(len(amino_acids) - 1))
+def aspartate_proline_bond_count(amino_acids: str) -> int:
+    """Count the number of Asp-Pro (DP) bonds susceptible to acid hydrolysis."""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).aspartate_proline_bond_count
 
 
-def cysteine_count(amino_acids):
-    """
-    How many cysteines are in the amino acid sequence?
-    Problem with cysteine residues: They can form disulfide bonds across
-    distant parts of the peptide
-    """
-    return sum(amino_acid == "C" for amino_acid in amino_acids)
+def cysteine_count(amino_acids: str) -> int:
+    """Count the number of cysteine residues in the peptide."""
+    return ManufacturabilityScores.from_amino_acids(amino_acids).cysteine_count
 
 
 def combine_scoring_functions(*scoring_functions):
-    """
-    Given a list of scoring functions, make a namedtuple with
-    fields of the same names. Returns the ManufacturabilityScores class.
-    """
+    """Build a namedtuple class whose fields mirror ``scoring_functions``."""
     names = [fn.__name__ for fn in scoring_functions]
 
-    class ManufacturabilityScores(namedtuple('ManufacturabilityScores', names)):
+    class CombinedManufacturabilityScores(namedtuple("ManufacturabilityScores", names)):
         @classmethod
         def from_amino_acids(cls, amino_acids):
             return cls(*[fn(amino_acids) for fn in scoring_functions])
 
-    return ManufacturabilityScores
-
-ManufacturabilityScores = combine_scoring_functions(
-
-    # GRAVY score of 7 residues closest to the C terminus
-    cterm_7mer_gravy_score,
-
-    # GRAVY score of any 7mer window in the peptide sequence
-    max_7mer_gravy_score,
-
-    # avoid N-terminal Gln, Glu, Cys
-    difficult_n_terminal_residue,
-
-    # avoid C-terminal Cys
-    c_terminal_cysteine,
-
-    # avoid C-terminal Pro
-    c_terminal_proline,
-
-    # total number of Cys residues
-    cysteine_count,
-
-    # avoid N-terminal Asn
-    n_terminal_asparagine,
-
-    # avoid N-terminal Met (oxidation risk — opt-in rule, see #188)
-    n_terminal_methionine,
-
-    # avoid Asp-Pro bonds
-    aspartate_proline_bond_count,
-)
+    return CombinedManufacturabilityScores
 
 
 # Registry of manufacturability rules used to build the lexicographic

@@ -72,17 +72,17 @@ def test_cysteine_count():
     assert scores.cysteine_count == 7
 
 
-def cterm_7mer_gravy_score():
+def test_cterm_7mer_gravy_score():
     scores = ManufacturabilityScores.from_amino_acids("QLFY" + "A" * 7)
     # hydropathy of alanine is 1.8 from Kyte & Doolittle 1982
-    assert scores.cterm_7mer_gravy_score == 1.8
+    assert scores.cterm_7mer_gravy_score == pytest.approx(1.8)
 
 
-def max_7mer_gravy_score():
+def test_max_7mer_gravy_score():
     scores = ManufacturabilityScores.from_amino_acids("H" * 3 + "A" * 7)
     # hydropathy of alanine is 1.8, histidine is -3.2
     # from Kyte & Doolittle 1982
-    assert scores.max_7mer_gravy_score == 1.8
+    assert scores.max_7mer_gravy_score == pytest.approx(1.8)
 
 
 def _legacy_manufacturability_tuple(scores, thresholds):
@@ -171,3 +171,62 @@ def test_n_terminal_methionine_rule_in_registry_drives_sort():
     )
     # Lexicographic: smaller tuple = better, so methionine peptide sorts worse
     assert met_tuple > ala_tuple
+
+
+def test_topiary_delegation_numeric_parity_native_types_and_batch():
+    """Verify Topiary-backed ManufacturabilityScores matches Kyte-Doolittle
+    definitions, returns native Python scalar types, and matches batch evaluation (#360).
+    """
+    import pandas as pd
+    from topiary import add_peptide_properties
+    from vaxrank.manufacturability import (
+        cterm_7mer_gravy_score,
+        gravy_score,
+        hydropathy_dict,
+        max_7mer_gravy_score,
+    )
+
+    peptides = [
+        "MKLAVSLLTVAGVLAFHAAGGSIIN",
+        "QLFYAAAAAAA",
+        "HHHAAAAAAA",
+        "C" * 3 + "DP" + "N" * 5 + "P",
+        "N" + "A" * 10 + "C",
+        "SIINFEKL",
+    ]
+    batch = ManufacturabilityScores.from_amino_acids_batch(peptides)
+    topiary_df = add_peptide_properties(
+        pd.DataFrame({"peptide": peptides}),
+        groups=["manufacturability"],
+    )
+    assert len(hydropathy_dict) == 20
+    assert hydropathy_dict["I"] == pytest.approx(4.5)
+    assert hydropathy_dict["R"] == pytest.approx(-4.5)
+
+    for idx, seq in enumerate(peptides):
+        single = ManufacturabilityScores.from_amino_acids(seq)
+        assert batch[seq] == single
+        row = topiary_df.iloc[idx]
+        assert type(single.cterm_7mer_gravy_score) is float
+        assert type(single.max_7mer_gravy_score) is float
+        assert type(single.difficult_n_terminal_residue) is bool
+        assert type(single.c_terminal_cysteine) is bool
+        assert type(single.c_terminal_proline) is bool
+        assert type(single.cysteine_count) is int
+        assert type(single.n_terminal_asparagine) is bool
+        assert type(single.n_terminal_methionine) is bool
+        assert type(single.aspartate_proline_bond_count) is int
+
+        assert single.cterm_7mer_gravy_score == pytest.approx(float(row["cterm_7mer_hydrophobicity"]))
+        assert single.max_7mer_gravy_score == pytest.approx(float(row["max_7mer_hydrophobicity"]))
+        assert single.difficult_n_terminal_residue is bool(row["difficult_nterm"])
+        assert single.c_terminal_cysteine is bool(row["c_terminal_cysteine"])
+        assert single.c_terminal_proline is bool(row["c_terminal_proline"])
+        assert single.cysteine_count == int(row["cysteine_count"])
+        assert single.n_terminal_asparagine is bool(row["n_terminal_asparagine"])
+        assert single.n_terminal_methionine is bool(row["n_terminal_methionine"])
+        assert single.aspartate_proline_bond_count == int(row["asp_pro_bonds"])
+
+        assert cterm_7mer_gravy_score(seq) == pytest.approx(single.cterm_7mer_gravy_score)
+        assert max_7mer_gravy_score(seq) == pytest.approx(single.max_7mer_gravy_score)
+        assert gravy_score(seq) == pytest.approx(float(row["hydrophobicity"]))
