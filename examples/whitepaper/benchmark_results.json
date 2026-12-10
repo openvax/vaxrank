@@ -1,21 +1,21 @@
 {
   "schema_version": "vaxrank.whitepaper.benchmarks.v1",
-  "generated_utc": "2026-11-30T20:37:39Z",
+  "generated_utc": "2026-12-10T19:57:52Z",
   "predictor_backend": "netmhcpan",
   "package_versions": {
-    "vaxrank": "3.93.0",
-    "varcode": "13.4.4",
-    "isovar": "1.97.2",
-    "mhctools": "4.14.0",
-    "topiary": "5.122.4",
-    "mhcgnomes": "3.103.2",
-    "oncoref": "1.58.2",
-    "hitlist": "2.42.0",
-    "orfdata": "0.63.2",
-    "osteosarc": "0.15.14",
-    "pirlygenes": "6.4.3",
-    "pyensembl": "2.44.2",
-    "mhcflurry": "2.1.5"
+    "vaxrank": "3.109.0",
+    "varcode": "14.7.2",
+    "isovar": "1.107.7",
+    "mhctools": "4.14.6",
+    "topiary": "5.128.0",
+    "mhcgnomes": "3.103.6",
+    "oncoref": "1.64.1",
+    "hitlist": "2.99.0",
+    "orfdata": "0.63.5",
+    "osteosarc": "0.15.15",
+    "pirlygenes": "6.4.5",
+    "pyensembl": "2.44.7",
+    "mhcflurry": "2.5.38"
   },
   "sid": {
     "dataset": "Sid (IPISRC044) Human Osteosarcoma",
@@ -862,10 +862,10 @@
         "protein_length_aa": 317,
         "epitope_metrics": {
           "total_predicted_epitopes": 42,
-          "all_window_self_filtered": 0,
+          "all_window_self_filtered": 2,
           "overlaps_targetable": 42,
-          "self_proteome_filtered": 0,
-          "target_non_self": 42,
+          "self_proteome_filtered": 2,
+          "target_non_self": 40,
           "strong_binders_le_50nm": 6,
           "binders_le_500nm": 15,
           "best_ic50_nm": 13.34,
@@ -879,10 +879,10 @@
     ],
     "epitope_metrics": {
       "total_predicted_epitopes": 192,
-      "all_window_self_filtered": 6,
+      "all_window_self_filtered": 8,
       "overlaps_targetable": 192,
-      "self_proteome_filtered": 6,
-      "target_non_self": 186,
+      "self_proteome_filtered": 8,
+      "target_non_self": 184,
       "strong_binders_le_50nm": 15,
       "binders_le_500nm": 56,
       "best_ic50_nm": 6.66,
@@ -892,5 +892,232 @@
       "best_presentation_peptide": "KVLEHVVRV",
       "best_presentation_allele": "HLA-A*02:01"
     }
+  },
+  "cis_and_germline": {
+    "cis_mnv_cases": [
+      {
+        "gene": "PTBP3",
+        "dataset": "COLO829",
+        "n_split_vcf_records": 2,
+        "naive_independent_effects": [
+          "p.P43L",
+          "p.P43S"
+        ],
+        "ghost_effects_eliminated": [
+          "p.P43L",
+          "p.P43S"
+        ],
+        "cis_collapsed_effect": "p.P43F",
+        "matches_expected": true,
+        "n_collapsed_entries": 1
+      },
+      {
+        "gene": "KATNA1",
+        "dataset": "COLO829",
+        "n_split_vcf_records": 2,
+        "naive_independent_effects": [
+          "p.P241L",
+          "p.P241S"
+        ],
+        "ghost_effects_eliminated": [
+          "p.P241S"
+        ],
+        "cis_collapsed_effect": "p.P241L",
+        "matches_expected": true,
+        "n_collapsed_entries": 1
+      }
+    ],
+    "germline_self_proteome": {
+      "gene": "PRC1",
+      "dataset": "COLO829",
+      "germline_variant": "chr15:90970444 T>C (p.Y511C)",
+      "germline_peptide": "GTVCHSPVS",
+      "somatic_compound_peptide": "PIFEGTVCH",
+      "plain_ref_catches_germline_self": false,
+      "germline_overlay_catches_germline_self": true,
+      "germline_overlay_preserves_somatic_neoepitope": true
+    },
+    "unphased_same_codon_guard": {
+      "input_unphased_same_codon_variants": 2,
+      "dna_emitted_after_guard": 0,
+      "skipped_unphased_same_codon": 2
+    }
+  },
+  "construct_design": {
+    "peptide_pool_sweep": [
+      {
+        "num_pools": 1,
+        "n_constructs": 9,
+        "single_pool_same_allele_pairs": 10,
+        "partitioned_same_allele_pairs": 10,
+        "cys_max_per_pool": 3,
+        "gravy_spread": 0.0,
+        "charge_spread": 0.0
+      },
+      {
+        "num_pools": 2,
+        "n_constructs": 9,
+        "single_pool_same_allele_pairs": 10,
+        "partitioned_same_allele_pairs": 3,
+        "cys_max_per_pool": 2,
+        "gravy_spread": 0.11,
+        "charge_spread": 0.04
+      },
+      {
+        "num_pools": 3,
+        "n_constructs": 9,
+        "single_pool_same_allele_pairs": 10,
+        "partitioned_same_allele_pairs": 0,
+        "cys_max_per_pool": 1,
+        "gravy_spread": 0.11,
+        "charge_spread": 0.35
+      },
+      {
+        "num_pools": 4,
+        "n_constructs": 9,
+        "single_pool_same_allele_pairs": 10,
+        "partitioned_same_allele_pairs": 0,
+        "cys_max_per_pool": 1,
+        "gravy_spread": 0.54,
+        "charge_spread": 0.5
+      }
+    ],
+    "manufacturability_scalar_parity": {
+      "n_constructs": 9,
+      "scalar_equals_batch": 9
+    },
+    "mrna_joint_optimization": {
+      "n_antigens": 5,
+      "antigen_names": [
+        "SMG5_SNV_window1_9-33",
+        "SEMA4C_SNV_window1_7-31",
+        "NAXD_SNV_window1_5-29",
+        "EPB41L2_SNV_window1_2-26",
+        "ARHGAP5_SNV_window1_15-39"
+      ],
+      "solver": "held_karp_dp",
+      "reordered": true,
+      "chosen_linkers": [
+        "AAA",
+        "G3S",
+        "G3S",
+        "G3S",
+        "G3S"
+      ],
+      "default_burden_strong": 2,
+      "default_burden_mild": 4,
+      "fixed_order_burden_strong": 2,
+      "fixed_order_burden_mild": 4,
+      "optimized_burden_strong": 0,
+      "optimized_burden_mild": 2,
+      "cds_aa_len": 222,
+      "cds_nt_len": 669,
+      "full_nt_len": 1107,
+      "biotite_translation_verified": true,
+      "cds_qc": {
+        "gc_fraction": 0.7055,
+        "min_window_gc": 0.44,
+        "max_window_gc": 0.86,
+        "uridine_fraction": 0.1196,
+        "uu_dinucleotide_count": 6,
+        "max_homopolymer_length": 6,
+        "t7_terminator_count": 0,
+        "cai": 1.0,
+        "synthesis_flags": []
+      }
+    }
+  },
+  "longitudinal_and_normal": {
+    "matched_normal_cases": [
+      {
+        "case": "Adequate normal DNA (0/45x)",
+        "normal_dna_state": "zero_alt_adequate_coverage",
+        "attestation_status": "admitted",
+        "review_reasons": []
+      },
+      {
+        "case": "Low-coverage normal DNA (0/4x)",
+        "normal_dna_state": "low_coverage",
+        "attestation_status": "admitted",
+        "review_reasons": [
+          "matched_normal_dna_low_coverage"
+        ]
+      },
+      {
+        "case": "Observed normal alt (4/50x)",
+        "normal_dna_state": "observed_alt_support",
+        "attestation_status": "held_out",
+        "review_reasons": [
+          "observed_normal_dna_alt_support"
+        ]
+      }
+    ],
+    "longitudinal_cases": [
+      {
+        "target_id": "ARHGAP5_SNV",
+        "trajectory": "persistent",
+        "latest_state": "detected",
+        "t0_region_mean": 0.88,
+        "latest_region_mean": 0.81,
+        "presence_only_ccf_unknown": false,
+        "all_positive_sites_reassessed": false
+      },
+      {
+        "target_id": "NAXD_SNV",
+        "trajectory": "latest_unassessed",
+        "latest_state": "unassessed",
+        "t0_region_mean": null,
+        "latest_region_mean": null,
+        "presence_only_ccf_unknown": true,
+        "all_positive_sites_reassessed": false
+      },
+      {
+        "target_id": "SMG5_SNV",
+        "trajectory": "lost_in_latest",
+        "latest_state": "assessed_below_threshold",
+        "t0_region_mean": 0.42,
+        "latest_region_mean": 0.0,
+        "presence_only_ccf_unknown": false,
+        "all_positive_sites_reassessed": false
+      }
+    ]
+  },
+  "construct_audit": {
+    "n_audited_constructs": 3,
+    "constructs": [
+      {
+        "construct_id": "peptide_001_ARHGAP5_SNV",
+        "length_aa": 25,
+        "mhc_status": "predictions_returned",
+        "mhc_ligands_assessed": 17,
+        "unassessed_processing_compartments": [
+          "proteasomal",
+          "extracellular_serum",
+          "endolysosomal"
+        ]
+      },
+      {
+        "construct_id": "peptide_002_NAXD_SNV",
+        "length_aa": 25,
+        "mhc_status": "predictions_returned",
+        "mhc_ligands_assessed": 17,
+        "unassessed_processing_compartments": [
+          "proteasomal",
+          "extracellular_serum",
+          "endolysosomal"
+        ]
+      },
+      {
+        "construct_id": "peptide_003_SEMA4C_SNV",
+        "length_aa": 25,
+        "mhc_status": "predictions_returned",
+        "mhc_ligands_assessed": 17,
+        "unassessed_processing_compartments": [
+          "proteasomal",
+          "extracellular_serum",
+          "endolysosomal"
+        ]
+      }
+    ]
   }
 }

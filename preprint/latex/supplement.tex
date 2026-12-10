@@ -1,0 +1,243 @@
+\documentclass[10pt,letterpaper]{article}
+
+\usepackage[left=0.88in,right=0.88in,top=0.88in,bottom=0.84in,headheight=20pt,headsep=16pt,footskip=26pt]{geometry}
+\usepackage{fontspec}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{setspace}
+\usepackage{needspace}
+\usepackage{placeins}
+
+\usepackage[
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent,
+  citecolor=accent,
+  pdftitle={Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design Across the OpenVax Stack},
+  pdfauthor={Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher}
+]{hyperref}
+
+% Typography: Palatino serif body, Helvetica Neue sans headings, Menlo code
+\setmainfont{Palatino}[Ligatures=TeX]
+\setsansfont{Helvetica Neue}[Scale=0.92]
+\setmonofont{Menlo}[Scale=0.78]
+
+% Palette
+\definecolor{ink}{HTML}{141414}
+\definecolor{accent}{HTML}{1B4F72}
+\definecolor{muted}{HTML}{525860}
+\definecolor{codeink}{HTML}{26323D}
+\definecolor{rulegray}{HTML}{D2D7DC}
+\definecolor{tint}{HTML}{F7F8FA}
+
+\color{ink}
+\setstretch{1.14}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.2pt}
+\setlength{\columnsep}{18pt}
+\emergencystretch=1.5em
+
+% Inline code styling
+\newcommand{\code}[1]{\texttt{\color{codeink}#1}}
+
+% Section kickers & headings
+\newcommand{\sectionkicker}[1]{%
+  \par\addvspace{12pt}%
+  \Needspace{8\baselineskip}%
+  \noindent\textsf{\textbf{\fontsize{7.2}{9}\selectfont\color{accent}#1}}\par\nobreak\vspace{1.5pt}%
+}
+\titleformat{\section}
+  {\sffamily\bfseries\fontsize{12.0}{15.0}\selectfont\color{ink}}
+  {}{0pt}{}
+\titlespacing*{\section}{0pt}{2pt}{4.5pt}
+
+\titleformat{\subsection}
+  {\sffamily\bfseries\fontsize{9.7}{13.0}\selectfont\color{ink}}
+  {}{0pt}{}
+\titlespacing*{\subsection}{0pt}{8.5pt}{3pt}
+
+% Float & caption tuning
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.80}
+\captionsetup{
+  font={small,color=muted},
+  labelfont={sf,bf,color=ink},
+  labelsep=period,
+  justification=justified,
+  singlelinecheck=false,
+  skip=5pt
+}
+
+% Running headers & footers
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\fontsize{8.2}{10}\selectfont\color{muted}\textit{Rubinsteyn et al. $\cdot$ Vaxrank (Supplementary Information)}}
+\fancyhead[R]{\fontsize{7.5}{10}\selectfont\color{muted}\textsf{Supplement $\cdot$ December 2026}}
+\fancyfoot[C]{\fontsize{8.6}{10}\selectfont\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0pt}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[C]{\fontsize{8.6}{10}\selectfont\color{muted}\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+}
+
+\begin{document}
+\thispagestyle{plain}
+
+{\raggedright
+\noindent\textsf{\textbf{\fontsize{7.8}{10}\selectfont\color{accent}SUPPLEMENTARY INFORMATION $\cdot$ PREPRINT}}\par\vspace{4pt}
+\noindent\textsf{\textbf{\fontsize{16.5}{20.5}\selectfont\color{ink}Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design Across the OpenVax Stack}}\par\vspace{4pt}
+\noindent\textit{\fontsize{10.6}{14}\selectfont\color{muted}Evidence-separated antigen admission, self-proteome safety, and multi-modality construct engineering evaluated across seven public cohorts and three species}\par\vspace{7pt}
+\noindent\textsf{\textbf{\fontsize{9.6}{13}\selectfont\color{ink}Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher}}\par\vspace{2pt}
+\noindent\textit{\fontsize{8.6}{11.8}\selectfont\color{muted}OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA $\cdot$ *Correspondence: alex.rubinsteyn@unc.edu}\par\vspace{5pt}
+\noindent\textsf{\fontsize{8.0}{10.5}\selectfont\color{muted}Supplementary Methods and Tables S1--S4 $\cdot$ Vaxrank v3.109.0 $\cdot$ \href{https://github.com/openvax/vaxrank}{github.com/openvax/vaxrank}}\par\vspace{6pt}
+}
+\noindent\textcolor{ink}{\rule{\textwidth}{0.65pt}}\par\vspace{10pt}
+
+
+
+
+\setcounter{figure}{0}
+\setcounter{table}{0}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\renewcommand{\thetable}{S\arabic{table}}
+\FloatBarrier
+
+\sectionkicker{SUPPLEMENTARY INFORMATION}
+
+\section*{Supplementary Methods}
+
+\subsection*{Reproducible benchmark execution and artifact verification}
+
+All quantitative numbers in the main manuscript and Supplementary Tables S1–S4 are generated deterministically by \code{examples/\allowbreak{}whitepaper/\allowbreak{}run\_\allowbreak{}benchmarks.\allowbreak{}py} on \textbf{Vaxrank \code{3.\allowbreak{}109.\allowbreak{}0}} with \textbf{NetMHCpan 4.2c} (\code{mhctools 4.\allowbreak{}14.\allowbreak{}6}, \code{topiary 5.\allowbreak{}128.\allowbreak{}0}, \code{varcode 14.\allowbreak{}7.\allowbreak{}2}, \code{isovar 1.\allowbreak{}107.\allowbreak{}7}, \code{mhcgnomes 3.\allowbreak{}103.\allowbreak{}6}, \code{oncoref 1.\allowbreak{}64.\allowbreak{}1}, \code{hitlist 2.\allowbreak{}99.\allowbreak{}0}, \code{orfdata 0.\allowbreak{}63.\allowbreak{}5}, \code{osteosarc 0.\allowbreak{}15.\allowbreak{}15}, \code{pyensembl 2.\allowbreak{}44.\allowbreak{}7}) and committed to \code{examples/\allowbreak{}whitepaper/\allowbreak{}benchmark\_\allowbreak{}results.\allowbreak{}json}:
+
+
+\begin{itemize}[leftmargin=1.4em, itemsep=3pt, topsep=4pt]
+
+\item \textbf{Full live NetMHCpan 4.2c benchmark and vector SVG generation:} \code{python examples/\allowbreak{}whitepaper/\allowbreak{}run\_\allowbreak{}benchmarks.\allowbreak{}py -\allowbreak{}-\allowbreak{}predictor netmhcpan} (exports all six compact vector SVGs to \code{docs/\allowbreak{}assets/\allowbreak{}technical-\allowbreak{}report/\allowbreak{}figures/\allowbreak{}} and \code{docs/\allowbreak{}assets/\allowbreak{}whitepaper/\allowbreak{}}).
+
+\item \textbf{Offline CI smoke verification:} \code{python examples/\allowbreak{}whitepaper/\allowbreak{}run\_\allowbreak{}benchmarks.\allowbreak{}py -\allowbreak{}-\allowbreak{}offline-\allowbreak{}smoke -\allowbreak{}-\allowbreak{}output-\allowbreak{}dir /\allowbreak{}tmp/\allowbreak{}vaxrank-\allowbreak{}smoke} (verifies all eleven modules and six figures using \code{RandomBindingPredictor} with zero network or NetMHCpan dependency).
+
+\item \textbf{Living Technical Report PDF (WeasyPrint):} \code{DYLD\_\allowbreak{}FALLBACK\_\allowbreak{}LIBRARY\_\allowbreak{}PATH=/\allowbreak{}opt/\allowbreak{}homebrew/\allowbreak{}lib python scripts/\allowbreak{}build\_\allowbreak{}technical\_\allowbreak{}report.\allowbreak{}py} compiles \code{docs/\allowbreak{}technical-\allowbreak{}report.\allowbreak{}md} into \code{docs/\allowbreak{}assets/\allowbreak{}technical-\allowbreak{}report/\allowbreak{}vaxrank-\allowbreak{}technical-\allowbreak{}report.\allowbreak{}pdf}.
+
+\item \textbf{Frozen Preprint PDFs (XeLaTeX):} \code{python preprint/\allowbreak{}build\_\allowbreak{}preprint.\allowbreak{}py -\allowbreak{}-\allowbreak{}sync-\allowbreak{}figures} converts all referenced SVGs to vector PDFs in \code{preprint/\allowbreak{}figures/\allowbreak{}}, writes inspectable LaTeX sources to \code{preprint/\allowbreak{}latex/\allowbreak{}\{main,supplement,combined\}.\allowbreak{}tex}, and compiles \code{preprint/\allowbreak{}vaxrank-\allowbreak{}preprint-\allowbreak{}\{main,supplement,combined\}.\allowbreak{}pdf}.
+
+\end{itemize}
+
+\subsection*{Modality registry and fail-closed CLI validation}
+
+Vaxrank \code{3.\allowbreak{}109.\allowbreak{}0} centralizes supported vaccine modalities in \code{vaxrank/\allowbreak{}modalities.\allowbreak{}py::known\_\allowbreak{}modalities()} (\code{peptide}, \code{mrna}), shared across CLI argument parsing, construct dispatch, YAML config schema validation, replay identity tracking (including \code{-\allowbreak{}-\allowbreak{}mrna-\allowbreak{}codonfm-\allowbreak{}model} and \code{-\allowbreak{}-\allowbreak{}mrna-\allowbreak{}codonfm-\allowbreak{}mode}), \code{vaxrank compare}, and clinical reporting. Silent no-op flag combinations are rejected explicitly at parse time; for example, passing \code{-\allowbreak{}-\allowbreak{}num-\allowbreak{}epitopes-\allowbreak{}per-\allowbreak{}vaccine-\allowbreak{}peptide} with \code{-\allowbreak{}-\allowbreak{}input-\allowbreak{}pvacseq} raises an immediate \code{ValueError} because pVACseq exports provide no flanking source window (\code{source\_\allowbreak{}sequence == peptide}), limiting each construct to a single epitope peptide.
+
+
+\FloatBarrier
+
+\sectionkicker{SUPPLEMENTARY TABLES}
+
+\section*{Supplementary Tables}
+
+\begin{table}[tbp]
+\centering
+\caption{Complete summary of all eleven reproducible benchmark modules in \code{examples/\allowbreak{}whitepaper/\allowbreak{}benchmark\_\allowbreak{}results.\allowbreak{}json} (\code{vaxrank 3.\allowbreak{}109.\allowbreak{}0}, NetMHCpan 4.2c).}
+\label{tab:S1}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{r >{\raggedright\arraybackslash}p{0.21\linewidth} >{\raggedright\arraybackslash}p{0.36\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Module}} & \textbf{\textsf{Benchmark}} & \textbf{\textsf{Primary Quantitative Result}} & \textbf{\textsf{Safety / Audit Contract Verified}} \\
+\midrule
+\code{1} & Sid (\code{IPISRC044}) Osteosarcoma & 39/44 ILMN, 30/44 ONT, 3/44 PacBio ORFs; 12 complex admitted; 9 SV held out; -60.6\% self-score on self-trim & Platform denominators never pooled; \code{HLA-\allowbreak{}A*01:11N} unpredicted; 100\% target retention \\
+\code{2} & SiHa (\code{GSM4785628}) HPV16 E7 & 1/13 complete ORF admitted; \code{RAHYNIVTF} 38.55 nM (\code{HLA-\allowbreak{}C*03:04}); 0 self hits & 0/13 admitted without attestation; 12 partial ORFs held out; L28F preserved \\
+\code{3} & HCC1395/BL ONT cDNA vs dRNA & cDNA \code{PRDX5 p.\allowbreak{}F157L} translated (best 6,518.20 nM, 8 self filtered); dRNA 0 ranked & No silent DNA fallback on 0-translation direct RNA \\
+\code{4} & COLO829/BL SMaHT + CCLE RNA & 7/8 translated, 6 ranked; top \code{ARHGAP5 p.\allowbreak{}T437I} \code{EMKEKFKKI} 82.47 nM (pres 0.8804) & \code{SH3BP4} \& 0-RNA cross-sample control excluded; 11/22 self 9-mers screened \\
+\code{5} & Canine \code{WLOS\_\allowbreak{}0001} \code{TP53} & 297 alt / 107 ref RNA reads; best \code{NSFEVCVCA} 8,572.35 nM (\code{DLA-\allowbreak{}88*501:01}) & Native \code{mhcgnomes} DLA parsing; 13/17 self 9-mers screened \\
+\code{6} & Mouse \code{B16-\allowbreak{}F10} (\code{GRCm38}) & 4/5 expressed; top \code{Phip p.\allowbreak{}T441N} \code{VIHAVNNM} 470.34 nM (\code{H2-\allowbreak{}K*b}) & Unexpressed control excluded; murine \code{H2} 8–9-mer support \\
+\code{7} & OncoRef CTA Panel (\code{1.\allowbreak{}64.\allowbreak{}1}) & 3/7 admitted (\code{PRAME} 6.66 nM, \code{MAGEA4} 13.34 nM, \code{CTAG1B} 19.21 nM) & 6/111 \code{PRAME} \& 2/42 \code{MAGEA4} exact non-CTA self hits removed; \code{ALB} rejected \\
+\code{8} & Cis-MNV \& Germline Safety & \code{PTBP3 p.\allowbreak{}P43F}, \code{KATNA1 p.\allowbreak{}P241L}; 2/2 unphased DNA skipped; \code{PRC1} \code{GTVCHSPVS} caught & Zero ghost single-SNV peptides; germline overlay isolated from shared cache \\
+\code{9} & Multi-Pool SLP \& Joint mRNA & 3 pools: \code{10 $\to$ 0} same-allele pairs, \code{3 $\to$ 1} max Cys; mRNA DP: \code{2 $\to$ 0} strong junctions & 9/9 scalar \code{topiary.\allowbreak{}peptide\_\allowbreak{}properties} parity; Biotite CDS translation pass \\
+\code{10} & Matched-Normal \& Longitudinal & \code{0/\allowbreak{}45x} adequate vs \code{0/\allowbreak{}4x} low-cov flag vs \code{4/\allowbreak{}50x} held out; \code{NAXD} unknown CCF preserved & Never conflates underpowered or unassessed libraries with zero \\
+\code{11} & Whole-Construct Audit & 3/3 COLO829 SLPs audited (\code{17} 9-mer ligands each) & Processing compartments explicitly marked unassessed without site-resolved cleavage \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Complete ranked COLO829/BL somatic neoantigens (\code{SMaHT} truth VCF + \code{CCLE SRR8615617}, NetMHCpan 4.2c, \code{HLA-\allowbreak{}A*01:01}, \code{HLA-\allowbreak{}B*08:01}, \code{HLA-\allowbreak{}B*40:02}, \code{HLA-\allowbreak{}C*03:04}, \code{HLA-\allowbreak{}C*07:06}).}
+\label{tab:S2}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{r >{\raggedright\arraybackslash}p{0.18\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.29\linewidth} r r}
+\toprule
+\textbf{\textsf{Rank}} & \textbf{\textsf{Gene \& Effect}} & \textbf{\textsf{Alt Reads (Frags)}} & \textbf{\textsf{Best Non-Self 9-mer (Allele)}} & \textbf{\textsf{IC50 (nM)}} & \textbf{\textsf{Pres.}} \\
+\midrule
+\code{1} & \code{ARHGAP5 p.\allowbreak{}T437I} & \code{337} (\code{229}) & \code{EMKEKFKKI} (\code{HLA-\allowbreak{}B*08:01}) & \code{82.\allowbreak{}47} & \code{0.\allowbreak{}8804} \\
+\code{2} & \code{NAXD p.\allowbreak{}P205S} & \code{94} (\code{59}) & \code{VLTSNHVEF} (\code{HLA-\allowbreak{}C*03:04}) & \code{834.\allowbreak{}67} & \code{0.\allowbreak{}1308} \\
+\code{3} & \code{SEMA4C p.\allowbreak{}R407W} & \code{44} (\code{29}) & \code{VGPWWSRPL} (\code{HLA-\allowbreak{}C*03:04}) & \code{1,081.\allowbreak{}29} & \code{0.\allowbreak{}0245} \\
+\code{4} & \code{EPB41L2 p.\allowbreak{}P568S} & \code{165} (\code{10}) & \code{LMKDFSGAA} (\code{HLA-\allowbreak{}B*08:01}) & \code{1,281.\allowbreak{}95} & \code{0.\allowbreak{}0140} \\
+\code{5} & \code{SMG5 p.\allowbreak{}P549L} & \code{297} (\code{201}) & \code{PPRGRSEAL} (\code{HLA-\allowbreak{}B*08:01}) & \code{1,374.\allowbreak{}85} & \code{0.\allowbreak{}2785} \\
+\code{6} & \code{SYT14 p.\allowbreak{}S682F} & \code{5} (\code{5}) & \code{FQMSVSEMS} (\code{HLA-\allowbreak{}B*40:02}) & \code{4,796.\allowbreak{}30} & \code{0.\allowbreak{}0005} \\
+\bottomrule
+\end{tabularx}}
+\vspace{3pt}
+\parbox{\textwidth}{\footnotesize\textit{Notes: \code{SH3BP4} (untranslated in CCLE RNA) and a cross-sample 0-RNA control variant are excluded before ranking. Across all 6 ranked windows, 11 of 22 predicted 9-mers match the wild-type GRCh38 proteome and are filtered out.}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Genomic phasing, germline self-proteome overlay, matched-normal adequacy, and longitudinal persistence verification cases (Modules 8 and 10).}
+\label{tab:S3}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.18\linewidth} >{\raggedright\arraybackslash}p{0.21\linewidth} >{\raggedright\arraybackslash}p{0.27\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Case}} & \textbf{\textsf{Variant / Input}} & \textbf{\textsf{Naive / Reference Outcome}} & \textbf{\textsf{Vaxrank 3.109.0 Outcome}} \\
+\midrule
+\textbf{Cis-MNV (\code{PTBP3})} & \code{chr9:112297849 G>A} + \code{112297850 G>A} & Emits 2 ghost effects (\code{p.\allowbreak{}P43L}, \code{p.\allowbreak{}P43S}) & Collapsed to \textbf{1 entry (\code{p.\allowbreak{}P43F})}; both ghosts eliminated \\
+\textbf{Cis-MNV (\code{KATNA1})} & \code{chr6:149603275 G>A} + \code{149603276 G>A} & Emits ghost \code{p.\allowbreak{}P241S} + \code{p.\allowbreak{}P241L} & Collapsed to \textbf{1 entry (\code{p.\allowbreak{}P241L})}; exact cis WT comparator \\
+\textbf{Unphased DNA Guard} & 2 unphased same-codon somatic SNVs & Fabricates 2 single-SNV peptides & \textbf{2/2 skipped fail-closed} (\code{0} peptides emitted) + warning \\
+\textbf{Germline Overlay (\code{PRC1})} & Germline \code{chr15:90970444 T>C} (\code{p.\allowbreak{}Y511C}) & Plain GRCh38 misses \code{GTVCHSPVS} (\code{False}) & Overlay catches \code{GTVCHSPVS} (\code{True}); preserves somatic \code{PIFEGTVCH} \\
+\textbf{Normal DNA \code{0/\allowbreak{}45x}} & \code{alt=0}, \code{depth=45} & Treated identically to \code{0/\allowbreak{}4x} & \code{zero\_\allowbreak{}alt\_\allowbreak{}adequate\_\allowbreak{}coverage} $\to$ \code{admitted} (\code{0} review flags) \\
+\textbf{Normal DNA \code{0/\allowbreak{}4x}} & \code{alt=0}, \code{depth=4} & Silently passed as clean somatic & \code{low\_\allowbreak{}coverage} $\to$ \code{admitted} + \code{matched\_\allowbreak{}normal\_\allowbreak{}dna\_\allowbreak{}low\_\allowbreak{}coverage} flag \\
+\textbf{Normal DNA \code{4/\allowbreak{}50x}} & \code{alt=4}, \code{depth=50} & Risk of germline/CHIP leakage & \code{observed\_\allowbreak{}alt\_\allowbreak{}support} $\to$ automatically \code{held\_\allowbreak{}out} \\
+\textbf{Longitudinal \code{NAXD\_\allowbreak{}SNV}} & Qualitative \code{T0} + underpowered \code{0/\allowbreak{}3x} \code{T2} & Coerced to \code{CCF = 0.\allowbreak{}0} (false loss) & \code{latest\_\allowbreak{}unassessed}, \code{presence\_\allowbreak{}only\_\allowbreak{}ccf\_\allowbreak{}unknown=True}, \code{region\_\allowbreak{}mean=None} \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Five-antigen COLO829 FixVac-style mRNA construct junction optimization strategies and final CDS QC metrics (Module 9; NetMHCpan 4.2c).}
+\label{tab:S4}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.19\linewidth} >{\raggedright\arraybackslash}p{0.15\linewidth} >{\raggedright\arraybackslash}p{0.15\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Design Strategy}} & \textbf{\textsf{Order}} & \textbf{\textsf{Chosen Linkers}} & \textbf{\textsf{Strong / Mild Junctions}} & \textbf{\textsf{CDS QC \& Verification}} \\
+\midrule
+\textbf{Default shared linker} & Ranked (\code{ARHGAP5} $\to$ \code{SMG5}) & \code{(G4S)2} $\times$ 5 & \code{2} strong / \code{4} mild+strong & Baseline unoptimized boundaries \\
+\textbf{Fixed-order linker swap} & Ranked (\code{ARHGAP5} $\to$ \code{SMG5}) & Best per-junction & \code{2} strong / \code{4} mild+strong & Adjacency constrains flanking residues \\
+\textbf{Joint Held-Karp DP} & \code{SMG5}, \code{SEMA4C}, \code{NAXD}, \code{EPB41L2}, \code{ARHGAP5} & \code{AAA}, \code{G3S}, \code{G3S}, \code{G3S}, \code{G3S} & \textbf{\code{0} strong (-100\%) / \code{2} mild+strong (-50\%)} & \code{1,107 nt} (\code{669 nt} CDS / \code{222 aa}), Biotite verified, \code{0} T7, \code{0} flags, \code{U=11.\allowbreak{}96\%} (\code{UU=6}), \code{GC=70.\allowbreak{}6\%}, \code{CAI=1.\allowbreak{}000} \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\end{document}
