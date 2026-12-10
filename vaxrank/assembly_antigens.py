@@ -204,10 +204,9 @@ def antigen_occurrences(ranked, options, modality, *, source_evidence=None):
                 logger.info('Skipping %s: no target epitope predictions available.', name)
             for index, epitope in enumerate(targets):
                 suffix = 'epitope' if len(targets) == 1 else 'epitope%d' % (index + 1)
-                # Preserve the established modality labels; the source mapping
-                # records the actual emitted name rather than guessing a suffix.
-                label = (name[:-1] + ', ' + suffix + ')' if modality == 'peptide' and name.endswith(')')
-                         else name + ' (' + suffix + ')' if modality == 'peptide' else name + '_' + suffix)
+                # Use one consistent space/paren-free suffix across both
+                # modalities so FASTA headers never split mid-token.
+                label = name + '_' + suffix
                 yield AssemblyAntigen(label, epitope.sequence, [source])
         else:
             required = ([(e.offset, e.offset + len(e.sequence)) for e in peptide.target_epitopes]
@@ -260,11 +259,11 @@ def antigens_for_assembly(ranked, options, modality, *, source_evidence=None):
     for antigen in by_sequence.values():
         for source_index, source in enumerate(antigen.sources):
             source['is_representative'] = (source_index == 0)
-        name = ' / '.join(dict.fromkeys(labels[antigen.amino_acids]))
+        name = '/'.join(dict.fromkeys(labels[antigen.amino_acids]))
         antigen.name = name
         index = 2
         while antigen.name in used_names:
-            antigen.name = name + ' [sequence %d]' % index
+            antigen.name = '%s_seq%d' % (name, index)
             index += 1
         used_names.add(antigen.name)
 

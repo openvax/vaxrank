@@ -115,10 +115,11 @@ mhctools>=4.8.1,<5.0.0
 # 5.122.0 adopts varcode>=13.0.2 EffectCandidate / MutantTranscript provenance.
 # 5.126.0 adopts varcode>=14.1.0, oncoref.cta_selection, and isovar>=1.106.0
 # phasing provenance and bundled ncORF screening.
-# 5.127.0 fixes the cold-import circular dependency in topiary.properties (#671)
-# so vaxrank.manufacturability can delegate per-peptide physicochemical
-# properties to topiary.add_peptide_properties (openvax/vaxrank#360).
-topiary>=5.127.0,<6.0.0
+# 5.128.0 adds the pure-Python scalar topiary.peptide_properties() helper
+# alongside the 5.127.0 topiary.properties circular-import fix (#671, #674) so
+# vaxrank.manufacturability computes per-peptide properties with zero DataFrame
+# allocation overhead (openvax/vaxrank#360).
+topiary>=5.128.0,<6.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable

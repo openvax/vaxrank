@@ -157,6 +157,28 @@ def test_acquisition_preserves_multiplicity_and_fetches_off_region_mate(tmp_path
     assert receipt["source_index"]["sha256"] == corpus.digest(str(source_bam) + ".bai")
     assert corpus.acquire_one(source, events, tmp_path, 5, cache=cache) == receipt
 
+    # Issue #532: resuming across an osteosarc version bump or a different
+    # --cache-root succeeds as long as the data-defining request and extracted
+    # digests/regions match.
+    receipt_path = tmp_path / "alignments/fixture/receipt.json"
+    bumped = deepcopy(receipt)
+    bumped["request"]["osteosarc_version"] = "0.0.0-old"
+    bumped["osteosarc_receipt"]["command"] = ["/old/cache/path/samtools", "view"]
+    corpus.write_json(receipt_path, bumped)
+    other_cache = Cache(tmp_path / "other_cache", offline=True)
+    assert corpus.acquire_one(source, events, tmp_path, 5, cache=other_cache) == bumped
+
+    # Real extraction-digest drift must still fail closed with integrity_error.
+    tampered_extraction = deepcopy(bumped)
+    tampered_extraction["osteosarc_receipt"]["files"]["reads.bam"] = "0" * 64
+    corpus.write_json(receipt_path, tampered_extraction)
+    drift = corpus.acquire_one(source, events, tmp_path, 5, cache=other_cache)
+    assert drift["status"] == "integrity_error"
+    assert "Source extraction changed" in drift["error"]
+
+    # Restore clean receipt before checking damaged exported index handling.
+    corpus.write_json(receipt_path, receipt)
+
     # An intact BAM cannot hide a damaged exported index during a resume.
     (tmp_path / "alignments/fixture/reads.bam.bai").write_bytes(b"damaged")
     failed = corpus.acquire_one(source, events, tmp_path, 5, cache=cache)

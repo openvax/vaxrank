@@ -152,9 +152,94 @@ def initialize_construct_replay(args, dataset, vaccine_config, manufacturability
         manufacturability=msgspec.to_builtins(manufacturability_config)), allow_nan=False))
 
 
-def _source_graph(ranked, options):
+def _legacy_antigen_construct_name(
+        source, antigen, *, include_source=False, alternate_index=0):
+    """Pre-3.108.3 parenthesized antigen naming for historical replay verification."""
+    from varcode import StructuralVariant, Variant
+
+    if isinstance(source, StructuralVariant):
+        category = 'SV ' + source.sv_type
+    elif isinstance(source, Variant):
+        if getattr(source, 'is_snv', False):
+            category = 'SNV'
+        elif (getattr(source, 'is_insertion', False)
+              or getattr(source, 'is_deletion', False)
+              or getattr(source, 'is_indel', False)):
+            category = 'INDEL'
+        else:
+            category = 'variant'
+    else:
+        category = antigen.kind
+    if include_source:
+        if isinstance(source, StructuralVariant):
+            source_detail = source.short_description
+        elif isinstance(source, Variant):
+            source_detail = "%s:%s %s>%s" % (
+                source.contig,
+                source.start,
+                source.ref or '-',
+                source.alt or '-',
+            )
+        else:
+            source_detail = antigen.display_identifier
+        category = "%s @ %s" % (category, source_detail)
+    if alternate_index > 0:
+        category = "%s alt%d" % (category, alternate_index)
+    return "%s (%s)" % (antigen.display_gene_name, category)
+
+
+def _legacy_iter_named_antigens(ranked_vaccine_peptides, candidates_per_slot=1):
+    """Pre-3.108.3 naming iterator used solely to verify historical replay digests."""
+    from varcode import StructuralVariant, Variant
+
+    identities_per_gene = {}
+    for source, peptides in ranked_vaccine_peptides:
+        if not peptides:
+            continue
+        antigen = peptides[0].antigen
+        gene = antigen.display_gene_name
+        identity = (
+            (antigen.kind, source.short_description) if isinstance(source, StructuralVariant) else (
+                antigen.kind,
+                source.contig,
+                source.start,
+                source.ref,
+                source.alt,
+            )
+            if isinstance(source, Variant)
+            else (antigen.kind, antigen.source_identifier, antigen.gene_id,
+                  antigen.transcript_ids, antigen.protein_ids)
+            if 'source_window' in peptides[0].window_selection_audit else antigen
+        )
+        identities_per_gene.setdefault(gene, set()).add(identity)
+    ambiguous_genes = {
+        gene for gene, identities in identities_per_gene.items()
+        if len(identities) > 1
+    }
+    for source, peptides in ranked_vaccine_peptides:
+        if not peptides:
+            continue
+        windows = (peptides if all('source_window' in p.window_selection_audit for p in peptides)
+                   else peptides[:max(1, candidates_per_slot)])
+        for idx, peptide in enumerate(windows):
+            antigen = peptide.antigen
+            gene = antigen.display_gene_name
+            name = _legacy_antigen_construct_name(
+                source,
+                antigen,
+                include_source=gene in ambiguous_genes,
+                alternate_index=0 if 'source_window' in peptide.window_selection_audit else idx,
+            )
+            if 'source_window' in peptide.window_selection_audit:
+                region = peptide.window_selection_audit['source_window']
+                name += ' [window %d: %d-%d]' % (region['index'], region['start'] + 1, region['end'])
+            yield name, antigen, peptide
+
+
+def _source_graph(ranked, options, *, legacy_names=False):
     from .vaccine_library import iter_named_antigens, top_target_epitopes
-    names = {id(p): name for name, _, p in iter_named_antigens(ranked, options.candidates_per_slot)}
+    namer = _legacy_iter_named_antigens if legacy_names else iter_named_antigens
+    names = {id(p): name for name, _, p in namer(ranked, options.candidates_per_slot)}
     def emitted_names(peptide):
         name = names.get(id(peptide))
         if name is None:
@@ -245,7 +330,7 @@ def design_digest(args, value):
     return canonical_digest(_canonical_native(references.source_identity(to_native_json(value))))
 
 
-def _assembly_identity(args, ranked, options, context):
+def _assembly_identity(args, ranked, options, context, *, legacy_names=False):
     configuration = asdict(options)
     # The explicit auto spelling preserves the historical endpoint rule.
     # Adding that spelling must not force inference during native replay.
@@ -278,7 +363,7 @@ def _assembly_identity(args, ranked, options, context):
         for key in ('variant_types', 'variant_contexts'):
             if not configuration['antigen_allocation'].get(key):
                 configuration['antigen_allocation'].pop(key, None)
-    graph = _source_graph(ranked, options)
+    graph = _source_graph(ranked, options, legacy_names=legacy_names)
     # Explanatory metadata added in 3.47.24 is protected by the payload
     # checksum, but does not change assembly inputs or invalidate old designs.
     for source in graph:
@@ -364,7 +449,11 @@ def restore_products(args, ranked, modality, options, context=None):
     if saved['payload_sha256'] != _payload_digest(args,
             saved['products'], saved.get('window_audit'), saved['source_graph']):
         raise ValueError('Saved construct products do not match their checksum')
-    if saved['identity'] == _assembly_identity(args, ranked, options, context):
+    if (
+        saved['identity'] == _assembly_identity(args, ranked, options, context)
+        or saved['identity'] == _assembly_identity(
+            args, ranked, options, context, legacy_names=True)
+    ):
         products = from_native_json(saved['products'], list)
         # Older snapshots can contain the duplicate-slot bug. Rebuild those
         # designs under the corrected policy, retaining their input evidence.

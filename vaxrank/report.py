@@ -1335,6 +1335,8 @@ class TemplateDataCreator(object):
                         for key, candidate in matching_candidates(source):
                             ms_targets.extend(emitted_ms_targets(
                                 report_source_key(key), candidate, antigen['aa'], self.captured_ms))
+                    from .vaccine_library import gene_names_from_antigen_names
+                    parsed_name_genes = ', '.join(gene_names_from_antigen_names([antigen['name']]))
                     antigens.append(dict(name=antigen['name'], sequence=antigen['aa'], _ms_targets=ms_targets,
                         display_name=genes or 'Antigen %d' % antigen_index,
                         source_keys=list(dict.fromkeys(report_source_key(key)
@@ -1362,7 +1364,7 @@ class TemplateDataCreator(object):
                         excluded_genes=excluded_genes,
                         start=antigen['start_aa'], end=antigen['end_aa'], length=len(antigen['aa']),
                         sources=len(sources) if 'sources' in antigen else None,
-                        genes=genes if genes != antigen['name'].rsplit(' (', 1)[0] else '',
+                        genes=genes if genes != parsed_name_genes else '',
                         transcripts=len({t for s in sources for t in s['transcript_ids']}) if 'sources' in antigen else None))
                 prod_css = 'targetable' if (modality == 'peptide' and all_cta) else 'mutant'
                 prod_excl_title = _format_excluded_title(sorted(product_excluded_genes))

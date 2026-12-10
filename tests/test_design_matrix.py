@@ -177,8 +177,9 @@ def test_peptide_minimal_epitope():
     assert seqs == sorted(["KLQGHSAPV", "NVDEILGRW", "VVVGADGVG"])
     for c in constructs:
         assert c.components['antigen_content'] == "minimal_epitope"
-        # Antigen name carries the minimal-epitope tag in its parens
-        assert c.antigen_names[0].endswith(", epitope)")
+        # Antigen name carries the minimal-epitope suffix with no spaces/parens
+        assert c.antigen_names[0].endswith("_epitope")
+        assert " " not in c.antigen_names[0] and "(" not in c.antigen_names[0]
 
 
 def test_peptide_concat_minimal_ligands():

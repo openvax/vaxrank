@@ -550,11 +550,23 @@ def antigen_description(source, antigen):
     return "%s_%s" % (antigen.display_gene_name, source_description)
 
 
+_ANTIGEN_TOKEN_UNSAFE_RE = re.compile(r"[\s(),;\[\]/]+")
+_ANTIGEN_CATEGORY_SEP_RE = re.compile(
+    r"_(?:SNV|INDEL|variant|SV|mutation|CTA|ERV|fusion|splice|viral|isoform)(?:_|$)"
+)
+
+
+def _sanitize_antigen_token(value):
+    """Strip whitespace, parens, commas, semicolons, brackets, and slashes."""
+    return _ANTIGEN_TOKEN_UNSAFE_RE.sub("_", str(value)).strip("_")
+
+
 def antigen_construct_name(
         source, antigen, *, include_source=False, alternate_index=0):
-    """Build the stable name shared by peptide and mRNA constructs."""
+    """Build the stable FASTA-safe name shared by peptide and mRNA constructs."""
+    gene = _sanitize_antigen_token(antigen.display_gene_name) or 'unknown'
     if isinstance(source, StructuralVariant):
-        category = 'SV ' + source.sv_type
+        category = 'SV_' + _sanitize_antigen_token(source.sv_type)
     elif isinstance(source, Variant):
         if getattr(source, 'is_snv', False):
             category = 'SNV'
@@ -565,36 +577,58 @@ def antigen_construct_name(
         else:
             category = 'variant'
     else:
-        category = antigen.kind
+        category = _sanitize_antigen_token(antigen.kind)
+    parts = [gene, category]
     if include_source:
         if isinstance(source, StructuralVariant):
-            source_detail = source.short_description
+            source_detail = _sanitize_antigen_token(source.short_description)
         elif isinstance(source, Variant):
-            source_detail = "%s:%s %s>%s" % (
-                source.contig,
+            source_detail = "%s:%s_%s>%s" % (
+                _sanitize_antigen_token(source.contig),
                 source.start,
-                source.ref or '-',
-                source.alt or '-',
+                _sanitize_antigen_token(source.ref or '-'),
+                _sanitize_antigen_token(source.alt or '-'),
             )
         else:
-            source_detail = antigen.display_identifier
-        category = "%s @ %s" % (category, source_detail)
+            source_detail = _sanitize_antigen_token(antigen.display_identifier)
+        if source_detail:
+            parts.append(source_detail)
     if alternate_index > 0:
-        category = "%s alt%d" % (category, alternate_index)
-    return "%s (%s)" % (antigen.display_gene_name, category)
+        parts.append("alt%d" % alternate_index)
+    return "_".join(parts)
 
 
 def gene_names_from_antigen_names(antigen_names):
     """Distinct gene names (order-preserving) parsed from antigen names
-    produced by :func:`iter_named_antigens`. The gene is the text
-    before the parenthesized category, so ``"FYN (INDEL)"`` → ``FYN``.
+    produced by :func:`iter_named_antigens` (and legacy parenthesized
+    forms from historical manifests).
+
+    For example ``"FYN_INDEL"`` → ``"FYN"``, ``"TP53_SNV_1:100_A>T"`` →
+    ``"TP53"``, ``"XAGE1A_CTA/XAGE1B_CTA"`` → ``["XAGE1A", "XAGE1B"]``,
+    and legacy ``"FYN (INDEL)"`` → ``"FYN"``.
     Used by the FASTA writers to list the construct's gene(s) in the
     header."""
     genes = []
     for name in antigen_names:
-        gene = name.split(" (")[0]
-        if gene and gene not in genes:
-            genes.append(gene)
+        for raw_part in str(name).split("/"):
+            if not raw_part.strip():
+                continue
+            if " (" in raw_part:
+                gene = raw_part.split(" (", 1)[0].strip()
+            else:
+                part = raw_part.strip()
+                if part.startswith("("):
+                    gene = ""
+                else:
+                    match = _ANTIGEN_CATEGORY_SEP_RE.search(part)
+                    if match is not None:
+                        gene = part[:match.start()].strip()
+                    elif "_" in part:
+                        gene = part.rsplit("_", 1)[0].strip()
+                    else:
+                        gene = part
+            if gene and gene not in genes:
+                genes.append(gene)
     return genes
 
 
@@ -607,15 +641,16 @@ def iter_named_antigens(ranked_vaccine_peptides, candidates_per_slot=1):
     item in each ranked pair supplies coordinates when it is a Varcode
     Variant. Imported antigens of any kind use their stated identifiers.
 
-    The name reads ``GENE (CATEGORY)`` —
-    e.g. ``FYN (INDEL)`` — keeping the gene up front and the antigen
-    category (SNV / INDEL) parenthesized. The specific mutation is
-    appended *only* when a gene contributes more than one variant to
-    this construct set, so a single-variant gene stays clean while
-    collisions disambiguate: ``FYN (INDEL @ 6:111674599 G>-)``. Empty
+    The name reads ``GENE_CATEGORY`` —
+    e.g. ``FYN_INDEL`` — with no spaces, parentheses, commas, or
+    semicolons so whitespace- and delimiter-splitting FASTA header parsers
+    read ``antigens=`` cleanly. The specific mutation or source identifier
+    is appended *only* when a gene contributes more than one distinct
+    antigen to this construct set, so a single-variant gene stays clean
+    while collisions disambiguate: ``FYN_INDEL_6:111674599_G>-``. Empty
     indel alleles render as ``-`` (clearer than varcode's normalized
-    empty string). Alternate candidates per variant get an ``altK``
-    tag. The gene is always ``name.split(" (")[0]``.
+    empty string). Alternate candidates per variant get an ``_altK``
+    suffix, and selected source windows get ``_windowK_START-END``.
 
     Parameters
     ----------
@@ -668,7 +703,7 @@ def iter_named_antigens(ranked_vaccine_peptides, candidates_per_slot=1):
             )
             if 'source_window' in peptide.window_selection_audit:
                 region = peptide.window_selection_audit['source_window']
-                name += ' [window %d: %d-%d]' % (region['index'], region['start'] + 1, region['end'])
+                name += '_window%d_%d-%d' % (region['index'], region['start'] + 1, region['end'])
             yield name, antigen, peptide
 
 

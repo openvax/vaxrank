@@ -66,7 +66,7 @@ def test_slp_mode_one_construct_per_peptide():
     assert len(constructs) == 2
     assert constructs[0].sequence == "KLQGHSAPVLDVIVN"
     assert constructs[0].name == "peptide_001_GENEA_SNV"
-    assert constructs[0].antigen_names == ["GENEA (SNV)"]
+    assert constructs[0].antigen_names == ["GENEA_SNV"]
     assert constructs[1].sequence == "MNNVDEILGRWESPV"
     assert constructs[1].name == "peptide_002_GENEB_SNV"
     assert constructs[0].components['mode'] == 'slp'
@@ -118,7 +118,7 @@ def test_minimal_epitope_uses_top_prediction():
     [c] = assemble_peptide_constructs(
         pairs, options=PeptideConstructConfig(mode='minimal_epitope'))
     assert c.sequence == "KLAGHSPVL"
-    assert c.antigen_names == ["GENEA (SNV, epitope)"]
+    assert c.antigen_names == ["GENEA_SNV_epitope"]
 
 
 def test_minimal_epitope_skips_peptides_without_predictions():
@@ -439,34 +439,57 @@ def test_peptide_construct_names_reflect_genes_and_classes():
     assert _peptide_construct_name(1, [sv]) == "peptide_001_OTUD7A-FMN1_SV"
 
     ncorf = AssemblyAntigen(
-        name="MBD4 (mutation)",
+        name="MBD4_mutation",
         amino_acids="MTSAKKMLLWNWKKWEKMRNK",
         sources=[{
             "kind": "mutation",
             "gene_name": "MBD4",
-            "candidate_name": "MBD4 (mutation)",
+            "candidate_name": "MBD4_mutation",
             "coding_contexts": [{"kind": "extra_orf", "orf_type": "uORF"}],
         }],
     )
     assert _peptide_construct_name(2, [ncorf]) == "peptide_002_MBD4_ncORF"
 
     cta_shared = AssemblyAntigen(
-        name="XAGE1A (CTA) / XAGE1B (CTA)",
+        name="XAGE1A_CTA/XAGE1B_CTA",
         amino_acids="KSCISQTPGINLDLGSGVKVKIIPK",
         sources=[
-            {"kind": "CTA", "gene_name": "XAGE1A", "candidate_name": "XAGE1A (CTA)"},
-            {"kind": "CTA", "gene_name": "XAGE1B", "candidate_name": "XAGE1B (CTA)"},
+            {"kind": "CTA", "gene_name": "XAGE1A", "candidate_name": "XAGE1A_CTA"},
+            {"kind": "CTA", "gene_name": "XAGE1B", "candidate_name": "XAGE1B_CTA"},
         ],
     )
     assert _peptide_construct_name(6, [cta_shared]) == "peptide_006_XAGE1A-XAGE1B_CTA"
 
     concat = [
-        AssemblyAntigen("GENEA (SNV)", "AAAAAAAAAAAAAAA", [{"kind": "mutation", "gene_name": "GENEA"}]),
-        AssemblyAntigen("GENEB (SNV)", "CCCCCCCCCCCCCCC", [{"kind": "mutation", "gene_name": "GENEB"}]),
-        AssemblyAntigen("GENEC (CTA)", "DDDDDDDDDDDDDDD", [{"kind": "CTA", "gene_name": "GENEC"}]),
-        AssemblyAntigen("GENED (CTA)", "EEEEEEEEEEEEEEE", [{"kind": "CTA", "gene_name": "GENED"}]),
+        AssemblyAntigen("GENEA_SNV", "AAAAAAAAAAAAAAA", [{"kind": "mutation", "gene_name": "GENEA"}]),
+        AssemblyAntigen("GENEB_SNV", "CCCCCCCCCCCCCCC", [{"kind": "mutation", "gene_name": "GENEB"}]),
+        AssemblyAntigen("GENEC_CTA", "DDDDDDDDDDDDDDD", [{"kind": "CTA", "gene_name": "GENEC"}]),
+        AssemblyAntigen("GENED_CTA", "EEEEEEEEEEEEEEE", [{"kind": "CTA", "gene_name": "GENED"}]),
     ]
     assert _peptide_construct_name(1, concat) == "peptide_001_GENEA-GENEB_plus2"
 
     unnamed = AssemblyAntigen(" (mutation)", "AAAAAAAAAAAAAAA", [{"kind": "mutation", "gene_name": ""}])
     assert _peptide_construct_name(9, [unnamed]) == "peptide_009"
+
+
+def test_peptide_fasta_headers_have_no_spaces_parens_or_commas(tmp_path):
+    """Issue #270: peptide FASTA header tokens must split cleanly on whitespace
+    and use ';' (not ',') between antigen names and genes."""
+    pairs = [
+        _variant_pair("KLQGHSAPVLDVIVN", contig='1', start=100, gene_name='GENEA'),
+        _variant_pair("MNNVDEILGRWESPV", contig='2', start=200, gene_name='GENEB'),
+    ]
+    constructs = assemble_peptide_constructs(
+        pairs,
+        options=PeptideConstructConfig(mode='multi_epitope', antigens_per_construct=2),
+    )
+    fasta = tmp_path / "vaccine.fasta"
+    write_peptide_outputs(constructs, str(fasta))
+    header = fasta.read_text().splitlines()[0]
+    tokens = header.split()
+    assert len(tokens) == 4
+    assert tokens[0] == ">peptide_001_GENEA-GENEB"
+    assert tokens[1] == "antigens=GENEA_SNV;GENEB_SNV"
+    assert tokens[2].startswith("length=")
+    assert tokens[3] == "genes=GENEA;GENEB"
+    assert "(" not in header and ")" not in header and "," not in header

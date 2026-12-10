@@ -345,9 +345,9 @@ def _source_kind_slug(antigen):
             slug = 'CTA'
         elif kind == 'mutation':
             cand = str(source.get('candidate_name') or '')
-            if '(SNV' in cand:
+            if '(SNV' in cand or re.search(r'(?:^|_)SNV(?:_|$|/)', cand):
                 slug = 'SNV'
-            elif '(INDEL' in cand:
+            elif '(INDEL' in cand or re.search(r'(?:^|_)INDEL(?:_|$|/)', cand):
                 slug = 'INDEL'
             else:
                 slug = 'mut'
@@ -430,8 +430,8 @@ def write_peptide_outputs(constructs, fasta_path, manifest_path=None,
             genes = product_gene_names(c)
             pool_tok = ("pool=%d " % c.pool) if c.pool is not None else ""
             f.write(">%s %santigens=%s length=%d genes=%s\n" % (
-                c.name, pool_tok, ','.join(c.antigen_names), len(c.sequence),
-                ','.join(genes)))
+                c.name, pool_tok, ';'.join(c.antigen_names), len(c.sequence),
+                ';'.join(genes)))
             for i in range(0, len(c.sequence), 80):
                 f.write(c.sequence[i:i + 80] + "\n")
 

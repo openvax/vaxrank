@@ -343,7 +343,7 @@ def test_real_lens_fusion_becomes_ranked_construct_with_provenance(tmp_path):
     constructs = assemble_peptide_constructs(
         fusion_pairs, options=PeptideConstructConfig(mode="slp"))
     assert len(constructs) == 1
-    assert constructs[0].antigen_names == ["ANKLE2::CRY1 (fusion)"]
+    assert constructs[0].antigen_names == ["ANKLE2::CRY1_fusion"]
     assert constructs[0].sequence in antigen.amino_acids
 
     mrna_constructs = assemble_mrna_constructs(
@@ -361,7 +361,7 @@ def test_real_lens_fusion_becomes_ranked_construct_with_provenance(tmp_path):
         ),
     )
     assert len(mrna_constructs) == 1
-    assert mrna_constructs[0].antigen_names == ["ANKLE2::CRY1 (fusion)"]
+    assert mrna_constructs[0].antigen_names == ["ANKLE2::CRY1_fusion"]
 
     creator = TemplateDataCreator(
         candidate_details=True,
@@ -2373,3 +2373,103 @@ def test_the_pvacseq_depth_lookup_prefers_the_canonical_name():
     from vaxrank.external_prediction import _PVACSEQ_RNA_DEPTH_COLUMNS
 
     assert _PVACSEQ_RNA_DEPTH_COLUMNS[0] == "n_rna_overlapping"
+
+
+def test_pvacseq_construct_never_carries_sibling_peptides(tmp_path):
+    """Issue #356: pVACseq ships no flanking source window (source_sequence ==
+    peptide), so each distinct peptide has its own construct_identifier and a
+    variant's other candidate peptides never accompany the selected peptide.
+    """
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_dsl import attach_per_allele_scores
+    from vaxrank.epitope_io import read_pvacseq_report
+    from vaxrank.external_input import pvacseq_ranking_result
+
+    tsv = tmp_path / "pvacseq_siblings.tsv"
+    tsv.write_text(
+        "Chromosome\tStart\tStop\tReference\tVariant\tGene Name\t"
+        "HLA Allele\tMT Epitope Seq\tWT Epitope Seq\t"
+        "Median MT IC50 Score\tMedian MT Percentile\t"
+        "Tumor RNA Depth\tTumor RNA VAF\n"
+        # Same variant, winning 9mer across two alleles + a sibling 10mer
+        "17\t7674220\t7674220\tC\tT\tTP53\tHLA-A*02:01\tYMCNSSCMGV\tYMCNSSCMGM\t10.0\t0.1\t50\t0.5\n"
+        "17\t7674220\t7674220\tC\tT\tTP53\tHLA-B*07:02\tYMCNSSCMGV\tYMCNSSCMGM\t20.0\t0.2\t50\t0.5\n"
+        "17\t7674220\t7674220\tC\tT\tTP53\tHLA-A*02:01\tKYMCNSSCMGV\tKYMCNSSCMGM\t40.0\t0.4\t50\t0.5\n"
+    )
+    report = read_pvacseq_report(str(tsv))
+    keys = [record.key for record in report.records]
+    by_pep = {k.peptide: k for k in keys}
+    assert by_pep["YMCNSSCMGV"].source_sequence == "YMCNSSCMGV"
+    assert by_pep["KYMCNSSCMGV"].source_sequence == "KYMCNSSCMGV"
+    assert (
+        by_pep["YMCNSSCMGV"].construct_identifier
+        != by_pep["KYMCNSSCMGV"].construct_identifier
+    )
+
+    scored = attach_per_allele_scores(report.epitopes, EpitopeConfig())
+    result = pvacseq_ranking_result(report, scored)
+    assert len(result.ranked) == 1
+    [(_, [vp])] = result.ranked
+    # Winning peptide keeps all of its alleles on its single CandidateEpitope,
+    # and the sibling 10mer is never attached to the construct.
+    assert vp.amino_acids == "YMCNSSCMGV"
+    assert [e.sequence for e in vp.target_epitopes] == ["YMCNSSCMGV"]
+    assert set(vp.target_epitopes[0].per_allele_scores) == {
+        "HLA-A*02:01",
+        "HLA-B*07:02",
+    }
+
+
+def test_pvacseq_rejects_explicit_num_target_epitopes_to_keep(tmp_path):
+    """Issue #356: passing an explicit num_target_epitopes_to_keep on pVACseq
+    raises ValueError instead of silently acting as a no-op, while default
+    options / default VaccineConfig continue to work.
+    """
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_dsl import attach_per_allele_scores
+    from vaxrank.epitope_io import read_pvacseq_report
+    from vaxrank.external_input import (
+        ExternalConstructOptions,
+        load_external_ranked,
+        pvacseq_ranking_result,
+    )
+    from vaxrank.vaccine_config import VaccineConfig
+
+    pvac_path = os.path.join(DATA_DIR, "pvacseq_example.tsv")
+    report = read_pvacseq_report(pvac_path)
+    scored = attach_per_allele_scores(report.epitopes, EpitopeConfig())
+
+    # Default call and default VaccineConfig remain accepted.
+    assert pvacseq_ranking_result(report, scored).ranked
+    default_opts = ExternalConstructOptions.from_configs(VaccineConfig())
+    assert pvacseq_ranking_result(report, scored, options=default_opts).ranked
+
+    # Any explicit non-None setting on ExternalConstructOptions fails loudly.
+    for keep in (0, 1, 2, 1000):
+        with pytest.raises(ValueError, match="num_target_epitopes_to_keep"):
+            pvacseq_ranking_result(
+                report,
+                scored,
+                options=ExternalConstructOptions(num_target_epitopes_to_keep=keep),
+            )
+
+    # Non-default VaccineConfig setting also fails loudly.
+    with pytest.raises(ValueError, match="num_target_epitopes_to_keep"):
+        pvacseq_ranking_result(
+            report,
+            scored,
+            options=ExternalConstructOptions.from_configs(
+                VaccineConfig(num_target_epitopes_to_keep=2)
+            ),
+        )
+
+    # Explicit CLI --num-epitopes-per-vaccine-peptide fails loudly even if set
+    # to the numeric default (1000).
+    for value in ("2", "1000"):
+        cli_args = parse_vaxrank_args([
+            "--input-pvacseq", pvac_path,
+            "--num-epitopes-per-vaccine-peptide", value,
+        ])
+        with pytest.raises(ValueError, match="--num-epitopes-per-vaccine-peptide"):
+            load_external_ranked(cli_args)

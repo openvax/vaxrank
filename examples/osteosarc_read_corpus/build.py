@@ -350,6 +350,55 @@ def hg19_mito(root, isovar_repo, *, cache=None):
     write_json(root / "events-hg19-MT.json", mapped)
 
 
+_EXTRACTION_REQUEST_KEYS = (
+    "schema_version",
+    "operation",
+    "source_sha256",
+    "source_size",
+    "source_modified",
+    "index_sha256",
+    "snapshot_id",
+    "regions",
+    "filters",
+    "fetch_pairs",
+    "unplaced_mates",
+    "reference_sha256",
+    "reference_index_sha256",
+    "max_records",
+)
+
+
+def _resume_request(request):
+    """Data-defining acquisition request fields (excludes osteosarc version churn)."""
+    return {key: value for key, value in request.items() if key != "osteosarc_version"}
+
+
+def _extraction_identity(receipt):
+    """Data-identifying subset of an osteosarc extraction receipt.
+
+    Excludes local cache/work paths (``command``, ``mates_command``, local
+    recorded paths) and tool versions so resuming with a different
+    ``--cache-root`` or updated tool version succeeds while any change to
+    extracted bytes, regions, scope, or source identity still fails closed.
+    """
+    req = receipt.get("request") or {}
+    request_identity = {
+        key: req.get(key) for key in _EXTRACTION_REQUEST_KEYS if key in req
+    }
+    for url_key in ("source", "index"):
+        value = req.get(url_key)
+        if isinstance(value, str) and urlsplit(value).scheme in ("http", "https"):
+            request_identity[url_key] = value
+    return dict(
+        scope=receipt.get("scope"),
+        records=receipt.get("records"),
+        files=receipt.get("files"),
+        resolved_regions=receipt.get("resolved_regions"),
+        remote_identity=receipt.get("remote_identity"),
+        request=request_identity,
+    )
+
+
 def acquire_one(source, events, root, padding, *, cache=None):
     """Acquire through osteosarc while retaining this run's reviewed event panel."""
     cache = cache if cache is not None else Cache()
@@ -374,7 +423,7 @@ def acquire_one(source, events, root, padding, *, cache=None):
     old = None
     if receipt_path.exists():
         old = json.loads(receipt_path.read_text())
-        if old["request"] != request:
+        if _resume_request(old["request"]) != _resume_request(request):
             raise ValueError("Existing acquisition request changed; choose a new run directory")
         if old["status"] == "integrity_error":
             return old  # preserve damaged evidence; a retry must not silently repair it
@@ -434,7 +483,7 @@ def acquire_one(source, events, root, padding, *, cache=None):
                 path = directory / name
                 if not path.is_file() or digest(path) != old[key]:
                     raise IntegrityError("Existing acquisition was modified: " + name)
-            if subset.receipt != old["osteosarc_receipt"]:
+            if _extraction_identity(subset.receipt) != _extraction_identity(old["osteosarc_receipt"]):
                 raise IntegrityError("Source extraction changed; choose a new run directory")
             return old
         output = directory / "reads.bam"

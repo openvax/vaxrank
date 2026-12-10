@@ -15,7 +15,8 @@ Scoring functions for determining which sequences are easy to manufacture using
 solid-phase synthesis.
 
 Per-peptide physicochemical property computation is delegated to Topiary's
-``topiary.add_peptide_properties`` (``topiary>=5.127.0``, see
+scalar ``topiary.peptide_properties`` helper and batch
+``topiary.add_peptide_properties`` (``topiary>=5.128.0``, see
 openvax/vaxrank#360). Vaxrank owns the synthesis thresholds, configurable rule
 registry, and lexicographic sort policy.
 
@@ -27,7 +28,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 import pandas as pd
-from topiary import add_peptide_properties
+from topiary import add_peptide_properties, peptide_properties
 
 # Mapping from Vaxrank ManufacturabilityScores field name ->
 # (topiary.properties column name, native Python converter).
@@ -47,13 +48,9 @@ _STANDARD_AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 
 
 def _load_hydropathy_dict() -> dict[str, float]:
-    df = add_peptide_properties(
-        pd.DataFrame({"peptide": list(_STANDARD_AMINO_ACIDS)}),
-        include=["hydrophobicity"],
-    )
     return {
-        aa: float(val)
-        for aa, val in zip(_STANDARD_AMINO_ACIDS, df["hydrophobicity"].tolist())
+        aa: float(peptide_properties(aa, include=["hydrophobicity"])["hydrophobicity"])
+        for aa in _STANDARD_AMINO_ACIDS
     }
 
 
@@ -121,18 +118,29 @@ def _compute_scores_batch(sequences: list[str]) -> dict[str, ManufacturabilitySc
 
 @lru_cache(maxsize=8192)
 def _scores_for_peptide(amino_acids: str) -> ManufacturabilityScores:
-    return _compute_scores_batch([amino_acids])[amino_acids]
+    props = peptide_properties(amino_acids, include=_TOPIARY_INCLUDE)
+    return ManufacturabilityScores(
+        cterm_7mer_gravy_score=float(props["cterm_7mer_hydrophobicity"]),
+        max_7mer_gravy_score=float(props["max_7mer_hydrophobicity"]),
+        difficult_n_terminal_residue=bool(props["difficult_nterm"]),
+        c_terminal_cysteine=bool(props["c_terminal_cysteine"]),
+        c_terminal_proline=bool(props["c_terminal_proline"]),
+        cysteine_count=int(props["cysteine_count"]),
+        n_terminal_asparagine=bool(props["n_terminal_asparagine"]),
+        n_terminal_methionine=bool(props["n_terminal_methionine"]),
+        aspartate_proline_bond_count=int(props["asp_pro_bonds"]),
+    )
 
 
 def gravy_score(amino_acids: str) -> float:
     """Mean amino acid hydropathy averaged across residues of a peptide."""
     if not amino_acids:
         return 0.0
-    df = add_peptide_properties(
-        pd.DataFrame({"peptide": [amino_acids]}),
-        include=["hydrophobicity"],
+    return float(
+        peptide_properties(str(amino_acids), include=["hydrophobicity"])[
+            "hydrophobicity"
+        ]
     )
-    return float(df["hydrophobicity"].iloc[0])
 
 
 def max_kmer_gravy_score(amino_acids: str, k: int) -> float:
@@ -141,12 +149,10 @@ def max_kmer_gravy_score(amino_acids: str, k: int) -> float:
         return ManufacturabilityScores.from_amino_acids(amino_acids).max_7mer_gravy_score
     if len(amino_acids) < k:
         return gravy_score(amino_acids)
-    windows = [amino_acids[i:i + k] for i in range(len(amino_acids) - k + 1)]
-    df = add_peptide_properties(
-        pd.DataFrame({"peptide": windows}),
-        include=["hydrophobicity"],
+    return max(
+        gravy_score(amino_acids[i:i + k])
+        for i in range(len(amino_acids) - k + 1)
     )
-    return float(df["hydrophobicity"].max())
 
 
 def max_7mer_gravy_score(amino_acids: str) -> float:

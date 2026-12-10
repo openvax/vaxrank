@@ -302,7 +302,7 @@ def test_assembly_basic_construct():
     constructs = assemble_mrna_constructs(pairs, options=options)
     assert len(constructs) == 1
     c = constructs[0]
-    assert c.antigen_names == ['GENEA (SNV)', 'GENEB (SNV)']
+    assert c.antigen_names == ['GENEA_SNV', 'GENEB_SNV']
     assert c.no_polya_nt.startswith(UTR_5P_HBB)
     assert c.no_polya_nt.endswith(UTR_3P_HBB)
     # full_nt has polyA tail beyond UTR_3P_HBB
@@ -441,7 +441,7 @@ def test_write_mrna_outputs_fasta_and_manifest():
         assert entry['modality'] == 'mrna'
         assert entry['length_unit'] == 'nt'
         assert entry['name'] == 'mrna_001'
-        assert entry['antigen_names'] == ['GENE (SNV)']
+        assert entry['antigen_names'] == ['GENE_SNV']
         # New structured fields
         assert 'lengths' in entry
         assert 'cds' in entry
@@ -476,10 +476,14 @@ def test_mrna_fasta_uses_semicolon_antigen_separator():
         with open(os.path.join(out_dir, "cds.fasta")) as f:
             header = f.readline().rstrip()
     assert "antigens=" in header
-    # Both antigens land in one description, separated by ';'.
-    assert "GENEA (SNV);GENEB (SNV)" in header
-    # And the legacy comma-joined form must not survive.
-    assert "GENEA (SNV),GENEB (SNV)" not in header
+    # Both antigens land in one description token, separated by ';' with no
+    # spaces or parens so whitespace-splitting FASTA parsers keep key=value
+    # tokens intact (#270).
+    tokens = header.split()
+    assert len(tokens) == 4
+    assert tokens[1] == "antigens=GENEA_SNV;GENEB_SNV"
+    assert tokens[3] == "genes=GENEA;GENEB"
+    assert "(" not in header and ")" not in header and "," not in header
 
 
 def test_mrna_max_constructs_logs_topk_selection_at_info(caplog):

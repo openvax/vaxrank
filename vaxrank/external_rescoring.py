@@ -1172,6 +1172,17 @@ def load_unified_external(args, epitope_config, options, genome):
                'isovar': dataset_ranking_result}
     outcomes = []
     for report in reports:
+        if (
+            report.source_format == 'pvacseq'
+            and 'num_epitopes_per_vaccine_peptide' in getattr(args, '_explicit_cli_args', ())
+            and getattr(args, 'num_epitopes_per_vaccine_peptide', None) is not None
+        ):
+            raise ValueError(
+                "--num-epitopes-per-vaccine-peptide cannot be used with pVACseq "
+                "input: pVACseq reports provide no flanking source window "
+                "(source_sequence == peptide), so each construct holds at most one "
+                "epitope peptide and cannot carry sibling peptides."
+            )
         ranker = rankers[report.source_format]
         if report.dataset is not None:
             for key in ('duplicates', 'representatives'):
