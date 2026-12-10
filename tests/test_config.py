@@ -1580,3 +1580,59 @@ peptide:
     ])
     assert coalesce_config_value(args3, 'peptide_linker', yaml_kwargs, 'linker') == 'G4SX3'
     assert coalesce_config_value(args3, 'mrna_poly_a_length', {'poly_a_length': 73}, 'poly_a_length') == 120
+
+
+def test_modality_registry_matches_cli_dispatch_schema_and_defaults():
+    """Single source of truth for modalities across CLI, dispatch, schema, and YAML (#273)."""
+    from vaxrank.cli.arg_parser import make_vaxrank_arg_parser
+    from vaxrank.cli.entry_point import _DEFAULT_VACCINE_TYPES, _VACCINE_TYPE_DISPATCH
+    from vaxrank.config.schema import MODALITY_CONFIG_SCHEMAS, VaxrankConfigSchema
+    from vaxrank.modalities import known_modalities
+
+    modalities = known_modalities()
+    assert len(modalities) >= 2
+
+    parser = make_vaxrank_arg_parser()
+    vaccine_type_action = next(
+        a for a in parser._actions if "--vaccine-type" in a.option_strings
+    )
+    assert tuple(vaccine_type_action.choices) == modalities
+    assert tuple(vaccine_type_action.default) == modalities
+
+    assert tuple(_DEFAULT_VACCINE_TYPES) == modalities
+    assert tuple(_VACCINE_TYPE_DISPATCH) == modalities
+    assert tuple(MODALITY_CONFIG_SCHEMAS) == modalities
+    for modality in modalities:
+        assert modality in VaxrankConfigSchema.__struct_fields__
+
+    from importlib.resources import files as _res_files
+
+    defaults = load_vaxrank_config(config_path=str(_res_files("vaxrank.config") / "default.yaml"))
+    for modality in modalities:
+        assert modality in defaults
+
+
+def test_construct_replay_digest_tracks_codonfm_cli_overrides():
+    from types import SimpleNamespace
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+    from vaxrank.construct_replay import resolved_saved_design
+
+    dataset = SimpleNamespace(selection={})
+    base_cfg = load_vaxrank_config()
+    args_base = parse_vaxrank_args(["--mhc-predictor", "random"])
+    args_model = parse_vaxrank_args([
+        "--mhc-predictor", "random",
+        "--mrna-codon-optimizer", "codonfm",
+        "--mrna-codonfm-model", "1b-cdwt",
+    ])
+    args_mode = parse_vaxrank_args([
+        "--mhc-predictor", "random",
+        "--mrna-codon-optimizer", "codonfm",
+        "--mrna-codonfm-model", "1b-cdwt",
+        "--mrna-codonfm-mode", "iterative",
+    ])
+
+    d_base = resolved_saved_design(args_base, base_cfg, dataset)
+    d_model = resolved_saved_design(args_model, base_cfg, dataset)
+    d_mode = resolved_saved_design(args_mode, base_cfg, dataset)
+    assert len({d_base, d_model, d_mode}) == 3

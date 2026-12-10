@@ -28,6 +28,7 @@ from .epitope_config_args import add_epitope_prediction_args
 from .help import HelpArgumentParser
 from .vaccine_config_args import add_vaccine_peptide_args
 from ..config.defaults import PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS
+from ..modalities import known_modalities
 from ..version import __version__
 
 
@@ -349,20 +350,22 @@ def add_output_args(arg_parser):
     annotation_group = arg_parser.add_argument_group("Processing-aware annotation options")
     output_args_group = arg_parser.add_argument_group("Output options")
 
+    modalities = list(known_modalities())
     design_group.add_argument(
         "--vaccine-type",
         nargs='+',
-        default=["peptide", "mrna"],
-        choices=["peptide", "mrna"],
+        default=list(modalities),
+        choices=modalities,
         metavar="TYPE",
         help="Which vaccine type(s) to design. One or more of "
-             "{peptide, mrna}. Default: 'peptide mrna' (both); pass "
+             "{%s}. Default: '%s' (all); pass "
              "a subset to design just one. Single-mode runs (one "
              "type) write directly into --output-dir. Multi-mode "
              "runs (2 or more) write into per-modality subdirs "
              "(--output-dir/peptide/, --output-dir/mrna/, etc.) so the "
              "same flag set works regardless of how many modalities "
-             "are active. Future modalities (DNA, etc.) plug in here.")
+             "are active. Future modalities (DNA, etc.) plug in here."
+             % (", ".join(modalities), " ".join(modalities)))
 
     # Unified output directory. ``--output-dir`` is always a
     # directory; vaxrank chooses canonical filenames inside it.

@@ -27,6 +27,8 @@ from typing import Optional
 
 import msgspec
 
+from ..modalities import known_modalities
+
 
 class EpitopesConfigSchema(
     msgspec.Struct,
@@ -443,3 +445,20 @@ class VaxrankConfigSchema(
     scrna_tumor: Optional[SCRNATumorConfigSchema] = None
     clonality: Optional[ClonalityConfigSchema] = None
     tumor_board: Optional[TumorBoardConfigSchema] = None
+
+
+MODALITY_CONFIG_SCHEMAS = {
+    "peptide": PeptideConstructConfigSchema,
+    "mrna": MrnaConstructConfigSchema,
+}
+
+if tuple(MODALITY_CONFIG_SCHEMAS) != known_modalities():
+    raise RuntimeError(
+        "MODALITY_CONFIG_SCHEMAS keys %r must match known_modalities() %r"
+        % (tuple(MODALITY_CONFIG_SCHEMAS), known_modalities())
+    )
+for _modality in known_modalities():
+    if _modality not in VaxrankConfigSchema.__struct_fields__:
+        raise RuntimeError(
+            "VaxrankConfigSchema is missing top-level field for modality %r" % (_modality,)
+        )
