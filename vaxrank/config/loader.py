@@ -465,11 +465,11 @@ def saved_construct_configuration(record):
     retained_vaccine.setdefault('antigen_allocation', {'mode': 'ranked'})
     vaccine = msgspec.to_builtins(msgspec.convert(retained_vaccine, VaccineConfig))
     original = record.get('configuration', {})
-    base = {key: deepcopy(original[key]) for key in ('name', 'policy_metadata', 'peptide', 'mrna')
+    base = {key: deepcopy(original[key]) for key in ('name', 'policy_metadata', *known_modalities())
             if key in original}
     from ..selection_policy import modality_configuration
-    from .schema import PeptideConstructConfigSchema, MrnaConstructConfigSchema
-    for modality, schema in (('peptide', PeptideConstructConfigSchema), ('mrna', MrnaConstructConfigSchema)):
+    from .schema import MODALITY_CONFIG_SCHEMAS
+    for modality, schema in MODALITY_CONFIG_SCHEMAS.items():
         retained = modality_configuration(modality, record.get('effective_constructs', {}).get(modality, {}))
         base.setdefault(modality, {}).update({key: value for key, value in retained.items()
                                              if key in schema.__struct_fields__})

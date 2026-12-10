@@ -23,6 +23,7 @@ from numbers import Real
 from pathlib import Path
 from typing import Any
 
+from .modalities import known_modalities
 from .text_io import DATASET_METADATA
 
 
@@ -831,7 +832,7 @@ def _compare_longitudinal_selection(a, b):
     result: dict[str, Any] = dict(
         policy_a=left["policy"]["name"], policy_b=right["policy"]["name"],
         matched_inputs_and_design=bool(comparable), modalities=modalities)
-    for modality in ("peptide", "mrna"):
+    for modality in known_modalities():
         key = modality + "_manifest"
         if any(key not in run.get("files_loaded", {}) for run in (a, b)):
             continue
@@ -1177,7 +1178,7 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
                 f"[{', '.join(row['attribution'])}]"
             )
 
-    for mod in ("peptide", "mrna"):
+    for mod in known_modalities():
         diff = comparison["construct_diffs"][mod]
         if not diff.get("available"):
             continue

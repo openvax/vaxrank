@@ -24,6 +24,7 @@ import sys
 import threading
 
 from ..config.defaults import PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS
+from ..modalities import known_modalities
 from ..progress import timed_step
 from .discoverability import (
     format_outputs_block,
@@ -254,7 +255,7 @@ def annotate_predictions_with_processing(ranked_vaccine_peptides,
         all_epitopes, human_only=human_only, threshold=threshold)
 
 
-_DEFAULT_VACCINE_TYPES = ['peptide', 'mrna']
+_DEFAULT_VACCINE_TYPES = list(known_modalities())
 
 
 def resolve_vaccine_types(args):
@@ -967,12 +968,17 @@ def _emit_mrna_constructs(args, ranked, target_dir):
 # Multi-mode dispatch table: vaccine-type → writer.
 # ``emit_outputs`` iterates over the active types from
 # ``resolve_vaccine_types`` and fires each writer with its own
-# target dir. Adding a new vaccine type means registering it here +
-# extending ``--vaccine-type`` choices in arg_parser.
+# target dir. Kept in strict sync with :func:`vaxrank.modalities.known_modalities`.
 _VACCINE_TYPE_DISPATCH = {
     'peptide': _emit_peptide_constructs,
     'mrna': _emit_mrna_constructs,
 }
+
+if tuple(_VACCINE_TYPE_DISPATCH) != known_modalities():
+    raise RuntimeError(
+        "_VACCINE_TYPE_DISPATCH keys %r must match known_modalities() %r"
+        % (tuple(_VACCINE_TYPE_DISPATCH), known_modalities())
+    )
 
 
 def emit_outputs(args, ranked, source):

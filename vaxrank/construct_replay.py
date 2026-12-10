@@ -6,6 +6,7 @@ from pathlib import Path
 
 import msgspec
 
+from .modalities import known_modalities
 from .native_serialization import from_native_json, to_native_json
 
 
@@ -52,7 +53,7 @@ def saved_modalities(dataset):
         modality: {**record.get('configuration', {}).get(modality, {}),
                    **modality_configuration(modality, record.get('effective_constructs', {}).get(modality, {})),
                    **assembly.get(modality, {}).get('configuration', {})}
-        for modality in ('peptide', 'mrna')}
+        for modality in known_modalities()}
 
 
 def capture_direct_sources(dataset, results, **property_options):
@@ -98,6 +99,14 @@ def resolved_saved_design(args, config, dataset):
                 cur = dict(values.get('cds_optimization') or {})
                 cur['optimizer'] = getattr(cli, 'mrna_codon_optimizer')
                 values['cds_optimization'] = cur
+            if 'mrna_codonfm_model' in explicit and getattr(cli, 'mrna_codonfm_model', None) is not None:
+                cur = dict(values.get('cds_optimization') or {})
+                cur['codonfm_model'] = getattr(cli, 'mrna_codonfm_model')
+                values['cds_optimization'] = cur
+            if 'mrna_codonfm_mode' in explicit and getattr(cli, 'mrna_codonfm_mode', None) is not None:
+                cur = dict(values.get('cds_optimization') or {})
+                cur['codonfm_mode'] = getattr(cli, 'mrna_codonfm_mode')
+                values['cds_optimization'] = cur
             if 'mrna_optimize_antigen_order' in explicit and getattr(cli, 'mrna_optimize_antigen_order', False):
                 cur = dict(values.get('junction_optimization') or {})
                 cur['optimize_order'] = True
@@ -117,7 +126,7 @@ def resolved_saved_design(args, config, dataset):
     return canonical_digest(dict(vaccine_peptides=vaccine, modalities=modalities, max_ranked_sources=limit,
                                  vaccine_types=types,
                                  metadata={k: v for k, v in config.items()
-                                           if k not in ('vaccine_peptides', 'peptide', 'mrna')}))
+                                           if k not in ('vaccine_peptides', *known_modalities())}))
 
 
 def initialize_construct_replay(args, dataset, vaccine_config, manufacturability_config=None):

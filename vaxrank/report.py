@@ -289,7 +289,8 @@ class TemplateDataCreator(object):
         # the reader can tell at a glance what's being designed.
         # Multi-valued (CLI default ``['peptide', 'mrna']``); render as a
         # comma-list so multi-mode runs (peptide+mrna) read cleanly.
-        raw_types = args_for_report.get('vaccine_type') or ['peptide', 'mrna']
+        from .modalities import known_modalities
+        raw_types = args_for_report.get('vaccine_type') or list(known_modalities())
         if isinstance(raw_types, str):
             raw_types = [raw_types]
         self.vaccine_type = ', '.join(raw_types)
