@@ -54,7 +54,8 @@ pyensembl>=2.35.0,<3.0.0
 # 14.6.2 also fixes somatic-over-germline composition conflicts (#830),
 # drops the sercol dependency (#835), and fixes collapse_cis=True when a
 # cis group contains a redundant MNV alongside its constituent SNVs (#836).
-varcode>=14.6.2,<15.0.0
+# 14.7.0+ is required by topiary>=5.127.0.
+varcode>=14.7.0,<15.0.0
 # 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
 # 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
 # validate each supported result schema; producer evidence is retained losslessly.
@@ -114,7 +115,10 @@ mhctools>=4.8.1,<5.0.0
 # 5.122.0 adopts varcode>=13.0.2 EffectCandidate / MutantTranscript provenance.
 # 5.126.0 adopts varcode>=14.1.0, oncoref.cta_selection, and isovar>=1.106.0
 # phasing provenance and bundled ncORF screening.
-topiary>=5.126.0,<6.0.0
+# 5.127.0 fixes the cold-import circular dependency in topiary.properties (#671)
+# so vaxrank.manufacturability can delegate per-peptide physicochemical
+# properties to topiary.add_peptide_properties (openvax/vaxrank#360).
+topiary>=5.127.0,<6.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable
