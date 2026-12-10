@@ -17,7 +17,7 @@ Unique antigen sequences: {{ group.counts.unique_antigen_sequences if group.coun
 {% endif %}
 {% if group.assembly_decisions is defined %}
 {% if group.assembly_decisions is not none %}
-<p class="note">Assembly order: {{ group.assembly_decisions.order | replace('_', ' ') }} &middot; Window policy: {{ group.assembly_decisions.overlap | default('not recorded', true) | replace('_', ' ') }}. Identical final amino-acid sequences share one antigen slot, retaining all source mappings.
+<p class="note">Assembly order: {{ group.assembly_decisions.order | replace('_', ' ') }}{% if 'allele_coverage' in group.assembly_decisions.order %} (coverage-driven order may differ from candidate rank order){% endif %} &middot; Window policy: {{ group.assembly_decisions.overlap | default('not recorded', true) | replace('_', ' ') }}. Identical final amino-acid sequences share one antigen slot, retaining all source mappings.
 {% if group.assembly_decisions.allocation %}{% if group.assembly_decisions.allocation.policy.mode == 'balanced' %} (Retired category-balancing policy.){% endif %}
 Emitted antigen sequences by type: {% for kind, count in group.assembly_decisions.allocation.emitted_counts.items() %}{{ kind }}: {{ count }}{% if not loop.last %}; {% endif %}{% else %}none{% endfor %}.{% endif %}</p>
 {% if group.assembly_decisions.allocation %}{% for goal in group.assembly_decisions.allocation.unmet_goals %}<p class="note">{{ goal.kind }} representation goal: requested {{ goal.requested }}, emitted {{ goal.emitted }}; {{ goal.reason | replace('_', ' ') }} ({{ goal.available }} eligible unique sequences).</p>{% endfor %}{% endif %}

@@ -196,7 +196,7 @@ def test_direct_structural_fragment_keeps_sv_category_in_both_products(sv_type, 
             codon_method='use_best_codon'), host_taxon_id=9606),
     ):
         product, = products
-        assert 'SV ' + sv_type in product.antigen_names[0]
+        assert 'SV_' + sv_type in product.antigen_names[0]
         source, = product.antigens[0]['sources']
         assert source['kind'] == 'SV' and source['source_event']['sv_type'] == sv_type
         assert source['source_event']['end'] == 200

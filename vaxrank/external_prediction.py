@@ -224,7 +224,13 @@ class ExternalPredictionKey:
 
         Multiple candidate epitopes from the same source window share this
         value. The peptide and offset are omitted while all biological source
-        provenance remains.
+        provenance — including ``source_sequence`` — remains.
+
+        On formats that ship no flanking source-protein window (notably
+        pVACseq, where ``source_sequence == peptide`` and ``offset == 0``),
+        each distinct peptide intentionally has its own construct identity:
+        sibling candidate peptides from the same variant cannot be bundled
+        into one construct without a shared source window (#356).
         """
         return json.dumps(
             self.payload(include_position=False),

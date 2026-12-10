@@ -46,7 +46,8 @@ symbolic MUC3A/GAPVD1 entries are anchor queries, not invented literal alleles.
 
 ## Reproduce or resume
 
-Requirements: Vaxrank's dependencies, including **osteosarc==0.1.1**;
+Requirements: Vaxrank's dependencies, including **osteosarc** (`>=0.15.6,<0.16`,
+matching `requirements.txt`);
 samtools with HTTPS and `--fetch-pairs` support (CI pins **1.21**); curl; minimap2 for
 the optional PacBio audit; local indexed full GRCh38 and GRCh37 references; an
 Isovar checkout containing `tests/data/osteosarc/expansion/` and the pinned
@@ -100,13 +101,16 @@ Do not run two acquisitions of the same source/part at once.
 Do not change an existing run's event definitions; start a timestamped new run.
 
 Start a **new run directory** when moving an older direct-samtools acquisition
-to this implementation. New receipts pin the osteosarc version, source/index,
-event panel, coordinate mapping and snapshot identity. Legacy acquisition
-receipts do not establish all of those identities and are not silently reused.
-Resuming a new acquisition validates both the exported BAM and index and the
-osteosarc derivative; modified evidence fails explicitly. Failed-attempt
-receipts are retained. An `integrity_error` requires a new run; retries preserve
-the damaged evidence and its failure receipt instead of repairing it silently.
+to this implementation. New receipts record the osteosarc version for
+provenance and pin the source/index, event panel, coordinate mapping and
+snapshot identity. Legacy acquisition receipts do not establish all of those
+identities and are not silently reused. Resuming an acquisition validates the
+exported BAM/index/header digests and the osteosarc derivative's data identity
+(extracted file digests, record count, regions, scope and source identity), so
+osteosarc version bumps or switching `--cache-root` do not invalidate verified
+runs while modified evidence still fails explicitly. Failed-attempt receipts
+are retained. An `integrity_error` requires a new run; retries preserve the
+damaged evidence and its failure receipt instead of repairing it silently.
 Interrupted whole-file transfers restart through
 osteosarc's cache; this is not byte-range resumption.
 

@@ -443,9 +443,9 @@ def test_iter_named_antigens_naming_format():
     peptide = VaccinePeptide(mutant_protein_fragment=fragment)
     pairs = [(Variant('1', 1000, 'A', 'T'), [peptide])]
     [(name, antigen, pep)] = list(iter_named_antigens(pairs))
-    # Gene up front, category parenthesized; no mutation spelled out
-    # because GENE contributes only one variant to this set.
-    assert name == "GENE (SNV)"
+    # Gene up front, underscore-separated category (no spaces or parens);
+    # no mutation spelled out because GENE contributes only one variant.
+    assert name == "GENE_SNV"
     assert antigen.display_gene_name == "GENE"
     assert antigen_construct_name(pairs[0][0], antigen) == name
     assert antigen is peptide.antigen
@@ -466,7 +466,7 @@ def test_iter_named_antigens_alt_suffix():
     pairs = [(Variant('1', 100, 'A', 'T'), [
         _peptide("ACD"), _peptide("EFG"), _peptide("HIK")])]
     names = [n for n, _, _ in iter_named_antigens(pairs, candidates_per_slot=3)]
-    assert names == ["G (SNV)", "G (SNV alt1)", "G (SNV alt2)"]
+    assert names == ["G_SNV", "G_SNV_alt1", "G_SNV_alt2"]
 
 
 def test_iter_named_antigens_disambiguates_multi_variant_gene():
@@ -490,17 +490,30 @@ def test_iter_named_antigens_disambiguates_multi_variant_gene():
     ]
     names = [n for n, _, _ in iter_named_antigens(pairs)]
     assert names == [
-        "TP53 (SNV @ 1:100 A>T)",
-        "TP53 (SNV @ 1:200 A>T)",
-        "KRAS (SNV)",
+        "TP53_SNV_1:100_A>T",
+        "TP53_SNV_1:200_A>T",
+        "KRAS_SNV",
     ]
+    for name in names:
+        assert not any(ch in name for ch in " (),;[]")
 
 
 def test_gene_names_from_antigen_names():
     from vaxrank.vaccine_library import gene_names_from_antigen_names
-    names = ["FYN (INDEL)", "TP53 (SNV @ 1:100 A>T)", "FYN (INDEL @ 6:1 G>-)"]
+    names = [
+        "FYN_INDEL",
+        "TP53_SNV_1:100_A>T",
+        "FYN_INDEL_6:1_G>-",
+        "HPV16_E7_viral",
+        "XAGE1A_CTA/XAGE1B_CTA",
+    ]
     # order-preserving, de-duplicated
-    assert gene_names_from_antigen_names(names) == ["FYN", "TP53"]
+    assert gene_names_from_antigen_names(names) == [
+        "FYN", "TP53", "HPV16_E7", "XAGE1A", "XAGE1B",
+    ]
+    # Legacy parenthesized names from historical manifests remain supported.
+    legacy = ["FYN (INDEL)", "TP53 (SNV @ 1:100 A>T)", "FYN (INDEL @ 6:1 G>-)"]
+    assert gene_names_from_antigen_names(legacy) == ["FYN", "TP53"]
 
 
 def test_iter_named_antigens_skips_empty_peptide_lists():
@@ -520,7 +533,7 @@ def test_iter_named_antigens_handles_missing_gene_name():
     peptide = VaccinePeptide(mutant_protein_fragment=fragment)
     pairs = [(Variant('1', 100, 'A', 'T'), [peptide])]
     [(name, _, _)] = list(iter_named_antigens(pairs))
-    assert name == "unknown (SNV)"
+    assert name == "unknown_SNV"
 
 
 def test_iter_named_antigens_caps_at_candidates_per_slot():
@@ -589,9 +602,9 @@ def test_cta_antigen_enters_peptide_and_mrna_constructs_without_fragment():
     )
 
     assert peptide.mutant_protein_fragment is None
-    assert peptide_construct.antigen_names == ["PRAME (CTA)"]
+    assert peptide_construct.antigen_names == ["PRAME_CTA"]
     assert peptide_construct.sequence == antigen.amino_acids
-    assert mrna_construct.antigen_names == ["PRAME (CTA)"]
+    assert mrna_construct.antigen_names == ["PRAME_CTA"]
     assert mrna_construct.antigens[0]["aa"] == antigen.amino_acids
 
     mrna_summary = summarize_mrna_ranking_decisions(
@@ -624,8 +637,8 @@ def test_nonmutation_names_disambiguate_distinct_sources():
     ]
 
     assert names == [
-        "PRAME (CTA @ PRAME-isoform-a)",
-        "PRAME (CTA @ PRAME-isoform-b)",
+        "PRAME_CTA_PRAME-isoform-a",
+        "PRAME_CTA_PRAME-isoform-b",
     ]
     assert antigen_a.display_identifier == "PRAME-isoform-a"
     assert antigen_construct_name(

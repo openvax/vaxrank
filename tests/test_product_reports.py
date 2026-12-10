@@ -194,8 +194,8 @@ def test_shared_product_reports_distinguish_identical_vs_distinct_complete_prote
     text_same = render(data_same, extension)
     assert f'Identical complete supplied source protein ({len(same_protein)} aa) across recorded origins' in text_same
     assert 'Source-protein groups (1): CTAG1A, CTAG1B (ENSP_CTAG1A, ENSP_CTAG1B)' in text_same
-    assert 'Displayed representative: CTAG1A (CTA)' in text_same
-    assert 'Alternative origin: CTAG1B (CTA)' in text_same
+    assert 'Displayed representative: CTAG1A_CTA' in text_same
+    assert 'Alternative origin: CTAG1B_CTA' in text_same
     assert '7 reads, 7 fragments' in text_same and '3 reads, 3 fragments' in text_same
     assert '10 reads' not in text_same and '10 fragments' not in text_same
     assert 'T0: 42.5 TPM' in text_same and 'T1: 2 TPM' in text_same

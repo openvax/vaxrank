@@ -62,6 +62,7 @@ from .vaccine_antigen import (
     TumorSpecificityEvidence,
     VaccineAntigen,
 )
+from .config.defaults import DEFAULT_NUM_MUTANT_EPITOPES_TO_KEEP
 from .vaccine_config import (
     DEFAULT_COMBINED_SCORE_EXPR,
     SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR,
@@ -307,6 +308,12 @@ def select_external_construct(records):
     context. Other eligible epitopes from that exact context accompany it;
     evidence from another context can never inflate the selected construct.
     File order is the deterministic tie-breaker.
+
+    Because ``construct_identifier`` retains ``source_sequence``, formats
+    without a flanking source-protein window (such as pVACseq, where
+    ``source_sequence == peptide``) intentionally select only the winning
+    peptide's own construct context (all alleles for that peptide, never
+    sibling peptides from the same variant; #356).
     """
     records = tuple(records)
     if not records:
@@ -1895,11 +1902,41 @@ def pvacseq_variant_metadata(variant_id, group_rows, genome=None):
     return entry
 
 
+def _validate_pvacseq_options(options):
+    """Reject explicit ``num_target_epitopes_to_keep`` on pVACseq inputs (#356).
+
+    pVACseq reports provide no flanking source window (``source_sequence ==
+    peptide``), so every construct carries at most one epitope peptide and
+    sibling peptides from the same variant can never accompany it. Default
+    ``VaccineConfig`` runs carry ``DEFAULT_NUM_MUTANT_EPITOPES_TO_KEEP``
+    unchanged and remain allowed; any explicit non-None setting on
+    ``ExternalConstructOptions`` or non-default value on ``VaccineConfig``
+    fails loudly instead of acting as a silent no-op.
+    """
+    keep = options.num_target_epitopes_to_keep
+    if keep is None:
+        return
+    if options.vaccine_config is not None and keep == DEFAULT_NUM_MUTANT_EPITOPES_TO_KEEP:
+        return
+    raise ValueError(
+        "num_target_epitopes_to_keep (%r) cannot be set for pVACseq input: "
+        "pVACseq reports provide no flanking source window "
+        "(source_sequence == peptide), so each construct holds at most one "
+        "epitope peptide and cannot carry sibling peptides." % (keep,)
+    )
+
+
 def pvacseq_vaccine_entry(metadata, selection, genome=None, options=None):
-    """Build one pVACseq vaccine peptide from a DSL-selected candidate."""
+    """Build one pVACseq vaccine peptide from a DSL-selected candidate.
+
+    Because pVACseq ships no flanking source context, ``source_sequence``
+    equals the winning peptide and the resulting construct can never carry
+    sibling peptides from the same variant (#356).
+    """
+    options = options or ExternalConstructOptions()
+    _validate_pvacseq_options(options)
     if selection is None or metadata.variant is None:
         return metadata
-    options = options or ExternalConstructOptions()
     key = selection.representative.key
     context = truncate_at_stop_codon(key.source_sequence or key.peptide)
     if not context or not has_only_standard_amino_acids(context):
@@ -1964,11 +2001,15 @@ def pvacseq_ranking_result(report, epitopes, genome=None, options=None):
     Uses ``Best Peptide`` / ``MT Epitope Seq`` as the antigen sequence and
     treats the peptide itself as the mutation span (no SLP-context column).
     mRNA construct generation from pVACseq input therefore produces shorter
-    antigen windows than the LENS path.
+    antigen windows than the LENS path, and each construct contains at most
+    one epitope peptide (sibling candidate peptides from the same variant
+    never accompany it; explicit ``num_target_epitopes_to_keep`` is rejected,
+    see #356).
     """
+    options = options or ExternalConstructOptions()
+    _validate_pvacseq_options(options)
     if report is None or not report.rows:
         return ExternalRankingResult()
-    options = options or ExternalConstructOptions()
 
     rows = list(report.rows)
     groups = {}
