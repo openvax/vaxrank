@@ -141,16 +141,22 @@ Or enable it only for `vaxrank` in your shell startup file:
 eval "$(register-python-argcomplete vaxrank)"
 ```
 
+## Technical report & preprint
+
+- **[Living Technical Report](https://openvax.github.io/vaxrank/technical-report/)** ([PDF](https://github.com/openvax/vaxrank/blob/main/docs/assets/technical-report/vaxrank-technical-report.pdf)): architecture, OpenVax library handoffs, and eleven reproducible NetMHCpan 4.2c benchmarks across seven public cohorts and three species (`Homo sapiens`, `Canis lupus familiaris`, `Mus musculus`).
+- **[Frozen Snapshot Preprint (`v3.109.0`)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf)** ([Supplement](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-supplement.pdf) · [Combined PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf)): standalone XeLaTeX manuscript (`preprint/manuscript.md`) with frozen vector figures and inspectable LaTeX sources (`preprint/latex/`).
+
 ## Documentation
 
 Full documentation: <https://openvax.github.io/vaxrank/>. In reading order:
 
-1. [Installation](https://openvax.github.io/vaxrank/installation/): reference annotation and PDF backends.
-2. [Input workflows](https://openvax.github.io/vaxrank/input-workflows/): VCF/BAM, LENS, pVACseq, Topiary tables, CTA expression, antigen sequences and saved evidence.
-3. [Vaccine designs](https://openvax.github.io/vaxrank/vaccine-designs/): the design axes, peptide and mRNA construct files, linker library, manifest schema.
-4. [Analysis outputs](https://openvax.github.io/vaxrank/outputs/): report formats, dossiers and selection explanations.
-5. [Configuration](https://openvax.github.io/vaxrank/configuration/): YAML config, override order, named policy bundles, RNA reconstruction context, Topiary scoring DSL.
-6. [How Vaxrank works](https://openvax.github.io/vaxrank/how-it-works/): pipeline stages, ranking criteria, data model, module map.
+1. [Technical Report](https://openvax.github.io/vaxrank/technical-report/): architecture, multi-dataset benchmarks, and construct engineering results.
+2. [Installation](https://openvax.github.io/vaxrank/installation/): reference annotation and PDF backends.
+3. [Input workflows](https://openvax.github.io/vaxrank/input-workflows/): VCF/BAM, LENS, pVACseq, Topiary tables, CTA expression, antigen sequences and saved evidence.
+4. [Vaccine designs](https://openvax.github.io/vaxrank/vaccine-designs/): the design axes, peptide and mRNA construct files, linker library, manifest schema.
+5. [Analysis outputs](https://openvax.github.io/vaxrank/outputs/): report formats, dossiers and selection explanations.
+6. [Configuration](https://openvax.github.io/vaxrank/configuration/): YAML config, override order, named policy bundles, RNA reconstruction context, Topiary scoring DSL.
+7. [How Vaxrank works](https://openvax.github.io/vaxrank/how-it-works/): pipeline stages, ranking criteria, data model, module map.
 
 The site also covers [MHC binding predictors](https://openvax.github.io/vaxrank/mhc-predictors/), the
 [canine workflow](https://openvax.github.io/vaxrank/canine-vcf-workflow/),

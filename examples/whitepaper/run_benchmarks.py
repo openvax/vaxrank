@@ -91,6 +91,10 @@ CTA_PANEL_ALLELES = ["HLA-A*02:01", "HLA-A*24:02", "HLA-B*07:02"]
 
 
 def _pkg_version(name: str) -> str:
+    if name == "vaxrank":
+        from vaxrank.version import __version__
+
+        return __version__
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
@@ -503,6 +507,7 @@ def _run_colo829_benchmark(genome_human: EnsemblRelease, backend: str) -> dict[s
         "zero_rna_control_ranked": len(zero_res.ranked_vaccine_peptides),
         "per_variant": per_variant,
         "epitope_metrics": _extract_epitope_metrics(all_eps),
+        "_ranked_vaccine_peptides": res.ranked_vaccine_peptides,
     }
 
 
@@ -710,6 +715,26 @@ def _run_cta_admission_benchmark(genome_human: EnsemblRelease, backend: str) -> 
             "epitope_metrics": _extract_epitope_metrics(eps, is_cta=True),
         })
 
+    def _cta_25mer_ranked(sym_ag_list):
+        out = []
+        for _sym, ag in sym_ag_list:
+            ag_eps = [e for e in all_eps if e.source_sequence == ag.amino_acids and not e.occurs_in_non_CTA_reference]
+            if not ag_eps:
+                continue
+            best_ep = max(ag_eps, key=lambda e: e.epitope_score)
+            start = max(0, min(len(ag.amino_acids) - 25, best_ep.offset - 8))
+            end = min(len(ag.amino_acids), start + 25)
+            win_ag = ag.sliced(start, end)
+            win_eps = []
+            for ep in ag_eps:
+                if ep.offset >= start and ep.offset + len(ep.sequence) <= end:
+                    import dataclasses
+
+                    win_eps.append(dataclasses.replace(ep, source_sequence=win_ag.amino_acids, offset=ep.offset - start))
+            if win_eps:
+                out.append((win_ag, [VaccinePeptide(antigen=win_ag, epitopes=win_eps, combined_score_expr="window_epitope_score")]))
+        return out
+
     return {
         "dataset": "OncoRef CTA Admission & Self-Proteome Gate",
         "antigen_category": "Shared Self / Cancer-Testis Antigen (CTA)",
@@ -724,6 +749,396 @@ def _run_cta_admission_benchmark(genome_human: EnsemblRelease, backend: str) -> 
         "gate_results": gate_results,
         "scored_ctas": scored_ctas,
         "epitope_metrics": _extract_epitope_metrics(all_eps, is_cta=True),
+        "_admitted_cta_ranked": _cta_25mer_ranked(admitted_antigens),
+    }
+
+
+def _run_cis_and_germline_benchmark(genome_human: EnsemblRelease) -> dict[str, Any]:
+    """Benchmark cis-somatic MNV collapse, germline self-proteome overlay, and unphased codon guard."""
+    import varcode
+    from varcode import MolecularPhaseResolver
+
+    from vaxrank.cis_phasing import _ClusterCisSource, top_collapsed_effect_for_variant
+    from vaxrank.reference_proteome import GermlineProteomeOverlay, ReferenceProteome
+
+    cis_cases = []
+    for gene, coords, expected_desc, ghost_descs in (
+        ("PTBP3", [("9", 112297849, "G", "A"), ("9", 112297850, "G", "A")], "p.P43F", ["p.P43L", "p.P43S"]),
+        ("KATNA1", [("6", 149603275, "G", "A"), ("6", 149603276, "G", "A")], "p.P241L", ["p.P241S"]),
+    ):
+        variants = [varcode.Variant(c, p, r, a, genome=genome_human) for c, p, r, a in coords]
+        resolver = MolecularPhaseResolver(_ClusterCisSource(variants))
+        collapsed = varcode.VariantCollection(variants).effects(
+            phase_resolver=resolver,
+            collapse_cis=True,
+        )
+        joint_effect = top_collapsed_effect_for_variant(variants[0], collapsed)
+        tx = joint_effect.transcript
+        naive_effects = sorted({
+            eff.short_description
+            for v in variants
+            if (eff := v.effect_on_transcript(tx)) is not None and eff.short_description
+        })
+        cis_cases.append({
+            "gene": gene,
+            "dataset": "COLO829",
+            "n_split_vcf_records": len(variants),
+            "naive_independent_effects": naive_effects,
+            "ghost_effects_eliminated": sorted(set(naive_effects) & set(ghost_descs)),
+            "cis_collapsed_effect": joint_effect.short_description,
+            "matches_expected": joint_effect.short_description == expected_desc,
+            "n_collapsed_entries": len(collapsed.filter(lambda e: getattr(getattr(e, "transcript", None), "id", None) == tx.id)),
+        })
+
+    # Real COLO829 PRC1 germline polymorphism (p.Y511C, chr15:90970444 T>C)
+    germ = varcode.Variant("15", 90970444, "T", "C", genome=genome_human)
+    germline_self_9mer = "GTVCHSPVS"
+    somatic_compound_9mer = "PIFEGTVCH"
+    ref_plain = ReferenceProteome(genome_human, min_kmer_length=9, max_kmer_length=9)
+    overlay = GermlineProteomeOverlay.from_variants([germ])
+    ref_with_germ = ReferenceProteome(
+        genome_human,
+        min_kmer_length=9,
+        max_kmer_length=9,
+        germline_variants=overlay,
+    )
+    germline_audit = {
+        "gene": "PRC1",
+        "dataset": "COLO829",
+        "germline_variant": "chr15:90970444 T>C (p.Y511C)",
+        "germline_peptide": germline_self_9mer,
+        "somatic_compound_peptide": somatic_compound_9mer,
+        "plain_ref_catches_germline_self": bool(ref_plain.contains(germline_self_9mer)),
+        "germline_overlay_catches_germline_self": bool(ref_with_germ.contains(germline_self_9mer)),
+        "germline_overlay_preserves_somatic_neoepitope": not bool(ref_with_germ.contains(somatic_compound_9mer)),
+    }
+
+    # Unphased same-codon fail-closed guard (SNV+SNV and SNV+indel in DNA-only mode)
+    from vaxrank.cli.entry_point import _dna_only_isovar_results
+
+    ptbp3_variants = [
+        varcode.Variant("9", 112297849, "G", "A", genome=genome_human),
+        varcode.Variant("9", 112297850, "G", "A", genome=genome_human),
+    ]
+    unphased_dna = _dna_only_isovar_results(VariantCollection(ptbp3_variants))
+    from vaxrank.cis_phasing import reconcile_cis_somatic_isovar_results
+
+    reconciled_unphased = reconcile_cis_somatic_isovar_results(
+        unphased_dna,
+        allow_dna_only_fallback=True,
+    )
+    unphased_guard = {
+        "input_unphased_same_codon_variants": len(ptbp3_variants),
+        "dna_emitted_after_guard": len(reconciled_unphased.results),
+        "skipped_unphased_same_codon": len(reconciled_unphased.skipped_unphased_same_codon),
+    }
+
+    return {
+        "cis_mnv_cases": cis_cases,
+        "germline_self_proteome": germline_audit,
+        "unphased_same_codon_guard": unphased_guard,
+    }
+
+
+def _run_construct_design_benchmark(
+    colo_ranked: list,
+    cta_ranked: list,
+    backend: str,
+) -> dict[str, Any]:
+    """Benchmark multi-pool SLP formulation, mRNA joint junction optimization, CDS QC, and scalar properties."""
+    from vaxrank.manufacturability import ManufacturabilityScores
+    from vaxrank.mrna import (
+        RNAConstructConfig,
+        assemble_mrna_constructs,
+        validate_translated_construct,
+    )
+    from vaxrank.mrna_cds import compute_mrna_sequence_qc
+    from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
+    from vaxrank.peptide_pools import PeptidePoolPolicy, summarize_peptide_pools
+
+    # Combine ranked COLO829 somatic SLPs + admitted CTA windows for multi-pool formulation
+    combined_ranked = list(colo_ranked) + list(cta_ranked)
+    pool_sweep = []
+    policy = PeptidePoolPolicy()
+    for n_pools in (2, 3, 4):
+        constructs = assemble_peptide_constructs(
+            combined_ranked,
+            options=PeptideConstructConfig(
+                mode="slp",
+                max_antigen_length_aa=25,
+                max_constructs=20,
+                num_pools=n_pools,
+                pool_partition=policy,
+            ),
+        )
+        summary = summarize_peptide_pools(
+            constructs,
+            num_pools_requested=n_pools,
+            policy=policy,
+        )
+        assert summary is not None
+        gravy_vals = [p["mean_max_gravy"] for p in summary["pools"] if p["mean_max_gravy"] is not None]
+        charge_vals = [p["mean_net_charge"] for p in summary["pools"] if p["mean_net_charge"] is not None]
+        cys_counts = [p["cys_peptides"] for p in summary["pools"]]
+        if n_pools == 2:
+            pool_sweep.append({
+                "num_pools": 1,
+                "n_constructs": len(constructs),
+                "single_pool_same_allele_pairs": summary["single_pool_same_allele_pairs"],
+                "partitioned_same_allele_pairs": summary["single_pool_same_allele_pairs"],
+                "cys_max_per_pool": sum(cys_counts),
+                "gravy_spread": 0.0,
+                "charge_spread": 0.0,
+            })
+        pool_sweep.append({
+            "num_pools": n_pools,
+            "n_constructs": len(constructs),
+            "single_pool_same_allele_pairs": summary["single_pool_same_allele_pairs"],
+            "partitioned_same_allele_pairs": summary["partitioned_same_allele_pairs"],
+            "cys_max_per_pool": max(cys_counts) if cys_counts else 0,
+            "gravy_spread": round(max(gravy_vals) - min(gravy_vals), 3) if len(gravy_vals) > 1 else 0.0,
+            "charge_spread": round(max(charge_vals) - min(charge_vals), 3) if len(charge_vals) > 1 else 0.0,
+        })
+
+    # Scalar topiary.peptide_properties parity against batch evaluation
+    slp_seqs = [
+        c.sequence
+        for c in assemble_peptide_constructs(
+            combined_ranked,
+            options=PeptideConstructConfig(mode="slp", max_antigen_length_aa=25, max_constructs=20),
+        )
+    ]
+    batch_scores = ManufacturabilityScores.from_amino_acids_batch(slp_seqs)
+    scalar_matches = sum(
+        1 for seq in slp_seqs if ManufacturabilityScores.from_amino_acids(seq) == batch_scores[seq]
+    )
+
+    # Joint mRNA antigen-order + linker junction optimization on top 5 COLO829 antigens
+    top5_colo = list(colo_ranked[:5])
+    junc_predictor = _make_predictor(COLO829_ALLELES, [9], backend)
+    mrna_opts = RNAConstructConfig(
+        signal_peptide="tPA",
+        include_mitd=True,
+        linker="(G4S)2",
+        utr_5p="HBB",
+        utr_3p="HBB_FI",
+        poly_a_length=120,
+        antigens_per_construct=5,
+        max_constructs=1,
+        max_antigen_length_aa=25,
+        optimize_linkers=True,
+        junction_optimization={"optimize_order": True},
+        junction_kmer_lengths=(9,),
+        codon_method="use_best_codon",
+    )
+    [mrna_construct] = assemble_mrna_constructs(
+        top5_colo,
+        options=mrna_opts,
+        mhc_predictor=junc_predictor,
+        mhc_alleles=COLO829_ALLELES,
+        target_alleles=COLO829_ALLELES,
+        host_taxon_id=9606,
+    )
+    validate_translated_construct(mrna_construct)
+    jswap = mrna_construct.components.get("junction_swap") or {}
+    qc = compute_mrna_sequence_qc(mrna_construct.cds_nt, species="h_sapiens")
+
+    return {
+        "peptide_pool_sweep": pool_sweep,
+        "manufacturability_scalar_parity": {
+            "n_constructs": len(slp_seqs),
+            "scalar_equals_batch": scalar_matches,
+        },
+        "mrna_joint_optimization": {
+            "n_antigens": len(mrna_construct.antigen_names),
+            "antigen_names": list(mrna_construct.antigen_names),
+            "solver": jswap.get("solver", "fixed_order"),
+            "reordered": bool(jswap.get("reordered", False)),
+            "chosen_linkers": list(jswap.get("chosen") or ()),
+            "default_burden_strong": int(jswap.get("default_burden_strong", 0) or 0),
+            "default_burden_mild": int(jswap.get("default_burden_mild", 0) or 0),
+            "fixed_order_burden_strong": int(jswap.get("fixed_order_burden_strong", jswap.get("burden_strong", 0)) or 0),
+            "fixed_order_burden_mild": int(jswap.get("fixed_order_burden_mild", jswap.get("burden_mild", 0)) or 0),
+            "optimized_burden_strong": int(jswap.get("burden_strong", 0) or 0),
+            "optimized_burden_mild": int(jswap.get("burden_mild", 0) or 0),
+            "cds_aa_len": len(mrna_construct.cds_aa),
+            "cds_nt_len": len(mrna_construct.cds_nt),
+            "full_nt_len": len(mrna_construct.full_nt),
+            "biotite_translation_verified": True,
+            "cds_qc": {
+                "gc_fraction": round(float(qc["gc_fraction"]), 4) if qc.get("gc_fraction") is not None else None,
+                "min_window_gc": round(float(qc["min_window_gc"]), 4) if qc.get("min_window_gc") is not None else None,
+                "max_window_gc": round(float(qc["max_window_gc"]), 4) if qc.get("max_window_gc") is not None else None,
+                "uridine_fraction": round(float(qc["uridine_fraction"]), 4) if qc.get("uridine_fraction") is not None else None,
+                "uu_dinucleotide_count": int(qc.get("uu_dinucleotide_count", 0)),
+                "max_homopolymer_length": int(qc.get("max_homopolymer_length", 0)),
+                "t7_terminator_count": int(qc.get("t7_terminator_count", 0)),
+                "cai": round(float(qc["cai"]), 4) if qc.get("cai") is not None else None,
+                "synthesis_flags": list(qc.get("synthesis_flags") or ()),
+            },
+        },
+        "_colo_peptide_constructs": assemble_peptide_constructs(
+            top5_colo,
+            options=PeptideConstructConfig(mode="slp", max_antigen_length_aa=25, max_constructs=5),
+        ),
+    }
+
+
+def _run_longitudinal_and_normal_benchmark() -> dict[str, Any]:
+    """Benchmark matched-normal coverage adequacy and longitudinal persistence/loss gates."""
+    from vaxrank.longitudinal_observations import (
+        AssayObservation,
+        all_positive_sites_reassessed,
+        summarize_observations,
+    )
+    from vaxrank.normal_observations import (
+        MatchedNormalObservation,
+        adjudicate_somatic_attestation_with_normal,
+        summarize_normal_assessment,
+    )
+
+    base_att = TumorSpecificityAttestation(
+        status=ATTESTATION_ADMITTED,
+        evidence_kind="somatic_tumor_dna_rna",
+        evidence_source="benchmark",
+        patient_specific=True,
+    )
+    normal_cases = []
+    for label, obs in (
+        (
+            "Adequate normal DNA (0/45x)",
+            (MatchedNormalObservation(assay="DNA", library_id="N_WGS", pipeline="isovar", tissue="blood", alt_count=0, depth=45),),
+        ),
+        (
+            "Low-coverage normal DNA (0/4x)",
+            (MatchedNormalObservation(assay="DNA", library_id="N_WGS_LOW", pipeline="isovar", tissue="blood", alt_count=0, depth=4),),
+        ),
+        (
+            "Observed normal alt (4/50x)",
+            (MatchedNormalObservation(assay="DNA", library_id="N_WGS_ALT", pipeline="isovar", tissue="blood", alt_count=4, depth=50),),
+        ),
+    ):
+        summary = summarize_normal_assessment(base_att, obs)
+        updated = adjudicate_somatic_attestation_with_normal(base_att, obs)
+        normal_cases.append({
+            "case": label,
+            "normal_dna_state": summary["normal_dna_state"],
+            "attestation_status": updated.status,
+            "review_reasons": list(summary["review_reasons"]),
+        })
+
+    # Longitudinal persistence vs underpowered follow-up vs site-matched loss
+    obs_list = [
+        # Target A: persistent across T0 and T2 (site-matched)
+        AssayObservation(
+            target_id="ARHGAP5_SNV", patient_id="P1", timepoint="T0", timepoint_order=0,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            value=0.88, numerator=44, denominator=50, coverage_or_power=50.0,
+            adequately_powered=True, threshold=0.05,
+        ),
+        AssayObservation(
+            target_id="ARHGAP5_SNV", patient_id="P1", timepoint="T2", timepoint_order=2,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            value=0.81, numerator=39, denominator=48, coverage_or_power=48.0,
+            adequately_powered=True, threshold=0.05,
+        ),
+        # Target B: detected at T0 (qualitative presence_only_ccf_unknown) + underpowered T1 (0/3x)
+        # Must NOT collapse unknown CCF to 0.0 from the underpowered library (#1047)
+        AssayObservation(
+            target_id="NAXD_SNV", patient_id="P1", timepoint="T0", timepoint_order=0,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            numerator=20, denominator=40, coverage_or_power=40.0,
+            adequately_powered=True, explicit_state="detected",
+            presence_only_ccf_unknown=True,
+        ),
+        AssayObservation(
+            target_id="NAXD_SNV", patient_id="P1", timepoint="T1", timepoint_order=1,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            value=0.0, numerator=0, denominator=3, coverage_or_power=3.0,
+            adequately_powered=False, threshold=0.05,
+        ),
+        # Target C: site-matched adequately powered loss at T2
+        AssayObservation(
+            target_id="SMG5_SNV", patient_id="P1", timepoint="T0", timepoint_order=0,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            value=0.42, numerator=21, denominator=50, coverage_or_power=50.0,
+            adequately_powered=True, threshold=0.05,
+        ),
+        AssayObservation(
+            target_id="SMG5_SNV", patient_id="P1", timepoint="T2", timepoint_order=2,
+            region_id="primary", assay="dna_wes", measurement_type="ccf",
+            value=0.0, numerator=0, denominator=60, coverage_or_power=60.0,
+            adequately_powered=True, threshold=0.05,
+        ),
+    ]
+    summarized = summarize_observations(obs_list, patient_id="P1")
+    targets = summarized["targets"]
+    longitudinal_cases = []
+    for tid in ("ARHGAP5_SNV", "NAXD_SNV", "SMG5_SNV"):
+        rows = targets[tid]
+        row = rows[0]
+        t0_tp = row["timepoints"][0]
+        latest_tp = row["timepoints"][-1]
+        longitudinal_cases.append({
+            "target_id": tid,
+            "trajectory": row["trajectory"],
+            "latest_state": latest_tp["state"],
+            "t0_region_mean": t0_tp["region_mean"],
+            "latest_region_mean": latest_tp["region_mean"],
+            "presence_only_ccf_unknown": bool(row.get("presence_only_ccf_unknown", False)),
+            "all_positive_sites_reassessed": bool(all_positive_sites_reassessed(rows)),
+        })
+
+    return {
+        "matched_normal_cases": normal_cases,
+        "longitudinal_cases": longitudinal_cases,
+    }
+
+
+def _run_construct_audit_benchmark(
+    colo_ranked: list,
+    genome_human: EnsemblRelease,
+    backend: str,
+) -> dict[str, Any]:
+    """Audit final assembled COLO829 peptide constructs with vaxrank.construct_audit (#429)."""
+    from vaxrank.construct_audit import audit_construct_sequence
+    from vaxrank.construct_sequence import ConstructEvidence, ConstructSequence
+
+    predictor = _make_predictor(COLO829_ALLELES, [9], backend)
+    audited = []
+    for idx, (_var, vps) in enumerate(colo_ranked[:3], start=1):
+        vp = vps[0]
+        ag = vp.antigen
+        cname = f"peptide_{idx:03d}_{ag.display_gene_name}_SNV"
+        seq_obj = ConstructSequence(
+            name=cname,
+            sequence=ag.amino_acids,
+            modality="peptide",
+            evidence=ConstructEvidence(
+                source="colo829_benchmark",
+                evidence_level="documented",
+                description=f"Assembled COLO829 SLP for {ag.display_gene_name}",
+            ),
+            native_antigen=ag,
+            native_start=0,
+            native_end=len(ag.amino_acids),
+        )
+        audit = audit_construct_sequence(
+            seq_obj,
+            mhc_predictor=predictor,
+            genome=genome_human,
+        )
+        n_ligands = len(audit.mhc_assessment.ligands) if audit.mhc_assessment else 0
+        audited.append({
+            "construct_id": cname,
+            "length_aa": len(ag.amino_acids),
+            "mhc_status": audit.mhc_status,
+            "mhc_ligands_assessed": n_ligands,
+            "unassessed_processing_compartments": list(audit.unassessed_processing_compartments),
+        })
+    return {
+        "n_audited_constructs": len(audited),
+        "constructs": audited,
     }
 
 
@@ -840,8 +1255,8 @@ def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
         0.82,
         0.18,
         f"Vaxrank ({versions['vaxrank']}) — Unified Multi-Modality Vaccine Design & Audit Engine",
-        "VaccineAntigen admission (SNV / indel / fusion / viral / CTA / splice)  •  Exact self-proteome & HPA IHC gating\n"
-        "Longitudinal & clonality support  •  Peptide & DnaChisel mRNA assembly  •  PDF/HTML/ASCII/Excel + lossless replay",
+        "VaccineAntigen admission (SNV/indel/cis-MNV/SV/viral/CTA/ncORF)  •  Germline-aware self-proteome & HPA IHC gating\n"
+        "Longitudinal/scRNA support  •  Peptide pools & mRNA DP junctions (DnaChisel/CodonFM/Biotite)  •  vaxrank audit + replay",
         "#ffedd5",
         "#c2410c",
         title_color="#7c2d12",
@@ -1076,7 +1491,7 @@ def _render_fig4_epitope_landscape(out_path: Path, results: dict[str, Any], back
         "random": "Random Smoke Predictor",
     }.get(backend, backend)
     ax1.set_title(f"A. Top Non-Self Epitope Affinity ({pred_tag})")
-    ax1.legend(loc="lower right", fontsize=7.6, frameon=True)
+    ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=7.6, frameon=True)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
     ax1.grid(axis="x", linestyle=":", alpha=0.45)
@@ -1100,7 +1515,7 @@ def _render_fig4_epitope_landscape(out_path: Path, results: dict[str, Any], back
     ax2.set_xlabel("Share of Predicted Window Epitopes (%)")
     ax2.set_xlim(0, 148)
     ax2.set_title("B. Window Self-Proteome Screening")
-    ax2.legend(loc="lower right", fontsize=7.6, frameon=True)
+    ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=7.6, frameon=True)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.grid(axis="x", linestyle=":", alpha=0.45)
@@ -1108,6 +1523,201 @@ def _render_fig4_epitope_landscape(out_path: Path, results: dict[str, Any], back
     fig.suptitle(
         "Figure 4. Cross-Category Epitope Affinity Landscape and Exact Self-Proteome Safety Filtering",
         fontsize=11.5,
+        fontweight="bold",
+        y=1.01,
+    )
+    fig.tight_layout()
+    fig.savefig(out_path, format="svg", bbox_inches="tight")
+    plt.close(fig)
+
+
+def _render_fig5_construct_design_and_pooling(out_path: Path, construct_design: dict[str, Any]):
+    """Figure 5: Multi-pool SLP formulation & mRNA joint junction optimization."""
+    _setup_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.5), gridspec_kw={"width_ratios": [1.05, 1.15]})
+
+    # Panel A: Peptide multi-pool formulation sweep (1..4 pools)
+    sweep = construct_design["peptide_pool_sweep"]
+    pools = [r["num_pools"] for r in sweep]
+    same_allele = [r["partitioned_same_allele_pairs"] for r in sweep]
+    cys_max = [r["cys_max_per_pool"] for r in sweep]
+
+    x = np.arange(len(pools))
+    w = 0.34
+    b1 = ax1.bar(x - w / 2, same_allele, width=w, color="#1b4f72", label="Same-MHC-allele binder pairs")
+    b2 = ax1.bar(x + w / 2, cys_max, width=w, color="#d97706", label="Max Cys peptides / pool")
+    for bars in (b1, b2):
+        for bar in bars:
+            h = bar.get_height()
+            ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.15, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([f"{k} pool{'s' if k > 1 else ''}" for k in pools])
+    ax1.set_ylabel("Count")
+    ax1.set_ylim(0, max(same_allele + cys_max + [4]) * 1.28)
+    ax1.set_title("A. Multi-Pool SLP Formulation (COLO829 + CTA)")
+    ax1.legend(loc="upper right", fontsize=7.8, frameon=True)
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+    ax1.grid(axis="y", linestyle=":", alpha=0.5)
+
+    # Panel B: mRNA joint order + linker junction optimization progression
+    mrna = construct_design["mrna_joint_optimization"]
+    stages = [
+        "Shared (G4S)2\nRanked Order",
+        "Per-Junction Swap\nFixed Order",
+        f"Joint {mrna['solver']}\nOrder + Linkers",
+    ]
+    strong_vals = [
+        mrna["default_burden_strong"],
+        mrna["fixed_order_burden_strong"],
+        mrna["optimized_burden_strong"],
+    ]
+    mild_vals = [
+        mrna["default_burden_mild"],
+        mrna["fixed_order_burden_mild"],
+        mrna["optimized_burden_mild"],
+    ]
+    x2 = np.arange(len(stages))
+    b3 = ax2.bar(x2 - w / 2, strong_vals, width=w, color="#dc2626", label="Strong neo-junction binders (<=0.5%)")
+    b4 = ax2.bar(x2 + w / 2, mild_vals, width=w, color="#0d9488", label="Total mild+strong binders (<=2.0%)")
+    for bars in (b3, b4):
+        for bar in bars:
+            h = bar.get_height()
+            ax2.text(bar.get_x() + bar.get_width() / 2, h + 0.12, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+    qc = mrna["cds_qc"]
+    qc_note = (
+        f"CDS {mrna['cds_nt_len']} nt ({mrna['cds_aa_len']} aa)  |  "
+        f"GC {qc['gc_fraction'] * 100:.1f}%  |  U {qc['uridine_fraction'] * 100:.1f}%  |  "
+        f"T7 term: {qc['t7_terminator_count']}  |  Biotite translation: PASS"
+    )
+    ax2.text(
+        0.5,
+        -0.24,
+        qc_note,
+        transform=ax2.transAxes,
+        ha="center",
+        va="top",
+        fontsize=7.6,
+        color="#334155",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+    )
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(stages, fontsize=8.2)
+    ax2.set_ylabel("Predicted Neo-Junction Epitopes")
+    ax2.set_ylim(0, max(strong_vals + mild_vals + [3]) * 1.32)
+    ax2.set_title("B. FixVac-Style 5-Antigen mRNA Junction Optimization")
+    ax2.legend(loc="upper right", fontsize=7.6, frameon=True)
+    ax2.spines["top"].set_visible(False)
+    ax2.spines["right"].set_visible(False)
+    ax2.grid(axis="y", linestyle=":", alpha=0.5)
+
+    fig.suptitle(
+        "Figure 5. Multi-Modality Construct Engineering: SLP Formulation Pooling and Joint mRNA Junction Optimization",
+        fontsize=11.3,
+        fontweight="bold",
+        y=1.02,
+    )
+    fig.tight_layout()
+    fig.savefig(out_path, format="svg", bbox_inches="tight")
+    plt.close(fig)
+
+
+def _render_fig6_phasing_germline_and_longitudinal(
+    out_path: Path,
+    cis_germ: dict[str, Any],
+    long_norm: dict[str, Any],
+):
+    """Figure 6: Cis-phasing, germline self-screening, and normal/longitudinal evidence separation."""
+    _setup_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.05, 1.15]})
+
+    # Panel A: Cis-phasing & germline safety audit outcomes
+    cis_rows = cis_germ["cis_mnv_cases"]
+    germ = cis_germ["germline_self_proteome"]
+    guard = cis_germ["unphased_same_codon_guard"]
+
+    a_labels = [
+        f"COLO829 {cis_rows[0]['gene']}\nCis-MNV Collapse",
+        f"COLO829 {cis_rows[1]['gene']}\nCis-MNV Collapse",
+        "Unphased Same-Codon\nDNA-Only Guard",
+        f"COLO829 {germ['gene']}\nGermline Self-Screen",
+    ]
+    naive_err = [
+        len(cis_rows[0]["ghost_effects_eliminated"]),
+        len(cis_rows[1]["ghost_effects_eliminated"]),
+        guard["input_unphased_same_codon_variants"],
+        0 if germ["plain_ref_catches_germline_self"] else 1,
+    ]
+    resolved_ok = [
+        1 if cis_rows[0]["matches_expected"] else 0,
+        1 if cis_rows[1]["matches_expected"] else 0,
+        guard["skipped_unphased_same_codon"],
+        1 if germ["germline_overlay_catches_germline_self"] else 0,
+    ]
+    a_notes = [
+        f"Ghost {', '.join(cis_rows[0]['ghost_effects_eliminated'])} -> {cis_rows[0]['cis_collapsed_effect']}",
+        f"Ghost {', '.join(cis_rows[1]['ghost_effects_eliminated'])} -> {cis_rows[1]['cis_collapsed_effect']}",
+        f"{guard['skipped_unphased_same_codon']}/{guard['input_unphased_same_codon_variants']} held out fail-closed",
+        f"Overlay catches {germ['germline_peptide']}; keeps {germ['somatic_compound_peptide']}",
+    ]
+    y1 = np.arange(len(a_labels))[::-1]
+    h = 0.34
+    ax1.barh(y1 + h / 2, naive_err, height=h, color="#dc2626", alpha=0.82, label="Naive error / unphased risk")
+    ax1.barh(y1 - h / 2, resolved_ok, height=h, color="#0d9488", label="Vaxrank 3.109 resolved / guarded")
+    for yi, n_e, r_o, note in zip(y1, naive_err, resolved_ok, a_notes):
+        ax1.text(max(n_e, r_o) + 0.12, yi, note, va="center", ha="left", fontsize=7.6, color="#1e293b")
+    ax1.set_yticks(y1)
+    ax1.set_yticklabels(a_labels, fontsize=8.2)
+    ax1.set_xlabel("Events / Epitopes")
+    ax1.set_xlim(0, 6.2)
+    ax1.set_title("A. Cis-Phasing & Patient Germline Self-Screening")
+    ax1.legend(loc="lower right", fontsize=7.5, frameon=True)
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+    ax1.grid(axis="x", linestyle=":", alpha=0.45)
+
+    # Panel B: Explicit clinical evidence states (matched-normal + longitudinal)
+    ax2.axis("off")
+    ax2.set_title("B. Assay-Honest Normal & Longitudinal Evidence States", pad=8)
+    rows_text = []
+    for nc in long_norm["matched_normal_cases"]:
+        color = "#0d9488" if nc["normal_dna_state"] == "zero_alt_adequate_coverage" else (
+            "#d97706" if "low_coverage" in nc["normal_dna_state"] else "#dc2626"
+        )
+        detail = f"{nc['attestation_status']}" + (f" ({nc['review_reasons'][0]})" if nc["review_reasons"] else "")
+        rows_text.append((nc["case"], nc["normal_dna_state"], detail, color))
+    for lc in long_norm["longitudinal_cases"]:
+        val_txt = (
+            "CCF unknown (not 0)"
+            if lc["presence_only_ccf_unknown"] and lc["t0_region_mean"] is None
+            else f"T0={lc['t0_region_mean']}, latest={lc['latest_region_mean']}"
+        )
+        color = "#0d9488" if lc["trajectory"] == "persistent" else (
+            "#d97706" if lc["trajectory"] == "latest_unassessed" else "#64748b"
+        )
+        rows_text.append((f"Longitudinal {lc['target_id']}", lc["trajectory"], val_txt, color))
+
+    y_pos = 0.93
+    for title_txt, state_txt, detail_txt, col in rows_text:
+        box = mpatches.FancyBboxPatch(
+            (0.02, y_pos - 0.110),
+            0.96,
+            0.125,
+            boxstyle="round,pad=0.008,rounding_size=0.018",
+            facecolor="#f8fafc",
+            edgecolor=col,
+            linewidth=1.35,
+            transform=ax2.transAxes,
+        )
+        ax2.add_patch(box)
+        ax2.text(0.045, y_pos - 0.022, title_txt, transform=ax2.transAxes, va="center", ha="left", fontsize=8.0, fontweight="bold", color="#0f172a")
+        ax2.text(0.955, y_pos - 0.022, state_txt, transform=ax2.transAxes, va="center", ha="right", fontsize=7.6, fontweight="bold", color=col)
+        ax2.text(0.045, y_pos - 0.078, detail_txt, transform=ax2.transAxes, va="center", ha="left", fontsize=7.3, color="#475569")
+        y_pos -= 0.156
+
+    fig.suptitle(
+        "Figure 6. Genomic Phasing, Germline Proteome Overlay, and Assay-Honest Clinical Evidence Gating",
+        fontsize=11.3,
         fontweight="bold",
         y=1.01,
     )
@@ -1151,20 +1761,31 @@ def run_all(
     genome_human = EnsemblRelease(93)
 
     print(f"Using predictor backend: {backend}", flush=True)
-    print("[1/7] Loading pinned Sid osteosarcoma benchmarks...", flush=True)
+    print("[1/11] Loading pinned Sid osteosarcoma benchmarks...", flush=True)
     sid_res = _collect_sid_benchmark()
-    print("[2/7] Running SiHa HPV16 E7 viral benchmark...", flush=True)
+    print("[2/11] Running SiHa HPV16 E7 viral benchmark...", flush=True)
     siha_res = _run_siha_benchmark(genome_human, backend=backend)
-    print("[3/7] Running HCC1395/BL ONT cDNA vs direct RNA benchmark...", flush=True)
+    print("[3/11] Running HCC1395/BL ONT cDNA vs direct RNA benchmark...", flush=True)
     hcc_res = _run_hcc1395_benchmark(genome_human, backend=backend)
-    print("[4/7] Running COLO829/BL SMaHT + CCLE RNA benchmark...", flush=True)
+    print("[4/11] Running COLO829/BL SMaHT + CCLE RNA benchmark...", flush=True)
     colo_res = _run_colo829_benchmark(genome_human, backend=backend)
-    print("[5/7] Running Canine WLOS_0001 TP53 benchmark...", flush=True)
+    colo_ranked = colo_res.pop("_ranked_vaccine_peptides")
+    print("[5/11] Running Canine WLOS_0001 TP53 benchmark...", flush=True)
     wlos_res = _run_canine_wlos0001_benchmark(backend=backend)
-    print("[6/7] Running Mouse B16-F10 benchmark...", flush=True)
+    print("[6/11] Running Mouse B16-F10 benchmark...", flush=True)
     b16_res = _run_b16_mouse_benchmark(backend=backend)
-    print("[7/7] Running OncoRef CTA admission & self-proteome benchmark...", flush=True)
+    print("[7/11] Running OncoRef CTA admission & self-proteome benchmark...", flush=True)
     cta_res = _run_cta_admission_benchmark(genome_human, backend=backend)
+    cta_ranked = cta_res.pop("_admitted_cta_ranked")
+    print("[8/11] Running cis-phasing & germline self-proteome benchmark...", flush=True)
+    cis_germ_res = _run_cis_and_germline_benchmark(genome_human)
+    print("[9/11] Running multi-pool SLP & mRNA junction/CDS benchmark...", flush=True)
+    construct_res = _run_construct_design_benchmark(colo_ranked, cta_ranked, backend=backend)
+    construct_res.pop("_colo_peptide_constructs", None)
+    print("[10/11] Running matched-normal & longitudinal evidence benchmark...", flush=True)
+    long_norm_res = _run_longitudinal_and_normal_benchmark()
+    print("[11/11] Running whole-construct safety/cleavage audit benchmark...", flush=True)
+    audit_res = _run_construct_audit_benchmark(colo_ranked, genome_human, backend=backend)
 
     results = {
         "schema_version": "vaxrank.whitepaper.benchmarks.v1",
@@ -1178,6 +1799,10 @@ def run_all(
         "wlos0001": wlos_res,
         "b16": b16_res,
         "cta": cta_res,
+        "cis_and_germline": cis_germ_res,
+        "construct_design": construct_res,
+        "longitudinal_and_normal": long_norm_res,
+        "construct_audit": audit_res,
     }
 
     results_path = output_dir / "benchmark_results.json"
@@ -1189,6 +1814,19 @@ def run_all(
     _render_fig4_epitope_landscape(
         figures_dir / "fig4_epitope_landscape.svg", results, backend=backend
     )
+    _render_fig5_construct_design_and_pooling(
+        figures_dir / "fig5_construct_design_and_pooling.svg", results["construct_design"]
+    )
+    _render_fig6_phasing_germline_and_longitudinal(
+        figures_dir / "fig6_phasing_germline_and_longitudinal.svg",
+        results["cis_and_germline"],
+        results["longitudinal_and_normal"],
+    )
+    if not offline_smoke and figures_dir == REPO_ROOT / "docs" / "assets" / "technical-report" / "figures":
+        legacy_dir = REPO_ROOT / "docs" / "assets" / "whitepaper"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        for svg in figures_dir.glob("*.svg"):
+            shutil.copy2(svg, legacy_dir / svg.name)
     return results
 
 
@@ -1221,7 +1859,7 @@ def main(argv: list[str] | None = None) -> int:
     figures_dir = args.figures_dir or (
         args.output_dir / "figures"
         if args.offline_smoke
-        else REPO_ROOT / "docs" / "assets" / "whitepaper"
+        else REPO_ROOT / "docs" / "assets" / "technical-report" / "figures"
     )
     results = run_all(
         args.output_dir,
@@ -1229,7 +1867,7 @@ def main(argv: list[str] | None = None) -> int:
         offline_smoke=args.offline_smoke,
         predictor_name=args.predictor,
     )
-    print(f"Wrote {args.output_dir / 'benchmark_results.json'} and 4 SVG figures to {figures_dir}")
+    print(f"Wrote {args.output_dir / 'benchmark_results.json'} and 6 SVG figures to {figures_dir}")
     print(
         f"Summary ({results['predictor_backend']}): "
         f"SiHa best IC50={results['siha']['epitope_metrics']['best_ic50_nm']} nM | "

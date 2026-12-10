@@ -13,9 +13,15 @@ theme:
     - navigation.sections
     - content.code.copy
 
+extra_css:
+  - stylesheets/technical-report.css
+
+extra_javascript:
+  - javascripts/technical-report.js
+
 nav:
   - Home: index.md
-  - Whitepaper: whitepaper.md
+  - Technical Report: technical-report.md
   - Getting started:
     - Installation: installation.md
     - Input workflows: input-workflows.md
@@ -46,6 +52,8 @@ nav:
   - Development: development.md
 
 validation:
+  nav:
+    omitted_files: info
   links:
     anchors: warn
 
