@@ -41,7 +41,7 @@
   function isTechnicalReportPage(article) {
     if (location.pathname.includes("/technical-report")) return true;
     const h1 = article.querySelector("h1");
-    return Boolean(h1 && h1.textContent.trim().startsWith("Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design"));
+    return Boolean(h1 && h1.textContent.trim().startsWith("Vaxrank:"));
   }
 
   function enhance() {

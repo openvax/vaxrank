@@ -1,118 +1,165 @@
-# Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design Across the OpenVax Stack
+# Vaxrank: Designing personalized cancer vaccines
 
-Evidence-separated antigen admission, self-proteome safety, and multi-modality construct engineering evaluated across seven public cohorts and three species
+Selecting tumor antigens and designing peptide and mRNA vaccines from somatic variants, tumor RNA, and MHC binding predictions
 
 **Alex Rubinsteyn\*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher**
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 2026** · **Vaxrank v3.109.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 2026** · **Vaxrank v3.109.1** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
-Therapeutic cancer vaccines must compress noisy, multi-assay patient tumor data into a compact set of immunogenic, tumor-specific, manufacturable synthetic long peptide (SLP) or mRNA constructs. Early neoantigen pipelines conflated variant calling, RNA transcription, MHC presentation, normal-tissue safety, and manufacturing heuristics—creating silent clinical failure modes such as synthesizing untranslated structural junctions, emitting nonexistent single-SNV peptides from split cis-somatic multi-nucleotide variants (MNVs), leaking patient germline variants as neoepitopes, or concatenating antigens across immunogenic neo-junctions.
+Therapeutic vaccines targeting tumor-specific antigens are an established approach to personalized cancer immunotherapy. Vaxrank is an open-source computational tool for selecting vaccine antigens and designing synthetic long peptide (SLP) or mRNA vaccine constructs from tumor somatic variants, tumor RNA sequencing data, and patient MHC alleles. Building on the original Vaxrank 1.x release developed for the Mount Sinai PGV001 clinical trials, Vaxrank 3.x expands beyond single-nucleotide variants and short indels to support phased haplotypes, structural variants and fusions, viral oncoproteins, cancer–testis antigens (CTAs), and non-canonical open reading frames across humans, dogs, and mice.
 
-Here we present **Vaxrank 3.x** (`v3.109.0`), the multi-modality vaccine-design and clinical-reporting engine of the [OpenVax](https://github.com/openvax) ecosystem. Vaxrank enforces strict separation of five scientific claims—(1) genomic alteration or exogenous source identity, (2) sample-specific RNA translation and cis-phasing, (3) proteolytic processing and species-agnostic MHC presentation, (4) fail-closed tumor-specificity admission with germline-aware exact self-proteome/tissue-risk screening, and (5) clinical construct engineering, longitudinal persistence gating, and predictor-free lossless replay—unified behind the `VaccineAntigen` model spanning somatic SNVs, indels, frameshifts, phased haplotypes, structural variants/fusions, viral oncoproteins, cancer–testis antigens (CTAs), ERVs, non-canonical ORFs (ncORFs), and splice isoforms.
-
-Across **eleven reproducible public benchmarks** spanning **seven antigen categories and three species** (`Homo sapiens`, `Canis lupus familiaris`, `Mus musculus`) scored with NetMHCpan 4.2c, Vaxrank validates multi-platform RNA ORF recovery (39/44 Illumina, 30/44 ONT, 3/44 PacBio) and self-trimming (-60.6% to -63.6% non-CTA self-score at 100% target retention) in **Sid (`IPISRC044`)** osteosarcoma while holding out 9 untranslated SV junctions; admits only the complete 98-aa HPV16 E7 ORF (`RAHYNIVTF`, 38.55 nM, `HLA-C*03:04`, preserving L28F) in **SiHa** while holding out 12 partials; separates ONT cDNA `PRDX5 p.F157L` from 0-translation direct RNA in **HCC1395/BL**; ranks 6/7 RNA-translated neoantigens in **COLO829/BL** (`ARHGAP5 p.T437I`, `EMKEKFKKI`, 82.47 nM); collapses split cis-MNVs (`PTBP3 p.P43F`, `KATNA1 p.P241L`), guards unphased same-codon DNA variants (`2/2` skipped), and screens germline `PRC1 p.Y511C` (`GTVCHSPVS`) via patient germline overlays; enforces fail-closed **OncoRef** CTA admission (removing 6/111 `PRAME` and 2/42 `MAGEA4` exact non-CTA self-hits; rejecting `ALB`); validates canine `WLOS_0001` and murine `B16-F10`; eliminates 100% of same-allele SLP collisions (`10 → 0`) across 3 pools; and eliminates 100% of strong mRNA neo-junction epitopes (`2 → 0`) via Held-Karp exact dynamic programming.
+To avoid common clinical failure modes—such as selecting untranslated structural junctions, fabricating single-SNV peptides from split multi-nucleotide variants, overlooking patient germline polymorphisms, or introducing immunogenic linker junctions—Vaxrank keeps genomic calling, RNA translation, MHC presentation, self-proteome screening, and construct assembly as separate, auditable steps. We evaluate Vaxrank across eleven reproducible public benchmarks spanning seven cohorts and three species using NetMHCpan 4.2c. Vaxrank is freely available at [github.com/openvax/vaxrank](https://github.com/openvax/vaxrank) under the Apache 2.0 license and can be installed from the Python Package Index (`pip install vaxrank`).
 
 ### Introduction
 
-Personalized and shared therapeutic cancer vaccines face a sharply asymmetric clinical cost of error. Omitting one marginal candidate rarely compromises a 10–20-antigen vaccine, whereas spending payload capacity on an unexpressed variant, an untranslated structural junction, an unphased single-SNV artifact, or a self-cross-reactive peptide wastes limited synthesis slots and risks off-tumor autoimmune toxicity [1–4].
+Mutated cancer proteins recognized by T cells, known as neoantigens, are an important component of a tumor-specific immune response [1–5]. Therapeutic vaccination against tumor antigens attempts to mobilize an antigen-specific T-cell response against proteins expressed by a patient's tumor. Because few somatic mutations are shared across patients, most neoantigen vaccines must be personalized by sequencing tumor and normal samples and prioritizing mutated protein sequences likely to be presented on tumor cells by major histocompatibility complex (MHC) molecules.
 
-The original Vaxrank 1.x implementation [1]—developed alongside the Mount Sinai PGV001 clinical peptide vaccine trials [2, 3]—introduced RNA-backed mutant protein assembly (`isovar`) and solid-phase peptide manufacturability scoring for somatic SNVs and short indels. Over the past decade, however, therapeutic cancer vaccine design has expanded dramatically in scope: modern trials combine somatic SNVs, complex indels, frameshifts, phased haplotypes, structural rearrangements, viral oncoproteins, non-canonical ORFs (ncORFs), and shared cancer–testis antigens (CTAs); deploy both multi-pool synthetic long peptides (SLPs) and multi-epitope mRNA constructs with UTR, signal-peptide, trafficking, linker, and codon engineering; and integrate matched-normal coverage auditing, longitudinal multi-biopsy tracking, single-cell tumor clonality, and mass-spectrometry immunopeptidomics [4–10].
+The original version of Vaxrank [1] was written for the Personalized Genomic Vaccine (PGV001) Phase I clinical trials at the Icahn School of Medicine at Mount Sinai [2, 3]. Given somatic variants, aligned tumor RNA-seq reads, and a patient's HLA type, Vaxrank assembled local mutant coding sequences from RNA reads via Isovar, predicted MHC binding across overlapping peptides, ranked mutations by combining RNA support with predicted MHC binding, and chose flanking amino acids to make long peptides easier to synthesize by solid-phase chemistry.
 
-Vaxrank 3.x (`v3.109.0`) rebuilds the entire design engine around six architectural principles:
+Over the past several years, therapeutic cancer vaccine trials have grown more complex. Clinical programs now combine somatic SNVs with indels, frameshifts, phased haplotypes, structural rearrangements, viral oncoproteins, non-canonical ORFs, and shared cancer–testis antigens; manufacture both multi-pool synthetic long peptides (SLPs) and concatenated mRNA constructs; and incorporate matched-normal coverage checks, longitudinal biopsies, single-cell clonality, and mass-spectrometry immunopeptidomics [4–10].
 
-1. **Five separate scientific claims, never conflated.** DNA/source identity (`varcode`), sample-specific RNA translation (`isovar`), MHC presentation and processing (`mhctools`, `topiary`, `hitlist`), tumor-specificity admission and exact self-proteome safety (`oncoref`, `reference_proteome`), and clinical construct design (`peptide`, `peptide_pools`, `mrna`, `mrna_cds`, `construct_audit`) remain distinct, typed records throughout the pipeline.
-2. **Unified `VaccineAntigen` data model.** Every antigen modality enters construct design as a `VaccineAntigen` carrying explicit `TargetableMask` amino-acid intervals, `AntigenOrigin` provenance, `RNAFeatureEvidence`, `MatchedNormalObservation` records, and a mandatory `TumorSpecificityAttestation`.
-3. **Fail-closed admission and phasing gates.** Non-somatic antigens (`viral`, `CTA`, `ERV`, `splice`, supplied `fusion` assemblies) are never auto-admitted by RNA presence alone. Unphased same-codon somatic variants on DNA-only fallback paths are held out fail-closed rather than emitting ghost single-SNV peptides.
-4. **Germline-aware exact self-proteome and normal-tissue safety.** Every candidate peptide is screened against an assembly-matched compact k-mer index spanning all translated host biotypes plus patient germline translations (`GermlineProteomeOverlay`), with CTA-universe exclusion (`occurs_in_non_CTA_reference`) and OncoRef normal-tissue IHC/single-cell risk attribution.
-5. **Species-agnostic MHC and construct engineering.** All allele parsing flows through [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) (`HLA`, `H2`, `DLA`, `Mamu`), preserving null alleles (`HLA-A*01:11N`) in provenance while excluding them from prediction. Construct design covers multi-pool SLP formulation, Held-Karp exact DP mRNA antigen-order and linker optimization, DnaChisel and opt-in isolated NVIDIA CodonFM CDS optimization, Biotite independent translation verification, and non-mutating whole-construct half-life and cleavage auditing (`vaxrank audit`).
-6. **Lossless native persistence and predictor-free replay.** Runs persist a typed `EpitopeDataset` (`candidate_predictions.tsv` + metadata + SHA-256 receipts) enabling completely offline report rendering (`--input-epitopes`), policy comparison (`vaxrank compare`), and construct replay without re-running MHC predictors.
+Vaxrank 3.x extends the original tool to handle these workflows while keeping the underlying decisions transparent and easy to audit:
 
-## The OpenVax Stack and Typed Interfaces
+- **Separate evidence stages.** Variant annotation (`varcode`), tumor RNA assembly and phasing (`isovar`), MHC presentation and processing (`mhctools`, `topiary`, `hitlist`), self-proteome and normal-tissue safety (`oncoref`, `reference_proteome`), and construct assembly (`peptide`, `peptide_pools`, `mrna`, `mrna_cds`, `construct_audit`) are stored as separate typed records rather than folded into a single opaque score.
+- **One antigen model across sources.** Somatic mutations, fusions, viral ORFs, CTAs, and imported predictions from LENS or pVACseq all convert to `VaccineAntigen` objects carrying explicit targetable residue intervals, provenance, and a tumor-specificity attestation.
+- **Explicit admission gates.** Non-somatic antigens (viral proteins, CTAs, ERVs, splice variants, and supplied fusion assemblies) are never admitted from RNA presence alone. On DNA-only paths without phasing, unphased variants landing in the same codon are skipped rather than emitting single-SNV ghost peptides.
+- **Germline-aware self screening and species-agnostic MHC.** Candidate peptides are checked against an exact k-mer index of the assembly-matched host proteome augmented with patient germline variants (`GermlineProteomeOverlay`). All MHC alleles are parsed with MHCgnomes (`HLA`, `DLA`, `H2`, `Mamu`), preserving null alleles (`HLA-A*01:11N`) in provenance without predicting on them.
+- **Offline replay.** Every run can save a native `EpitopeDataset` (`candidate_predictions.tsv` plus metadata and SHA-256 checksums) so reports, policy comparisons (`vaxrank compare`), and construct designs can be replayed without re-running MHC predictors.
+
+## Running Vaxrank and the OpenVax Stack
 
 *Architecture*
 
-Vaxrank sits at the top of a modular, versioned OpenVax software stack in which each library owns a narrow scientific contract (Figure 1; Table 1). Improvements in variant consequence modeling, RNA phasing, MHC nomenclature, immunopeptidomics, or normal-tissue safety propagate into Vaxrank through typed Python interfaces without duplicating domain heuristics.
+To generate a vaccine design from somatic variants and tumor RNA, the user supplies a VCF, an indexed tumor RNA BAM, patient MHC alleles, a binding predictor, and the target vaccine modality (`peptide`, `mrna`, or both):
+
+```sh
+vaxrank \
+    --vcf somatic-variants.vcf \
+    --bam tumor-rna.bam \
+    --mhc-predictor netmhcpan \
+    --mhc-alleles 'HLA-A*01:01,HLA-B*08:01' \
+    --vaccine-type peptide \
+    --output-dir vaccine_out/ \
+    --output-pdf-report vaccine-peptides.pdf
+```
+
+Vaxrank also accepts upstream prediction tables from LENS (`--input-lens`), pVACseq (`--input-pvacseq`), Topiary, or saved Vaxrank archives (`--input-epitopes`), as well as CTA expression tables and viral RNA assemblies. Output can be written as PDF, HTML, plain text, Excel spreadsheets, peptide/mRNA FASTA files, or tumor-board review dossiers.
+
+Rather than re-implementing genomics and immunology utilities inside one package, Vaxrank sits at the top of the modular OpenVax stack (Figure 1; Table 1). Each library owns one well-defined responsibility, so improvements in variant consequence modeling, RNA phasing, MHC nomenclature, mass-spectrometry evidence, or normal-tissue safety flow directly into Vaxrank.
 
 ![OpenVax Software Architecture and Typed Data Handoffs into Vaxrank](assets/technical-report/figures/fig1_openvax_stack.svg)
 
-*Figure 1. OpenVax software architecture and typed data handoffs into Vaxrank v3.109.0. Four layers separate reference/evidence atlases, variant/RNA reconstruction, species-agnostic immunogenicity scoring, and multi-modality vaccine construct design and auditing.*
+*Figure 1. OpenVax software stack and typed data handoffs into Vaxrank. Reference atlases, variant and RNA reconstruction, MHC prediction and ranking, and vaccine construct design are separated into modular libraries.*
 
-**Table 1.** OpenVax software stack and tested library versions in the Vaxrank `v3.109.0` benchmark snapshot.
+**Table 1.** OpenVax libraries and versions evaluated in the Vaxrank benchmark suite (`benchmark_results.json`, `v3.109.0`).
 
-| Layer | Library | Tested Version | Primary Responsibility & Typed Handoff to Vaxrank |
+| Layer | Library | Tested Version | Responsibility & Handoff to Vaxrank |
 | :--- | :--- | :--- | :--- |
 | **Reference & Evidence** | [PyEnsembl](https://github.com/openvax/pyensembl) | `2.44.7` | Assembly-matched Ensembl GTF/FASTA annotations, transcripts, and full-proteome k-mer references (`GRCh38`, `GRCm38`, `CanFam3.1`). |
-| **Reference & Evidence** | [OncoRef](https://github.com/pirl-unc/oncoref) | `1.64.1` | Multi-species `CTA = CA ∩ RA` specificity classifications, normal-tissue safety tiers, and HPA IHC / single-cell profiles across HPA, GTEx, TCGA, TARGET, and Beat AML. |
-| **Reference & Evidence** | [Hitlist](https://github.com/openvax/hitlist) | `2.99.0` | Curated mass-spectrometry immunopeptidomics evidence (HLA Ligand Atlas, Abelin MAPTAC Class II, cancer elutions) with allele-attribution and intervention/elution condition provenance. |
-| **Reference & Evidence** | [ORFdata](https://github.com/pirl-unc/orfdata) & [Osteosarc](https://github.com/iskandr/osteosarc) | `0.63.5` / `0.15.15` | Non-canonical ORF (ncORF/uORF) catalogs (`varcode.bind_orf_reference`) and checksummed public Sid osteosarcoma (`sid-osteosarc`) regional read cohorts. |
+| **Reference & Evidence** | [OncoRef](https://github.com/pirl-unc/oncoref) | `1.64.1` | Multi-species `CTA = CA ∩ RA` specificity classifications, normal-tissue safety tiers, and HPA IHC / single-cell profiles across HPA, GTEx, TCGA, TARGET, and Beat AML [14]. |
+| **Reference & Evidence** | [Hitlist](https://github.com/openvax/hitlist) | `2.99.0` | Curated mass-spectrometry immunopeptidomics evidence (HLA Ligand Atlas [8], Abelin MAPTAC Class II, cancer elutions) with allele and elution-condition provenance. |
+| **Reference & Evidence** | [ORFdata](https://github.com/pirl-unc/orfdata) & [Osteosarc](https://github.com/iskandr/osteosarc) | `0.63.5` / `0.15.15` | Non-canonical ORF catalogs (`varcode.bind_orf_reference`) and checksummed public Sid osteosarcoma (`sid-osteosarc`) regional read cohorts. |
 | **Reference & Evidence** | [PirlyGenes](https://github.com/openvax/pirlygenes) & [DataCache](https://github.com/openvax/datacache) | `6.4.5` / `1.38+` | Tumor/normal reference expression matrices, cohort proxy lookups, and SHA-256 verified cache management. |
-| **Variant & RNA** | [Varcode](https://github.com/openvax/varcode) | `14.7.2` | Somatic SNV/indel/SV consequence modeling (`EffectCandidate`, `MutantTranscript`), cis-haplotype collapse (`collapse_cis=True`, `effect.refine()`), `GermlineContext`, and opt-in DNA-only fallback. |
+| **Variant & RNA** | [Varcode](https://github.com/openvax/varcode) | `14.7.2` | Somatic SNV/indel/SV consequence modeling (`EffectCandidate`, `MutantTranscript`), cis-haplotype collapse (`collapse_cis=True`), `GermlineContext`, and opt-in DNA-only fallback. |
 | **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | Tumor RNA-seq read assembly, co-somatic & germline phasing (`variant_orfs`), bundled ncORF screening, `viral-rna` ORF discovery, and fusion/SV junction verification. |
 | **Immunogenicity** | [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) | `3.103.6` | Species-agnostic MHC allele parsing, normalization, and expressed-vs-null allele boundaries (`HLA`, `DLA`, `H2`, `Mamu`). |
-| **Immunogenicity** | [MHCtools](https://github.com/openvax/mhctools) | `4.14.6` | Predictor wrappers for NetMHCpan 4.2, NetMHCIIpan, MHCflurry (`2.5.38`), MixMHCpred, and Pepsickle cleavage inference. |
-| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | Declarative scoring/filtering DSL (`affinity`, `presentation`, `cleavage`, `foreignness`), cached contextual scans, whole-peptide half-life (`predict_from_named_peptides`), and zero-DataFrame scalar `peptide_properties()`. |
-| **Vaccine Design** | **Vaxrank** | `3.109.0` | Unified antigen admission, germline-aware self-proteome & IHC safety gating, longitudinal/scRNA tracking, multi-pool SLP & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite), `vaxrank audit`, clinical reports, and lossless replay. |
+| **Immunogenicity** | [MHCtools](https://github.com/openvax/mhctools) | `4.14.6` | Predictor wrappers for NetMHCpan 4.2 [6], NetMHCIIpan, MHCflurry (`2.5.38`) [7], MixMHCpred, and Pepsickle cleavage inference. |
+| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | Declarative scoring/filtering DSL (`affinity`, `presentation`, `cleavage`, `foreignness`), cached contextual scans, whole-peptide half-life (`predict_from_named_peptides`), and scalar `peptide_properties()`. |
+| **Vaccine Design** | **Vaxrank** | `3.109.0` | Unified antigen admission, germline-aware self-proteome & IHC safety gating, longitudinal/scRNA tracking, multi-pool SLP & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite), `vaxrank audit`, clinical reports, and replay. |
 
-## Multi-Dataset Benchmarks Across Seven Antigen Categories and Three Species
+## Ranking Antigens, Self-Screening, and Construct Design
+
+*Methods*
+
+### Ranking mutations and antigens
+
+In the default `openvax-v1` scoring mode—carried forward from Vaxrank 1.x [1] for backward compatibility—each expressed coding mutation is ranked by combining its tumor RNA read support with the aggregate predicted MHC binding of overlapping non-self peptides:
+
+```text
+RankingScore      = ExpressionScore * TotalBindingScore
+ExpressionScore   = sqrt(# RNA reads supporting variant allele)
+TotalBindingScore = sum_{s in subsequences} sum_{a in alleles} BindingScore(s, a)
+```
+
+By default, `BindingScore` is a logistic transformation of predicted affinity that loosely reflects the probability of T-cell recognition. Only subsequences overlapping targetable residues (mutated amino acids, fusion junctions, or admitted viral/CTA spans) and absent from the host self-proteome contribute to `TotalBindingScore`.
+
+In Vaxrank 3.x, filtering and ranking are expressed through Topiary's declarative DSL (`vaxrank/epitope_dsl.py`). Users can keep `openvax-v1` or switch to named policies that incorporate eluted-ligand presentation (`presentation-v1`), blended presentation and affinity (`presentation-ba-v1`), C-terminal cleavage context (`presentation-ba-cterm-v1`), and Hitlist mass-spectrometry evidence while excluding drug- or cytokine-perturbed elutions from baseline presentation boosts.
+
+### Self-proteome screening and tumor-specificity admission
+
+Every candidate peptide is screened against a compact k-mer index built from all translated biotypes of the matching Ensembl release (`vaxrank/reference_proteome.py`). When patient germline variants are available, `GermlineProteomeOverlay` adds germline-translated peptides to the self check without mutating shared Ensembl caches. For admitted cancer–testis antigens, Vaxrank excludes OncoRef's CTA gene universe from the self index so CTA epitopes are not discarded against themselves, while still removing any peptide that matches a non-CTA normal human protein verbatim (`occurs_in_non_CTA_reference`).
+
+Non-somatic antigens—viral ORFs, CTAs, ERVs, splice isoforms, and supplied fusion assemblies—are held out unless paired with an explicit `TumorSpecificityAttestation` backed by domain criteria (such as OncoRef canonical status and quantitative tumor TPM for CTAs, or complete-ORF verification for viral assemblies).
+
+### Manufacturability, peptide pools, and mRNA assembly
+
+Long peptides are attractive immunologically, but they can be hard to synthesize by solid-phase chemistry. As in Vaxrank 1.x, Vaxrank selects the amino-acid window around each targetable region to avoid cysteine residues, hydrophobic 7-mer stretches (overall and at the C-terminus), N-terminal glutamine/glutamic acid/cysteine/asparagine, C-terminal cysteine/proline, and asparagine–proline bonds. Per-peptide physicochemical scoring uses Topiary's scalar `peptide_properties()` helper directly without constructing intermediate DataFrames. Manufacturability affects window placement rather than biological rank; optional self-trimming (`w = 0.25`) can also shorten flanking regions to shed wild-type self-epitopes while preserving target epitopes.
+
+For clinical peptide vaccines split across multiple injection sites (`vaxrank/peptide_pools.py`), `PeptidePoolPolicy` partitions constructs across pools to separate peptides competing for the same MHC allele, disperse cysteine-containing peptides to prevent disulfide cross-linking, and balance GRAVY and net charge at formulation pH.
+
+For concatenated mRNA vaccines (`vaxrank/mrna.py`, `vaxrank/junction_swap.py`, `vaxrank/mrna_cds.py`), Vaxrank assembles modular FixVac/iNeST architectures (5' UTR, signal peptide, linked antigens, MITD trafficking domain, 3' UTR, and poly(A) tail). Because concatenating antigens can create unintended chimeric epitopes across junctions, Vaxrank solves exact Held-Karp dynamic programming (`n ≤ 12`, local search above) to jointly pick antigen order and per-junction linkers that minimize predicted neo-junction binders. Coding sequences can be optimized with DnaChisel [9], LinearDesign, or an opt-in isolated NVIDIA CodonFM backend (`80m`–`5b-cdwt`), followed by independent translation verification via Biotite [10].
+
+Finally, `vaxrank audit` (`vaxrank/construct_audit.py`) inspects complete assembled constructs for MHC presentation, proteolytic processing coverage, and optional whole-peptide serum half-life (via Topiary's `predict_from_named_peptides`) without altering biological ranking.
+
+## Evaluation Across Public Cancer Cohorts
 
 *Results*
 
-To evaluate Vaxrank end-to-end across realistic tumor biology and safety boundaries, we executed **eleven reproducible benchmark modules** via `examples/whitepaper/run_benchmarks.py` on **Vaxrank `3.109.0`** with **NetMHCpan 4.2c** (9-mers for human and canine; 8–9-mers for murine `H2-K*b`/`H2-D*b`), covering six public cancer datasets plus an OncoRef shared-CTA admission panel across three species (Table 2; Figure 2).
+To test Vaxrank end-to-end across realistic tumor data, we ran eleven reproducible benchmark modules (`examples/whitepaper/run_benchmarks.py`) using NetMHCpan 4.2c (9-mers for human and dog; 8–9-mers for mouse) across six public cancer datasets and an OncoRef CTA admission panel spanning three species (Table 2; Figure 2; Supplementary Table S1).
 
-**Table 2.** Public cancer datasets, species assemblies, and MHC genotype provenance evaluated in the Vaxrank `v3.109.0` benchmark suite.
+**Table 2.** Public cancer datasets, reference assemblies, and MHC alleles evaluated in the benchmark suite.
 
 | Benchmark | Antigen Category | Species & Assembly | Primary Data Source | MHC Alleles & Provenance |
 | :--- | :--- | :--- | :--- | :--- |
-| **Sid (`IPISRC044`)** | SNV, Indel, Frameshift, Phased Haplotype, Fusion/SV Audit | Human (`GRCh38`) | [AWS Open Data `sid-osteosarc` (CC0)](https://registry.opendata.aws/sid-osteosarc/) via `osteosarc` | Patient clinical Class I (5 expressed alleles; clinical null `HLA-A*01:11N` explicitly unpredicted) |
+| **Sid (`IPISRC044`)** | SNV, Indel, Frameshift, Phased Haplotype, Fusion/SV Audit | Human (`GRCh38`) | [AWS Open Data `sid-osteosarc` (CC0)](https://registry.opendata.aws/sid-osteosarc/) via `osteosarc` | Patient clinical Class I (5 expressed alleles; clinical null `HLA-A*01:11N` unpredicted) |
 | **SiHa (`GSM4785628`)** | Viral Oncoprotein (HPV16 E7) | Human (`GRCh38`) + HPV16 | [GEO GSM4785628](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM4785628) / [SRA SRR12650977](https://www.ncbi.nlm.nih.gov/sra/SRR12650977) via `isovar` | `HLA-A*24:02`, `HLA-B*40:02`, `HLA-C*03:04` (Cellosaurus `CVCL_0032`, homozygous) |
 | **HCC1395/BL** | Matched-Normal Somatic SNV (ONT cDNA vs Direct RNA) | Human (`GRCh38`, Ensembl 93) | SEQC2 truth VCF + `PRJNA934933` (`SRR23456710`, `SRR23456709`); proteogenomics [11] | `HLA-A*29:02`, `HLA-B*08:01`, `HLA-B*45:01`, `HLA-C*06:02`, `HLA-C*07:01` (`CVCL_1249`) |
-| **COLO829/BL** | Matched-Normal Somatic SNV, Cis-MNV, & Germline Overlay | Human (`GRCh38`, Ensembl 93) | SMaHT truth VCF + CCLE RNA `SRR8615617` (`PTBP3`, `KATNA1`, `PRC1` phasing/germline) | `HLA-A*01:01`, `HLA-B*08:01`, `HLA-B*40:02`, `HLA-C*03:04`, `HLA-C*07:06` (`CVCL_1137`) |
+| **COLO829/BL** | Matched-Normal Somatic SNV, Cis-MNV, & Germline Overlay | Human (`GRCh38`, Ensembl 93) | SMaHT truth VCF + CCLE RNA `SRR8615617` (`PTBP3`, `KATNA1`, `PRC1`) | `HLA-A*01:01`, `HLA-B*08:01`, `HLA-B*40:02`, `HLA-C*03:04`, `HLA-C*07:06` (`CVCL_1137`) |
 | **Canine `WLOS_0001`** | Cross-Species Somatic SNV (`TP53`) | Dog (`CanFam3.1`, Ensembl 98) | Gardner et al. (2019) [12], tumor RNA `SRR8691780` | Illustrative `DLA-88*501:01`, `DLA-88*034:01` (*native DLA unpublished; TP53-only self reference*) |
 | **Mouse `B16-F10`** | Murine Somatic SNV & Frameshift | Mouse (`GRCm38`, Ensembl 93) | Castle et al. (2012) [13] fixture (`tests/data/b16.f10`) | `H2-K*b`, `H2-D*b` (C57BL/6 H-2b haplotype) |
-| **OncoRef CTA Panel** | Shared Self / Cancer–Testis Antigens (CTA) | Human (`GRCh38`, Ensembl 93) | OncoRef `1.64.1` (HPA, GTEx, TCGA, TARGET, Beat AML) | Illustrative HLA-I panel (`HLA-A*02:01`, `HLA-A*24:02`, `HLA-B*07:02`; cutoff `5.0 TPM`) |
+| **OncoRef CTA Panel** | Shared Self / Cancer–Testis Antigens (CTA) | Human (`GRCh38`, Ensembl 93) | OncoRef `1.64.1` (HPA, GTEx, TCGA, TARGET, Beat AML) [14] | Illustrative HLA-I panel (`HLA-A*02:01`, `HLA-A*24:02`, `HLA-B*07:02`; cutoff `5.0 TPM`) |
 
 ![Cross-Dataset Antigen Admission and Fail-Closed Evidence Gating](assets/technical-report/figures/fig2_cross_dataset_funnel.svg)
 
-*Figure 2. Cross-dataset antigen admission and fail-closed evidence gating across public cancer benchmarks. Green bars show RNA- or source-verified admitted targets; hatched gray bars show candidates explicitly held out or rejected by untranslated, partial-ORF, low-expression, or non-canonical safety gates.*
+*Figure 2. Antigen admission across public cancer benchmarks. Green bars show RNA- or source-verified targets admitted for ranking; hatched bars show candidates held out or rejected by untranslated, partial-ORF, low-expression, or non-canonical safety gates.*
 
-### Sid (`IPISRC044`) human osteosarcoma: multi-platform ORFs and selection policies
+### Sid (`IPISRC044`) osteosarcoma: multi-platform RNA and selection policies
 
-The public CC0 Sid osteosarcoma corpus exercises Vaxrank across multi-platform sequencing and named selection policies (Figure 3):
+The public CC0 Sid osteosarcoma dataset tests multi-platform RNA reconstruction, complex variants, and selection policies (Figure 3). Across 44 loci and 164 catalogued RNA products (6,197 completed rows), Illumina libraries recover alternate RNA evidence for 41/44 loci and validated local protein windows for 39/44 (37 exact). ONT long-read products recover alt evidence for 36/44 loci and validated protein windows for 30/44 (29 exact), while the single genomic-coordinate PacBio product recovers 3/44. Platforms and libraries are kept in separate denominators rather than pooled as biological replicates.
 
-- **Cross-platform RNA ORF audit (44 loci × 164 catalogued products; 6,197 completed rows):** Illumina bulk/single-cell libraries (134 completed products) recover alternate RNA evidence for 41/44 loci and validated local protein windows for **39/44** (37 exact, 6 non-exact across products). ONT long reads (6 completed products) recover alt evidence for 36/44 and validated protein windows for **30/44** (29 exact, 1 non-exact). The single genomic-coordinate PacBio product recovers **3/44**. Libraries and platforms are never pooled as biological replicates because preparation chemistry, depth, and deduplication differ fundamentally across assays.
-- **Complex-variant admission vs. structural-variant holdouts:** Twelve RNA-verified complex antigens—spanning in-frame deletions (`GTF3C5`, `RNF213`), assembly-dependent frameshifts (`TECPR1`, `GLIS3`, `KTN1`), RNA-phased compound haplotypes (`MAP2`, `NTF3`), long-read phased contexts (`CD109`, `ZNF436`), and multi-transcript loci (`DYNC1H1`, `NAV2`)—pass evidence gating, while **9 structural-variant junctions** (`FOXO3::STRADA/CCDC47`, `PARD3B::CDKN2B`, `AMPH`, `DLG5`, `AFF3`, `KEAP1`, `GABBR1::SLC29A1`, `OTUD7A::FMN1`, and an unnamed chr21 junction) remain explicitly held out (`no_translation`). Two additional pinned fusion cases (`ATP5MG::KMT2A`, `TPST1::CRCP`) validate Vaxrank's junction-spanning `TargetableMask`.
-- **Selection policies and self-trimming (7 pinned cases; 6 eligible, `H1-2` excluded by RNA filters):** Across cached NetMHCpan 4.2c, MHCflurry presentation, and Pepsickle cleavage outputs, `openvax-v1` reproduces historical scores with 100% parity. Switching to `presentation-v1` or `presentation-ba-v1` shifts window boundaries on 3 of 6 eligible cases (`DYNC1H1 CeGaT`, `EXOC4 JLF`, `EXOC4 CeGaT`). Enabling **self-trimming (`w = 0.25`)** under `presentation-ba-v1` trims the 30-aa `DYNC1H1` long window to 21 aa (`KHGKRFHATISFDTDTGLKQA`), **reducing non-CTA self-epitope score by 60.6%** (`0.2143 → 0.0844`; and by **63.6%** under `presentation-v1`, `0.4086 → 0.1488`) while retaining **100% of target epitope score**. Pepsickle C-terminal cleavage coverage drops to **5.9%** on the 9-aa `DYNC1H1 minimal` context (vs. 66.3–77.4% on longer windows), explaining why Vaxrank treats cleavage as a context-gated annotation rather than an unconditional ranking filter.
+Among complex candidates, 12 RNA-verified antigens pass evidence gating—including in-frame deletions (`GTF3C5`, `RNF213`), frameshifts (`TECPR1`, `GLIS3`, `KTN1`), RNA-phased haplotypes (`MAP2`, `NTF3`), long-read phased contexts (`CD109`, `ZNF436`), and multi-transcript loci (`DYNC1H1`, `NAV2`). By contrast, 9 structural-variant junctions (`FOXO3::STRADA/CCDC47`, `PARD3B::CDKN2B`, `AMPH`, `DLG5`, `AFF3`, `KEAP1`, `GABBR1::SLC29A1`, `OTUD7A::FMN1`, and a chr21 junction) remain held out because no translated RNA junction is observed (`no_translation`). Two additional pinned fusion cases (`ATP5MG::KMT2A`, `TPST1::CRCP`) exercise junction-spanning targetable masks.
+
+Across 7 pinned policy cases (6 eligible; `H1-2` excluded by RNA filters), `openvax-v1` reproduces historical scores with 100% parity. Switching to `presentation-v1` or `presentation-ba-v1` shifts window boundaries on 3 of 6 eligible cases (`DYNC1H1 CeGaT`, `EXOC4 JLF`, `EXOC4 CeGaT`). Turning on self-trimming (`w = 0.25`) under `presentation-ba-v1` shortens the 30-aa `DYNC1H1` window to 21 aa (`KHGKRFHATISFDTDTGLKQA`), lowering non-CTA self-epitope score by 60.6% (`0.2143 → 0.0844`, and by 63.6% under `presentation-v1`, `0.4086 → 0.1488`) while keeping 100% of the target epitope score. Pepsickle C-terminal cleavage coverage drops to 5.9% on the 9-aa `DYNC1H1 minimal` context versus 66.3–77.4% on longer windows, which is why Vaxrank treats cleavage as a context-gated annotation rather than a hard filter.
 
 ![Sid Human Osteosarcoma Platform Coverage and Selection Policy Benchmarks](assets/technical-report/figures/fig3_sid_platform_and_policies.svg)
 
-*Figure 3. Sid (`IPISRC044`) human osteosarcoma multi-platform RNA ORF recovery (A) and selection-policy self-epitope reduction via self-trimming at 100% target-score retention (B).*
+*Figure 3. Sid (`IPISRC044`) osteosarcoma RNA ORF recovery across Illumina, ONT, and PacBio products (A) and self-epitope score reduction from self-trimming at 100% target-score retention (B).*
 
-### SiHa (`GSM4785628`) HPV16 E7: sample-derived viral provenance and admission gates
+### Viral, somatic, and cross-species cohorts
 
-Replaying Isovar's bounded 23-fragment original-read slice of SiHa-1 cervical carcinoma RNA (`isovar viral-rna`) yields **13 viral coding predictions**: 1 complete local 98-aa HPV16 E7 ORF and 12 partial E6/E7/E1 fragments. The sample-derived E7 carries a real **L28F** substitution relative to canonical RefSeq `NP_041326.1` (L28), which Vaxrank preserves verbatim rather than substituting reference sequence. Without an explicit `TumorSpecificityAttestation`, Vaxrank admits **0 of 13** predictions (`rna_is_not_tumor_specificity`). With an explicit viral attestation and `allow_partial=False`, Vaxrank admits **exactly 1 of 13** (the complete 98-aa E7 ORF) and holds out all 12 partial fragments. On SiHa's homozygous Class I genotype (`HLA-A*24:02`, `HLA-B*40:02`, `HLA-C*03:04`), NetMHCpan 4.2c identifies 7 predicted 9-mer epitopes with **0 exact matches** in the human GRCh38 proteome (1 strong binder ≤ 50 nM, 4 binders ≤ 500 nM), led by the canonical HPV16 E7 49–57 epitope **`RAHYNIVTF`** (**IC50 = 38.55 nM**, presentation score **0.6847**, `HLA-C*03:04`).
+In **SiHa (`GSM4785628`)**, Isovar's bounded 23-fragment RNA slice yields 13 viral coding predictions: one complete 98-aa HPV16 E7 ORF carrying the sample's L28F substitution relative to RefSeq `NP_041326.1`, plus 12 partial fragments. Without an explicit attestation, Vaxrank admits 0 of 13 (`rna_is_not_tumor_specificity`). With a viral attestation and `allow_partial=False`, it admits only the complete 98-aa E7 ORF (preserving L28F) and holds out all 12 partials. On SiHa's homozygous HLA genotype (`HLA-A*24:02`, `HLA-B*40:02`, `HLA-C*03:04`), NetMHCpan 4.2c finds 7 9-mer epitopes with 0 exact GRCh38 self matches, led by the canonical HPV16 E7 49–57 epitope `RAHYNIVTF` (38.55 nM, presentation score 0.6847, `HLA-C*03:04`).
 
-### HCC1395/BL, COLO829/BL, Canine `WLOS_0001`, and Mouse `B16-F10`
+In **HCC1395/BL**, ONT cDNA (`SRR23456710`) reconstructs `PRDX5 p.F157L` (`chr11 g.64320895T>C`, 22 alt reads, 6 fragments, corroborated by proteogenomics [11]) while excluding untranslated `OSTC`. Eight of 17 predicted 9-mers are wild-type flanking peptides removed by exact GRCh38 self-matching; the best mutant 9-mer (`LLADPTGAL`, `HLA-B*08:01`) has IC50 = 6,518.20 nM and is withheld by the default `< 5,000 nM` cutoff. On ONT direct RNA (`SRR23456709`), despite 18 alt reads at `PRDX5`, Isovar produces 0 default translations and Vaxrank emits 0 peptides rather than falling back silently to DNA.
 
-- **HCC1395/BL (SEQC2 + `PRJNA934933` ONT cDNA vs. direct RNA):** On ONT cDNA (`SRR23456710`), Vaxrank reconstructs **`PRDX5 p.F157L`** (`chr11 g.64320895T>C`, 22 alt reads, 6 supporting fragments → `GKVRLLADPTGALGKETDLLLDDSL`, corroborated by proteogenomics [11]) while excluding untranslated `OSTC` (2 alt reads, 0 proteins). Of 17 predicted 9-mers, **8 flanking wild-type 9-mers** are screened out by exact GRCh38 self-proteome matching; the best mutant 9-mer (`LLADPTGAL`, `HLA-B*08:01`) has **IC50 = 6,518.20 nM** and is properly held out by the default `< 5,000 nM` cutoff (`0 ranked`). On ONT direct RNA (`SRR23456709`), despite 18 alt reads at `PRDX5`, Isovar emits 0 default translations and Vaxrank emits 0 vaccine peptides without silent DNA fallback.
-- **COLO829/BL (SMaHT + CCLE `SRR8615617`):** Seven of 8 somatic loci translate in RNA (`ARHGAP5`, `NAXD`, `SEMA4C`, `EPB41L2`, `SMG5`, `TNPO1`, `SYT14`) while `SH3BP4` and a cross-sample 0-RNA control remain excluded. Six of 7 RNA-translated variants produce `< 5,000 nM` NetMHCpan 9-mers, led by **`ARHGAP5 p.T437I`** (`337 alt reads`, `229 fragments`, **`EMKEKFKKI`**, `HLA-B*08:01`, **IC50 = 82.47 nM**, presentation **0.8804**, combined score `15.26`), followed by `NAXD p.P205S` (`VLTSNHVEF`, 834.67 nM), `SEMA4C p.R407W`, `EPB41L2 p.P568S`, `SMG5 p.P549L`, and `SYT14 p.S682F`. Across 22 predicted window epitopes, 11 flanking self 9-mers are screened out and 11 mutant non-self 9-mers are retained.
-- **Canine `WLOS_0001` (`CanFam3.1` / Ensembl 98):** From Gardner et al.'s matched-normal `TP53` call (`5:32563056 G>A`) and tumor RNA `SRR8691780`, Vaxrank reconstructs `RPILTIITLEDSSGNVLGRNSFEVCVCACPGRDRRTEEENFHKKGEPCP` (`297 alt / 107 ref` reads). Scoring on illustrative `DLA-88*501:01` and `DLA-88*034:01` (`mhcgnomes` native DLA parsing) screens out 13 wild-type 9-mers and yields best mutant 9-mer `NSFEVCVCA` (**IC50 = 8,572.35 nM**), properly withheld at `< 5,000 nM`.
-- **Mouse `B16-F10` (`GRCm38` / Ensembl 93, `H2-K*b`, `H2-D*b`):** Across the 5-variant Castle et al. fixture [13], unexpressed loci are filtered out and NetMHCpan 4.2c ranks **`Phip p.T441N`** (`17 alt reads`, 8-mer **`VIHAVNNM`** on `H2-K*b`, **IC50 = 470.34 nM**, presentation `0.4871`) ahead of **`Wdr13 p.S460I`** (`25 alt reads`, 9-mer `SAPVLDVIV` on `H2-D*b`, presentation `0.5371`).
+In **COLO829/BL** (SMaHT truth VCF + CCLE RNA `SRR8615617`), 7 of 8 somatic loci translate in RNA while `SH3BP4` and a 0-RNA cross-sample control are excluded. Six translated loci produce `< 5,000 nM` binders (Supplementary Table S2), led by `ARHGAP5 p.T437I` (337 alt reads, 229 fragments, `EMKEKFKKI`, `HLA-B*08:01`, 82.47 nM, presentation 0.8804) and `NAXD p.P205S` (`VLTSNHVEF`, 834.67 nM). Half of all 22 predicted window 9-mers (11/22) match the wild-type human proteome and are filtered out.
 
-### OncoRef CTA admission and exact non-CTA self-proteome enforcement
+Across non-human species, Vaxrank reconstructs mutant `TP53` (`5:32563056 G>A`, 297 alt / 107 ref RNA reads) in canine osteosarcoma **`WLOS_0001`** (`CanFam3.1` [12]), parses illustrative `DLA-88*501:01` and `DLA-88*034:01` via MHCgnomes, removes 13/17 wild-type 9-mers, and withholds best mutant 9-mer `NSFEVCVCA` (8,572.35 nM) at `< 5,000 nM`. In mouse **`B16-F10`** (`GRCm38`, `H2-K*b`, `H2-D*b` [13]), unexpressed loci are excluded and NetMHCpan 4.2c ranks `Phip p.T441N` (8-mer `VIHAVNNM`, 470.34 nM, `H2-K*b`) ahead of `Wdr13 p.S460I` (`SAPVLDVIV`, `H2-D*b`, presentation 0.5371).
 
-Evaluating seven shared-antigen cases against OncoRef `1.64.1` (`5.0 TPM` threshold) exercises all four safety outcomes (Table 3; Figure 4). Even after excluding all **2,698** OncoRef CTA source genes from self-reference screening, Vaxrank's exact non-CTA human proteome k-mer screen still removes **6 of 111 `PRAME` 9-mers** and **2 of 42 `MAGEA4` 9-mers** that occur verbatim in non-CTA normal human proteins—demonstrating why sequence-level self-screening remains indispensable even for canonically restricted CTAs.
+### OncoRef CTA admission and non-CTA self-screening
+
+Testing seven shared-antigen cases against OncoRef `1.64.1` at a `5.0 TPM` threshold exercises all four admission outcomes (Table 3; Figure 4). Even after excluding all 2,698 OncoRef CTA genes from the self-reference index, exact non-CTA proteome screening still removes 6 of 111 `PRAME` 9-mers and 2 of 42 `MAGEA4` 9-mers that occur verbatim in normal non-CTA human proteins.
 
 **Table 3.** OncoRef CTA admission outcomes and exact non-CTA self-proteome screening (`HLA-A*02:01`, `HLA-A*24:02`, `HLA-B*07:02`; `5.0 TPM` threshold).
 
 | Gene | Tumor TPM | OncoRef Status | Gate Outcome | Rationale Code | Best Non-CTA Epitope & Self Hits Removed |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`PRAME`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | **`NLTHVLYPV`** (`6.66 nM`, `A*02:01`); **6/111** 9-mers screened out |
-| **`MAGEA4`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | **`KVLEHVVRV`** (`13.34 nM`, pres `0.9884`, `A*02:01`); **2/42** screened out |
-| **`CTAG1B`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | **`RLLEFYLAM`** (`19.21 nM`, `A*02:01`; `APRGPHGGA` `B*07:02` pres `0.7859`); 0/39 |
+| **`PRAME`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | `NLTHVLYPV` (`6.66 nM`, `A*02:01`); **6/111** 9-mers screened out |
+| **`MAGEA4`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | `KVLEHVVRV` (`13.34 nM`, pres `0.9884`, `A*02:01`); **2/42** screened out |
+| **`CTAG1B`** | `25.0` | `canonical_default` | **Admitted** | `cta_canonical_expression_pass` | `RLLEFYLAM` (`19.21 nM`, `A*02:01`; `APRGPHGGA` `B*07:02`); 0/39 |
 | **`PRAME`** | `1.0` | `canonical_default` | **Held out** | `cta_expression_below_threshold` | Below quantitative expression threshold |
 | **`BIRC5`** | `25.0` | `excluded_normal_expression` | **Held out** | `cta_noncanonical_held_out` | Held for clinical review (normal-tissue expression) |
 | **`CTAG2`** | `25.0` | `excluded_somatic_leak` | **Held out** | `cta_noncanonical_held_out` | Held for clinical review (somatic-leak review gate) |
@@ -120,23 +167,17 @@ Evaluating seven shared-antigen cases against OncoRef `1.64.1` (`5.0 TPM` thresh
 
 ![Cross-Category Epitope Affinity Landscape and Exact Self-Proteome Safety Filtering](assets/technical-report/figures/fig4_epitope_landscape.svg)
 
-*Figure 4. Cross-category NetMHCpan 4.2c top non-self epitope affinity landscape (A) and exact host self-proteome filtering across all predicted window epitopes (B).*
+*Figure 4. Top non-self epitope affinity from NetMHCpan 4.2c across antigen categories (A) and the fraction of predicted window epitopes removed by exact host self-proteome matching (B).*
 
-## Multi-Modality Construct Engineering: SLP Pools, Joint mRNA Optimization, and Whole-Construct Audits
+### Multi-pool peptide formulation, mRNA junction optimization, and audits
 
-*Results*
-
-Selecting ranked antigens is only half of clinical vaccine manufacturing. Synthesized peptide vaccines must be partitioned across anatomical injection pools to avoid MHC-loading competition and disulfide cross-linking, while concatenated mRNA vaccines must avoid creating immunogenic chimeric neo-junctions and synthesis-blocking nucleotide motifs (Figure 5; Table 4).
+We evaluated construct design on 9 assembled 25-aa SLPs (the 6 ranked COLO829 somatic peptides plus 25-aa windows around the top epitopes of admitted `PRAME`, `MAGEA4`, and `CTAG1B`; Figure 5; Table 4). Splitting the 9 peptides from 1 pool into 2 pools cuts same-MHC-allele binder pairs by 70% (`10 → 3`) with low GRAVY (`0.11`) and charge (`0.04`) spread. Splitting into 3 pools eliminates all same-allele pairs (`10 → 0`) and reduces maximum cysteine-containing peptides per pool from 3 to 1. Scalar `topiary.peptide_properties()` matches batch DataFrame manufacturability scoring on 9 of 9 constructs.
 
 ![Multi-Modality Construct Engineering: SLP Formulation Pooling and Joint mRNA Junction Optimization](assets/technical-report/figures/fig5_construct_design_and_pooling.svg)
 
-*Figure 5. Multi-modality construct engineering on COLO829 and admitted CTA antigens. (A) Multi-pool SLP formulation eliminates same-MHC-allele binder pairs (`10 → 0`) and disperses cysteine-containing peptides (`3 → 1`) by 3 pools. (B) Held-Karp exact DP joint antigen-order and per-junction linker optimization eliminates strong neo-junction binders (`2 → 0`) and halves total mild+strong junction binders (`4 → 2`) on a 5-antigen FixVac-style mRNA construct.*
+*Figure 5. Construct design benchmarks on COLO829 and CTA antigens. (A) Multi-pool SLP partitioning eliminates same-MHC-allele collisions (`10 → 0`) and spreads cysteine-containing peptides (`3 → 1`) by 3 pools. (B) Joint Held-Karp DP antigen-order and linker optimization eliminates strong neo-junction binders (`2 → 0`) and halves total mild+strong binders (`4 → 2`) on a 5-antigen FixVac-style mRNA construct.*
 
-### Multi-pool SLP formulation and scalar `topiary.peptide_properties`
-
-Partitioning **9 assembled 25-aa SLPs** (the 6 ranked COLO829 somatic SLPs plus the top 25-aa windows of admitted `PRAME`, `MAGEA4`, and `CTAG1B`) with `PeptidePoolPolicy` across 1 to 4 injection pools demonstrates rapid elimination of formulation collisions (Table 4). Moving from 1 pool to 2 pools cuts same-MHC-allele binder pairs by **70%** (`10 → 3`) with tight GRAVY (`0.11`) and net-charge (`0.04`) balance; moving to 3 pools eliminates **100%** of same-allele pairs (`10 → 0`) and reduces maximum cysteine-containing peptides per pool from **3 to 1** (eliminating intra-pool disulfide pairing). Per-peptide manufacturability scoring (`ManufacturabilityScores.from_amino_acids`) delegates directly to Topiary `5.128.0`'s pure-Python scalar `peptide_properties()` helper, achieving **9/9 exact parity** with vectorized DataFrame batch evaluation with zero DataFrame allocation overhead.
-
-**Table 4.** Multi-pool SLP formulation sweep on 9 COLO829 + admitted CTA 25-mer constructs (`PeptidePoolPolicy` defaults, pH 7.0).
+**Table 4.** Multi-pool SLP partitioning of 9 COLO829 + admitted CTA 25-mer constructs (`PeptidePoolPolicy` defaults, pH 7.0).
 
 | Pools | Constructs | Same-Allele Pairs (1-Pool → Partitioned) | Max Cys / Pool | GRAVY / Charge Spread |
 | :--- | :--- | :--- | :--- | :--- |
@@ -145,61 +186,30 @@ Partitioning **9 assembled 25-aa SLPs** (the 6 ranked COLO829 somatic SLPs plus 
 | `3` | `9` | `10 → 0` (**-100%**) | `1` | `0.110` / `0.350` |
 | `4` | `9` | `10 → 0` (**-100%**) | `1` | `0.540` / `0.500` |
 
-### Joint mRNA antigen-order and linker optimization, CDS QC, and CodonFM
+Assembling the top 5 COLO829 somatic antigens (`ARHGAP5`, `NAXD`, `SEMA4C`, `EPB41L2`, `SMG5`) into a FixVac-style mRNA construct (`tPA` signal peptide, linkers, `HLA_B` MITD, `HBB` 5' UTR, `HBB_FI` 3' UTR, 120-nt poly(A)) with a fixed `(G4S)2` linker in ranked order creates 2 strong (≤ 0.5% rank) and 4 mild+strong (≤ 2.0% rank) chimeric neo-junction 9-mers. Swapping linkers while keeping the original order still leaves 2 strong and 4 mild+strong binders. Joint Held-Karp DP optimization reorders the antigens (`SMG5`, `SEMA4C`, `NAXD`, `EPB41L2`, `ARHGAP5`) and selects per-junction linkers (`AAA`, `G3S`, `G3S`, `G3S`, `G3S`), eliminating both strong neo-junction binders (`2 → 0`) and halving mild+strong binders (`4 → 2`). The resulting `1,107 nt` mRNA (`669 nt` CDS, `222 aa`) passes independent Biotite translation verification with 0 T7 terminators, 0 synthesis flags, 11.96% uridine (`UU = 6`), max homopolymer 6 nt, 70.6% GC (44–86% windows), and CAI 1.000.
 
-Assembling the top 5 ranked COLO829 somatic antigens (`ARHGAP5`, `NAXD`, `SEMA4C`, `EPB41L2`, `SMG5`) into a FixVac-style concatenated mRNA construct (`tPA` signal peptide + 5 antigens + linkers + `HLA_B` MITD + `HBB` 5' UTR + tandem `HBB_FI` 3' UTR + 120-nt poly(A)) under NetMHCpan 4.2c reveals why joint optimization outperforms linker swapping alone:
+Running `vaxrank audit` on the top 3 assembled 25-aa COLO829 SLPs returns `predictions_returned` (17 9-mers assessed per construct) while listing all three proteolytic compartments (`proteasomal`, `extracellular_serum`, `endolysosomal`) as explicitly unassessed until site-resolved cleavage observations are supplied.
 
-- **Shared `(G4S)2` linker in ranked order:** creates **2 strong** (≤ 0.5% rank) and **4 total mild+strong** (≤ 2.0% rank) chimeric neo-junction 9-mers across antigen and trafficking boundaries.
-- **Per-junction linker swap in fixed order:** retains **2 strong** and **4 mild+strong** binders because fixed antigen adjacency constrains the boundary flanking residues.
-- **Joint Held-Karp exact DP (`optimize_order=True`, `optimize_linkers=True`):** reorders the 5 antigens (`SMG5`, `SEMA4C`, `NAXD`, `EPB41L2`, `ARHGAP5`) and selects per-junction linkers (`AAA`, `G3S`, `G3S`, `G3S`, `G3S`), **eliminating 100% of strong neo-junction binders (`2 → 0`)** and cutting total mild+strong junction binders by **50% (`4 → 2`)**.
-- **CDS sequence QC and independent Biotite verification:** The resulting `1,107 nt` mRNA (`669 nt` CDS / `222 aa` encoded protein) passes independent Biotite reverse-complement/translation verification (`validate_translated_construct`), with **0 T7 terminators**, **0 synthesis flags**, uridine fraction **11.96%** (`UU = 6`), max homopolymer **6 nt**, GC **70.6%** (windowed 44–86%), and CAI **1.000**. For expression-tuned mRNA design beyond DnaChisel, Vaxrank `v3.108+` also provides an opt-in isolated subprocess backend (`--mrna-codon-method codonfm`) supporting all six published NVIDIA Encodon checkpoints (`80m` through `5b-cdwt`) in `rerank` and `iterative` modes with strict amino-acid translation verification.
+### Cis-phasing, germline self-screening, and clinical evidence states
 
-### Whole-construct safety, cleavage, and half-life auditing (`vaxrank audit`)
-
-Separating construct auditing from biological ranking prevents uncalibrated pharmacokinetic heuristics from distorting epitope selection. Running `audit_construct_sequence` (`vaxrank audit`) on the top 3 assembled 25-aa COLO829 SLPs (`peptide_001_ARHGAP5_SNV`, `peptide_002_NAXD_SNV`, `peptide_003_SEMA4C_SNV`) returns `predictions_returned` (`17` 9-mer ligands assessed across each complete final construct) while explicitly recording all three proteolytic compartments (`proteasomal`, `extracellular_serum`, `endolysosomal`) in `unassessed_processing_compartments` until site-resolved `CleavageProfile` observations are supplied. Optional whole-peptide serum/blood half-life prediction integrates cleanly through Topiary's allele-free `predict_from_named_peptides` interface (`vaxrank/construct_half_life.py`) with zero default biological ranking weight.
-
-## Genomic Phasing, Germline Proteome Safety, and Assay-Honest Clinical Evidence
-
-*Results*
-
-Four recurrent clinical failure modes in cancer vaccine pipelines arise upstream or downstream of MHC prediction: split cis-somatic MNVs, unphased same-codon variants, patient germline polymorphisms absent from the reference genome, and underpowered normal or follow-up biopsies collapsed to zero (Figure 6).
+Four additional safety checks address common upstream and downstream pitfalls (Figure 6):
 
 ![Genomic Phasing, Germline Proteome Overlay, and Assay-Honest Clinical Evidence Gating](assets/technical-report/figures/fig6_phasing_germline_and_longitudinal.svg)
 
-*Figure 6. Genomic phasing, germline self-proteome screening, and assay-honest clinical evidence states. (A) Real COLO829 cis-MNVs (`PTBP3`, `KATNA1`), fail-closed DNA-only unphased same-codon guard, and patient germline `PRC1 p.Y511C` self-screening. (B) Matched-normal coverage adequacy and longitudinal persistence states explicitly separate adequate zero from low-coverage or unassessed libraries.*
+*Figure 6. Genomic phasing, germline self-screening, and clinical evidence states. (A) COLO829 cis-MNV collapse (`PTBP3`, `KATNA1`), unphased same-codon DNA guard, and germline `PRC1 p.Y511C` screening. (B) Matched-normal coverage adequacy and longitudinal persistence states keep adequate zero separate from low-coverage or unassessed biopsies.*
 
-- **Cis-somatic MNV collapse (`COLO829 PTBP3` and `KATNA1`):** Standard VCF callers emit adjacent UV-induced dipyrimidine substitutions as two separate SNV rows. On `PTBP3` (`chr9:112297849 G>A` + `chr9:112297850 G>A`), independent annotation predicts two nonexistent ghost substitutions (`p.P43L`, `p.P43S`); Vaxrank + Varcode `14.7.2` (`collapse_cis=True`, `top_collapsed_effect_for_variant`) collapses both records into **1 joint entry** (`p.P43F`). On `KATNA1` (`chr6:149603275 G>A` + `chr6:149603276 G>A`), cis collapse eliminates the ghost `p.P241S` call and emits the true `p.P241L` protein sequence with an exact cis-aware wild-type comparator.
-- **Unphased same-codon fail-closed guard:** When two somatic variants land in the same coding codon on a DNA-only/fallback path without molecular phasing (`reconcile_cis_somatic_isovar_results(..., allow_dna_only_fallback=True)`), Vaxrank skips **2/2** unphased variants (`0` ghost peptides emitted) and emits an explicit warning rather than fabricating single-SNV peptides.
-- **Patient germline self-proteome overlay (`COLO829 PRC1 p.Y511C`):** On `PRC1` (`chr15:90970444 T>C`), the germline-translated 9-mer `GTVCHSPVS` is absent from canonical GRCh38 (`ReferenceProteome.contains("GTVCHSPVS") == False`), causing reference-only pipelines to misclassify patient self as foreign. Attaching `GermlineProteomeOverlay.from_variants([germ])` catches `GTVCHSPVS` (`True`) without mutating the shared Ensembl cache while preserving the compound somatic neoepitope `PIFEGTVCH` (`False`).
-- **Matched-normal coverage adequacy and longitudinal persistence (`v3.95–3.107`):** `summarize_normal_assessment` and `adjudicate_somatic_attestation_with_normal` strictly distinguish `0/45x` normal DNA (`zero_alt_adequate_coverage`, `admitted`, 0 flags) from underpowered `0/4x` normal DNA (`low_coverage`, explicit `matched_normal_dna_low_coverage` review flag) and `4/50x` normal alt support (`observed_alt_support`, automatically `held_out`). Across longitudinal biopsies (`summarize_observations`), persistent `ARHGAP5_SNV` (`T0=0.88 → T2=0.81`) is separated from site-matched adequately powered loss (`SMG5_SNV`, `T0=0.42 → T2=0.0` at `60x`), while qualitative detection with unknown CCF followed by an underpowered `0/3x` biopsy (`NAXD_SNV`) remains `latest_unassessed` with `presence_only_ccf_unknown=True` and `region_mean=None`—never silently acquiring a false CCF of `0.0`.
+- **Cis-somatic MNV collapse:** On COLO829 `PTBP3` (`chr9:112297849 G>A` + `112297850 G>A`), independent variant annotation produces two nonexistent substitutions (`p.P43L`, `p.P43S`); Vaxrank + Varcode `14.7.2` collapses both records into the true single change `p.P43F`. On `KATNA1` (`chr6:149603275 G>A` + `149603276 G>A`), cis collapse removes the ghost `p.P241S` call and emits `p.P241L`.
+- **Unphased same-codon guard:** When two somatic SNVs fall in the same codon on a DNA-only fallback path without phasing (`allow_dna_only_fallback=True`), Vaxrank skips 2 of 2 unphased variants (0 ghost peptides emitted) with a warning.
+- **Germline proteome overlay:** On COLO829 `PRC1` (`chr15:90970444 T>C`, germline `p.Y511C`), the patient germline 9-mer `GTVCHSPVS` is absent from canonical GRCh38 (`False`). Attaching `GermlineProteomeOverlay` catches `GTVCHSPVS` (`True`) while keeping the compound somatic epitope `PIFEGTVCH` (`False`).
+- **Matched-normal and longitudinal evidence:** Normal DNA with `0/45x` coverage is marked `zero_alt_adequate_coverage` (`admitted`, 0 flags), underpowered `0/4x` is flagged `low_coverage` (`matched_normal_dna_low_coverage`), and `4/50x` alt support is automatically `held_out` (`observed_alt_support`). Across longitudinal biopsies, persistent `ARHGAP5_SNV` (`T0=0.88 → T2=0.81`) and adequately powered loss (`SMG5_SNV`, `0.42 → 0.0` at `60x`) are separated from qualitative detection followed by an underpowered `0/3x` biopsy (`NAXD_SNV`), which stays `latest_unassessed` (`presence_only_ccf_unknown=True`, `region_mean=None`) rather than acquiring a false CCF of `0.0`.
 
-## Discussion and Scientific Limitations
+## Limitations
 
 *Discussion*
 
-Vaxrank 3.x demonstrates that rigorous scientific boundaries—separating genomic alteration, RNA translation, MHC presentation, normal-tissue safety, and manufacturing—can be engineered into a fast, reproducible, multi-species vaccine-design engine without sacrificing clinical usability. At the same time, four fundamental scientific limitations must remain front and center in clinical review:
+It is important to note that predicted MHC binding and presentation remain only a loose proxy for T-cell immunogenicity [1]. Even when a peptide is genuinely presented by a patient's MHC molecules, current models cannot reliably predict whether a patient has reactive T-cell receptors or whether vaccination will generate an effective anti-tumor response.
 
-1. **In silico presentation is not T-cell immunogenicity.** Predicted MHC affinity (`IC50`), eluted-ligand presentation scores, Hitlist MS observations, and proteasomal cleavage annotations enrich for presented pMHC complexes but do not establish TCR repertoire availability, priming efficiency, or tumor lysis.
-2. **RNA read support is not protein copy number or clonal uniformity.** Short-read RNA depth reflects library preparation, tumor purity, and nonsense-mediated decay rather than steady-state protein abundance; direct DNA CCF clonality (`--tumor-purity`, `--cn-segments`), tumor single-cell expression (`scrna_tumor`), and MHC/APM-loss screening (`apm_variants`, `mhc_expression`) should be integrated whenever available.
-3. **Reference and genotype completeness govern safety claims.** Exact self-proteome screening is bounded by the supplied assembly-matched annotation and patient germline VCF (for instance, the compact canine `WLOS_0001` fixture screens only three `TP53` transcripts, and non-human or Class II binding models remain less densely trained than human Class I models).
-4. **Pharmacokinetic and expression models remain advisory.** Whole-construct serum half-life estimates and deep codon language models (CodonFM) are valuable formulation and expression aids, but neither replaces empirical stability, solubility, or protein-expression validation.
-
-## Detailed Methods
-
-*Methods*
-
-### Unified antigen data model and admission contracts
-
-Every antigen source—VCF + RNA BAM (`isovar`), DNA-only fallback (`varcode`), LENS/pVACseq/Exacto external reports, viral RNA ORFs, OncoRef CTAs, or native `EpitopeDataset` archives—normalizes onto `VaccineAntigen` (`vaxrank/vaccine_antigen.py`). `TargetableMask` records zero-based, half-open amino-acid intervals carrying tumor-targetable sequence (mutated residues for SNVs/indels/frameshifts, junction-spanning spans for SVs/fusions, and full coding spans for admitted viral/CTA ORFs). `TumorSpecificityAttestation` records status (`admitted`, `held_out`, `overridden`), evidence kind, source provenance, and quantitative `TumorSpecificityEvidence` records.
-
-### Scoring DSL, self-proteome indexing, and FASTA/replay contracts
-
-Epitope filtering and scoring execute through Topiary `5.128.0`'s declarative DSL (`vaxrank/epitope_dsl.py`), supporting named policies (`openvax-v1`, `presentation-v1`, `presentation-ba-v1`, `presentation-ba-cterm-v1`) and Hitlist `2.3+` MS provenance gating. Exact host self-screening builds a compact k-mer index (`vaxrank/reference_proteome.py`) across all translated biotypes of the assembly-matched Ensembl release, optionally augmented by `GermlineProteomeOverlay` (patient germline translations) and `orfdata` bundled ncORFs without mutating shared caches. Construct antigen identifiers (`vaxrank/vaccine_library.py`, `vaxrank/assembly_antigens.py`) use a unified space- and parenthesis-free grammar (`GENE_SNV`, `GENE_SNV_1:100_A>T`, `XAGE1A_CTA/XAGE1B_CTA`, `SVGENE_SV_BND`) with `;`-delimited FASTA header fields (`antigens=`, `genes=`) across both peptide and mRNA writers, while `vaxrank/construct_replay.py` preserves offline checksum-verified replay of both current and pre-3.108.3 historical native archives.
-
-### Multi-modality construct assembly and optimization
-
-- **Peptide constructs (`vaxrank/peptide.py`, `vaxrank/peptide_pools.py`):** Support SLP (`mutation_spanning`), minimal-epitope, and concatenated multi-epitope modes. Multi-pool partitioning minimizes a deterministic weighted objective over same-MHC-allele competitor pairs (strong ≤ 0.5% rank weight 3.0, medium ≤ 2.0% rank weight 1.0, allele competition weight 100.0), intra-pool cysteine pairs (weight 10.0), max 7-mer GRAVY variance (weight 2.0), and Henderson-Hasselbalch net-charge variance at formulation pH (weight 1.0) under balanced pool cardinalities.
-- **mRNA constructs (`vaxrank/mrna.py`, `vaxrank/junction_swap.py`, `vaxrank/mrna_cds.py`):** Support FixVac/iNeST modular architectures (5' UTR, signal peptide, concatenated antigens with per-junction linkers, MITD trafficking domain, 3' UTR, segmented or unsegmented poly(A)). Joint antigen-order and linker optimization solves exact Held-Karp dynamic programming (`n ≤ 12`, 2-opt/Or-opt above) over precomputed `(antigen_i, linker, antigen_j)` junction neo-epitope costs. CDS optimization supports DnaChisel (GC/uridine/homopolymer/T7/restriction constraints), LinearDesign, and opt-in isolated CodonFM (Encodon `80m`–`5b-cdwt`), followed by independent Biotite translation validation.
+Similarly, tumor RNA read counts reflect library depth, tumor purity, and transcript decay rather than steady-state protein abundance, so clonality estimates (`--tumor-purity`, `--cn-segments`), single-cell expression, and MHC/antigen-processing loss checks should be included whenever available. Exact self-proteome screening is only as complete as the reference annotation and germline calls supplied (for example, the compact canine `WLOS_0001` fixture screens only three `TP53` transcripts, and non-human or Class II predictors are less densely trained than human Class I models). Finally, whole-peptide half-life predictions and codon language models (CodonFM) are formulation aids rather than substitutes for wet-lab validation.
 
 <!-- PART: SUPPLEMENT -->
 
@@ -207,7 +217,7 @@ Epitope filtering and scoring execute through Topiary `5.128.0`'s declarative DS
 
 *Supplementary Information*
 
-**Table S1.** Summary of all eleven reproducible benchmark modules in `examples/whitepaper/benchmark_results.json` (`vaxrank 3.109.0`, NetMHCpan 4.2c).
+**Table S1.** Summary of all eleven benchmark modules in `examples/whitepaper/benchmark_results.json` (NetMHCpan 4.2c).
 
 | Module | Benchmark | Primary Quantitative Result | Safety / Audit Contract Verified |
 | :--- | :--- | :--- | :--- |
@@ -223,7 +233,7 @@ Epitope filtering and scoring execute through Topiary `5.128.0`'s declarative DS
 | 10 | Matched-Normal & Longitudinal | `0/45x` adequate vs `0/4x` low-cov flag vs `4/50x` held out; `NAXD` unknown CCF preserved | Never conflates underpowered or unassessed libraries with zero |
 | 11 | Whole-Construct Audit | 3/3 COLO829 SLPs audited (`17` 9-mer ligands each) | Processing compartments explicitly marked unassessed without site-resolved cleavage |
 
-**Table S2.** COLO829/BL top ranked somatic neoantigens (`SMaHT` VCF + `CCLE SRR8615617`, NetMHCpan 4.2c, `HLA-A*01:01`, `HLA-B*08:01`, `HLA-B*40:02`, `HLA-C*03:04`, `HLA-C*07:06`).
+**Table S2.** Ranked COLO829/BL somatic neoantigens (`SMaHT` VCF + `CCLE SRR8615617`, NetMHCpan 4.2c, `HLA-A*01:01`, `HLA-B*08:01`, `HLA-B*40:02`, `HLA-C*03:04`, `HLA-C*07:06`).
 
 | Rank | Gene & Variant Effect | Alt RNA Reads (Fragments) | Best Non-Self 9-mer (Allele) | Affinity IC50 (nM) | Presentation Score |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -236,32 +246,32 @@ Epitope filtering and scoring execute through Topiary `5.128.0`'s declarative DS
 
 <!-- PART: APPENDICES -->
 
-## Appendix A: Modality Registry, CLI Contract, and Reproducibility
+## Appendix A: Reproducibility and CLI Contracts
 
 *Appendix A*
 
-### Single-source modality registry and CLI surfaces
+### Modality registry and explicit input checks
 
-Vaxrank `3.109.0` centralizes vaccine modalities in `vaxrank/modalities.py::known_modalities()` (`peptide`, `mrna`), wired uniformly across argument parsing, construct dispatch, config schema validation, replay identity tracking (including `--mrna-codonfm-model` and `--mrna-codonfm-mode`), `vaxrank compare`, and clinical reporting. Explicit input validation rejects silent no-ops—for example, passing `--num-epitopes-per-vaccine-peptide` on `--input-pvacseq` (where pVACseq supplies no flanking source window, so `source_sequence == peptide` and each construct holds at most one epitope peptide) raises an immediate `ValueError`.
+Supported vaccine modalities (`peptide`, `mrna`) are defined in one place (`vaxrank/modalities.py::known_modalities()`) and shared across CLI parsing, construct assembly, YAML validation, replay identity tracking, and reporting. Silent no-op combinations are rejected early—for instance, passing `--num-epitopes-per-vaccine-peptide` with `--input-pvacseq` raises an immediate `ValueError`, because pVACseq exports provide no flanking protein window (`source_sequence == peptide`). Construct antigen names follow a space- and parenthesis-free grammar (`GENE_SNV`, `XAGE1A_CTA/XAGE1B_CTA`) with `;`-delimited FASTA header fields (`antigens=`, `genes=`), while `vaxrank/construct_replay.py` remains compatible with older saved archives.
 
-### Reproducing benchmarks, figures, technical report, and snapshot preprint
+### Reproducing benchmarks, figures, and PDFs
 
-All benchmark numbers in `examples/whitepaper/benchmark_results.json`, all six vector SVG figures in `docs/assets/technical-report/figures/`, the living Technical Report PDF, and the frozen XeLaTeX snapshot preprint PDFs are deterministically reproducible from the repository:
+All numbers in `examples/whitepaper/benchmark_results.json`, all six vector SVGs in `docs/assets/technical-report/figures/`, the living Technical Report PDF, and the frozen preprint PDFs can be reproduced from the repository:
 
 ```bash
-# 1. Re-run all 11 benchmarks + 6 vector SVG figures with NetMHCpan 4.2c
+# 1. Run all 11 benchmarks and export all 6 SVG figures with NetMHCpan 4.2c
 python examples/whitepaper/run_benchmarks.py --predictor netmhcpan
 
-# Fast offline CI smoke verification (RandomBindingPredictor, writes to /tmp)
+# Fast offline smoke verification (RandomBindingPredictor, writes to /tmp)
 python examples/whitepaper/run_benchmarks.py --offline-smoke --output-dir /tmp/vaxrank-smoke
 
 # 2. Rebuild the living Technical Report PDF (WeasyPrint)
 DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib python scripts/build_technical_report.py
 
-# 3. Rebuild the frozen XeLaTeX snapshot preprint PDFs (main, supplement, combined)
+# 3. Rebuild the frozen XeLaTeX preprint PDFs (main, supplement, combined)
 python preprint/build_preprint.py --sync-figures
 
-# 4. Run full lint, static typing, and test verification
+# 4. Run lint, static type checks, and tests
 ./lint.sh && ./test.sh
 ```
 
@@ -270,7 +280,7 @@ python preprint/build_preprint.py --sync-figures
 *Back matter*
 
 1. Rubinsteyn, A., Hodes, I., Kodysh, J. & Hammerbacher, J. Vaxrank: A computational tool for designing personalized cancer vaccines. *bioRxiv* 142919 (2017). https://doi.org/10.1101/142919
-2. Saxena, M., Marron, T. U., Kodysh, J., Finnigan, J. P., Gleeson, E. M., Kamphorst, A. O., Tuballes, K., Guo, R., Sabado, R. L., Meseck, M., O'Donnell, T., Sebra, R. P., Parekh, S., Gnjatic, S., Rubinsteyn, A., Hammerbacher, J. & Bhardwaj, N. Personalized cancer vaccine PGV001 in patients with high-risk malignancies: Phase I clinical trial results. *Cancer Discovery* (2025).
+2. Saxena, M., Marron, T. U., Kodysh, J., Finnigan, J. P., Gleeson, E. M., Kamphorst, A. O., Tuballes, K., Guo, R., Sabado, R. L., Meseck, M., O'Donnell, T., Sebra, R. P., Parekh, S., Gnjatic, S., Rubinsteyn, A., Hammerbacher, J. & Bhardwaj, N. Personalized cancer vaccine PGV001 in patients with high-risk malignancies: Phase I clinical trial results. *Cancer Discovery* 15(5), 930–947 (2025).
 3. Kodysh, J. & Rubinsteyn, A. OpenVax: An open-source computational pipeline for cancer neoantigen prediction. *Methods in Molecular Biology* 2120, 147–160 (2020). https://doi.org/10.1007/978-1-0716-0327-7_10
 4. Sahin, U. et al. Personalized RNA mutanome vaccines mobilize poly-specific therapeutic immunity against cancer. *Nature* 547, 222–226 (2017).
 5. Ott, P. A. et al. An immunogenic personal neoantigen vaccine for patients with melanoma. *Nature* 547, 217–221 (2017).

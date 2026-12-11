@@ -37,11 +37,11 @@ OUT_SUPP_PDF = PREPRINT_DIR / "vaxrank-preprint-supplement.pdf"
 OUT_COMBINED_PDF = PREPRINT_DIR / "vaxrank-preprint-combined.pdf"
 
 SUPPLEMENT_MARKER = "<!-- PART: SUPPLEMENT -->"
-TAG = "v3.109.0"
-TITLE_TEXT = "Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design Across the OpenVax Stack"
+TAG = "v3.109.1"
+TITLE_TEXT = "Vaxrank: Designing personalized cancer vaccines"
 SUBTITLE_TEXT = (
-    "Evidence-separated antigen admission, self-proteome safety, and multi-modality construct "
-    "engineering evaluated across seven public cohorts and three species"
+    "Selecting tumor antigens and designing peptide and mRNA vaccines from "
+    "somatic variants, tumor RNA, and MHC binding predictions"
 )
 AUTHORS_TEXT = (
     "Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, "
