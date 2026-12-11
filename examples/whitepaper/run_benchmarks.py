@@ -1215,7 +1215,7 @@ def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
     ax.text(
         0.5,
         0.928,
-        "Strict separation of genomic consequence, RNA translation, MHC presentation, tissue safety, and clinical vaccine assembly",
+        "Modular OpenVax libraries for genome annotation, tumor RNA assembly, MHC prediction, self-screening, and vaccine construct design",
         ha="center",
         va="center",
         fontsize=9,
@@ -1254,9 +1254,9 @@ def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
         0.04,
         0.82,
         0.18,
-        f"Vaxrank ({versions['vaxrank']}) — Unified Multi-Modality Vaccine Design & Audit Engine",
-        "VaccineAntigen admission (SNV/indel/cis-MNV/SV/viral/CTA/ncORF)  •  Germline-aware self-proteome & HPA IHC gating\n"
-        "Longitudinal/scRNA support  •  Peptide pools & mRNA DP junctions (DnaChisel/CodonFM/Biotite)  •  vaxrank audit + replay",
+        f"Vaxrank ({versions['vaxrank']}) — Antigen Ranking, Self-Screening & Vaccine Construct Design",
+        "Somatic SNV/indel/MNV/fusion, viral & CTA ranking  •  Germline-aware exact self-proteome & normal-tissue screening\n"
+        "Multi-pool SLP formulation & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite)  •  Reports & offline replay",
         "#ffedd5",
         "#c2410c",
         title_color="#7c2d12",
@@ -1281,6 +1281,93 @@ def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
     ax.annotate("", xy=(0.66, 0.222), xytext=(0.675, 0.728), arrowprops=dict(**dashed_kw, connectionstyle="arc3,rad=-0.08"))
 
     fig.tight_layout(pad=0.3)
+    fig.savefig(out_path, format="svg", bbox_inches="tight")
+    plt.close(fig)
+
+
+def _render_fig2_hcc1395_full_exome(out_path: Path, hcc_exome: dict[str, Any]):
+    """Figure 2: Full-exome SEQC2 HCC1395 v1.2 variant funnel and ranked binder breakdown."""
+    _setup_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.18, 1.0]})
+
+    # Panel A: Variant-to-neoantigen funnel (log scale)
+    stages = [
+        "WGS truth calls\n(SNV + indel)",
+        "Exonic variants\n(protein-coding exons)",
+        "Translated coding\n(12 cis-guard skipped)",
+        "Ranked neoantigens\n(non-self <5000 nM)",
+        "Binders\n(IC50 <= 500 nM)",
+        "Strong binders\n(IC50 <= 50 nM)",
+    ]
+    counts = [
+        hcc_exome["total_wgs_variants"],
+        hcc_exome["exonic_variants"],
+        hcc_exome["translated_coding_variants"],
+        hcc_exome["ranked_candidates"],
+        hcc_exome["binders_variants_le_500nm"],
+        hcc_exome["strong_binders_variants_le_50nm"],
+    ]
+    colors = ["#94a3b8", "#64748b", "#3b82f6", "#0d9488", "#0f766e", "#1b4f72"]
+    y = np.arange(len(stages))[::-1]
+    ax1.barh(y, counts, height=0.58, color=colors)
+    ax1.set_xscale("log")
+    for yi, c in zip(y, counts):
+        ax1.text(c * 1.22, yi, f"{c:,}", va="center", ha="left", fontsize=8.4, fontweight="bold", color="#0f172a")
+    ax1.set_yticks(y)
+    ax1.set_yticklabels(stages, fontsize=8.2)
+    ax1.set_xlabel("Variants (log scale)")
+    ax1.set_xlim(1, max(counts) * 6.5)
+    ax1.set_title("A. SEQC2 HCC1395 v1.2 Whole-Genome to Neoantigen Funnel")
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+    ax1.grid(axis="x", linestyle=":", alpha=0.45)
+
+    # Panel B: Ranked neoantigens by variant class + exact self-proteome note
+    by_type = hcc_exome["ranked_by_effect_type"]
+    t_order = [("Substitution", "Missense SNV"), ("FrameShift", "Frameshift"), ("Deletion", "In-frame del"), ("StopLoss", "Stop-loss")]
+    t_labels = [lbl for _, lbl in t_order]
+    t_counts = [int(by_type.get(k, 0)) for k, _ in t_order]
+    t_colors = ["#2563eb", "#dc2626", "#d97706", "#7c3aed"]
+    x2 = np.arange(len(t_labels))
+    bars = ax2.bar(x2, t_counts, width=0.56, color=t_colors)
+    for bar, val in zip(bars, t_counts):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val + 2.5, str(val), ha="center", va="bottom", fontsize=8.6, fontweight="bold", color="#0f172a")
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(t_labels, fontsize=8.4)
+    ax2.set_ylabel("Ranked Neoantigen Candidates")
+    ax2.set_ylim(0, max(t_counts + [20]) * 1.24)
+    ax2.set_title("B. Ranked Candidates by Variant Class (NetMHCpan 4.2c)")
+    ax2.spines["top"].set_visible(False)
+    ax2.spines["right"].set_visible(False)
+    ax2.grid(axis="y", linestyle=":", alpha=0.45)
+
+    self_n = hcc_exome["window_epitopes_self_filtered"]
+    tot_n = hcc_exome["window_epitopes_total"]
+    pct_self = (self_n / tot_n * 100.0) if tot_n else 0.0
+    note = (
+        f"GRCh38 self: {self_n}/{tot_n} ({pct_self:.1f}%) removed\n"
+        f"Cis-guard: {hcc_exome['skipped_unphased_same_codon']} same-codon SNVs (6 genes)\n"
+        f"Top: OR51L1 stop-loss (5.5 nM, HLA-B*08:01)"
+    )
+    ax2.text(
+        0.97,
+        0.68,
+        note,
+        transform=ax2.transAxes,
+        ha="right",
+        va="top",
+        fontsize=7.6,
+        color="#1e293b",
+        bbox=dict(boxstyle="round,pad=0.4", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+    )
+
+    fig.suptitle(
+        "Figure 2. Full-Exome SEQC2 HCC1395 v1.2 Evaluation with NetMHCpan 4.2c",
+        fontsize=11.5,
+        fontweight="bold",
+        y=1.01,
+    )
+    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
@@ -1531,91 +1618,203 @@ def _render_fig4_epitope_landscape(out_path: Path, results: dict[str, Any], back
     plt.close(fig)
 
 
-def _render_fig5_construct_design_and_pooling(out_path: Path, construct_design: dict[str, Any]):
-    """Figure 5: Multi-pool SLP formulation & mRNA joint junction optimization."""
+def _render_fig5_construct_design_and_pooling(
+    out_path: Path,
+    construct_design: dict[str, Any],
+    hcc_exome: dict[str, Any] | None = None,
+):
+    """Figure 5: 20-peptide SLP multi-pool formulation & 10-antigen FixVac mRNA CDS synthesis QC."""
     _setup_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.5), gridspec_kw={"width_ratios": [1.05, 1.15]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.05, 1.15]})
 
-    # Panel A: Peptide multi-pool formulation sweep (1..4 pools)
-    sweep = construct_design["peptide_pool_sweep"]
-    pools = [r["num_pools"] for r in sweep]
-    same_allele = [r["partitioned_same_allele_pairs"] for r in sweep]
-    cys_max = [r["cys_max_per_pool"] for r in sweep]
+    # Panel A: 20-peptide real HCC1395 multi-pool SLP formulation sweep (fallback to COLO829+CTA in smoke)
+    if hcc_exome and hcc_exome.get("slp_20_pool_sweep"):
+        sweep = hcc_exome["slp_20_pool_sweep"]
+        pools = [r["num_pools"] for r in sweep]
+        same_allele = [r["same_allele_pairs"] for r in sweep]
+        cys_max = [r["cys_max_per_pool"] for r in sweep]
+        panel_a_title = "A. 20-Peptide Multi-Pool SLP Formulation (HCC1395)"
+    else:
+        sweep = construct_design["peptide_pool_sweep"]
+        pools = [r["num_pools"] for r in sweep]
+        same_allele = [r["partitioned_same_allele_pairs"] for r in sweep]
+        cys_max = [r["cys_max_per_pool"] for r in sweep]
+        panel_a_title = "A. Multi-Pool SLP Formulation (COLO829 + CTA)"
 
     x = np.arange(len(pools))
-    w = 0.34
+    ax1_r = ax1.twinx()
+    w = 0.36
     b1 = ax1.bar(x - w / 2, same_allele, width=w, color="#1b4f72", label="Same-MHC-allele binder pairs")
-    b2 = ax1.bar(x + w / 2, cys_max, width=w, color="#d97706", label="Max Cys peptides / pool")
-    for bars in (b1, b2):
-        for bar in bars:
-            h = bar.get_height()
-            ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.15, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+    b2 = ax1_r.bar(x + w / 2, cys_max, width=w, color="#d97706", label="Max Cys peptides / pool")
+    for bar in b1:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + max(same_allele + [10]) * 0.02, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold", color="#1b4f72")
+    for bar in b2:
+        h = bar.get_height()
+        ax1_r.text(bar.get_x() + bar.get_width() / 2, h + 0.12, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold", color="#b45309")
     ax1.set_xticks(x)
     ax1.set_xticklabels([f"{k} pool{'s' if k > 1 else ''}" for k in pools])
-    ax1.set_ylabel("Count")
-    ax1.set_ylim(0, max(same_allele + cys_max + [4]) * 1.28)
-    ax1.set_title("A. Multi-Pool SLP Formulation (COLO829 + CTA)")
-    ax1.legend(loc="upper right", fontsize=7.8, frameon=True)
+    ax1.set_ylabel("Same-Allele Binder Pairs", color="#1b4f72")
+    ax1_r.set_ylabel("Max Cys Peptides / Pool", color="#b45309")
+    ax1.set_ylim(0, max(same_allele + [10]) * 1.24)
+    ax1_r.set_ylim(0, max(cys_max + [4]) * 1.35)
+    ax1.set_title(panel_a_title)
+    h1, l1 = ax1.get_legend_handles_labels()
+    h2, l2 = ax1_r.get_legend_handles_labels()
+    ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.6, frameon=True)
     ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    ax1.grid(axis="y", linestyle=":", alpha=0.5)
+    ax1_r.spines["top"].set_visible(False)
+    ax1.grid(axis="y", linestyle=":", alpha=0.45)
 
-    # Panel B: mRNA joint order + linker junction optimization progression
-    mrna = construct_design["mrna_joint_optimization"]
-    stages = [
-        "Shared (G4S)2\nRanked Order",
-        "Per-Junction Swap\nFixed Order",
-        f"Joint {mrna['solver']}\nOrder + Linkers",
-    ]
-    strong_vals = [
-        mrna["default_burden_strong"],
-        mrna["fixed_order_burden_strong"],
-        mrna["optimized_burden_strong"],
-    ]
-    mild_vals = [
-        mrna["default_burden_mild"],
-        mrna["fixed_order_burden_mild"],
-        mrna["optimized_burden_mild"],
-    ]
-    x2 = np.arange(len(stages))
-    b3 = ax2.bar(x2 - w / 2, strong_vals, width=w, color="#dc2626", label="Strong neo-junction binders (<=0.5%)")
-    b4 = ax2.bar(x2 + w / 2, mild_vals, width=w, color="#0d9488", label="Total mild+strong binders (<=2.0%)")
-    for bars in (b3, b4):
-        for bar in bars:
-            h = bar.get_height()
-            ax2.text(bar.get_x() + bar.get_width() / 2, h + 0.12, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold")
-    qc = mrna["cds_qc"]
-    qc_note = (
-        f"CDS {mrna['cds_nt_len']} nt ({mrna['cds_aa_len']} aa)  |  "
-        f"GC {qc['gc_fraction'] * 100:.1f}%  |  U {qc['uridine_fraction'] * 100:.1f}%  |  "
-        f"T7 term: {qc['t7_terminator_count']}  |  Biotite translation: PASS"
-    )
-    ax2.text(
-        0.5,
-        -0.24,
-        qc_note,
-        transform=ax2.transAxes,
-        ha="center",
-        va="top",
-        fontsize=7.6,
-        color="#334155",
-        bbox=dict(boxstyle="round,pad=0.3", facecolor="#f8fafc", edgecolor="#cbd5e1"),
-    )
-    ax2.set_xticks(x2)
-    ax2.set_xticklabels(stages, fontsize=8.2)
-    ax2.set_ylabel("Predicted Neo-Junction Epitopes")
-    ax2.set_ylim(0, max(strong_vals + mild_vals + [3]) * 1.32)
-    ax2.set_title("B. FixVac-Style 5-Antigen mRNA Junction Optimization")
-    ax2.legend(loc="upper right", fontsize=7.6, frameon=True)
+    # Panel B: 10-antigen HCC1395 FixVac mRNA CDS synthesis QC (Naive vs DnaChisel synthesis_safe)
+    if hcc_exome and hcc_exome.get("mrna_10_cds_naive") and hcc_exome.get("mrna_10_cds_synthesis_safe"):
+        naive = hcc_exome["mrna_10_cds_naive"]
+        safe = hcc_exome["mrna_10_cds_synthesis_safe"]
+        metrics_lbl = ["Overall GC\n(%)", "Max 50-nt\nWindow GC (%)", "Max Homopolymer\n(nt x 10)", "Synthesis Flags\n(count x 10)"]
+        naive_vals = [
+            naive["gc_fraction"] * 100.0,
+            naive["max_window_gc"] * 100.0,
+            naive["max_homopolymer_length"] * 10.0,
+            len(naive["synthesis_flags"]) * 10.0,
+        ]
+        safe_vals = [
+            safe["gc_fraction"] * 100.0,
+            safe["max_window_gc"] * 100.0,
+            safe["max_homopolymer_length"] * 10.0,
+            len(safe["synthesis_flags"]) * 10.0,
+        ]
+        naive_txt = [f"{naive['gc_fraction']*100 + 1e-6:.1f}%", f"{naive['max_window_gc']*100:.0f}%", f"{naive['max_homopolymer_length']} nt", str(len(naive["synthesis_flags"]))]
+        safe_txt = [f"{safe['gc_fraction']*100 + 1e-6:.1f}%", f"{safe['max_window_gc']*100:.0f}%", f"{safe['max_homopolymer_length']} nt", str(len(safe["synthesis_flags"]))]
+        x2 = np.arange(len(metrics_lbl))
+        b3 = ax2.bar(x2 - w / 2, naive_vals, width=w, color="#dc2626", alpha=0.84, label="Naive use_best_codon (CAI 1.00)")
+        b4 = ax2.bar(x2 + w / 2, safe_vals, width=w, color="#0d9488", label=f"DnaChisel synthesis-safe (CAI {safe['cai']:.2f})")
+        ax2.hlines(68.0, xmin=0.55, xmax=1.45, linestyles="--", lw=1.2, colors="#475569", label="50-nt GC cap (68%)")
+        for bar, txt in zip(b3, naive_txt):
+            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.5, txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#991b1b")
+        for bar, txt in zip(b4, safe_txt):
+            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.5, txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#0f766e")
+        ax2.set_xticks(x2)
+        ax2.set_xticklabels(metrics_lbl, fontsize=8.0)
+        ax2.set_ylabel("GC % / Scaled Count")
+        ax2.set_ylim(0, 108)
+        ax2.set_title("B. 10-Antigen FixVac mRNA CDS Synthesis Optimization")
+        ax2.legend(loc="upper right", fontsize=7.4, frameon=True)
+        mrna_colo = construct_design["mrna_joint_optimization"]
+        note = (
+            f"HCC1395 10-Ag mRNA (1,536 nt): 88% -> 68% max GC, 7 -> 4 nt homopolymer, 2 -> 0 flags\n"
+            f"COLO829 5-Ag Held-Karp DP: strong {mrna_colo['default_burden_strong']} -> {mrna_colo['optimized_burden_strong']} (-100%), "
+            f"mild+strong {mrna_colo['default_burden_mild']} -> {mrna_colo['optimized_burden_mild']} (-50%)"
+        )
+        ax2.text(
+            0.5,
+            -0.25,
+            note,
+            transform=ax2.transAxes,
+            ha="center",
+            va="top",
+            fontsize=7.3,
+            color="#334155",
+            bbox=dict(boxstyle="round,pad=0.3", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+        )
+    else:
+        mrna = construct_design["mrna_joint_optimization"]
+        stages = ["Shared (G4S)2", "Fixed-Order Swap", "Held-Karp DP"]
+        strong_vals = [mrna["default_burden_strong"], mrna["fixed_order_burden_strong"], mrna["optimized_burden_strong"]]
+        mild_vals = [mrna["default_burden_mild"], mrna["fixed_order_burden_mild"], mrna["optimized_burden_mild"]]
+        x2 = np.arange(len(stages))
+        ax2.bar(x2 - w / 2, strong_vals, width=w, color="#dc2626", label="Strong (<=0.5%)")
+        ax2.bar(x2 + w / 2, mild_vals, width=w, color="#0d9488", label="Mild+strong (<=2.0%)")
+        ax2.set_xticks(x2)
+        ax2.set_xticklabels(stages)
+        ax2.set_title("B. FixVac mRNA Junction Optimization")
+        ax2.legend(loc="upper right", fontsize=7.6)
+
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="y", linestyle=":", alpha=0.5)
+    ax2.grid(axis="y", linestyle=":", alpha=0.45)
 
     fig.suptitle(
-        "Figure 5. Multi-Modality Construct Engineering: SLP Formulation Pooling and Joint mRNA Junction Optimization",
+        "Figure 6. Clinical-Scale Construct Design: Multi-Pool SLPs and Synthesis-Safe mRNA",
         fontsize=11.3,
         fontweight="bold",
         y=1.02,
+    )
+    fig.tight_layout()
+    fig.savefig(out_path, format="svg", bbox_inches="tight")
+    plt.close(fig)
+
+
+def _render_fig6_cta_genome_wide_self(out_path: Path, cta_gw: dict[str, Any]):
+    """Figure 6: Genome-wide OncoRef canonical CTA exact non-CTA 9-mer collision audit."""
+    _setup_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.5), gridspec_kw={"width_ratios": [0.95, 1.25]})
+
+    # Panel A: Distribution across all 621 primary-assembly protein-coding canonical CTAs
+    bins = cta_gw["collision_rate_bins"]
+    b_keys = ["0%", ">0-5%", "5-25%", "25-75%", ">75%"]
+    b_vals = [int(bins.get(k, 0)) for k in b_keys]
+    b_cols = ["#0d9488", "#3b82f6", "#f59e0b", "#ea580c", "#dc2626"]
+    x1 = np.arange(len(b_keys))
+    bars = ax1.bar(x1, b_vals, width=0.58, color=b_cols)
+    for bar, v in zip(bars, b_vals):
+        ax1.text(bar.get_x() + bar.get_width() / 2, v + 5, str(v), ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#0f172a")
+    ax1.set_xticks(x1)
+    ax1.set_xticklabels(b_keys, fontsize=8.4)
+    ax1.set_xlabel("Share of CTA 9-mers Matching Non-CTA Self Proteins")
+    ax1.set_ylabel("Canonical Human CTAs (n = 621)")
+    ax1.set_ylim(0, max(b_vals + [50]) * 1.18)
+    ax1.set_title("A. Non-CTA 9-mer Collisions Across 621 Canonical CTAs")
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
+    ax1.grid(axis="y", linestyle=":", alpha=0.45)
+
+    summary_txt = (
+        f"{cta_gw['ctas_with_exact_non_cta_collision']}/{cta_gw['evaluated_protein_coding_ctas']} "
+        f"({cta_gw['pct_ctas_colliding']:.1f}%) CTAs share >=1 exact non-CTA 9-mer\n"
+        f"{cta_gw['total_colliding_9mers']:,}/{cta_gw['total_unique_cta_9mers']:,} "
+        f"({cta_gw['pct_9mers_colliding']:.2f}%) unique 9-mers collide"
+    )
+    ax1.text(
+        0.97,
+        0.86,
+        summary_txt,
+        transform=ax1.transAxes,
+        ha="right",
+        va="top",
+        fontsize=7.5,
+        color="#1e293b",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+    )
+
+    # Panel B: Clinical CTAs vs high-collision paralog CTAs
+    notable = {r["gene_name"]: r for r in cta_gw["clinical_and_notable_ctas"]}
+    ordered_genes = ["POTEF", "GK3P", "RGPD4", "PAPOLB", "PRAME", "MAGEA1", "MAGEA3", "MAGEA4", "SSX2", "CTAG1B"]
+    shown = [notable[g] for g in ordered_genes if g in notable]
+    y2 = np.arange(len(shown))[::-1]
+    pcts = [
+        (100.0 * r["colliding_9mers"] / r["total_9mers"]) if r["total_9mers"] else 0.0
+        for r in shown
+    ]
+    cols2 = ["#dc2626" if p > 50 else ("#ea580c" if p > 10 else ("#3b82f6" if p > 0 else "#0d9488")) for p in pcts]
+    ax2.barh(y2, pcts, height=0.58, color=cols2)
+    for yi, p, r in zip(y2, pcts, shown):
+        partners = ", ".join(r["top_non_cta_partners"][:3]) if r["top_non_cta_partners"] else "none (clean)"
+        lbl = f"{p:.1f}% ({r['colliding_9mers']}/{r['total_9mers']}) — {partners}"
+        ax2.text(p + 1.5, yi, lbl, va="center", ha="left", fontsize=7.4, color="#1e293b")
+    ax2.set_yticks(y2)
+    ax2.set_yticklabels([r["gene_name"] for r in shown], fontsize=8.3, fontweight="bold")
+    ax2.set_xlabel("Exact Non-CTA 9-mer Collision Rate (%)")
+    ax2.set_xlim(0, 172)
+    ax2.set_title("B. Clinical CTAs vs. High-Collision Paralog CTAs (Primary Assembly)")
+    ax2.spines["top"].set_visible(False)
+    ax2.spines["right"].set_visible(False)
+    ax2.grid(axis="x", linestyle=":", alpha=0.45)
+
+    fig.suptitle(
+        "Figure 5. Genome-Wide Exact Non-CTA Self-Proteome Audit of OncoRef Canonical CTAs",
+        fontsize=11.4,
+        fontweight="bold",
+        y=1.01,
     )
     fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
@@ -1809,19 +2008,31 @@ def run_all(
     results_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
     _render_fig1_openvax_stack(figures_dir / "fig1_openvax_stack.svg", versions)
+    if results.get("hcc1395_full_exome"):
+        _render_fig2_hcc1395_full_exome(figures_dir / "fig2_hcc1395_full_exome.svg", results["hcc1395_full_exome"])
     _render_fig2_cross_dataset_funnel(figures_dir / "fig2_cross_dataset_funnel.svg", results)
     _render_fig3_sid_platform_and_policies(figures_dir / "fig3_sid_platform_and_policies.svg", results["sid"])
     _render_fig4_epitope_landscape(
         figures_dir / "fig4_epitope_landscape.svg", results, backend=backend
     )
-    _render_fig5_construct_design_and_pooling(
-        figures_dir / "fig5_construct_design_and_pooling.svg", results["construct_design"]
-    )
-    _render_fig6_phasing_germline_and_longitudinal(
-        figures_dir / "fig6_phasing_germline_and_longitudinal.svg",
-        results["cis_and_germline"],
-        results["longitudinal_and_normal"],
-    )
+    if results.get("cta_genome_wide"):
+        _render_fig6_cta_genome_wide_self(figures_dir / "fig5_cta_genome_wide_self.svg", results["cta_genome_wide"])
+        _render_fig5_construct_design_and_pooling(
+            figures_dir / "fig6_construct_design_and_pooling.svg",
+            results["construct_design"],
+            hcc_exome=results.get("hcc1395_full_exome"),
+        )
+    else:
+        _render_fig5_construct_design_and_pooling(
+            figures_dir / "fig5_construct_design_and_pooling.svg",
+            results["construct_design"],
+            hcc_exome=results.get("hcc1395_full_exome"),
+        )
+        _render_fig6_phasing_germline_and_longitudinal(
+            figures_dir / "fig6_phasing_germline_and_longitudinal.svg",
+            results["cis_and_germline"],
+            results["longitudinal_and_normal"],
+        )
     if not offline_smoke and figures_dir == REPO_ROOT / "docs" / "assets" / "technical-report" / "figures":
         legacy_dir = REPO_ROOT / "docs" / "assets" / "whitepaper"
         legacy_dir.mkdir(parents=True, exist_ok=True)

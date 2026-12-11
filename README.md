@@ -143,8 +143,8 @@ eval "$(register-python-argcomplete vaxrank)"
 
 ## Technical report & preprint
 
-- **[Living Technical Report](https://openvax.github.io/vaxrank/technical-report/)** ([PDF](https://github.com/openvax/vaxrank/blob/main/docs/assets/technical-report/vaxrank-technical-report.pdf)): how Vaxrank works across the OpenVax stack, ranking and manufacturability methods, and eleven reproducible NetMHCpan 4.2c benchmarks across seven public cohorts and three species (*Homo sapiens*, *Canis lupus familiaris*, *Mus musculus*).
-- **[Preprint Snapshot (`v3.109.2`)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf)** ([Supplement](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-supplement.pdf) · [Combined PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf)): standalone XeLaTeX manuscript (`preprint/manuscript.md`) with vector figures and LaTeX sources (`preprint/latex/`).
+- **[Living Technical Report](https://openvax.github.io/vaxrank/technical-report/)** ([PDF](https://github.com/openvax/vaxrank/blob/main/docs/assets/technical-report/vaxrank-technical-report.pdf)): how Vaxrank works across the OpenVax stack, ranking and manufacturability methods, full-exome SEQC2 HCC1395 v1.2 and multi-cohort NetMHCpan 4.2c benchmarks across three species, and a genome-wide OncoRef CTA self-proteome audit.
+- **[Preprint Snapshot (`v3.110.0`)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf)** ([Supplement](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-supplement.pdf) · [Combined PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf)): standalone XeLaTeX manuscript (`preprint/manuscript.md`) with vector figures and LaTeX sources (`preprint/latex/`).
 
 ## Documentation
 
