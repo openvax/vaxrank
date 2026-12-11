@@ -85,7 +85,28 @@ def _native_serializable_classes():
     from .processing_prediction import ProcessingPrediction
     from .mrna import RNAConstruct
     from .peptide import PeptideConstruct
+    from .near_self import (
+        AminoAcidSubstitutionMatrix,
+        NearSelfAssessment,
+        NearSelfQuery,
+        NearestRiskLigandHit,
+        SimilarityComparatorProvenance,
+        SubstitutionEvidence,
+    )
+    from .risk_ligand import (
+        PatientHLARiskLigandIndex,
+        ProteinResolutionCoverage,
+        RiskCoverageGap,
+        RiskLigand,
+        RiskLigandCoverage,
+        RiskLigandIndexProvenance,
+        RiskLigandPrediction,
+        RiskLigandSelectionPolicy,
+        RiskLigandSource,
+        RiskPercentileThreshold,
+    )
     from .safety_assessment import (
+        AntigenSafetyAssessment,
         ConstructBoundary,
         EmittedSafetyLigand,
         MHCRequest,
@@ -93,6 +114,7 @@ def _native_serializable_classes():
         SafetyPredictionCoverage,
         WindowSafetyAssessment,
     )
+    from .tissue_risk import TissueRiskEvidence
     from .rna_support import RNAFeatureEvidence
     from .normal_observations import MatchedNormalObservation
     from .antigen_origin import AntigenOrigin, CodingReference, VariantOrigin, GenomicEndpoint, JunctionOrigin
@@ -157,12 +179,30 @@ def _native_serializable_classes():
         ("vaxrank.construct_audit", "ConstructAudit"): ConstructAudit,
         ("vaxrank.construct_half_life", "WholePeptideHalfLifeObservation"): WholePeptideHalfLifeObservation,
         ("vaxrank.construct_half_life", "ConstructHalfLifeAssessment"): ConstructHalfLifeAssessment,
+        ("vaxrank.safety_assessment", "AntigenSafetyAssessment"): AntigenSafetyAssessment,
         ("vaxrank.safety_assessment", "ConstructBoundary"): ConstructBoundary,
         ("vaxrank.safety_assessment", "EmittedSafetyLigand"): EmittedSafetyLigand,
         ("vaxrank.safety_assessment", "SafetyPrediction"): SafetyPrediction,
         ("vaxrank.safety_assessment", "MHCRequest"): MHCRequest,
         ("vaxrank.safety_assessment", "SafetyPredictionCoverage"): SafetyPredictionCoverage,
         ("vaxrank.safety_assessment", "WindowSafetyAssessment"): WindowSafetyAssessment,
+        ("vaxrank.near_self", "AminoAcidSubstitutionMatrix"): AminoAcidSubstitutionMatrix,
+        ("vaxrank.near_self", "NearSelfAssessment"): NearSelfAssessment,
+        ("vaxrank.near_self", "NearSelfQuery"): NearSelfQuery,
+        ("vaxrank.near_self", "NearestRiskLigandHit"): NearestRiskLigandHit,
+        ("vaxrank.near_self", "SimilarityComparatorProvenance"): SimilarityComparatorProvenance,
+        ("vaxrank.near_self", "SubstitutionEvidence"): SubstitutionEvidence,
+        ("vaxrank.risk_ligand", "PatientHLARiskLigandIndex"): PatientHLARiskLigandIndex,
+        ("vaxrank.risk_ligand", "ProteinResolutionCoverage"): ProteinResolutionCoverage,
+        ("vaxrank.risk_ligand", "RiskCoverageGap"): RiskCoverageGap,
+        ("vaxrank.risk_ligand", "RiskLigand"): RiskLigand,
+        ("vaxrank.risk_ligand", "RiskLigandCoverage"): RiskLigandCoverage,
+        ("vaxrank.risk_ligand", "RiskLigandIndexProvenance"): RiskLigandIndexProvenance,
+        ("vaxrank.risk_ligand", "RiskLigandPrediction"): RiskLigandPrediction,
+        ("vaxrank.risk_ligand", "RiskLigandSelectionPolicy"): RiskLigandSelectionPolicy,
+        ("vaxrank.risk_ligand", "RiskLigandSource"): RiskLigandSource,
+        ("vaxrank.risk_ligand", "RiskPercentileThreshold"): RiskPercentileThreshold,
+        ("vaxrank.tissue_risk", "TissueRiskEvidence"): TissueRiskEvidence,
     }
 
 

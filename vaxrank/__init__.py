@@ -52,7 +52,9 @@ if TYPE_CHECKING:
         ConstructAudit as ConstructAudit,
         audit_construct_sequence as audit_construct_sequence,
         load_construct_sequences as load_construct_sequences,
+        load_risk_ligand_index as load_risk_ligand_index,
         save_construct_sequences as save_construct_sequences,
+        save_risk_ligand_index as save_risk_ligand_index,
         write_construct_audits as write_construct_audits,
     )
     from .construct_half_life import (
@@ -262,7 +264,9 @@ _LAZY_EXPORTS = {
     "ConstructAudit": (".construct_audit", "ConstructAudit"),
     "audit_construct_sequence": (".construct_audit", "audit_construct_sequence"),
     "load_construct_sequences": (".construct_audit", "load_construct_sequences"),
+    "load_risk_ligand_index": (".construct_audit", "load_risk_ligand_index"),
     "save_construct_sequences": (".construct_audit", "save_construct_sequences"),
+    "save_risk_ligand_index": (".construct_audit", "save_risk_ligand_index"),
     "write_construct_audits": (".construct_audit", "write_construct_audits"),
     "WHOLE_PEPTIDE_HALF_LIFE_KINDS": (".construct_half_life", "WHOLE_PEPTIDE_HALF_LIFE_KINDS"),
     "ConstructHalfLifeAssessment": (".construct_half_life", "ConstructHalfLifeAssessment"),

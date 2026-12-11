@@ -29,10 +29,10 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
     parser = HelpArgumentParser(
         prog=prog,
         description=(
-            "Run a non-mutating final-construct audit (whole-peptide half-life "
-            "via Topiary predict_from_named_peptides and/or site-resolved "
-            "cleavage profiles) on explicit ConstructSequence JSON files or "
-            "emitted peptide/mRNA manifest.json files."
+            "Run a non-mutating final-construct audit (whole-peptide half-life, "
+            "site-resolved cleavage profiles, and opt-in complete-construct MHC, "
+            "exact-self, and tissue-risk near-self safety inventories) on explicit "
+            "ConstructSequence JSON files or emitted peptide/mRNA manifest.json files."
         ),
     )
     parser.add_argument(
@@ -74,7 +74,200 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
         help="Run the reviewed extracellular/serum peptidase panel on each "
              "final construct.",
     )
+    parser.add_argument(
+        "--mhc-cache", action="append", default=[],
+        help="Optional Topiary output cache (TSV/CSV/Parquet) of MHC predictions "
+             "over final construct sequences for opt-in complete-window safety "
+             "auditing. Repeat to compose multiple cached models.",
+    )
+    parser.add_argument(
+        "--mhc-predictor", default=None,
+        help="Optional live mhctools predictor name (e.g. random, netmhcpan, mhcflurry) "
+             "for opt-in final-construct MHC safety auditing. Requires --mhc-alleles.",
+    )
+    parser.add_argument(
+        "--mhc-alleles", action="append", default=[],
+        help="MHC allele(s) (comma- or space-separated, repeatable) used with "
+             "--mhc-predictor and/or --tissue-risk-predictions.",
+    )
+    parser.add_argument(
+        "--mhc-peptide-lengths", type=int, nargs="+", default=None,
+        help="Peptide length(s) (e.g. 8 9 10 11) used with --mhc-predictor "
+             "and/or --tissue-risk-predictions.",
+    )
+    parser.add_argument(
+        "--genome", default=None,
+        help="Reference genome name or Ensembl release (e.g. GRCh38, 93, 110) "
+             "for provenance-complete exact-self screening and tissue-risk protein resolution.",
+    )
+    parser.add_argument(
+        "--host-reference", default=None,
+        help="Optional serialized HostReference JSON path for exact-self screening "
+             "(mutually exclusive with --genome).",
+    )
+    parser.add_argument(
+        "--mhc-species", default=None,
+        help="Optional host/MHC species name for explicit host-taxon validation.",
+    )
+    parser.add_argument(
+        "--risk-ligand-index", default=None,
+        help="Optional precomputed native JSON PatientHLARiskLigandIndex for opt-in "
+             "near-self tissue-risk similarity auditing (requires MHC + self-reference).",
+    )
+    parser.add_argument(
+        "--tissue-risk-predictions", default=None,
+        help="Optional Topiary prediction table (TSV/CSV/Parquet) over OncoRef "
+             "tissue-risk proteins to build a PatientHLARiskLigandIndex on the fly "
+             "(requires --genome, --mhc-alleles, and --mhc-peptide-lengths).",
+    )
+    parser.add_argument(
+        "--safety-tissue-group", action="append", default=[],
+        help="Optional OncoRef safety tissue group name (repeatable) used with "
+             "--tissue-risk-predictions (defaults to all OncoRef safety tissue groups).",
+    )
+    parser.add_argument(
+        "--protein-resolution",
+        choices=("representative", "all_isoforms"),
+        default="representative",
+        help="Isoform resolution mode when building a risk ligand index from "
+             "--tissue-risk-predictions (default: representative).",
+    )
+    parser.add_argument(
+        "--save-risk-ligand-index", default=None,
+        help="Optional destination JSON path to save a risk ligand index built "
+             "from --tissue-risk-predictions for reuse in subsequent audits.",
+    )
     return parser
+
+
+def parse_allele_list(raw_values: Sequence[str]) -> tuple[str, ...]:
+    """Split repeatable comma/whitespace-separated allele arguments."""
+    alleles: list[str] = []
+    for entry in raw_values:
+        for token in str(entry).replace(",", " ").split():
+            if token:
+                alleles.append(token)
+    return tuple(alleles)
+
+
+def resolve_audit_genome(spec: str):
+    """Resolve an Ensembl release number or reference genome name."""
+    from pyensembl import EnsemblRelease, genome_for_reference_name
+
+    text = str(spec).strip()
+    if text.isdigit():
+        return EnsemblRelease(int(text))
+    return genome_for_reference_name(text)
+
+
+def build_audit_mhc_predictor(
+    *,
+    mhc_caches: Sequence[str],
+    mhc_predictor_name: str | None,
+    alleles: tuple[str, ...],
+    peptide_lengths: tuple[int, ...] | None,
+):
+    """Build an optional TopiaryPredictor for complete-construct MHC auditing."""
+    models = []
+    if mhc_caches:
+        from topiary import CachedPredictor
+
+        models.extend(CachedPredictor.from_topiary_output(path) for path in mhc_caches)
+    if mhc_predictor_name:
+        if not alleles:
+            raise ValueError("--mhc-predictor requires --mhc-alleles")
+        from mhctools.cli import make_mhc_arg_parser, mhc_binding_predictor_from_args
+
+        mhc_argv = ["--mhc-predictor", mhc_predictor_name, "--mhc-alleles", *alleles]
+        if peptide_lengths:
+            mhc_argv.extend(["--mhc-peptide-lengths", *(str(length) for length in peptide_lengths)])
+        mhc_ns = make_mhc_arg_parser().parse_args(mhc_argv)
+        models.append(mhc_binding_predictor_from_args(mhc_ns))
+    if not models:
+        return None
+    from topiary import TopiaryPredictor
+
+    return TopiaryPredictor(models=models)
+
+
+def load_or_build_risk_ligand_index(
+    *,
+    risk_ligand_index_path: str | None,
+    tissue_risk_predictions_path: str | None,
+    genome,
+    alleles: tuple[str, ...],
+    peptide_lengths: tuple[int, ...] | None,
+    tissue_group_names: Sequence[str],
+    protein_resolution: str,
+    save_path: str | None,
+):
+    """Load a serialized PatientHLARiskLigandIndex or build one from cached tissue predictions."""
+    if risk_ligand_index_path and tissue_risk_predictions_path:
+        raise ValueError(
+            "Pass --risk-ligand-index or --tissue-risk-predictions, not both"
+        )
+    if save_path and not tissue_risk_predictions_path:
+        raise ValueError(
+            "--save-risk-ligand-index requires --tissue-risk-predictions"
+        )
+    if risk_ligand_index_path:
+        from ..construct_audit import load_risk_ligand_index
+
+        return load_risk_ligand_index(risk_ligand_index_path)
+    if not tissue_risk_predictions_path:
+        return None
+    if genome is None:
+        raise ValueError("--tissue-risk-predictions requires --genome")
+    if not alleles:
+        raise ValueError("--tissue-risk-predictions requires --mhc-alleles")
+    if not peptide_lengths:
+        raise ValueError("--tissue-risk-predictions requires --mhc-peptide-lengths")
+
+    from topiary import read_csv, read_tsv
+    from ..construct_audit import save_risk_ligand_index
+    from ..risk_ligand import (
+        PROTEIN_RESOLUTION_ALL_ISOFORMS,
+        PROTEIN_RESOLUTION_REPRESENTATIVE,
+        resolve_tissue_risk_protein_sequences,
+        risk_ligand_index_from_prediction_frame,
+    )
+    from ..text_io import native_table_separator
+    from ..tissue_risk import derive_tissue_risk_proteins
+
+    resolution_map = {
+        "representative": PROTEIN_RESOLUTION_REPRESENTATIVE,
+        "all_isoforms": PROTEIN_RESOLUTION_ALL_ISOFORMS,
+    }
+    resolution_policy = resolution_map.get(protein_resolution, protein_resolution)
+
+    pred_path = Path(tissue_risk_predictions_path)
+    if pred_path.suffix.lower() == ".parquet":
+        import pandas as pd
+
+        predictions_df = pd.read_parquet(pred_path)
+    else:
+        reader = read_tsv if native_table_separator(str(pred_path)) == "\t" else read_csv
+        predictions_df = reader(str(pred_path)).df
+
+    tissue_risk = derive_tissue_risk_proteins(
+        tissue_group_names=tuple(tissue_group_names) if tissue_group_names else None,
+    )
+    protein_sequences = resolve_tissue_risk_protein_sequences(
+        tissue_risk,
+        genome,
+        resolution_policy=resolution_policy,
+    )
+    index = risk_ligand_index_from_prediction_frame(
+        predictions_df,
+        protein_sequences=protein_sequences,
+        alleles=alleles,
+        peptide_lengths=peptide_lengths,
+    )
+    if save_path:
+        save_dest = Path(save_path)
+        save_dest.parent.mkdir(parents=True, exist_ok=True)
+        save_risk_ligand_index(index, save_dest)
+    return index
 
 
 def _peptide_input_for_construct(construct):
@@ -132,6 +325,43 @@ def run(args_list: Sequence[str] | None = None) -> int:
 
     constructs = _load_constructs_from_input(input_path)
 
+    if args.genome and args.host_reference:
+        raise ValueError("Pass --genome or --host-reference, not both")
+
+    alleles = parse_allele_list(args.mhc_alleles)
+    peptide_lengths = (
+        tuple(int(x) for x in args.mhc_peptide_lengths)
+        if args.mhc_peptide_lengths
+        else None
+    )
+    genome = resolve_audit_genome(args.genome) if args.genome else None
+    host_reference = args.host_reference or None
+
+    mhc_predictor = build_audit_mhc_predictor(
+        mhc_caches=args.mhc_cache,
+        mhc_predictor_name=args.mhc_predictor,
+        alleles=alleles,
+        peptide_lengths=peptide_lengths,
+    )
+    risk_ligand_index = load_or_build_risk_ligand_index(
+        risk_ligand_index_path=args.risk_ligand_index,
+        tissue_risk_predictions_path=args.tissue_risk_predictions,
+        genome=genome,
+        alleles=alleles,
+        peptide_lengths=peptide_lengths,
+        tissue_group_names=args.safety_tissue_group,
+        protein_resolution=args.protein_resolution,
+        save_path=args.save_risk_ligand_index,
+    )
+    if risk_ligand_index is not None and (
+        mhc_predictor is None or (genome is None and host_reference is None)
+    ):
+        raise ValueError(
+            "Near-self risk ligand auditing requires both an MHC predictor "
+            "(--mhc-cache or --mhc-predictor) and a self reference "
+            "(--genome or --host-reference)"
+        )
+
     half_life_predictor = None
     if args.half_life_cache:
         from topiary import CachedPredictor, TopiaryPredictor
@@ -167,9 +397,14 @@ def run(args_list: Sequence[str] | None = None) -> int:
     audits = [
         audit_construct_sequence(
             construct,
+            mhc_predictor=mhc_predictor,
+            genome=genome,
+            host_reference=host_reference,
+            mhc_species=args.mhc_species,
             half_life_predictor=half_life_predictor,
             cleavage_profiles=tuple(profiles_by_index[idx]),
             plifepred2_value_verified_hours=args.plifepred2_verified_hours,
+            risk_ligand_index=risk_ligand_index,
         )
         for idx, construct in enumerate(constructs)
     ]
