@@ -1314,3 +1314,40 @@ def test_predict_epitopes_germline_cis_flank_and_trans_collision_colo829_prc1(tm
     assert trans_with_germ["GTVCHSPVS"].occurs_in_reference is True
     assert trans_with_germ["GTVCHSPVS"].occurs_in_non_CTA_reference is True
     assert trans_with_germ["GTVCHSPVS"].self_reference_match.occurs is True
+
+
+def test_ensembl93_alt_haplotype_cta_aliases_do_not_leak_into_non_cta_reference():
+    """pirl-unc/oncoref#875/#876: alt-contig CTA gene IDs on Ensembl 93 resolve
+    as verified aliases to their canonical gene IDs and are excluded alongside
+    the primary assembly locus in CTA-excluded self-reference screening."""
+    from oncoref.gene_identity import resolve_gene_identity
+    from pyensembl import EnsemblRelease
+
+    grch38 = EnsemblRelease(93)
+
+    expected_aliases = {
+        "ENSG00000282841": "ENSG00000212710",  # CTAGE1 alt-contig copy
+        "ENSG00000285123": "ENSG00000271321",  # CTAGE6 alt-contig copy
+        "ENSG00000276913": "ENSG00000275489",  # C17orf98 / SPMAP1 alt-contig copy
+        "ENSG00000275013": "ENSG00000185686",  # PRAME alt-contig copy
+        "ENSG00000276804": "ENSG00000167634",  # NLRP7 alt-contig copy
+        "ENSG00000232106": "ENSG00000204296",  # C6orf10 / TSBP1 alt-contig copy
+        "ENSG00000275368": "ENSG00000184786",  # TCTE3 / DYNLT2 alt-contig copy
+    }
+    for alt_id, canonical_id in expected_aliases.items():
+        identity = resolve_gene_identity(alt_id, genome=grch38)
+        assert identity.verified is True
+        assert identity.status == "alias"
+        assert identity.canonical_gene_id == canonical_id
+
+    cta_selection_ids = cta_source_gene_ids_for_genome(grch38)
+    for symbol in ("CTAGE1", "CTAGE6", "C17orf98", "PRAME"):
+        gene_ids = set(grch38.gene_ids_of_gene_name(symbol))
+        assert len(gene_ids) >= 2
+        assert gene_ids <= cta_selection_ids
+
+    legacy_ids = cta_source_gene_ids_for_genome(grch38, selection_policy="legacy")
+    for symbol in ("NLRP7", "C6orf10", "TCTE3"):
+        gene_ids = set(grch38.gene_ids_of_gene_name(symbol))
+        assert len(gene_ids) >= 2
+        assert gene_ids <= legacy_ids
