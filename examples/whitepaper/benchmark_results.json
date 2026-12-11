@@ -3,7 +3,7 @@
   "generated_utc": "2026-12-10T19:57:52Z",
   "predictor_backend": "netmhcpan",
   "package_versions": {
-    "vaxrank": "3.109.0",
+    "vaxrank": "3.110.0",
     "varcode": "14.7.2",
     "isovar": "1.107.7",
     "mhctools": "4.14.6",
@@ -1119,5 +1119,759 @@
         ]
       }
     ]
+  },
+  "hcc1395_full_exome": {
+    "total_wgs_variants": 41482,
+    "snvs": 39560,
+    "indels": 1922,
+    "exonic_variants": 1116,
+    "translated_coding_variants": 368,
+    "skipped_unphased_same_codon": 12,
+    "translated_effect_types": {
+      "Substitution": 317,
+      "ComplexSubstitution": 3,
+      "PrematureStop": 17,
+      "StopLoss": 3,
+      "FrameShift": 19,
+      "Deletion": 9
+    },
+    "ranked_candidates": 192,
+    "ranked_by_effect_type": {
+      "StopLoss": 3,
+      "Substitution": 170,
+      "FrameShift": 13,
+      "Deletion": 6
+    },
+    "strong_binders_variants_le_50nm": 32,
+    "binders_variants_le_500nm": 111,
+    "window_epitopes_total": 446,
+    "window_epitopes_self_filtered": 108,
+    "top20": [
+      {
+        "rank": 1,
+        "gene": "OR51L1",
+        "effect_type": "StopLoss",
+        "combined_score": 0.0,
+        "target_epitope_score": 5.2928,
+        "best_ic50_nm": 5.54,
+        "best_peptide": "VLRRRTSVL",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.888,
+        "sequence": "TKQIRLGILHKFVLRRRTSVLQLFH"
+      },
+      {
+        "rank": 2,
+        "gene": "SYNE3",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 4.3851,
+        "best_ic50_nm": 66.85,
+        "best_peptide": "DLMLRMAEA",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.8282,
+        "sequence": "EKICQLEPEGRVRVDLMLRMAEALL"
+      },
+      {
+        "rank": 3,
+        "gene": "MUC16",
+        "effect_type": "FrameShift",
+        "combined_score": 0.0,
+        "target_epitope_score": 3.7416,
+        "best_ic50_nm": 28.08,
+        "best_peptide": "YRKGLPLPI",
+        "best_allele": "HLA-C*06:02",
+        "best_presentation": 0.8464,
+        "sequence": "HRNHITNQVTNRKYVGYRKGLPLPI"
+      },
+      {
+        "rank": 4,
+        "gene": "GPR68",
+        "effect_type": "FrameShift",
+        "combined_score": 0.0,
+        "target_epitope_score": 3.5308,
+        "best_ic50_nm": 66.32,
+        "best_peptide": "QLVSRRPVL",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.6875,
+        "sequence": "AAVRAAARQLVSRRPVLPGVRHPPV"
+      },
+      {
+        "rank": 5,
+        "gene": "NPW",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 3.4659,
+        "best_ic50_nm": 32.69,
+        "best_peptide": "MGLRRSRYL",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.7156,
+        "sequence": "GLLMGLRRSRYLWRRALRAAAGPLA"
+      },
+      {
+        "rank": 6,
+        "gene": "SELENOO",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 3.1988,
+        "best_ic50_nm": 38.24,
+        "best_peptide": "NMRRKLGLV",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.4095,
+        "sequence": "ILAEEFDAEFQRHYLQNMRRKLGLV"
+      },
+      {
+        "rank": 7,
+        "gene": "DNAH10",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 3.1317,
+        "best_ic50_nm": 27.89,
+        "best_peptide": "KRNAFTRFF",
+        "best_allele": "HLA-C*07:01",
+        "best_presentation": 0.7207,
+        "sequence": "LNDYLDSKRNAFTRFFFISDDELLS"
+      },
+      {
+        "rank": 8,
+        "gene": "ENPP2",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.9102,
+        "best_ic50_nm": 21.0,
+        "best_peptide": "STEERHFLY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.8983,
+        "sequence": "RLHTKGSTEERHFLYGRPAVLYRTR"
+      },
+      {
+        "rank": 9,
+        "gene": "CYBRD1",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.7234,
+        "best_ic50_nm": 44.21,
+        "best_peptide": "IFSLRNPAY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.7961,
+        "sequence": "MGLTEKLIFSLRNPAYSTFPPEGVF"
+      },
+      {
+        "rank": 10,
+        "gene": "ALG5",
+        "effect_type": "Deletion",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.6837,
+        "best_ic50_nm": 134.69,
+        "best_peptide": "NCSAFLLPY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.1465,
+        "sequence": "SSSFRKRINCSAFLLPYSSHVWVPL"
+      },
+      {
+        "rank": 11,
+        "gene": "ZNF548",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.6352,
+        "best_ic50_nm": 13.33,
+        "best_peptide": "VVFEYVAIY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.945,
+        "sequence": "PTQGRVVFEYVAIYFSQEEWGHLDE"
+      },
+      {
+        "rank": 12,
+        "gene": "TTI1",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.6147,
+        "best_ic50_nm": 27.38,
+        "best_peptide": "LVYSHTLAF",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.7254,
+        "sequence": "AGSLVTQAPISARAGLVYSHTLAFK"
+      },
+      {
+        "rank": 13,
+        "gene": "SCN10A",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.4693,
+        "best_ic50_nm": 98.79,
+        "best_peptide": "QSYFSPMLF",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.2793,
+        "sequence": "LKSLQSYFSPMLFRVIRLARIGRIL"
+      },
+      {
+        "rank": 14,
+        "gene": "OR5AN1",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.3534,
+        "best_ic50_nm": 73.26,
+        "best_peptide": "LEIYITSLA",
+        "best_allele": "HLA-B*45:01",
+        "best_presentation": 0.4899,
+        "sequence": "PRIIKVLFTIFLEIYITSLAWNLSL"
+      },
+      {
+        "rank": 15,
+        "gene": "PCLO",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.3216,
+        "best_ic50_nm": 6.79,
+        "best_peptide": "YAKLRYLEM",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.9678,
+        "sequence": "KQAELDEEEKEIYAKLRYLEMGINR"
+      },
+      {
+        "rank": 16,
+        "gene": "ADPRHL1",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.2821,
+        "best_ic50_nm": 6.89,
+        "best_peptide": "QENWFYFEA",
+        "best_allele": "HLA-B*45:01",
+        "best_presentation": 0.8168,
+        "sequence": "TIRHTAEYQENWFYFEAKWQFYLEE"
+      },
+      {
+        "rank": 17,
+        "gene": "COL9A1",
+        "effect_type": "FrameShift",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.2804,
+        "best_ic50_nm": 194.04,
+        "best_peptide": "LLVKRVAQV",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.5546,
+        "sequence": "RGYQVYLEFLVQRVLLVKRVAQVLQ"
+      },
+      {
+        "rank": 18,
+        "gene": "PTPRQ",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.1352,
+        "best_ic50_nm": 4.41,
+        "best_peptide": "ISYSSILLY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.9748,
+        "sequence": "RQQVPSSIKIINYKNISYSSILLYW"
+      },
+      {
+        "rank": 19,
+        "gene": "MC4R",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 2.066,
+        "best_ic50_nm": 8.69,
+        "best_peptide": "LLALMASLY",
+        "best_allele": "HLA-A*29:02",
+        "best_presentation": 0.6485,
+        "sequence": "CLITMFFTLLALMASLYVHMFLMAR"
+      },
+      {
+        "rank": 20,
+        "gene": "SLC22A12",
+        "effect_type": "Substitution",
+        "combined_score": 0.0,
+        "target_epitope_score": 1.9533,
+        "best_ic50_nm": 201.37,
+        "best_peptide": "AARARPLLM",
+        "best_allele": "HLA-B*08:01",
+        "best_presentation": 0.4666,
+        "sequence": "GTLLMEWTAARARPLLMTLNSLGFS"
+      }
+    ],
+    "slp_20_pool_sweep": [
+      {
+        "num_pools": 1,
+        "n_constructs": 20,
+        "same_allele_pairs": 427,
+        "cys_max_per_pool": 3,
+        "gravy_spread": 0.0,
+        "charge_spread": 0.0
+      },
+      {
+        "num_pools": 2,
+        "n_constructs": 20,
+        "same_allele_pairs": 198,
+        "cys_max_per_pool": 2,
+        "gravy_spread": 0.13,
+        "charge_spread": 0.29
+      },
+      {
+        "num_pools": 3,
+        "n_constructs": 20,
+        "same_allele_pairs": 122,
+        "cys_max_per_pool": 1,
+        "gravy_spread": 0.16,
+        "charge_spread": 0.46
+      },
+      {
+        "num_pools": 4,
+        "n_constructs": 20,
+        "same_allele_pairs": 84,
+        "cys_max_per_pool": 1,
+        "gravy_spread": 0.21,
+        "charge_spread": 1.65
+      }
+    ],
+    "mrna_10_junction_dp": {
+      "solver": "held_karp_dp",
+      "reordered": true,
+      "chosen_linkers": [
+        "G3S",
+        "G3S",
+        "G3S",
+        "AAA",
+        "G3S",
+        "AAA",
+        "AAA",
+        "G3S",
+        "G3S",
+        "G3S"
+      ],
+      "default_burden_strong": 2,
+      "default_burden_mild": 4,
+      "fixed_order_burden_strong": 2,
+      "fixed_order_burden_mild": 4,
+      "optimized_burden_strong": 2,
+      "optimized_burden_mild": 4,
+      "cds_aa_len": 365,
+      "cds_nt_len": 1098,
+      "full_nt_len": 1536
+    },
+    "mrna_10_cds_naive": {
+      "gc_fraction": 0.6985,
+      "min_window_gc": 0.5,
+      "max_window_gc": 0.88,
+      "uridine_fraction": 0.123,
+      "uu_dinucleotide_count": 13,
+      "max_homopolymer_length": 7,
+      "t7_terminator_count": 0,
+      "cai": 1.0,
+      "synthesis_flags": [
+        "max_50nt_gc=0.88>0.68",
+        "homopolymer_Cx7>5"
+      ]
+    },
+    "mrna_10_cds_synthesis_safe": {
+      "gc_fraction": 0.6375,
+      "min_window_gc": 0.5,
+      "max_window_gc": 0.68,
+      "uridine_fraction": 0.1357,
+      "uu_dinucleotide_count": 16,
+      "max_homopolymer_length": 4,
+      "t7_terminator_count": 0,
+      "cai": 0.9002,
+      "synthesis_flags": []
+    },
+    "timings_sec": {
+      "load_wgs_vcf_sec": 2.42,
+      "exome_prefilter_sec": 15.87,
+      "varcode_exome_annotate_sec": 13.66,
+      "cis_guard_sec": 9.0,
+      "netmhcpan_batched_sec": 18.09,
+      "vaxrank_self_screen_and_window_sec": 1036.57,
+      "netmhcpan_and_self_screen_sec": 1054.66,
+      "slp_20_pool_sweep_sec": 0.03,
+      "mrna_10_held_karp_naive_sec": 13.97,
+      "mrna_10_held_karp_dnachisel_sec": 13.4,
+      "total_sec": 1123.04
+    }
+  },
+  "cta_genome_wide": {
+    "oncoref_canonical_cta_count": 624,
+    "oncoref_unfiltered_cta_count": 2533,
+    "primary_assembly_non_cta_9mers": 10025998,
+    "evaluated_protein_coding_ctas": 621,
+    "ctas_with_exact_non_cta_collision": 308,
+    "pct_ctas_colliding": 49.6,
+    "total_unique_cta_9mers": 278438,
+    "total_colliding_9mers": 18422,
+    "pct_9mers_colliding": 6.62,
+    "collision_rate_bins": {
+      "0%": 313,
+      ">0-5%": 189,
+      "5-25%": 75,
+      "25-75%": 32,
+      ">75%": 12
+    },
+    "top_colliding_ctas": [
+      {
+        "gene_name": "LRRC37A2",
+        "gene_id": "ENSG00000238083",
+        "colliding_9mers": 1632,
+        "total_9mers": 1680,
+        "pct_colliding": 97.14,
+        "top_non_cta_partners": [
+          "LRRC37A",
+          "LRRC37A3",
+          "LRRC37B",
+          "MANBA"
+        ]
+      },
+      {
+        "gene_name": "RGPD4",
+        "gene_id": "ENSG00000196862",
+        "colliding_9mers": 1525,
+        "total_9mers": 1750,
+        "pct_colliding": 87.14,
+        "top_non_cta_partners": [
+          "GCC2",
+          "RANBP2",
+          "RGPD1",
+          "RGPD2",
+          "RGPD5"
+        ]
+      },
+      {
+        "gene_name": "POTEF",
+        "gene_id": "ENSG00000196604",
+        "colliding_9mers": 964,
+        "total_9mers": 1040,
+        "pct_colliding": 92.69,
+        "top_non_cta_partners": [
+          "ACTA1",
+          "ACTA2",
+          "ACTB",
+          "ACTBL2",
+          "ACTC1"
+        ]
+      },
+      {
+        "gene_name": "CTAGE6",
+        "gene_id": "ENSG00000271321",
+        "colliding_9mers": 742,
+        "total_9mers": 769,
+        "pct_colliding": 96.49,
+        "top_non_cta_partners": [
+          "CTAGE15",
+          "CTAGE4",
+          "CTAGE8"
+        ]
+      },
+      {
+        "gene_name": "CTAGE9",
+        "gene_id": "ENSG00000236761",
+        "colliding_9mers": 711,
+        "total_9mers": 769,
+        "pct_colliding": 92.46,
+        "top_non_cta_partners": [
+          "CTAGE15",
+          "CTAGE4",
+          "CTAGE8"
+        ]
+      },
+      {
+        "gene_name": "NUTM2F",
+        "gene_id": "ENSG00000130950",
+        "colliding_9mers": 686,
+        "total_9mers": 737,
+        "pct_colliding": 93.08,
+        "top_non_cta_partners": [
+          "AL662884.4",
+          "CEBPB",
+          "NUTM2A",
+          "NUTM2B",
+          "NUTM2D"
+        ]
+      },
+      {
+        "gene_name": "CDY2B",
+        "gene_id": "ENSG00000129873",
+        "colliding_9mers": 547,
+        "total_9mers": 547,
+        "pct_colliding": 100.0,
+        "top_non_cta_partners": [
+          "CDY2A",
+          "CDYL",
+          "CDYL2"
+        ]
+      },
+      {
+        "gene_name": "GK3P",
+        "gene_id": "ENSG00000229894",
+        "colliding_9mers": 477,
+        "total_9mers": 545,
+        "pct_colliding": 87.52,
+        "top_non_cta_partners": [
+          "GK"
+        ]
+      },
+      {
+        "gene_name": "PCDHA9",
+        "gene_id": "ENSG00000204961",
+        "colliding_9mers": 477,
+        "total_9mers": 942,
+        "pct_colliding": 50.64,
+        "top_non_cta_partners": [
+          "CDH17",
+          "CDH5",
+          "CELSR3",
+          "DCHS1",
+          "DKC1"
+        ]
+      },
+      {
+        "gene_name": "ZC3H11B",
+        "gene_id": "ENSG00000215817",
+        "colliding_9mers": 463,
+        "total_9mers": 802,
+        "pct_colliding": 57.73,
+        "top_non_cta_partners": [
+          "ZBED6",
+          "ZC3H11A"
+        ]
+      },
+      {
+        "gene_name": "FAM71E2",
+        "gene_id": "ENSG00000180043",
+        "colliding_9mers": 458,
+        "total_9mers": 908,
+        "pct_colliding": 50.44,
+        "top_non_cta_partners": [
+          "AC020922.1"
+        ]
+      },
+      {
+        "gene_name": "ZNF729",
+        "gene_id": "ENSG00000196350",
+        "colliding_9mers": 328,
+        "total_9mers": 786,
+        "pct_colliding": 41.73,
+        "top_non_cta_partners": [
+          "AC003002.1",
+          "AC003002.3",
+          "AC004076.1",
+          "AC005324.4",
+          "AC008758.1"
+        ]
+      },
+      {
+        "gene_name": "OR4N4",
+        "gene_id": "ENSG00000183706",
+        "colliding_9mers": 308,
+        "total_9mers": 308,
+        "pct_colliding": 100.0,
+        "top_non_cta_partners": [
+          "AC134980.3",
+          "AP002512.3",
+          "LINC02203",
+          "OR10G2",
+          "OR10G3"
+        ]
+      },
+      {
+        "gene_name": "PAPOLB",
+        "gene_id": "ENSG00000218823",
+        "colliding_9mers": 259,
+        "total_9mers": 629,
+        "pct_colliding": 41.18,
+        "top_non_cta_partners": [
+          "PAPOLA",
+          "PAPOLG"
+        ]
+      },
+      {
+        "gene_name": "POTEC",
+        "gene_id": "ENSG00000183206",
+        "colliding_9mers": 245,
+        "total_9mers": 532,
+        "pct_colliding": 46.05,
+        "top_non_cta_partners": [
+          "ANKRD26",
+          "POTEE",
+          "POTEJ"
+        ]
+      }
+    ],
+    "clinical_and_notable_ctas": [
+      {
+        "gene_name": "PRAME",
+        "gene_id": "ENSG00000185686",
+        "colliding_9mers": 7,
+        "total_9mers": 501,
+        "pct_colliding": 1.4,
+        "top_non_cta_partners": [
+          "PRAMEF10",
+          "PRAMEF17",
+          "PRAMEF25",
+          "PRAMEF26",
+          "PRAMEF33"
+        ]
+      },
+      {
+        "gene_name": "MAGEA4",
+        "gene_id": "ENSG00000147381",
+        "colliding_9mers": 2,
+        "total_9mers": 309,
+        "pct_colliding": 0.65,
+        "top_non_cta_partners": [
+          "MAGEC3",
+          "MAGEL2"
+        ]
+      },
+      {
+        "gene_name": "MAGEA1",
+        "gene_id": "ENSG00000198681",
+        "colliding_9mers": 3,
+        "total_9mers": 301,
+        "pct_colliding": 1.0,
+        "top_non_cta_partners": [
+          "MAGEC3",
+          "MAGEL2"
+        ]
+      },
+      {
+        "gene_name": "MAGEA3",
+        "gene_id": "ENSG00000221867",
+        "colliding_9mers": 2,
+        "total_9mers": 306,
+        "pct_colliding": 0.65,
+        "top_non_cta_partners": [
+          "MAGEC3",
+          "MAGEL2"
+        ]
+      },
+      {
+        "gene_name": "CTAG1B",
+        "gene_id": "ENSG00000184033",
+        "colliding_9mers": 0,
+        "total_9mers": 172,
+        "pct_colliding": 0.0,
+        "top_non_cta_partners": []
+      },
+      {
+        "gene_name": "SSX2",
+        "gene_id": "ENSG00000241476",
+        "colliding_9mers": 0,
+        "total_9mers": 215,
+        "pct_colliding": 0.0,
+        "top_non_cta_partners": []
+      },
+      {
+        "gene_name": "POTEF",
+        "gene_id": "ENSG00000196604",
+        "colliding_9mers": 964,
+        "total_9mers": 1040,
+        "pct_colliding": 92.69,
+        "top_non_cta_partners": [
+          "ACTA1",
+          "ACTA2",
+          "ACTB",
+          "ACTBL2",
+          "ACTC1"
+        ]
+      },
+      {
+        "gene_name": "RGPD4",
+        "gene_id": "ENSG00000196862",
+        "colliding_9mers": 1525,
+        "total_9mers": 1750,
+        "pct_colliding": 87.14,
+        "top_non_cta_partners": [
+          "GCC2",
+          "RANBP2",
+          "RGPD1",
+          "RGPD2",
+          "RGPD5"
+        ]
+      },
+      {
+        "gene_name": "GK3P",
+        "gene_id": "ENSG00000229894",
+        "colliding_9mers": 477,
+        "total_9mers": 545,
+        "pct_colliding": 87.52,
+        "top_non_cta_partners": [
+          "GK"
+        ]
+      },
+      {
+        "gene_name": "PAPOLB",
+        "gene_id": "ENSG00000218823",
+        "colliding_9mers": 259,
+        "total_9mers": 629,
+        "pct_colliding": 41.18,
+        "top_non_cta_partners": [
+          "PAPOLA",
+          "PAPOLG"
+        ]
+      }
+    ],
+    "unmapped_alt_contig_copies": {
+      "n_unmapped_gene_ids": 25,
+      "n_affected_canonical_ctas": 15,
+      "issue": "pirl-unc/oncoref#875",
+      "examples": [
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000206245",
+          "contig": "CHR_HSCHR6_MHC_MANN_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000206310",
+          "contig": "CHR_HSCHR6_MHC_QBL_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000226892",
+          "contig": "CHR_HSCHR6_MHC_DBB_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000232106",
+          "contig": "CHR_HSCHR6_MHC_SSTO_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000234280",
+          "contig": "CHR_HSCHR6_MHC_COX_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000236672",
+          "contig": "CHR_HSCHR6_MHC_APD_CTG1"
+        },
+        {
+          "gene_name": "C6orf10",
+          "primary_gene_id": "ENSG00000204296",
+          "alt_gene_id": "ENSG00000237881",
+          "contig": "CHR_HSCHR6_MHC_MCF_CTG1"
+        },
+        {
+          "gene_name": "NLRP7",
+          "primary_gene_id": "ENSG00000167634",
+          "alt_gene_id": "ENSG00000274174",
+          "contig": "CHR_HSCHR19LRC_COX2_CTG3_1"
+        },
+        {
+          "gene_name": "LRRC37A2",
+          "primary_gene_id": "ENSG00000238083",
+          "alt_gene_id": "ENSG00000274332",
+          "contig": "CHR_HSCHR17_1_CTG5"
+        },
+        {
+          "gene_name": "TCTE3",
+          "primary_gene_id": "ENSG00000184786",
+          "alt_gene_id": "ENSG00000275368",
+          "contig": "CHR_HSCHR6_1_CTG4"
+        }
+      ]
+    }
   }
 }

@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-10T14:57:52.732525</dc:date>
+    <dc:date>2026-12-11T01:32:37.467930</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -40,7 +40,7 @@ Q 128.856 63.5712 128.856 71.4984
 L 128.856 123.4656 
 Q 128.856 131.3928 143.652 131.3928 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_3">
     <path d="M 316.272 131.3928 
@@ -53,7 +53,7 @@ Q 301.476 63.5712 301.476 71.4984
 L 301.476 123.4656 
 Q 301.476 131.3928 316.272 131.3928 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_4">
     <path d="M 488.892 131.3928 
@@ -66,7 +66,7 @@ Q 474.096 63.5712 474.096 71.4984
 L 474.096 123.4656 
 Q 474.096 131.3928 488.892 131.3928 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_5">
     <path d="M 661.512 131.3928 
@@ -79,7 +79,7 @@ Q 646.716 63.5712 646.716 71.4984
 L 646.716 123.4656 
 Q 646.716 131.3928 661.512 131.3928 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_6">
     <path d="M 143.652 223.8768 
@@ -92,7 +92,7 @@ Q 128.856 156.0552 128.856 163.9824
 L 128.856 215.9496 
 Q 128.856 223.8768 143.652 223.8768 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_7">
     <path d="M 472.452 223.8768 
@@ -105,7 +105,7 @@ Q 457.656 156.0552 457.656 163.9824
 L 457.656 215.9496 
 Q 457.656 223.8768 472.452 223.8768 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_8">
     <path d="M 143.652 316.3608 
@@ -118,7 +118,7 @@ Q 128.856 248.5392 128.856 256.4664
 L 128.856 308.4336 
 Q 128.856 316.3608 143.652 316.3608 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_9">
     <path d="M 349.152 316.3608 
@@ -131,7 +131,7 @@ Q 334.356 248.5392 334.356 256.4664
 L 334.356 308.4336 
 Q 334.356 316.3608 349.152 316.3608 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_10">
     <path d="M 587.532 316.3608 
@@ -144,7 +144,7 @@ Q 572.736 248.5392 572.736 256.4664
 L 572.736 308.4336 
 Q 572.736 316.3608 587.532 316.3608 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="patch_11">
     <path d="M 143.652 435.2688 
@@ -157,13 +157,13 @@ Q 128.856 345.4272 128.856 353.3544
 L 128.856 427.3416 
 Q 128.856 435.2688 143.652 435.2688 
 z
-" clip-path="url(#p667d3b3e0b)" style="fill: #ffedd5; stroke: #c2410c; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#p8fbc5165e8)" style="fill: #ffedd5; stroke: #c2410c; stroke-width: 1.5; stroke-linejoin: miter"/>
    </g>
    <g id="text_1">
     <text style="font-weight: 700; font-size: 12.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="418.2" y="25.861559" transform="rotate(-0 418.2 25.861559)">Figure 1. OpenVax Software Architecture and Typed Data Handoffs into Vaxrank</text>
    </g>
    <g id="text_2">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #475569" x="418.2" y="41.247042" transform="rotate(-0 418.2 41.247042)">Strict separation of genomic consequence, RNA translation, MHC presentation, tissue safety, and clinical vaccine assembly</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #475569" x="418.2" y="41.247042" transform="rotate(-0 418.2 41.247042)">Modular OpenVax libraries for genome annotation, tumor RNA assembly, MHC prediction, self-screening, and vaccine construct design</text>
    </g>
    <g id="text_3">
     <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #475569" transform="translate(15.42 96.791178)">1. Reference &amp;</text>
@@ -245,11 +245,11 @@ z
     <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(637.857313 301.580995)">foreignness &amp; policy evaluation</text>
    </g>
    <g id="text_25">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #7c2d12" x="475.74" y="380.925345" transform="rotate(-0 475.74 380.925345)">Vaxrank (3.109.0) — Unified Multi-Modality Vaccine Design &amp; Audit Engine</text>
+    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #7c2d12" x="475.74" y="380.925345" transform="rotate(-0 475.74 380.925345)">Vaxrank (3.110.0) — Antigen Ranking, Self-Screening &amp; Vaccine Construct Design</text>
    </g>
    <g id="text_26">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(250.015844 405.201317)">VaccineAntigen admission (SNV/indel/cis-MNV/SV/viral/CTA/ncORF)  •  Germline-aware self-proteome &amp; HPA IHC gating</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(241.904031 414.323395)">Longitudinal/scRNA support  •  Peptide pools &amp; mRNA DP junctions (DnaChisel/CodonFM/Biotite)  •  vaxrank audit + replay</text>
+    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(251.500219 405.201317)">Somatic SNV/indel/MNV/fusion, viral &amp; CTA ranking  •  Germline-aware exact self-proteome &amp; normal-tissue screening</text>
+    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(255.246781 414.323395)">Multi-pool SLP formulation &amp; Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite)  •  Reports &amp; offline replay</text>
    </g>
    <g id="patch_12">
     <path d="M 216.81 128.986728 
@@ -364,7 +364,7 @@ z
   </g>
  </g>
  <defs>
-  <clipPath id="p667d3b3e0b">
+  <clipPath id="p8fbc5165e8">
    <rect x="7.2" y="7.2" width="822" height="440.4"/>
   </clipPath>
  </defs>

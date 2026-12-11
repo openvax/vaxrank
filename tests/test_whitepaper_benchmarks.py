@@ -27,6 +27,15 @@ BENCHMARK_JSON = REPO_ROOT / "examples" / "whitepaper" / "benchmark_results.json
 
 EXPECTED_FIGURES = (
     "fig1_openvax_stack.svg",
+    "fig2_hcc1395_full_exome.svg",
+    "fig3_sid_platform_and_policies.svg",
+    "fig4_epitope_landscape.svg",
+    "fig5_cta_genome_wide_self.svg",
+    "fig6_construct_design_and_pooling.svg",
+)
+
+OFFLINE_SMOKE_FIGURES = (
+    "fig1_openvax_stack.svg",
     "fig2_cross_dataset_funnel.svg",
     "fig3_sid_platform_and_policies.svg",
     "fig4_epitope_landscape.svg",
@@ -86,6 +95,8 @@ def test_technical_report_and_committed_figures_integrity():
         "construct_design",
         "longitudinal_and_normal",
         "construct_audit",
+        "hcc1395_full_exome",
+        "cta_genome_wide",
     ):
         assert key in data
     # Verify real NetMHCpan metrics recorded for every live benchmark
@@ -137,6 +148,23 @@ def test_technical_report_and_committed_figures_integrity():
     assert audit["n_audited_constructs"] == 3
     assert all(c["mhc_status"] == "predictions_returned" for c in audit["constructs"])
 
+    # Verify full-exome SEQC2 HCC1395 v1.2 and genome-wide OncoRef CTA benchmarks
+    hcc_exome = data["hcc1395_full_exome"]
+    assert hcc_exome["total_wgs_variants"] == 41482
+    assert hcc_exome["exonic_variants"] == 1116
+    assert hcc_exome["skipped_unphased_same_codon"] == 12
+    assert hcc_exome["translated_coding_variants"] == 368
+    assert hcc_exome["ranked_candidates"] == 192
+    assert hcc_exome["strong_binders_variants_le_50nm"] == 32
+    assert hcc_exome["binders_variants_le_500nm"] == 111
+    assert len(hcc_exome["mrna_10_cds_naive"]["synthesis_flags"]) == 2
+    assert hcc_exome["mrna_10_cds_synthesis_safe"]["synthesis_flags"] == []
+
+    cta_gw = data["cta_genome_wide"]
+    assert cta_gw["evaluated_protein_coding_ctas"] == 621
+    assert cta_gw["ctas_with_exact_non_cta_collision"] == 308
+    assert cta_gw["total_colliding_9mers"] == 18422
+
 
 def test_technical_report_html_renderer():
     """Verify scripts/build_technical_report.py renders valid HTML from docs/technical-report.md."""
@@ -146,7 +174,8 @@ def test_technical_report_html_renderer():
     assert "Vaxrank: Designing personalized cancer vaccines" in html
     assert "abstract-box" in html
     assert "part-break" in html
-    assert "fig6_phasing_germline_and_longitudinal.svg" in html
+    assert "fig5_cta_genome_wide_self.svg" in html
+    assert "fig6_construct_design_and_pooling.svg" in html
 
 
 def test_preprint_snapshot_integrity_and_latex_renderer():
@@ -217,6 +246,21 @@ def test_whitepaper_benchmark_script_offline_smoke(tmp_path):
     assert parity["n_constructs"] >= 6
     assert parity["scalar_equals_batch"] == parity["n_constructs"]
     assert smoke_json["construct_audit"]["n_audited_constructs"] == 3
-    for fig_name in EXPECTED_FIGURES:
+    for fig_name in OFFLINE_SMOKE_FIGURES:
         svg_path = fig_dir / fig_name
         assert svg_path.is_file() and svg_path.stat().st_size > 1000
+
+    # Also exercise the full-exome and genome-wide CTA figure renderers from committed JSON
+    committed = json.loads(BENCHMARK_JSON.read_text(encoding="utf-8"))
+    fig2_exome = fig_dir / "fig2_hcc1395_full_exome.svg"
+    fig5_cta = fig_dir / "fig5_cta_genome_wide_self.svg"
+    fig6_construct = fig_dir / "fig6_construct_design_and_pooling.svg"
+    mod._render_fig2_hcc1395_full_exome(fig2_exome, committed["hcc1395_full_exome"])
+    mod._render_fig6_cta_genome_wide_self(fig5_cta, committed["cta_genome_wide"])
+    mod._render_fig5_construct_design_and_pooling(
+        fig6_construct,
+        committed["construct_design"],
+        hcc_exome=committed["hcc1395_full_exome"],
+    )
+    for extra_svg in (fig2_exome, fig5_cta, fig6_construct):
+        assert extra_svg.is_file() and extra_svg.stat().st_size > 1000

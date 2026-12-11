@@ -37,7 +37,7 @@ OUT_SUPP_PDF = PREPRINT_DIR / "vaxrank-preprint-supplement.pdf"
 OUT_COMBINED_PDF = PREPRINT_DIR / "vaxrank-preprint-combined.pdf"
 
 SUPPLEMENT_MARKER = "<!-- PART: SUPPLEMENT -->"
-TAG = "v3.109.2"
+TAG = "v3.110.0"
 TITLE_TEXT = "Vaxrank: Designing personalized cancer vaccines"
 SUBTITLE_TEXT = (
     "Selecting tumor antigens and designing peptide and mRNA vaccines from "
@@ -207,14 +207,22 @@ def table_colspec(rows: list[list[str]]) -> tuple[str, str]:
             r">{\raggedright\arraybackslash}p{0.11\linewidth} "
             r">{\raggedright\arraybackslash}X"
         ), r"\footnotesize"
-    if ncols == 5 and h0 == "Benchmark":
+    if ncols == 5 and h0 in {"Benchmark", "Cohort"}:
         return (
-            r">{\raggedright\arraybackslash}p{0.15\linewidth} "
+            r">{\raggedright\arraybackslash}p{0.16\linewidth} "
             r">{\raggedright\arraybackslash}p{0.18\linewidth} "
             r">{\raggedright\arraybackslash}p{0.14\linewidth} "
             r">{\raggedright\arraybackslash}p{0.22\linewidth} "
             r">{\raggedright\arraybackslash}X"
         ), r"\scriptsize"
+    if ncols == 5 and h0 == "Gene":
+        return (
+            r">{\raggedright\arraybackslash}p{0.14\linewidth} "
+            r"r "
+            r"r "
+            r"r "
+            r">{\raggedright\arraybackslash}X"
+        ), r"\footnotesize"
     if ncols == 6 and h0 == "Gene":
         return (
             r">{\raggedright\arraybackslash}p{0.12\linewidth} "
@@ -224,6 +232,15 @@ def table_colspec(rows: list[list[str]]) -> tuple[str, str]:
             r">{\raggedright\arraybackslash}p{0.20\linewidth} "
             r">{\raggedright\arraybackslash}X"
         ), r"\scriptsize"
+    if ncols == 4 and h0 == "Stage":
+        return (
+            r">{\raggedright\arraybackslash}p{0.28\linewidth} "
+            r">{\raggedright\arraybackslash}p{0.24\linewidth} "
+            r"r "
+            r">{\raggedright\arraybackslash}X"
+        ), r"\footnotesize"
+    if ncols == 6 and h0 == "Pools":
+        return r"r r r r r >{\raggedright\arraybackslash}X", r"\footnotesize"
     if ncols == 5 and h0 == "Pools":
         return r"r r r r >{\raggedright\arraybackslash}X", r"\footnotesize"
     if ncols == 4 and h0 == "Module":
