@@ -105,7 +105,7 @@
 \noindent\textit{\fontsize{10.6}{14}\selectfont\color{muted}Selecting tumor antigens and designing peptide and mRNA vaccines from somatic variants, tumor RNA, and MHC binding predictions}\par\vspace{7pt}
 \noindent\textsf{\textbf{\fontsize{9.6}{13}\selectfont\color{ink}Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher}}\par\vspace{2pt}
 \noindent\textit{\fontsize{8.6}{11.8}\selectfont\color{muted}OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA $\cdot$ *Correspondence: alex.rubinsteyn@unc.edu}\par\vspace{5pt}
-\noindent\textsf{\fontsize{8.0}{10.5}\selectfont\color{muted}Supplementary Methods and Tables S1--S4 $\cdot$ Vaxrank v3.110.0 $\cdot$ \href{https://github.com/openvax/vaxrank}{github.com/openvax/vaxrank}}\par\vspace{6pt}
+\noindent\textsf{\fontsize{8.0}{10.5}\selectfont\color{muted}Supplementary Methods and Tables S1--S4 $\cdot$ Vaxrank v3.112.0 $\cdot$ \href{https://github.com/openvax/vaxrank}{github.com/openvax/vaxrank}}\par\vspace{6pt}
 }
 \noindent\textcolor{ink}{\rule{\textwidth}{0.65pt}}\par\vspace{10pt}
 
@@ -124,7 +124,7 @@
 
 \subsection*{Reproducing the benchmarks and PDFs}
 
-All numbers in the main text and Supplementary Tables S1–S4 are stored in \code{examples/\allowbreak{}whitepaper/\allowbreak{}benchmark\_\allowbreak{}results.\allowbreak{}json} and generated from public datasets using NetMHCpan 4.2c (\code{vaxrank 3.\allowbreak{}110.\allowbreak{}0}, \code{varcode 14.\allowbreak{}7.\allowbreak{}2}, \code{isovar 1.\allowbreak{}107.\allowbreak{}7}, \code{mhctools 4.\allowbreak{}14.\allowbreak{}6}, \code{topiary 5.\allowbreak{}128.\allowbreak{}0}, \code{mhcgnomes 3.\allowbreak{}103.\allowbreak{}6}, \code{oncoref 1.\allowbreak{}64.\allowbreak{}1}, \code{hitlist 2.\allowbreak{}99.\allowbreak{}0}, \code{orfdata 0.\allowbreak{}63.\allowbreak{}5}, \code{osteosarc 0.\allowbreak{}15.\allowbreak{}15}, \code{pyensembl 2.\allowbreak{}44.\allowbreak{}7}):
+All numbers in the main text and Supplementary Tables S1–S4 are stored in \code{examples/\allowbreak{}whitepaper/\allowbreak{}benchmark\_\allowbreak{}results.\allowbreak{}json} and generated from public datasets using NetMHCpan 4.2c (\code{vaxrank 3.\allowbreak{}112.\allowbreak{}0}, \code{varcode 14.\allowbreak{}7.\allowbreak{}2}, \code{isovar 1.\allowbreak{}107.\allowbreak{}7}, \code{mhctools 4.\allowbreak{}14.\allowbreak{}6}, \code{topiary 5.\allowbreak{}128.\allowbreak{}0}, \code{mhcgnomes 3.\allowbreak{}103.\allowbreak{}6}, \code{oncoref 1.\allowbreak{}64.\allowbreak{}1}, \code{hitlist 2.\allowbreak{}99.\allowbreak{}0}, \code{orfdata 0.\allowbreak{}63.\allowbreak{}5}, \code{osteosarc 0.\allowbreak{}15.\allowbreak{}15}, \code{pyensembl 2.\allowbreak{}44.\allowbreak{}7}):
 
 
 \begin{itemize}[leftmargin=1.4em, itemsep=3pt, topsep=4pt]
@@ -156,14 +156,14 @@ All numbers in the main text and Supplementary Tables S1–S4 are stored in \cod
 \toprule
 \textbf{\textsf{Module}} & \textbf{\textsf{Benchmark}} & \textbf{\textsf{Primary Quantitative Result}} & \textbf{\textsf{Key Finding}} \\
 \midrule
-\code{1} & SEQC2 HCC1395 v1.2 (Full Exome) & 41,482 WGS $\to$ 368 coding $\to$ 192 ranked (\code{32} $\le$ 50 nM, \code{111} $\le$ 500 nM) & 12 unphased same-codon SNVs caught (6 genes); 108/446 (24.2\%) self 9-mers removed \\
+\code{1} & SEQC2 HCC1395 v1.2 (Full Exome) & 41,482 WGS $\to$ 368 coding $\to$ 192 ranked (\code{32} $\le$ 50 nM, \code{111} $\le$ 500 nM) & 12 unphased same-codon SNVs skipped (6 genes); 108/446 (24.2\%) self 9-mers removed \\
 \code{2} & Sid (\code{IPISRC044}) Osteosarcoma & 39/44 ILMN, 30/44 ONT, 3/44 PacBio ORFs; 12 complex admitted; 9 SV held out & Platform denominators kept separate; self-trim cuts non-CTA self \code{-\allowbreak{}60.\allowbreak{}6\%} at 100\% target \\
 \code{3} & Genome-Wide OncoRef CTAs (n = 621) & 308/621 (49.6\%) CTAs share $\ge$ 1 exact non-CTA 9-mer (18,422/278,438 = 6.62\%) & \code{POTEF} 92.7\% actin collision; caught \code{oncoref\#875} alt-contig aliasing gap (15 CTAs) \\
-\code{4} & SiHa (\code{GSM4785628}) HPV16 E7 & 1/13 complete ORF admitted; \code{RAHYNIVTF} 38.55 nM (\code{HLA-\allowbreak{}C*03:04}); 0 self hits & 0/13 without attestation; 12 partials held out; sample L28F preserved \\
+\code{4} & SiHa (\code{GSM4785628}) HPV16 E7 & 1/13 complete ORF admitted; \code{RAHYNIVTF} 38.55 nM (\code{HLA-\allowbreak{}C*03:04}); 0 self hits & 0/13 without admission policy; 12 partials held out; sample L28F preserved \\
 \code{5} & HCC1395/BL ONT cDNA vs dRNA & cDNA \code{PRDX5 p.\allowbreak{}F157L} translated (best 6,518.20 nM, 8 self filtered); dRNA 0 ranked & No silent DNA fallback on 0-translation direct RNA \\
-\code{6} & COLO829/BL SMaHT + CCLE RNA & 7/8 translated, 6 ranked; top \code{ARHGAP5 p.\allowbreak{}T437I} \code{EMKEKFKKI} 82.47 nM; cis-MNV + \code{PRC1} & \code{PTBP3}/\code{KATNA1} ghosts collapsed; \code{PRC1} germline overlay catches \code{GTVCHSPVS} \\
+\code{6} & COLO829/BL SMaHT + CCLE RNA & 7/8 translated, 6 ranked; top \code{ARHGAP5 p.\allowbreak{}T437I} \code{EMKEKFKKI} 82.47 nM; cis-MNV + \code{PRC1} & \code{PTBP3}/\code{KATNA1} single-SNV errors collapsed; \code{PRC1} germline overlay catches \code{GTVCHSPVS} \\
 \code{7} & Canine \code{WLOS\_\allowbreak{}0001} \& Mouse \code{B16-\allowbreak{}F10} & Dog \code{TP53} 297 alt / 107 ref (\code{DLA-\allowbreak{}88}); Mouse \code{Phip p.\allowbreak{}T441N} 470.34 nM (\code{H2-\allowbreak{}K*b}) & Cross-species MHC parsing (\code{mhcgnomes}) and self-proteome screening \\
-\code{8} & Clinical-Scale SLP \& mRNA Design & 20 HCC1395 SLPs: \code{427 $\to$ 84} pairs (-80.3\%); 10-Ag mRNA: \code{88\% $\to$ 68\%} window GC & DnaChisel removes both synthesis flags; COLO829 5-Ag Held-Karp DP cuts strong \code{2 $\to$ 0} \\
+\code{8} & SLP Pooling \& mRNA Design & 20 HCC1395 SLPs: \code{427 $\to$ 84} pairs (-80.3\%); 10-Ag mRNA: \code{88\% $\to$ 68\%} window GC & DNA Chisel clears both synthesis flags; COLO829 5-Ag Held-Karp DP cuts strong \code{2 $\to$ 0} \\
 \bottomrule
 \end{tabularx}}
 \end{table}
@@ -218,7 +218,7 @@ All numbers in the main text and Supplementary Tables S1–S4 are stored in \cod
 
 \begin{table}[tbp]
 \centering
-\caption{FixVac-style mRNA CDS synthesis QC and Held-Karp DP junction optimization across HCC1395 (10 antigens) and COLO829 (5 antigens).}
+\caption{FixVac-style mRNA coding-sequence QC and Held-Karp DP junction optimization across HCC1395 (10 antigens) and COLO829 (5 antigens).}
 \label{tab:S4}
 \vspace{2pt}
 {\scriptsize
@@ -227,9 +227,9 @@ All numbers in the main text and Supplementary Tables S1–S4 are stored in \cod
 \toprule
 \textbf{\textsf{Design Strategy}} & \textbf{\textsf{Construct}} & \textbf{\textsf{GC \% (50-nt Window)}} & \textbf{\textsf{Homopolymer / T7}} & \textbf{\textsf{Synthesis Flags \& Junctions}} \\
 \midrule
-\textbf{Naive \code{use\_\allowbreak{}best\_\allowbreak{}codon}} & HCC1395 10-Ag (\code{1,536 nt}) & \code{69.\allowbreak{}9\%} (\code{50–88\%}) & \code{7 nt} (\code{Cx7}) / \code{0} & \textbf{2 flags} (\code{max\_\allowbreak{}50nt\_\allowbreak{}gc=0.\allowbreak{}88>0.\allowbreak{}68}, \code{Cx7>5}); CAI \code{1.\allowbreak{}000} \\
-\textbf{DnaChisel \code{synthesis\_\allowbreak{}safe}} & HCC1395 10-Ag (\code{1,536 nt}) & \textbf{\code{63.\allowbreak{}8\%} (\code{50–68\%})} & \textbf{\code{4 nt}} / \code{0} & \textbf{0 flags}; CAI \code{0.\allowbreak{}900}; Biotite PASS; \code{2} strong / \code{4} mild+strong \\
-\textbf{Shared \code{(G4S)2} linker} & COLO829 5-Ag (\code{1,107 nt}) & Baseline & — & \code{2} strong / \code{4} mild+strong neo-junctions \\
+\textbf{Best-codon baseline} & HCC1395 10-Ag (\code{1,536 nt}) & \code{69.\allowbreak{}9\%} (\code{50–88\%}) & \code{7 nt} (\code{Cx7}) / \code{0} & \textbf{2 flags} (50-nt GC > 68\%, homopolymer > 5 nt); CAI \code{1.\allowbreak{}000} \\
+\textbf{DNA Chisel synthesis-safe} & HCC1395 10-Ag (\code{1,536 nt}) & \textbf{\code{63.\allowbreak{}8\%} (\code{50–68\%})} & \textbf{\code{4 nt}} / \code{0} & \textbf{0 flags}; CAI \code{0.\allowbreak{}900}; Biotite PASS; \code{2} strong / \code{4} mild+strong \\
+\textbf{Fixed \code{(G4S)2} linker} & COLO829 5-Ag (\code{1,107 nt}) & Baseline & — & \code{2} strong / \code{4} mild+strong neo-junctions \\
 \textbf{Joint Held-Karp DP} & COLO829 5-Ag (\code{1,107 nt}) & \code{70.\allowbreak{}6\%} & \code{6 nt} / \code{0} & \textbf{\code{0} strong (-100\%) / \code{2} mild+strong (-50\%)}; Biotite PASS \\
 \bottomrule
 \end{tabularx}}

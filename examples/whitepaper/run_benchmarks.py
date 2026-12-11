@@ -1143,144 +1143,250 @@ def _run_construct_audit_benchmark(
 
 
 # ---------------------------------------------------------------------------
-# Publication-quality vector SVG figure generation
+# Publication-quality vector SVG figure generation (unified editorial style)
 # ---------------------------------------------------------------------------
+
+_PALETTE = {
+    "ink": "#1B2430",
+    "muted": "#5A6675",
+    "axis": "#3E4C59",
+    "grid": "#E4E8EE",
+    "bg_tint": "#F5F7FA",
+    "teal": "#1F6F78",
+    "teal_soft": "#E9F3F4",
+    "slate": "#5B8FB9",
+    "slate_light": "#B7CDE0",
+    "gray_bar": "#9AA5B1",
+    "coral": "#C8523B",
+    "coral_soft": "#E39B88",
+}
+
 
 def _setup_style():
     plt.rcParams.update({
         "font.family": "sans-serif",
-        "font.sans-serif": ["DejaVu Sans", "Helvetica", "Arial"],
-        "axes.edgecolor": "#cbd5e1",
+        "font.sans-serif": ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"],
+        "text.color": _PALETTE["ink"],
+        "axes.labelcolor": _PALETTE["ink"],
+        "xtick.color": _PALETTE["axis"],
+        "ytick.color": _PALETTE["axis"],
+        "axes.edgecolor": _PALETTE["axis"],
         "axes.linewidth": 0.8,
-        "axes.titlesize": 11,
+        "axes.titlesize": 10.5,
         "axes.titleweight": "bold",
-        "axes.labelsize": 9.5,
-        "xtick.labelsize": 8.5,
-        "ytick.labelsize": 8.5,
-        "legend.fontsize": 8.2,
+        "axes.titlepad": 10,
+        "axes.labelsize": 9.8,
+        "xtick.labelsize": 9.0,
+        "ytick.labelsize": 9.0,
+        "legend.fontsize": 8.6,
+        "legend.frameon": False,
         "svg.fonttype": "none",
     })
 
 
-def _draw_box(ax, x, y, w, h, title, subtitle, facecolor, edgecolor, title_color="#0f172a"):
-    box = mpatches.FancyBboxPatch(
-        (x, y),
-        w,
-        h,
-        boxstyle="round,pad=0.012,rounding_size=0.018",
-        facecolor=facecolor,
-        edgecolor=edgecolor,
-        linewidth=1.5,
-    )
-    ax.add_patch(box)
+def _style_axes(ax, *, grid_axis: str = "x"):
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color(_PALETTE["axis"])
+    ax.spines["bottom"].set_color(_PALETTE["axis"])
+    ax.tick_params(length=3.5, width=0.8)
+    ax.grid(axis=grid_axis, linestyle="-", linewidth=0.6, color=_PALETTE["grid"], zorder=0)
+    ax.set_axisbelow(True)
+
+
+def _panel_letter(ax, letter: str, x: float = -0.14, y: float = 1.07):
     ax.text(
-        x + w / 2,
-        y + h * 0.65,
-        title,
-        ha="center",
-        va="center",
-        fontsize=9.5,
+        x,
+        y,
+        letter,
+        transform=ax.transAxes,
+        fontsize=13.5,
         fontweight="bold",
-        color=title_color,
-    )
-    ax.text(
-        x + w / 2,
-        y + h * 0.28,
-        subtitle,
-        ha="center",
-        va="center",
-        fontsize=7.6,
-        color="#334155",
+        color=_PALETTE["ink"],
+        va="bottom",
+        ha="left",
     )
 
 
 def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
-    """Figure 1: OpenVax ecosystem architecture & typed handoffs into Vaxrank."""
+    """Figure 1: Clean, publication-style Vaxrank workflow across the OpenVax stack."""
     _setup_style()
-    fig, ax = plt.subplots(figsize=(11.5, 6.2))
+    fig, ax = plt.subplots(figsize=(11.4, 4.35))
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
 
-    ax.text(
-        0.5,
-        0.965,
-        "Figure 1. OpenVax Software Architecture and Typed Data Handoffs into Vaxrank",
-        ha="center",
-        va="center",
-        fontsize=12.5,
-        fontweight="bold",
-        color="#0f172a",
-    )
-    ax.text(
-        0.5,
-        0.928,
-        "Modular OpenVax libraries for genome annotation, tumor RNA assembly, MHC prediction, self-screening, and vaccine construct design",
-        ha="center",
-        va="center",
-        fontsize=9,
-        color="#475569",
-    )
+    ink = _PALETTE["ink"]
+    muted = _PALETTE["muted"]
+    teal = _PALETTE["teal"]
+    teal_soft = _PALETTE["teal_soft"]
+    bg_tint = _PALETTE["bg_tint"]
+    border = "#B8C4D0"
 
-    # Layer labels on left
-    layers = [
-        (0.79, "1. Reference &\nEvidence Layer", "#475569"),
-        (0.58, "2. Variant & RNA\nReconstruction", "#1d4ed8"),
-        (0.37, "3. Immunogenicity\n& Ranking DSL", "#0f766e"),
-        (0.13, "4. Vaccine Design\n& Clinical Dossier", "#7c2d12"),
+    def card(x, y, w, h, heading, lines, *, fc="white", ec=border, lw=1.1, ls="-", accent_bar=False, heading_color=ink):
+        rect = mpatches.FancyBboxPatch(
+            (x, y),
+            w,
+            h,
+            boxstyle="round,pad=0.008,rounding_size=0.016",
+            facecolor=fc,
+            edgecolor=ec,
+            linewidth=lw,
+            linestyle=ls,
+        )
+        ax.add_patch(rect)
+        if accent_bar:
+            bar = mpatches.FancyBboxPatch(
+                (x + 0.002, y + 0.014),
+                0.006,
+                h - 0.028,
+                boxstyle="round,pad=0.001,rounding_size=0.003",
+                facecolor=teal,
+                edgecolor="none",
+            )
+            ax.add_patch(bar)
+        ax.text(
+            x + 0.017,
+            y + h - 0.036,
+            heading,
+            ha="left",
+            va="top",
+            fontsize=10.2,
+            fontweight="bold",
+            color=heading_color,
+        )
+        body_y = y + h - 0.115
+        for line in lines:
+            if line == "":
+                body_y -= 0.030
+                continue
+            ax.text(
+                x + 0.017,
+                body_y,
+                line,
+                ha="left",
+                va="top",
+                fontsize=8.9,
+                color=muted,
+            )
+            body_y -= 0.072
+
+    # Column headers (muted uppercase step labels, generous whitespace)
+    col_headers = [
+        (0.015, "1  PATIENT INPUTS"),
+        (0.268, "2  TRANSLATION & PHASING"),
+        (0.520, "3  PRESENTATION & SELF"),
+        (0.768, "4  VACCINE DESIGN"),
     ]
-    for ly, lbl, col in layers:
-        ax.text(0.01, ly, lbl, ha="left", va="center", fontsize=8.5, fontweight="bold", color=col)
+    for cx, label in col_headers:
+        ax.text(cx, 0.945, label, ha="left", va="center", fontsize=8.8, fontweight="bold", color=teal)
 
-    # Layer 1: References
-    _draw_box(ax, 0.16, 0.73, 0.19, 0.13, f"PyEnsembl ({versions['pyensembl']})", "Genome annotations,\ntranscripts & proteomes", "#f1f5f9", "#64748b")
-    _draw_box(ax, 0.37, 0.73, 0.19, 0.13, f"OncoRef ({versions['oncoref']})", "HPA/GTEx/TCGA/TARGET\nCTA & tissue-risk rules", "#fef3c7", "#d97706")
-    _draw_box(ax, 0.58, 0.73, 0.19, 0.13, f"Hitlist ({versions['hitlist']})", "HLA Ligand Atlas & MS\nimmunopeptidomics", "#fef3c7", "#d97706")
-    _draw_box(ax, 0.79, 0.73, 0.19, 0.13, "ORFdata / Osteosarc", f"ncORFs ({versions['orfdata']}) &\nSid corpus ({versions['osteosarc']})", "#f1f5f9", "#64748b")
-
-    # Layer 2: Varcode + Isovar
-    _draw_box(ax, 0.16, 0.52, 0.36, 0.13, f"Varcode ({versions['varcode']})", "Somatic SNV/indel/SV consequences, EffectCandidate,\nMutantTranscript & patient-baseline models", "#dbeafe", "#2563eb")
-    _draw_box(ax, 0.56, 0.52, 0.42, 0.13, f"Isovar ({versions['isovar']})", "Tumor RNA read assembly, phasing, viral-rna ORFs,\nfusion/SV junction verification & ncORF translation", "#dbeafe", "#2563eb")
-
-    # Layer 3: MHCgnomes + MHCtools + Topiary
-    _draw_box(ax, 0.16, 0.31, 0.22, 0.13, f"MHCgnomes ({versions['mhcgnomes']})", "Species-agnostic MHC\nallele parsing (HLA/DLA/H2)", "#ccfbf1", "#0d9488")
-    _draw_box(ax, 0.41, 0.31, 0.26, 0.13, f"MHCtools ({versions['mhctools']})", "MHCflurry, NetMHCpan,\nNetMHCIIpan & Pepsickle", "#ccfbf1", "#0d9488")
-    _draw_box(ax, 0.70, 0.31, 0.28, 0.13, f"Topiary ({versions['topiary']})", "Scoring/filter DSL, cached scans,\nforeignness & policy evaluation", "#ccfbf1", "#0d9488")
-
-    # Layer 4: Vaxrank core
-    _draw_box(
-        ax,
-        0.16,
-        0.04,
-        0.82,
-        0.18,
-        f"Vaxrank ({versions['vaxrank']}) — Antigen Ranking, Self-Screening & Vaccine Construct Design",
-        "Somatic SNV/indel/MNV/fusion, viral & CTA ranking  •  Germline-aware exact self-proteome & normal-tissue screening\n"
-        "Multi-pool SLP formulation & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite)  •  Reports & offline replay",
-        "#ffedd5",
-        "#c2410c",
-        title_color="#7c2d12",
+    # Column 1: Primary Inputs + Optional Imports
+    card(
+        0.015,
+        0.41,
+        0.210,
+        0.46,
+        "Primary inputs",
+        [
+            "Somatic variants (VCF)",
+            "Tumor RNA-seq (BAM)",
+            "MHC alleles (HLA/DLA/H-2)",
+            "Germline VCF (optional)",
+        ],
+        fc="white",
+        ec=teal,
+        lw=1.35,
+        accent_bar=True,
+    )
+    card(
+        0.015,
+        0.07,
+        0.210,
+        0.27,
+        "Optional imports",
+        [
+            "LENS or pVACseq tables",
+            "Viral ORFs & CTA TPM",
+        ],
+        fc=bg_tint,
+        ec=border,
+        lw=1.0,
+        ls="--",
     )
 
-    arrow_kw = dict(arrowstyle="-|>,head_width=0.28,head_length=0.45", lw=1.35, color="#475569")
-    # Downward flows
-    ax.annotate("", xy=(0.255, 0.652), xytext=(0.255, 0.728), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.885, 0.652), xytext=(0.885, 0.728), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.558, 0.585), xytext=(0.522, 0.585), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.408, 0.375), xytext=(0.382, 0.375), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.698, 0.375), xytext=(0.672, 0.375), arrowprops=arrow_kw)
-    # Varcode/Isovar -> MHCtools/Topiary & Vaxrank
-    ax.annotate("", xy=(0.54, 0.442), xytext=(0.68, 0.518), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.82, 0.442), xytext=(0.82, 0.518), arrowprops=arrow_kw)
-    # Topiary -> Vaxrank
-    ax.annotate("", xy=(0.84, 0.222), xytext=(0.84, 0.308), arrowprops=arrow_kw)
-    ax.annotate("", xy=(0.54, 0.222), xytext=(0.54, 0.308), arrowprops=arrow_kw)
-    # OncoRef & Hitlist direct safety/MS feeds to Vaxrank (subtle dashed orange)
-    dashed_kw = dict(arrowstyle="-|>,head_width=0.25,head_length=0.4", lw=1.2, ls="--", color="#b45309")
-    ax.annotate("", xy=(0.40, 0.222), xytext=(0.465, 0.728), arrowprops=dict(**dashed_kw, connectionstyle="arc3,rad=0.14"))
-    ax.annotate("", xy=(0.66, 0.222), xytext=(0.675, 0.728), arrowprops=dict(**dashed_kw, connectionstyle="arc3,rad=-0.08"))
+    # Column 2: Translation & Phasing (Varcode + Isovar)
+    card(
+        0.268,
+        0.41,
+        0.210,
+        0.46,
+        "Variant & RNA assembly",
+        [
+            "Varcode: coding effects,",
+            "  cis-haplotype collapse",
+            "Isovar: tumor RNA-seq",
+            "  ORFs & phasing",
+        ],
+        fc="white",
+        ec=border,
+    )
 
-    fig.tight_layout(pad=0.3)
+    # Column 3: Presentation & Self-Proteome Screening
+    card(
+        0.520,
+        0.41,
+        0.205,
+        0.46,
+        "MHC & self screening",
+        [
+            "MHCgnomes · MHCtools",
+            "Topiary ranking & filters",
+            "PyEnsembl host proteome",
+            "OncoRef CTAs · Hitlist MS",
+        ],
+        fc="white",
+        ec=border,
+    )
+
+    # Column 4: Vaxrank Vaccine Design
+    card(
+        0.768,
+        0.12,
+        0.218,
+        0.75,
+        "Vaxrank",
+        [
+            "Antigen ranking &",
+            "window selection",
+            "",
+            "Peptide vaccines:",
+            "multi-pool SLPs",
+            "",
+            "mRNA vaccines:",
+            "junction & CDS design",
+            "",
+            "Reports, FASTA & replay",
+        ],
+        fc=teal_soft,
+        ec=teal,
+        lw=1.45,
+        heading_color=teal,
+    )
+
+    # Clean orthogonal connectors (ZERO crossings)
+    arrow_kw = dict(arrowstyle="-|>,head_width=0.26,head_length=0.45", lw=1.35, color=ink)
+    ax.annotate("", xy=(0.258, 0.64), xytext=(0.234, 0.64), arrowprops=arrow_kw)
+    ax.annotate("", xy=(0.510, 0.64), xytext=(0.487, 0.64), arrowprops=arrow_kw)
+    ax.annotate("", xy=(0.758, 0.64), xytext=(0.734, 0.64), arrowprops=arrow_kw)
+
+    # Optional imports feeds cleanly along the bottom into Column 3 (orthogonal L-route)
+    opt_kw = dict(arrowstyle="-|>,head_width=0.24,head_length=0.42", lw=1.1, ls="--", color=muted)
+    ax.plot([0.234, 0.622], [0.205, 0.205], lw=1.1, ls="--", color=muted)
+    ax.annotate("", xy=(0.622, 0.398), xytext=(0.622, 0.205), arrowprops=opt_kw)
+    ax.text(0.428, 0.165, "precomputed epitopes / non-somatic targets", ha="center", va="top", fontsize=8.2, color=muted)
+
+    fig.tight_layout(pad=0.25)
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
@@ -1288,16 +1394,18 @@ def _render_fig1_openvax_stack(out_path: Path, versions: dict[str, str]):
 def _render_fig2_hcc1395_full_exome(out_path: Path, hcc_exome: dict[str, Any]):
     """Figure 2: Full-exome SEQC2 HCC1395 v1.2 variant funnel and ranked binder breakdown."""
     _setup_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.18, 1.0]})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11.4, 4.3), gridspec_kw={"width_ratios": [1.18, 1.0], "wspace": 0.34}
+    )
 
-    # Panel A: Variant-to-neoantigen funnel (log scale)
+    # Panel a: Variant-to-neoantigen funnel (monochrome steel-teal progression)
     stages = [
         "WGS truth calls\n(SNV + indel)",
-        "Exonic variants\n(protein-coding exons)",
-        "Translated coding\n(12 cis-guard skipped)",
-        "Ranked neoantigens\n(non-self <5000 nM)",
-        "Binders\n(IC50 <= 500 nM)",
-        "Strong binders\n(IC50 <= 50 nM)",
+        "Exonic variants",
+        "Translated coding\n(12 same-codon skipped)",
+        "Ranked neoantigens\n(non-self <5,000 nM)",
+        "Binders\n(IC50 ≤ 500 nM)",
+        "Strong binders\n(IC50 ≤ 50 nM)",
     ]
     counts = [
         hcc_exome["total_wgs_variants"],
@@ -1307,73 +1415,61 @@ def _render_fig2_hcc1395_full_exome(out_path: Path, hcc_exome: dict[str, Any]):
         hcc_exome["binders_variants_le_500nm"],
         hcc_exome["strong_binders_variants_le_50nm"],
     ]
-    colors = ["#94a3b8", "#64748b", "#3b82f6", "#0d9488", "#0f766e", "#1b4f72"]
+    colors = ["#CBD5E1", "#A9C2D9", "#7BA8C7", "#4D8FA8", "#2B7A88", _PALETTE["teal"]]
     y = np.arange(len(stages))[::-1]
     ax1.barh(y, counts, height=0.58, color=colors)
     ax1.set_xscale("log")
     for yi, c in zip(y, counts):
-        ax1.text(c * 1.22, yi, f"{c:,}", va="center", ha="left", fontsize=8.4, fontweight="bold", color="#0f172a")
+        ax1.text(c * 1.25, yi, f"{c:,}", va="center", ha="left", fontsize=9.0, fontweight="bold", color=_PALETTE["ink"])
     ax1.set_yticks(y)
-    ax1.set_yticklabels(stages, fontsize=8.2)
+    ax1.set_yticklabels(stages, fontsize=8.8)
     ax1.set_xlabel("Variants (log scale)")
-    ax1.set_xlim(1, max(counts) * 6.5)
-    ax1.set_title("A. SEQC2 HCC1395 v1.2 Whole-Genome to Neoantigen Funnel")
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    ax1.grid(axis="x", linestyle=":", alpha=0.45)
+    ax1.set_xlim(1, max(counts) * 7.5)
+    ax1.set_title("SEQC2 HCC1395 v1.2 filtering funnel", loc="left")
+    _style_axes(ax1, grid_axis="x")
+    _panel_letter(ax1, "a", x=-0.26)
 
-    # Panel B: Ranked neoantigens by variant class + exact self-proteome note
+    # Panel b: Ranked neoantigens by variant class
     by_type = hcc_exome["ranked_by_effect_type"]
-    t_order = [("Substitution", "Missense SNV"), ("FrameShift", "Frameshift"), ("Deletion", "In-frame del"), ("StopLoss", "Stop-loss")]
+    t_order = [("Substitution", "Missense\nSNV"), ("FrameShift", "Frameshift"), ("Deletion", "In-frame\ndeletion"), ("StopLoss", "Stop-loss")]
     t_labels = [lbl for _, lbl in t_order]
     t_counts = [int(by_type.get(k, 0)) for k, _ in t_order]
-    t_colors = ["#2563eb", "#dc2626", "#d97706", "#7c3aed"]
     x2 = np.arange(len(t_labels))
-    bars = ax2.bar(x2, t_counts, width=0.56, color=t_colors)
+    bars = ax2.bar(x2, t_counts, width=0.54, color=_PALETTE["teal"])
     for bar, val in zip(bars, t_counts):
-        ax2.text(bar.get_x() + bar.get_width() / 2, val + 2.5, str(val), ha="center", va="bottom", fontsize=8.6, fontweight="bold", color="#0f172a")
+        ax2.text(bar.get_x() + bar.get_width() / 2, val + 3.0, str(val), ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=_PALETTE["ink"])
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(t_labels, fontsize=8.4)
-    ax2.set_ylabel("Ranked Neoantigen Candidates")
-    ax2.set_ylim(0, max(t_counts + [20]) * 1.24)
-    ax2.set_title("B. Ranked Candidates by Variant Class (NetMHCpan 4.2c)")
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="y", linestyle=":", alpha=0.45)
+    ax2.set_xticklabels(t_labels, fontsize=9.0)
+    ax2.set_ylabel("Ranked neoantigen candidates")
+    ax2.set_ylim(0, max(t_counts + [20]) * 1.20)
+    ax2.set_title("Ranked candidates by variant class", loc="left")
+    _style_axes(ax2, grid_axis="y")
+    _panel_letter(ax2, "b", x=-0.16)
 
     self_n = hcc_exome["window_epitopes_self_filtered"]
     tot_n = hcc_exome["window_epitopes_total"]
     pct_self = (self_n / tot_n * 100.0) if tot_n else 0.0
     note = (
-        f"GRCh38 self: {self_n}/{tot_n} ({pct_self:.1f}%) removed\n"
-        f"Cis-guard: {hcc_exome['skipped_unphased_same_codon']} same-codon SNVs (6 genes)\n"
-        f"Top: OR51L1 stop-loss (5.5 nM, HLA-B*08:01)"
+        f"GRCh38 self removed: {self_n}/{tot_n} ({pct_self:.1f}%)\n"
+        f"Unphased same-codon skipped: {hcc_exome['skipped_unphased_same_codon']} (6 genes)"
     )
     ax2.text(
         0.97,
-        0.68,
+        0.80,
         note,
         transform=ax2.transAxes,
         ha="right",
         va="top",
-        fontsize=7.6,
-        color="#1e293b",
-        bbox=dict(boxstyle="round,pad=0.4", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+        fontsize=8.6,
+        color=_PALETTE["muted"],
     )
 
-    fig.suptitle(
-        "Figure 2. Full-Exome SEQC2 HCC1395 v1.2 Evaluation with NetMHCpan 4.2c",
-        fontsize=11.5,
-        fontweight="bold",
-        y=1.01,
-    )
-    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
 
 def _render_fig2_cross_dataset_funnel(out_path: Path, results: dict[str, Any]):
-    """Figure 2: Multi-dataset antigen-category admission & RNA verification funnel."""
+    """Offline-smoke fallback figure."""
     _setup_style()
     sid = results["sid"]
     siha = results["siha"]
@@ -1384,16 +1480,15 @@ def _render_fig2_cross_dataset_funnel(out_path: Path, results: dict[str, Any]):
     cta = results["cta"]
 
     labels = [
-        "Sid Osteosarcoma\n(Complex + SV Audit)",
-        "SiHa HPV16 E7\n(Viral Oncoprotein)",
-        "COLO829/BL\n(SMaHT + CCLE RNA)",
-        "OncoRef CTA Gate\n(Shared Self Antigens)",
-        "Mouse B16-F10\n(SNV + Frameshift)",
-        "HCC1395/BL cDNA\n(ONT SRR23456710)",
-        "HCC1395/BL dRNA\n(ONT SRR23456709)",
-        "Canine WLOS_0001\n(CanFam3.1 TP53)",
+        "Sid osteosarcoma",
+        "SiHa HPV16 E7",
+        "COLO829/BL",
+        "OncoRef CTA panel",
+        "Mouse B16-F10",
+        "HCC1395 ONT cDNA",
+        "HCC1395 ONT dRNA",
+        "Canine WLOS_0001",
     ]
-
     admitted = [
         sid["assembled_complex_antigens"],
         siha["admitted_complete_orfs"],
@@ -1414,80 +1509,61 @@ def _render_fig2_cross_dataset_funnel(out_path: Path, results: dict[str, Any]):
         hcc["vcf_variants"] - hcc["direct_rna_ranked_peptides"],
         wlos["vcf_variants"] - wlos["rna_translated_ranked"],
     ]
-    notes = [
-        "12 RNA-verified; 9 SVs held out (no translation)",
-        "1 complete 98-aa E7 (L28F); 12 partials held out",
-        "7 translated (NAXD+6); SH3BP4 untranslated",
-        "3 canonical >=5 TPM; 3 held out; ALB rejected",
-        "4 RNA-expressed (incl. Klf6 fs); 1 unexpressed",
-        "PRDX5 p.F157L translated; OSTC untranslated",
-        "18 alt reads, 0 default translations (no DNA fallback)",
-        "TP53 297 alt / 107 ref RNA reads (CanFam3.1)",
-    ]
 
     y = np.arange(len(labels))[::-1]
-    fig, ax = plt.subplots(figsize=(11.2, 5.4))
-
-    ax.barh(y, admitted, height=0.58, color="#0d9488", label="Admitted & RNA/source verified")
-    ax.barh(y, held_out, left=admitted, height=0.58, color="#e2e8f0", edgecolor="#94a3b8", hatch="///", label="Held out / untranslated / fail-closed")
-
-    for yi, a, h, note in zip(y, admitted, held_out, notes):
-        ax.text(a + h + 0.45, yi, note, va="center", ha="left", fontsize=8.2, color="#1e293b")
-        if a > 0:
-            ax.text(a / 2, yi, str(a), va="center", ha="center", fontsize=8.5, fontweight="bold", color="white")
-        if h > 0:
-            ax.text(a + h / 2, yi, str(h), va="center", ha="center", fontsize=8.2, fontweight="bold", color="#475569")
-
+    fig, ax = plt.subplots(figsize=(9.5, 4.6))
+    ax.barh(y, admitted, height=0.56, color=_PALETTE["teal"], label="Admitted")
+    ax.barh(y, held_out, left=admitted, height=0.56, color=_PALETTE["slate_light"], label="Held out / excluded")
     ax.set_yticks(y)
     ax.set_yticklabels(labels)
-    ax.set_xlabel("Candidate Antigens / Loci Evaluated")
-    ax.set_xlim(0, 34)
-    ax.set_title("Figure 2. Cross-Dataset Antigen Admission and Fail-Closed Evidence Gating Across Public Benchmarks")
-    ax.legend(loc="lower right", frameon=True, facecolor="white", edgecolor="#cbd5e1")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.grid(axis="x", linestyle=":", alpha=0.5)
-
-    fig.tight_layout()
+    ax.set_xlabel("Candidate antigens evaluated")
+    ax.set_title("Cross-cohort antigen admission", loc="left")
+    ax.legend(loc="lower right")
+    _style_axes(ax, grid_axis="x")
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
 
 def _render_fig3_sid_platform_and_policies(out_path: Path, sid: dict[str, Any]):
-    """Figure 3: Two-panel Sid osteosarcoma platform ORF audit & policy self-trimming comparison."""
+    """Figure 3: Sid osteosarcoma cross-platform ORF audit and self-trimming comparison."""
     _setup_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.0, 1.25]})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11.4, 4.3), gridspec_kw={"width_ratios": [1.0, 1.25], "wspace": 0.30}
+    )
 
-    # Panel A: Cross-platform ORF audit (44 loci x 164 products)
+    # Panel a: Cross-platform ORF audit (44 loci x 164 products)
     plats = sid["platform_orf_audit"]
-    p_names = [f"{r['platform']}\n({r['completed_products']} prod.)" for r in plats]
+    p_names = [
+        f"{r['platform']}\n({r['completed_products']} product{'s' if r['completed_products'] != 1 else ''})"
+        for r in plats
+    ]
     alt_ev = [r["variants_with_alt_evidence"] for r in plats]
     val_win = [r["variants_with_validated_protein_window"] for r in plats]
     exact = [r["variants_exact"] for r in plats]
 
     x = np.arange(len(p_names))
     w = 0.25
-    b1 = ax1.bar(x - w, alt_ev, width=w, color="#93c5fd", label="Alt RNA evidence")
-    b2 = ax1.bar(x, val_win, width=w, color="#2563eb", label="Validated protein window")
-    b3 = ax1.bar(x + w, exact, width=w, color="#1e3a8a", label="Exact coding match")
-    ax1.axhline(44, ls="--", lw=1.0, color="#64748b", label="44 assessed loci")
+    b1 = ax1.bar(x - w, alt_ev, width=w, color=_PALETTE["slate_light"], label="Alt RNA evidence")
+    b2 = ax1.bar(x, val_win, width=w, color=_PALETTE["slate"], label="Validated protein window")
+    b3 = ax1.bar(x + w, exact, width=w, color=_PALETTE["teal"], label="Exact coding match")
+    ax1.axhline(44, ls="--", lw=1.0, color=_PALETTE["muted"], label="44 assessed loci")
 
     for bars in (b1, b2, b3):
         for bar in bars:
             h = bar.get_height()
-            ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.8, str(int(h)), ha="center", va="bottom", fontsize=8)
+            ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.9, str(int(h)), ha="center", va="bottom", fontsize=8.6, color=_PALETTE["ink"])
 
     ax1.set_xticks(x)
-    ax1.set_xticklabels(p_names)
-    ax1.set_ylabel("Sid Vaccine Loci (out of 44)")
-    ax1.set_ylim(0, 50)
-    ax1.set_title("A. Cross-Platform RNA ORF Audit (164 Products)")
-    ax1.legend(loc="upper right", fontsize=7.6, frameon=True)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    ax1.grid(axis="y", linestyle=":", alpha=0.5)
+    ax1.set_xticklabels(p_names, fontsize=8.8)
+    ax1.set_ylabel("Sid vaccine loci (n = 44)")
+    ax1.set_ylim(0, 62)
+    ax1.set_yticks([0, 10, 20, 30, 40, 50])
+    ax1.set_title("Cross-platform RNA ORF recovery", loc="left")
+    ax1.legend(loc="upper right", fontsize=8.1, frameon=True, facecolor="white", edgecolor="none", framealpha=0.95)
+    _style_axes(ax1, grid_axis="y")
+    _panel_letter(ax1, "a", x=-0.16)
 
-    # Panel B: Policy self-score before vs after self-trimming (w=0.25) under presentation-ba-v1
+    # Panel b: Policy self-score before vs after self-trimming
     eligible = [r for r in sid["policy_records"] if r["passes_rna_filters"]]
     c_labels = [
         r["id"].replace("dync1h1-", "DYNC1H1\n").replace("exoc4-", "EXOC4\n").replace("mrna-", "")
@@ -1499,121 +1575,100 @@ def _render_fig3_sid_platform_and_policies(out_path: Path, sid: dict[str, Any]):
 
     x2 = np.arange(len(c_labels))
     w2 = 0.26
-    ax2.bar(x2 - w2, ov1_self, width=w2, color="#94a3b8", label="openvax-v1 (frozen BA)")
-    ax2.bar(x2, pba_self, width=w2, color="#f59e0b", label="presentation-ba-v1 (untrimmed)")
-    ax2.bar(x2 + w2, trim_self, width=w2, color="#0d9488", label="presentation-ba-v1 + self-trim (w=0.25)")
+    ax2.bar(x2 - w2, ov1_self, width=w2, color=_PALETTE["gray_bar"], label="openvax-v1")
+    ax2.bar(x2, pba_self, width=w2, color=_PALETTE["slate"], label="presentation-ba-v1")
+    ax2.bar(x2 + w2, trim_self, width=w2, color=_PALETTE["teal"], label="presentation-ba-v1 + self-trim")
 
     for i, (u, t) in enumerate(zip(pba_self, trim_self)):
         if u > 0 and t < u - 1e-4:
             pct = (1.0 - t / u) * 100.0
             ax2.annotate(
-                f"-{pct:.0f}%",
-                xy=(i + w2, t),
-                xytext=(i + w2, u + 0.018),
+                f"−{pct:.0f}%",
+                xy=(i + w2, t + 0.004),
+                xytext=(i + w2, u + 0.022),
                 ha="center",
-                fontsize=7.8,
+                fontsize=8.6,
                 fontweight="bold",
-                color="#0f766e",
-                arrowprops=dict(arrowstyle="->", lw=0.9, color="#0f766e"),
+                color=_PALETTE["teal"],
+                arrowprops=dict(arrowstyle="->", lw=1.0, color=_PALETTE["teal"]),
             )
 
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(c_labels, fontsize=7.8)
-    ax2.set_ylabel("Non-CTA Self-Epitope Score")
-    ax2.set_ylim(0, max(pba_self + [0.25]) * 1.24)
-    ax2.set_title("B. Policy Self-Content & Self-Trimming (100% Target Retention)")
-    ax2.legend(loc="upper right", fontsize=7.6, frameon=True)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="y", linestyle=":", alpha=0.5)
+    ax2.set_xticklabels(c_labels, fontsize=8.4)
+    ax2.set_ylabel("Non-CTA self-epitope score")
+    ax2.set_ylim(0, max(pba_self + [0.25]) * 1.26)
+    ax2.set_title("Self-epitope reduction (100% target retained)", loc="left")
+    ax2.legend(loc="upper right", fontsize=8.2)
+    _style_axes(ax2, grid_axis="y")
+    _panel_letter(ax2, "b", x=-0.14)
 
-    fig.suptitle(
-        "Figure 3. Sid (IPISRC044) Human Osteosarcoma Platform Coverage and Selection Policy Benchmarks",
-        fontsize=11.5,
-        fontweight="bold",
-        y=1.01,
-    )
-    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
 
 def _render_fig4_epitope_landscape(out_path: Path, results: dict[str, Any], backend: str):
-    """Figure 4: Predicted affinity & self-proteome filtering across antigen categories."""
+    """Figure 4: Predicted affinity and exact self-proteome filtering across cohorts."""
     _setup_style()
     entries = [
-        ("SiHa HPV16 E7\n(Viral ORF)", results["siha"]["epitope_metrics"], "#7c3aed"),
-        ("HCC1395 PRDX5\n(ONT cDNA SNV)", results["hcc1395"]["epitope_metrics"], "#2563eb"),
-        ("COLO829 7 Genes\n(CCLE RNA SNVs)", results["colo829"]["epitope_metrics"], "#0284c7"),
-        ("Canine WLOS_0001\n(TP53, DLA-88*)", results["wlos0001"]["epitope_metrics"], "#d97706"),
-        ("Mouse B16-F10\n(H2-Kb/Db SNV+FS)", results["b16"]["epitope_metrics"], "#dc2626"),
-        ("OncoRef CTAs\n(PRAME/CTAG1B/MAGEA4)", results["cta"]["epitope_metrics"], "#0d9488"),
+        ("SiHa HPV16 E7\n(viral ORF)", results["siha"]["epitope_metrics"]),
+        ("HCC1395 PRDX5\n(ONT cDNA SNV)", results["hcc1395"]["epitope_metrics"]),
+        ("COLO829\n(CCLE RNA SNVs)", results["colo829"]["epitope_metrics"]),
+        ("Canine WLOS_0001\n(TP53, DLA-88)", results["wlos0001"]["epitope_metrics"]),
+        ("Mouse B16-F10\n(H2-Kb/Db)", results["b16"]["epitope_metrics"]),
+        ("OncoRef CTAs\n(PRAME/CTAG1B/MAGEA4)", results["cta"]["epitope_metrics"]),
     ]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.7), gridspec_kw={"width_ratios": [1.15, 1.0]})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11.6, 4.4), gridspec_kw={"width_ratios": [1.28, 1.0], "wspace": 0.22}
+    )
 
     names = [e[0] for e in entries]
     best_ic50s = [e[1]["best_ic50_nm"] or 10000.0 for e in entries]
-    colors = [e[2] for e in entries]
     y = np.arange(len(names))[::-1]
 
-    ax1.barh(y, best_ic50s, height=0.55, color=colors, alpha=0.88)
+    ax1.barh(y, best_ic50s, height=0.54, color=_PALETTE["teal"])
     ax1.set_xscale("log")
-    ax1.axvline(50, ls="--", lw=1.1, color="#15803d", label="Strong binder (50 nM)")
-    ax1.axvline(500, ls=":", lw=1.1, color="#b45309", label="Binder threshold (500 nM)")
-    for yi, (_lbl, m, _c) in zip(y, entries):
+    ax1.axvline(50, ls="--", lw=1.0, color=_PALETTE["axis"], label="50 nM")
+    ax1.axvline(500, ls=":", lw=1.0, color=_PALETTE["muted"], label="500 nM")
+    for yi, (_lbl, m) in zip(y, entries):
         ic50 = m["best_ic50_nm"]
         pep = m["best_ic50_peptide"] or "n/a"
         al = m["best_ic50_allele"] or ""
         if ic50 is not None:
-            ax1.text(ic50 * 1.18, yi, f"{ic50:.1f} nM ({pep}, {al})", va="center", ha="left", fontsize=7.6, color="#1e293b")
+            ax1.text(ic50 * 1.22, yi, f"{ic50:.1f} nM  {pep} ({al})", va="center", ha="left", fontsize=8.1, color=_PALETTE["ink"])
 
     ax1.set_yticks(y)
-    ax1.set_yticklabels(names, fontsize=8.2)
-    ax1.set_xlabel("Best Target Non-Self Predicted Affinity IC50 (nM, log scale)")
-    ax1.set_xlim(1, max(best_ic50s + [5000]) * 60)
-    pred_tag = {
-        "netmhcpan": "NetMHCpan",
-        "mhcflurry": "MHCflurry",
-        "random": "Random Smoke Predictor",
-    }.get(backend, backend)
-    ax1.set_title(f"A. Top Non-Self Epitope Affinity ({pred_tag})")
-    ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=7.6, frameon=True)
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    ax1.grid(axis="x", linestyle=":", alpha=0.45)
+    ax1.set_yticklabels(names, fontsize=8.8)
+    ax1.set_xlabel("Best non-self IC50 (nM, log scale)")
+    ax1.set_xlim(1, max(best_ic50s + [5000]) * 420)
+    ax1.set_xticks([1, 10, 100, 1000, 10000, 100000])
+    pred_tag = {"netmhcpan": "NetMHCpan 4.2c", "mhcflurry": "MHCflurry", "random": "Random"}.get(backend, backend)
+    ax1.set_title(f"Top non-self affinity ({pred_tag})", loc="left")
+    ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=8.4)
+    _style_axes(ax1, grid_axis="x")
+    _panel_letter(ax1, "a", x=-0.34)
 
-    # Panel B: Exact self-proteome screening across all predicted window epitopes
+    # Panel b: Exact self-proteome screening across window epitopes
     non_self = [e[1]["target_non_self"] for e in entries]
     self_filt = [e[1]["all_window_self_filtered"] for e in entries]
-    pct_non_self = [
-        (ns / (ns + sf) * 100.0) if (ns + sf) > 0 else 0.0
-        for ns, sf in zip(non_self, self_filt)
-    ]
+    pct_non_self = [(ns / (ns + sf) * 100.0) if (ns + sf) > 0 else 0.0 for ns, sf in zip(non_self, self_filt)]
     pct_self = [100.0 - p if (ns + sf) > 0 else 0.0 for p, ns, sf in zip(pct_non_self, non_self, self_filt)]
 
-    ax2.barh(y, pct_non_self, height=0.55, color="#0d9488", label="Retained target non-self")
-    ax2.barh(y, pct_self, left=pct_non_self, height=0.55, color="#ef4444", alpha=0.78, label="Screened out (exact self-proteome)")
+    ax2.barh(y, pct_non_self, height=0.54, color=_PALETTE["teal"], label="Retained non-self")
+    ax2.barh(y, pct_self, left=pct_non_self, height=0.54, color=_PALETTE["coral"], label="Screened out (self)")
     for yi, ns, sf in zip(y, non_self, self_filt):
-        ax2.text(101.5, yi, f"{ns} target / {sf} self", va="center", ha="left", fontsize=7.8, color="#1e293b")
+        ax2.text(102.5, yi, f"{ns} / {sf}", va="center", ha="left", fontsize=8.4, color=_PALETTE["ink"])
 
     ax2.set_yticks(y)
     ax2.set_yticklabels([""] * len(names))
-    ax2.set_xlabel("Share of Predicted Window Epitopes (%)")
-    ax2.set_xlim(0, 148)
-    ax2.set_title("B. Window Self-Proteome Screening")
-    ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=7.6, frameon=True)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="x", linestyle=":", alpha=0.45)
+    ax2.set_xlabel("Predicted window 9-mers (%)")
+    ax2.set_xlim(0, 132)
+    ax2.set_xticks([0, 20, 40, 60, 80, 100])
+    ax2.set_title("Exact self-proteome filtering (target / self)", loc="left")
+    ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=8.4)
+    _style_axes(ax2, grid_axis="x")
+    _panel_letter(ax2, "b", x=-0.06)
 
-    fig.suptitle(
-        "Figure 4. Cross-Category Epitope Affinity Landscape and Exact Self-Proteome Safety Filtering",
-        fontsize=11.5,
-        fontweight="bold",
-        y=1.01,
-    )
-    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
@@ -1623,54 +1678,58 @@ def _render_fig5_construct_design_and_pooling(
     construct_design: dict[str, Any],
     hcc_exome: dict[str, Any] | None = None,
 ):
-    """Figure 5: 20-peptide SLP multi-pool formulation & 10-antigen FixVac mRNA CDS synthesis QC."""
+    """Figure 6: 20-peptide SLP multi-pool formulation and 10-antigen mRNA CDS QC."""
     _setup_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.6), gridspec_kw={"width_ratios": [1.05, 1.15]})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11.4, 4.3), gridspec_kw={"width_ratios": [1.0, 1.15], "wspace": 0.34}
+    )
 
-    # Panel A: 20-peptide real HCC1395 multi-pool SLP formulation sweep (fallback to COLO829+CTA in smoke)
+    # Panel a: 20-peptide HCC1395 multi-pool SLP formulation sweep
     if hcc_exome and hcc_exome.get("slp_20_pool_sweep"):
         sweep = hcc_exome["slp_20_pool_sweep"]
         pools = [r["num_pools"] for r in sweep]
         same_allele = [r["same_allele_pairs"] for r in sweep]
         cys_max = [r["cys_max_per_pool"] for r in sweep]
-        panel_a_title = "A. 20-Peptide Multi-Pool SLP Formulation (HCC1395)"
+        panel_a_title = "20-peptide SLP pooling (HCC1395)"
     else:
         sweep = construct_design["peptide_pool_sweep"]
         pools = [r["num_pools"] for r in sweep]
         same_allele = [r["partitioned_same_allele_pairs"] for r in sweep]
         cys_max = [r["cys_max_per_pool"] for r in sweep]
-        panel_a_title = "A. Multi-Pool SLP Formulation (COLO829 + CTA)"
+        panel_a_title = "Multi-pool SLP formulation"
 
     x = np.arange(len(pools))
     ax1_r = ax1.twinx()
     w = 0.36
-    b1 = ax1.bar(x - w / 2, same_allele, width=w, color="#1b4f72", label="Same-MHC-allele binder pairs")
-    b2 = ax1_r.bar(x + w / 2, cys_max, width=w, color="#d97706", label="Max Cys peptides / pool")
+    b1 = ax1.bar(x - w / 2, same_allele, width=w, color=_PALETTE["teal"], label="Same-allele pairs")
+    b2 = ax1_r.bar(x + w / 2, cys_max, width=w, color=_PALETTE["slate_light"], edgecolor=_PALETTE["slate"], linewidth=0.9, label="Max Cys / pool")
     for bar in b1:
         h = bar.get_height()
-        ax1.text(bar.get_x() + bar.get_width() / 2, h + max(same_allele + [10]) * 0.02, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold", color="#1b4f72")
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + max(same_allele + [10]) * 0.02, str(int(h)), ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=_PALETTE["teal"])
     for bar in b2:
         h = bar.get_height()
-        ax1_r.text(bar.get_x() + bar.get_width() / 2, h + 0.12, str(int(h)), ha="center", va="bottom", fontsize=8.2, fontweight="bold", color="#b45309")
+        ax1_r.text(bar.get_x() + bar.get_width() / 2, h + 0.12, str(int(h)), ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=_PALETTE["axis"])
     ax1.set_xticks(x)
-    ax1.set_xticklabels([f"{k} pool{'s' if k > 1 else ''}" for k in pools])
-    ax1.set_ylabel("Same-Allele Binder Pairs", color="#1b4f72")
-    ax1_r.set_ylabel("Max Cys Peptides / Pool", color="#b45309")
+    ax1.set_xticklabels([f"{k} pool{'s' if k > 1 else ''}" for k in pools], fontsize=9.0)
+    ax1.set_ylabel("Same-allele binder pairs", color=_PALETTE["teal"])
+    ax1_r.set_ylabel("Max Cys peptides per pool", color=_PALETTE["axis"])
     ax1.set_ylim(0, max(same_allele + [10]) * 1.24)
-    ax1_r.set_ylim(0, max(cys_max + [4]) * 1.35)
-    ax1.set_title(panel_a_title)
+    ax1_r.set_ylim(0, max(cys_max + [4]) * 1.38)
+    ax1.set_title(panel_a_title, loc="left")
     h1, l1 = ax1.get_legend_handles_labels()
     h2, l2 = ax1_r.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.6, frameon=True)
-    ax1.spines["top"].set_visible(False)
+    ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8.3)
+    _style_axes(ax1, grid_axis="y")
     ax1_r.spines["top"].set_visible(False)
-    ax1.grid(axis="y", linestyle=":", alpha=0.45)
+    ax1_r.spines["right"].set_color(_PALETTE["axis"])
+    ax1_r.spines["right"].set_linewidth(0.8)
+    _panel_letter(ax1, "a", x=-0.16)
 
-    # Panel B: 10-antigen HCC1395 FixVac mRNA CDS synthesis QC (Naive vs DnaChisel synthesis_safe)
+    # Panel b: 10-antigen HCC1395 FixVac mRNA CDS QC (Naive vs Synthesis-safe)
     if hcc_exome and hcc_exome.get("mrna_10_cds_naive") and hcc_exome.get("mrna_10_cds_synthesis_safe"):
         naive = hcc_exome["mrna_10_cds_naive"]
         safe = hcc_exome["mrna_10_cds_synthesis_safe"]
-        metrics_lbl = ["Overall GC\n(%)", "Max 50-nt\nWindow GC (%)", "Max Homopolymer\n(nt x 10)", "Synthesis Flags\n(count x 10)"]
+        metrics_lbl = ["Overall GC\n(%)", "Max 50-nt\nGC (%)", "Homopolymer\n(nt × 10)", "Synthesis\nflags (× 10)"]
         naive_vals = [
             naive["gc_fraction"] * 100.0,
             naive["max_window_gc"] * 100.0,
@@ -1686,107 +1745,83 @@ def _render_fig5_construct_design_and_pooling(
         naive_txt = [f"{naive['gc_fraction']*100 + 1e-6:.1f}%", f"{naive['max_window_gc']*100:.0f}%", f"{naive['max_homopolymer_length']} nt", str(len(naive["synthesis_flags"]))]
         safe_txt = [f"{safe['gc_fraction']*100 + 1e-6:.1f}%", f"{safe['max_window_gc']*100:.0f}%", f"{safe['max_homopolymer_length']} nt", str(len(safe["synthesis_flags"]))]
         x2 = np.arange(len(metrics_lbl))
-        b3 = ax2.bar(x2 - w / 2, naive_vals, width=w, color="#dc2626", alpha=0.84, label="Naive use_best_codon (CAI 1.00)")
-        b4 = ax2.bar(x2 + w / 2, safe_vals, width=w, color="#0d9488", label=f"DnaChisel synthesis-safe (CAI {safe['cai']:.2f})")
-        ax2.hlines(68.0, xmin=0.55, xmax=1.45, linestyles="--", lw=1.2, colors="#475569", label="50-nt GC cap (68%)")
+        b3 = ax2.bar(x2 - w / 2, naive_vals, width=w, color=_PALETTE["coral"], label="Best-codon baseline (CAI 1.00)")
+        b4 = ax2.bar(x2 + w / 2, safe_vals, width=w, color=_PALETTE["teal"], label=f"DNA Chisel synthesis-safe (CAI {safe['cai']:.2f})")
+        ax2.hlines(68.0, xmin=0.55, xmax=1.45, linestyles="--", lw=1.1, colors=_PALETTE["ink"], label="50-nt GC cap (68%)")
         for bar, txt in zip(b3, naive_txt):
-            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.5, txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#991b1b")
+            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.8, txt, ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=_PALETTE["coral"])
         for bar, txt in zip(b4, safe_txt):
-            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.5, txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#0f766e")
+            ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 1.8, txt, ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=_PALETTE["teal"])
         ax2.set_xticks(x2)
-        ax2.set_xticklabels(metrics_lbl, fontsize=8.0)
-        ax2.set_ylabel("GC % / Scaled Count")
-        ax2.set_ylim(0, 108)
-        ax2.set_title("B. 10-Antigen FixVac mRNA CDS Synthesis Optimization")
-        ax2.legend(loc="upper right", fontsize=7.4, frameon=True)
-        mrna_colo = construct_design["mrna_joint_optimization"]
-        note = (
-            f"HCC1395 10-Ag mRNA (1,536 nt): 88% -> 68% max GC, 7 -> 4 nt homopolymer, 2 -> 0 flags\n"
-            f"COLO829 5-Ag Held-Karp DP: strong {mrna_colo['default_burden_strong']} -> {mrna_colo['optimized_burden_strong']} (-100%), "
-            f"mild+strong {mrna_colo['default_burden_mild']} -> {mrna_colo['optimized_burden_mild']} (-50%)"
-        )
-        ax2.text(
-            0.5,
-            -0.25,
-            note,
-            transform=ax2.transAxes,
-            ha="center",
-            va="top",
-            fontsize=7.3,
-            color="#334155",
-            bbox=dict(boxstyle="round,pad=0.3", facecolor="#f8fafc", edgecolor="#cbd5e1"),
-        )
+        ax2.set_xticklabels(metrics_lbl, fontsize=8.8)
+        ax2.set_ylabel("GC % or scaled count")
+        ax2.set_ylim(0, 114)
+        ax2.set_title("10-antigen mRNA coding-sequence QC", loc="left")
+        ax2.legend(loc="upper right", fontsize=8.2)
     else:
         mrna = construct_design["mrna_joint_optimization"]
-        stages = ["Shared (G4S)2", "Fixed-Order Swap", "Held-Karp DP"]
+        stages = ["Fixed (G4S)2", "Fixed-order", "Held-Karp DP"]
         strong_vals = [mrna["default_burden_strong"], mrna["fixed_order_burden_strong"], mrna["optimized_burden_strong"]]
         mild_vals = [mrna["default_burden_mild"], mrna["fixed_order_burden_mild"], mrna["optimized_burden_mild"]]
         x2 = np.arange(len(stages))
-        ax2.bar(x2 - w / 2, strong_vals, width=w, color="#dc2626", label="Strong (<=0.5%)")
-        ax2.bar(x2 + w / 2, mild_vals, width=w, color="#0d9488", label="Mild+strong (<=2.0%)")
+        ax2.bar(x2 - w / 2, strong_vals, width=w, color=_PALETTE["coral"], label="Strong (≤0.5%)")
+        ax2.bar(x2 + w / 2, mild_vals, width=w, color=_PALETTE["teal"], label="Mild+strong (≤2.0%)")
         ax2.set_xticks(x2)
         ax2.set_xticklabels(stages)
-        ax2.set_title("B. FixVac mRNA Junction Optimization")
-        ax2.legend(loc="upper right", fontsize=7.6)
+        ax2.set_title("mRNA junction optimization", loc="left")
+        ax2.legend(loc="upper right", fontsize=8.3)
 
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="y", linestyle=":", alpha=0.45)
+    _style_axes(ax2, grid_axis="y")
+    _panel_letter(ax2, "b", x=-0.16)
 
-    fig.suptitle(
-        "Figure 6. Clinical-Scale Construct Design: Multi-Pool SLPs and Synthesis-Safe mRNA",
-        fontsize=11.3,
-        fontweight="bold",
-        y=1.02,
-    )
-    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
 
 def _render_fig6_cta_genome_wide_self(out_path: Path, cta_gw: dict[str, Any]):
-    """Figure 6: Genome-wide OncoRef canonical CTA exact non-CTA 9-mer collision audit."""
+    """Figure 5: Genome-wide OncoRef canonical CTA exact non-CTA 9-mer collision audit."""
     _setup_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.5), gridspec_kw={"width_ratios": [0.95, 1.25]})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11.4, 4.35), gridspec_kw={"width_ratios": [0.95, 1.30], "wspace": 0.30}
+    )
 
-    # Panel A: Distribution across all 621 primary-assembly protein-coding canonical CTAs
+    # Panel a: Distribution across all 621 primary-assembly canonical CTAs
     bins = cta_gw["collision_rate_bins"]
-    b_keys = ["0%", ">0-5%", "5-25%", "25-75%", ">75%"]
-    b_vals = [int(bins.get(k, 0)) for k in b_keys]
-    b_cols = ["#0d9488", "#3b82f6", "#f59e0b", "#ea580c", "#dc2626"]
+    b_keys = ["0%", ">0–5%", "5–25%", "25–75%", ">75%"]
+    raw_keys = ["0%", ">0-5%", "5-25%", "25-75%", ">75%"]
+    b_vals = [int(bins.get(k, 0)) for k in raw_keys]
+    b_cols = [_PALETTE["teal"], _PALETTE["slate"], _PALETTE["slate_light"], _PALETTE["coral_soft"], _PALETTE["coral"]]
     x1 = np.arange(len(b_keys))
-    bars = ax1.bar(x1, b_vals, width=0.58, color=b_cols)
+    bars = ax1.bar(x1, b_vals, width=0.56, color=b_cols)
     for bar, v in zip(bars, b_vals):
-        ax1.text(bar.get_x() + bar.get_width() / 2, v + 5, str(v), ha="center", va="bottom", fontsize=8.4, fontweight="bold", color="#0f172a")
+        ax1.text(bar.get_x() + bar.get_width() / 2, v + 6, str(v), ha="center", va="bottom", fontsize=9.0, fontweight="bold", color=_PALETTE["ink"])
     ax1.set_xticks(x1)
-    ax1.set_xticklabels(b_keys, fontsize=8.4)
-    ax1.set_xlabel("Share of CTA 9-mers Matching Non-CTA Self Proteins")
-    ax1.set_ylabel("Canonical Human CTAs (n = 621)")
+    ax1.set_xticklabels(b_keys, fontsize=9.0)
+    ax1.set_xlabel("CTA 9-mers matching non-CTA proteins")
+    ax1.set_ylabel("Canonical human CTAs (n = 621)")
     ax1.set_ylim(0, max(b_vals + [50]) * 1.18)
-    ax1.set_title("A. Non-CTA 9-mer Collisions Across 621 Canonical CTAs")
-    ax1.spines["top"].set_visible(False)
-    ax1.spines["right"].set_visible(False)
-    ax1.grid(axis="y", linestyle=":", alpha=0.45)
+    ax1.set_title("Non-CTA 9-mer sharing across CTAs", loc="left")
+    _style_axes(ax1, grid_axis="y")
+    _panel_letter(ax1, "a", x=-0.18)
 
     summary_txt = (
         f"{cta_gw['ctas_with_exact_non_cta_collision']}/{cta_gw['evaluated_protein_coding_ctas']} "
-        f"({cta_gw['pct_ctas_colliding']:.1f}%) CTAs share >=1 exact non-CTA 9-mer\n"
+        f"({cta_gw['pct_ctas_colliding']:.1f}%) share ≥1 exact 9-mer\n"
         f"{cta_gw['total_colliding_9mers']:,}/{cta_gw['total_unique_cta_9mers']:,} "
-        f"({cta_gw['pct_9mers_colliding']:.2f}%) unique 9-mers collide"
+        f"({cta_gw['pct_9mers_colliding']:.2f}%) unique 9-mers"
     )
     ax1.text(
         0.97,
-        0.86,
+        0.88,
         summary_txt,
         transform=ax1.transAxes,
         ha="right",
         va="top",
-        fontsize=7.5,
-        color="#1e293b",
-        bbox=dict(boxstyle="round,pad=0.35", facecolor="#f8fafc", edgecolor="#cbd5e1"),
+        fontsize=8.5,
+        color=_PALETTE["muted"],
     )
 
-    # Panel B: Clinical CTAs vs high-collision paralog CTAs
+    # Panel b: Clinical CTAs vs high-collision paralog CTAs
     notable = {r["gene_name"]: r for r in cta_gw["clinical_and_notable_ctas"]}
     ordered_genes = ["POTEF", "GK3P", "RGPD4", "PAPOLB", "PRAME", "MAGEA1", "MAGEA3", "MAGEA4", "SSX2", "CTAG1B"]
     shown = [notable[g] for g in ordered_genes if g in notable]
@@ -1795,28 +1830,24 @@ def _render_fig6_cta_genome_wide_self(out_path: Path, cta_gw: dict[str, Any]):
         (100.0 * r["colliding_9mers"] / r["total_9mers"]) if r["total_9mers"] else 0.0
         for r in shown
     ]
-    cols2 = ["#dc2626" if p > 50 else ("#ea580c" if p > 10 else ("#3b82f6" if p > 0 else "#0d9488")) for p in pcts]
-    ax2.barh(y2, pcts, height=0.58, color=cols2)
+    cols2 = [
+        _PALETTE["coral"] if p > 50 else (_PALETTE["coral_soft"] if p > 10 else (_PALETTE["slate"] if p > 0 else _PALETTE["teal"]))
+        for p in pcts
+    ]
+    ax2.barh(y2, pcts, height=0.56, color=cols2)
     for yi, p, r in zip(y2, pcts, shown):
-        partners = ", ".join(r["top_non_cta_partners"][:3]) if r["top_non_cta_partners"] else "none (clean)"
-        lbl = f"{p:.1f}% ({r['colliding_9mers']}/{r['total_9mers']}) — {partners}"
-        ax2.text(p + 1.5, yi, lbl, va="center", ha="left", fontsize=7.4, color="#1e293b")
+        partners = ", ".join(r["top_non_cta_partners"][:3]) if r["top_non_cta_partners"] else "none"
+        lbl = f"{p:.1f}% ({r['colliding_9mers']}/{r['total_9mers']})  {partners}"
+        ax2.text(p + 1.8, yi, lbl, va="center", ha="left", fontsize=8.2, color=_PALETTE["ink"])
     ax2.set_yticks(y2)
-    ax2.set_yticklabels([r["gene_name"] for r in shown], fontsize=8.3, fontweight="bold")
-    ax2.set_xlabel("Exact Non-CTA 9-mer Collision Rate (%)")
-    ax2.set_xlim(0, 172)
-    ax2.set_title("B. Clinical CTAs vs. High-Collision Paralog CTAs (Primary Assembly)")
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.grid(axis="x", linestyle=":", alpha=0.45)
+    ax2.set_yticklabels([r["gene_name"] for r in shown], fontsize=8.8, fontweight="bold")
+    ax2.set_xlabel("Exact non-CTA 9-mer collision rate (%)")
+    ax2.set_xlim(0, 182)
+    ax2.set_xticks([0, 20, 40, 60, 80, 100])
+    ax2.set_title("Clinical vs. high-collision paralog CTAs", loc="left")
+    _style_axes(ax2, grid_axis="x")
+    _panel_letter(ax2, "b", x=-0.14)
 
-    fig.suptitle(
-        "Figure 5. Genome-Wide Exact Non-CTA Self-Proteome Audit of OncoRef Canonical CTAs",
-        fontsize=11.4,
-        fontweight="bold",
-        y=1.01,
-    )
-    fig.tight_layout()
     fig.savefig(out_path, format="svg", bbox_inches="tight")
     plt.close(fig)
 
