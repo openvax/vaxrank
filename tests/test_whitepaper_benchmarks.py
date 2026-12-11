@@ -46,11 +46,12 @@ def _load_module(name: str, path: Path):
 def test_technical_report_and_committed_figures_integrity():
     """Verify docs/technical-report.md, whitepaper redirect, benchmark JSON, and compact SVGs."""
     text = TECHNICAL_REPORT_MD.read_text(encoding="utf-8")
+    assert "# Vaxrank: Designing personalized cancer vaccines" in text
     assert "### Abstract" in text
-    assert "## The OpenVax Stack and Typed Interfaces" in text
-    assert "## Multi-Dataset Benchmarks Across Seven Antigen Categories and Three Species" in text
-    assert "## Multi-Modality Construct Engineering" in text
-    assert "## Genomic Phasing, Germline Proteome Safety, and Assay-Honest Clinical Evidence" in text
+    assert "## Running Vaxrank and the OpenVax Stack" in text
+    assert "## Ranking Antigens, Self-Screening, and Construct Design" in text
+    assert "## Evaluation Across Public Cancer Cohorts" in text
+    assert "## Limitations" in text
     assert "<!-- PART: SUPPLEMENT -->" in text
     assert "<!-- PART: APPENDICES -->" in text
 
@@ -142,7 +143,7 @@ def test_technical_report_html_renderer():
     pytest.importorskip("markdown")
     mod = _load_module("vaxrank_build_technical_report", TECH_REPORT_BUILDER)
     html = mod.render_report_html(TECHNICAL_REPORT_MD.read_text(encoding="utf-8"))
-    assert "Vaxrank: Multi-Modality Therapeutic Cancer Vaccine Design" in html
+    assert "Vaxrank: Designing personalized cancer vaccines" in html
     assert "abstract-box" in html
     assert "part-break" in html
     assert "fig6_phasing_germline_and_longitudinal.svg" in html
