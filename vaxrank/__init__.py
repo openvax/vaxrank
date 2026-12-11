@@ -89,7 +89,11 @@ if TYPE_CHECKING:
         resolve_cta_reference_evidence as resolve_cta_reference_evidence,
     )
     from .epitope_config import EpitopeConfig as EpitopeConfig
-    from .epitope_logic import predict_epitopes as predict_epitopes
+    from .epitope_logic import (
+        EpitopePredictionRequest as EpitopePredictionRequest,
+        predict_epitopes as predict_epitopes,
+        predict_epitopes_batch as predict_epitopes_batch,
+    )
     from .host_reference import HostReference as HostReference
     from .identifiers import (
         normalize_ensembl_gene_id as normalize_ensembl_gene_id,
@@ -215,7 +219,9 @@ _LAZY_EXPORTS = {
     "finite_prediction_value": (".prediction_input", "finite_prediction_value"),
     "prediction_integer": (".prediction_input", "prediction_integer"),
     "EpitopeConfig": (".epitope_config", "EpitopeConfig"),
+    "EpitopePredictionRequest": (".epitope_logic", "EpitopePredictionRequest"),
     "predict_epitopes": (".epitope_logic", "predict_epitopes"),
+    "predict_epitopes_batch": (".epitope_logic", "predict_epitopes_batch"),
     "CandidateEpitope": (".candidate_epitope", "CandidateEpitope"),
     "Peptide": (".candidate_epitope", "Peptide"),
     "VaccineConfig": (".vaccine_config", "VaccineConfig"),
