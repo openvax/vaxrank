@@ -133,7 +133,11 @@ serializable>=1.1.0,<2.0.0
 # PirlyGenes 6.1.1 lifts the former cap and refreshes its owner-derived matrices.
 # The current targeting policy is selected with --cta-sequence-bundle; saved
 # evidence retains its original decisions for offline replay.
-oncoref>=1.38.0,<2.0.0
+# 1.66.2 expands Ensembl 75-115 alt-haplotype gene-ID alias coverage so dated
+# CTA alt-contig copies (e.g. CTAGE1, CTAGE6, NLRP7, C6orf10, C17orf98) resolve
+# as verified aliases instead of leaking into non-CTA self screening
+# (pirl-unc/oncoref#875, pirl-unc/oncoref#876).
+oncoref>=1.66.2,<2.0.0
 # 0.53.0 returns native pyensembl.Genome instances from load_genome().
 # 0.63.4 ships the bundled human GRCh38 ncORF/uORF catalog used by isovar>=1.106.0.
 orfdata>=0.63.4,<1.0.0
