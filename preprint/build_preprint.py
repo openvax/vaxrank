@@ -37,7 +37,7 @@ OUT_SUPP_PDF = PREPRINT_DIR / "vaxrank-preprint-supplement.pdf"
 OUT_COMBINED_PDF = PREPRINT_DIR / "vaxrank-preprint-combined.pdf"
 
 SUPPLEMENT_MARKER = "<!-- PART: SUPPLEMENT -->"
-TAG = "v3.109.1"
+TAG = "v3.109.2"
 TITLE_TEXT = "Vaxrank: Designing personalized cancer vaccines"
 SUBTITLE_TEXT = (
     "Selecting tumor antigens and designing peptide and mRNA vaccines from "

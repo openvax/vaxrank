@@ -54,7 +54,7 @@ Rather than re-implementing genomics and immunology utilities inside one package
 | **Immunogenicity** | MHCgnomes | `3.103.6` | Species-agnostic MHC allele parsing, normalization, and expressed-vs-null allele boundaries (`HLA`, `DLA`, `H2`, `Mamu`). |
 | **Immunogenicity** | MHCtools | `4.14.6` | Predictor wrappers for NetMHCpan 4.2 [6], NetMHCIIpan, MHCflurry (`2.5.38`) [7], MixMHCpred, and Pepsickle cleavage inference. |
 | **Immunogenicity** | Topiary | `5.128.0` | Declarative scoring/filtering DSL (`affinity`, `presentation`, `cleavage`, `foreignness`), cached contextual scans, whole-peptide half-life (`predict_from_named_peptides`), and scalar `peptide_properties()`. |
-| **Vaccine Design** | **Vaxrank** | `3.109.1` | Unified antigen admission, germline-aware self-proteome & IHC safety gating, longitudinal/scRNA tracking, multi-pool SLP & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite), `vaxrank audit`, clinical reports, and replay. |
+| **Vaccine Design** | **Vaxrank** | `3.109.2` | Unified antigen admission, germline-aware self-proteome & IHC safety gating, longitudinal/scRNA tracking, multi-pool SLP & Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite), `vaxrank audit`, clinical reports, and replay. |
 
 ## Ranking Antigens, Self-Screening, and Construct Design
 
