@@ -87,7 +87,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install 'setuptools>=77.0.3' pytest pytest-cov ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
+          python -m pip install 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
           # CPU-only Ubuntu runner: install official CPU PyTorch wheel first so
           # pip does not download multi-GB unused CUDA runtime packages (#732).
           # Keep GPU-equipped workflows explicit if any are added.
@@ -187,13 +187,17 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Coverage lives in CI (Coveralls consumes the .coverage file),
-          # not in ./test.sh — the local runner stays fast for inner-loop work.
-          pytest --cov=vaxrank/ --cov-report=term-missing tests
+          # Run 2 xdist workers in CI (each runner has 4 vCPUs / ~16 GB RAM).
+          # Collect coverage only on Python 3.14 (PEP 669 sys.monitoring) so
+          # 3.11-3.13 skip tracer overhead while preserving full coverage upload.
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            COVERAGE_CORE=sysmon pytest -n 2 --max-worker-restart=0 --cov=vaxrank/ --cov-report=term-missing tests
+          else
+            pytest -n 2 --max-worker-restart=0 tests
+          fi
       - name: Publish coverage to Coveralls
+        if: matrix.python-version == '3.14'
         uses: coverallsapp/github-action@v2.3.6
-        with:
-          parallel: true
       # The matrix shares these keys; one job owns each save to avoid collisions.
       - name: Save openvax-v1 test reads
         if: matrix.python-version == '3.12' && steps.openvax-v1-cache.outputs.cache-hit != 'true'
