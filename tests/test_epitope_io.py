@@ -45,6 +45,11 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "data", "epitope_fixtures")
 
 
 def test_external_prediction_key_is_legible_stable_and_round_trippable():
+    from vaxrank.external_prediction import (
+        PREDICTION_ID_HEX_LENGTH,
+        external_prediction_provenance,
+    )
+
     key = ExternalPredictionKey(
         source_format="lens",
         variant_id="chr1:1000",
@@ -59,10 +64,22 @@ def test_external_prediction_key_is_legible_stable_and_round_trippable():
 
     identifier = key.identifier
 
-    assert '"variant_id":"chr1:1000"' in identifier
-    assert '"gene_ids":["ENSG1","ENSG2"]' in identifier
-    assert ExternalPredictionKey.from_identifier(identifier) == key
+    assert identifier.startswith("lens:")
+    assert len(identifier) == len("lens:") + PREDICTION_ID_HEX_LENGTH
+    assert "{" not in identifier and " " not in identifier
+    assert '"variant_id":"chr1:1000"' in key.canonical_json()
+    assert '"gene_ids":["ENSG1","ENSG2"]' in key.canonical_json()
+
+    provenance = external_prediction_provenance([key])
+    assert ExternalPredictionKey.from_identifier(identifier, provenance=provenance) == key
+    assert ExternalPredictionKey.from_identifier(key.legacy_identifier) == key
+    with pytest.raises(ValueError, match="provenance"):
+        ExternalPredictionKey.from_identifier(identifier)
+
+    assert key.construct_identifier.startswith("lens:ctx:")
     assert key.construct_identifier != key.identifier
+    assert key.matches_identifier(identifier)
+    assert key.matches_identifier(key.legacy_identifier)
 
     # Annotation is carried but deliberately excluded from the identity:
     # which gene a report named first is presentation, and folding it in
@@ -70,9 +87,95 @@ def test_external_prediction_key_is_legible_stable_and_round_trippable():
     annotated = dataclasses.replace(
         key, primary_gene_name="GENE2", primary_transcript_id="ENST2")
     assert annotated.identifier == identifier
+    assert annotated.construct_identifier == key.construct_identifier
     # So a reconstructed key carries the identity but not that annotation —
     # equality holds against the un-annotated key, not the annotated one.
-    assert ExternalPredictionKey.from_identifier(identifier) != annotated
+    assert ExternalPredictionKey.from_identifier(identifier, provenance=provenance) != annotated
+
+
+def test_pvacseq_report_and_legacy_json_archive_compatibility(tmp_path):
+    """#352: CSV/XLSX Prediction identity uses compact tokens (not JSON blobs),
+    while legacy archives storing JSON-blob prediction_id values still bind."""
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_dataset import dataset_ranking_result
+    from vaxrank.epitope_io import read_pvacseq_report
+
+    fixture = os.path.join(DATA_DIR, "pvacseq_example.tsv")
+    report = read_pvacseq_report(fixture, epitope_config=EpitopeConfig())
+    assert not report.report_df.empty
+    csv_path = tmp_path / "pv.csv"
+    write_neoepitope_report(
+        report.report_df, list(report.epitopes), csv_report_path=str(csv_path)
+    )
+    written = pd.read_csv(csv_path)
+    provenance = report.prediction_provenance()
+    for token in written["Prediction identity"]:
+        assert isinstance(token, str)
+        assert token.startswith("pvacseq:")
+        assert len(token) < 40
+        assert "{" not in token and " " not in token
+        recovered = ExternalPredictionKey.from_identifier(token, provenance=provenance)
+        assert recovered.source_format == "pvacseq"
+        assert recovered.identifier == token
+
+    # Legacy compatibility: epitopes carrying old JSON-blob prediction_id still
+    # bind to ExternalReport records and EpitopeDataset construction_reports.
+    legacy_map = {
+        rec.key.identifier: rec.key.legacy_identifier for rec in report.records
+    }
+    legacy_epitopes = tuple(
+        dataclasses.replace(ep, prediction_id=legacy_map[ep.prediction_id])
+        for ep in report.epitopes
+    )
+    bound = report.records_with_epitopes(legacy_epitopes)
+    assert len(bound) == len(report.records)
+
+    from topiary import TopiaryResult
+    from tests.input_scope_helpers import FIXTURE_SCOPE
+    from vaxrank.external_report import ExternalRecord
+    from vaxrank.external_rescoring import prepare_reports
+    from vaxrank.native_serialization import from_native_json
+
+    loaded_reports, frame, _ = prepare_reports(
+        [("pvacseq", fixture)],
+        EpitopeConfig(),
+        mode="input",
+        scopes=[FIXTURE_SCOPE],
+    )
+    dataset = frame.attrs["epitope_dataset"]
+    assert dataset is not None
+    dataset_prov = dataset.prediction_provenance()
+    assert dataset_prov
+    assert all(tok.startswith("pvacseq:") for tok in dataset_prov)
+
+    ds_legacy_map = {}
+    for saved in dataset.construction_reports:
+        for raw_rec in saved["records"]:
+            rec = from_native_json(raw_rec, ExternalRecord)
+            ds_legacy_map[rec.key.identifier] = rec.key.legacy_identifier
+    ds_legacy_epitopes = tuple(
+        dataclasses.replace(ep, prediction_id=ds_legacy_map[ep.prediction_id])
+        for ep in dataset.epitopes
+    )
+    legacy_df = dataset.result.df.copy()
+    legacy_df["prediction_id"] = legacy_df["prediction_id"].map(ds_legacy_map)
+    legacy_result = TopiaryResult(legacy_df, metadata=dataset.result.metadata)
+    legacy_dataset = dataclasses.replace(
+        dataset, result=legacy_result, epitopes=ds_legacy_epitopes
+    )
+    legacy_report_df = legacy_dataset.report_frame()
+    assert (
+        legacy_report_df["Construction limitation"]
+        == "source adapter evaluates construction evidence"
+    ).all()
+    legacy_report = dataclasses.replace(
+        loaded_reports[0],
+        report_df=legacy_report_df,
+        epitopes=ds_legacy_epitopes,
+        dataset=legacy_dataset,
+    )
+    outcome = dataset_ranking_result(legacy_report, list(ds_legacy_epitopes))
+    assert outcome.entries
 
 
 def test_native_round_trip_preserves_external_prediction_identity(tmp_path):

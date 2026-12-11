@@ -585,6 +585,18 @@ class EpitopeDataset:
         validate_native_comparisons(dataset)
         return dataset
 
+    def prediction_provenance(self) -> dict[str, dict[str, Any]]:
+        """Return deduplicated ``{prediction_id: payload}`` provenance for saved external records."""
+        from .external_prediction import external_prediction_provenance
+        from .external_report import ExternalRecord
+
+        keys = [
+            from_native_json(r, ExternalRecord).key
+            for saved in self.construction_reports
+            for r in saved['records']
+        ]
+        return external_prediction_provenance(keys)
+
     def index_native_references(self):
         """Prepare bundled local annotation indexes without acquiring data."""
         if self.native_references is not None:
@@ -619,8 +631,12 @@ class EpitopeDataset:
             for name in comparisons:
                 frame[name] = comparisons[name]
         from .external_report import ExternalRecord
-        adapter_ids = {from_native_json(r, ExternalRecord).key.identifier
-                       for saved in self.construction_reports for r in saved['records']}
+        adapter_ids = set()
+        for saved in self.construction_reports:
+            for r in saved['records']:
+                key = from_native_json(r, ExternalRecord).key
+                adapter_ids.add(key.identifier)
+                adapter_ids.add(key.legacy_identifier)
         def limitation(key):
             if key in adapter_ids:
                 return "source adapter evaluates construction evidence"
@@ -708,7 +724,10 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
     source_ids = set()
     for saved in dataset.construction_reports:
         records = tuple(from_native_json(r, ExternalRecord) for r in saved['records'])
-        ids = {r.key.identifier for r in records}
+        ids = set()
+        for r in records:
+            ids.add(r.key.identifier)
+            ids.add(r.key.legacy_identifier)
         source_ids.update(ids)
         report_source = ExternalReport(
             saved['source_format'], saved['path'], records=records,
