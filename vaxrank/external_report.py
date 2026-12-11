@@ -39,7 +39,10 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from .external_prediction import ExternalPredictionKey
+from .external_prediction import (
+    ExternalPredictionKey,
+    external_prediction_provenance,
+)
 
 if TYPE_CHECKING:
     from .input_scope import InputProvenance
@@ -86,6 +89,10 @@ class ExternalReport:
     input_provenance: InputProvenance | None = None
     dataset: EpitopeDataset | None = None
 
+    def prediction_provenance(self) -> dict[str, dict[str, Any]]:
+        """Return deduplicated ``{prediction_id: payload}`` provenance for this report."""
+        return external_prediction_provenance(record.key for record in self.records)
+
     def records_with_epitopes(self, epitopes):
         """Bind *epitopes* to the records whose identity selected them.
 
@@ -122,6 +129,8 @@ class ExternalReport:
         bound = []
         for record in self.records:
             epitope = by_id.get(record.key.identifier)
+            if epitope is None:
+                epitope = by_id.get(record.key.legacy_identifier)
             if epitope is not None:
                 bound.append(record.with_epitope(epitope))
         if epitopes and not bound:

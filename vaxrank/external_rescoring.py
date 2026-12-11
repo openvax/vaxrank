@@ -129,9 +129,14 @@ def _namespace_report(report, provenance):
         return replace(report, dataset=dataset, epitopes=candidates, input_provenance=provenance)
     input_id = provenance.input_id
     scope_columns = provenance_columns(provenance)
-    keys = {r.key.identifier: replace(r.key, input_id=input_id)
-            for r in report.records}
-    ids = {old: key.identifier for old, key in keys.items()}
+    keys = {}
+    ids = {}
+    for record in report.records:
+        bound_key = replace(record.key, input_id=input_id)
+        keys[record.key.identifier] = bound_key
+        keys[record.key.legacy_identifier] = bound_key
+        ids[record.key.identifier] = bound_key.identifier
+        ids[record.key.legacy_identifier] = bound_key.identifier
 
     def row_copy(row):
         row = dict(row)

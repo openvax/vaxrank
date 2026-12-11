@@ -16,16 +16,29 @@ External reports routinely contain the same peptide and flanking sequence for
 different variants, genes, or transcripts. Sequence position is therefore not
 an identity. :class:`ExternalPredictionKey` is the public join key shared by
 loading, Topiary evaluation, audit reports, native exports, and construct
-selection. Its JSON representation is deterministic, human-readable, and
-round-trippable without access to the original report.
+selection. Its canonical JSON payload is hashed into a short content-addressed
+token (``<source_format>:<16-hex-digest>``) for tables and reports, while full
+payloads remain recoverable from provenance tables or legacy JSON identifiers.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+import hashlib
 import json
+import re
+from typing import Any
 
 from . import cells
+
+PREDICTION_ID_HEX_LENGTH = 16
+
+
+def format_prediction_id_prefix(source_format: str) -> str:
+    """Return a clean token prefix for ``source_format`` with no spaces or punctuation."""
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", source_format.strip().lower()).strip("_")
+    return cleaned or "ext"
 
 # Re-exported under their historical names. :mod:`vaxrank.cells` is the one
 # normalization vocabulary; these aliases exist so the many external-report
@@ -212,15 +225,35 @@ class ExternalPredictionKey:
         return (self.primary_transcript_id,) + tuple(
             t for t in self.transcript_ids if t != self.primary_transcript_id)
 
+    def canonical_json(self, *, include_position: bool = True) -> str:
+        """Canonical sorted JSON serialization of the identity payload."""
+        return json.dumps(
+            self.payload(include_position=include_position),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @property
+    def legacy_identifier(self) -> str:
+        """Historical JSON-blob prediction identifier retained for legacy archive lookup."""
+        return self.canonical_json(include_position=True)
+
+    @property
+    def legacy_construct_identifier(self) -> str:
+        """Historical JSON-blob construct identifier retained for legacy lookup."""
+        return self.canonical_json(include_position=False)
+
     @property
     def identifier(self) -> str:
-        """Canonical, externally legible prediction-group identifier."""
-        return json.dumps(
-            self.payload(), sort_keys=True, separators=(",", ":"))
+        """Short deterministic content-addressed prediction-group token."""
+        digest = hashlib.sha256(
+            self.canonical_json(include_position=True).encode("utf-8")
+        ).hexdigest()[:PREDICTION_ID_HEX_LENGTH]
+        return f"{format_prediction_id_prefix(self.source_format)}:{digest}"
 
     @property
     def construct_identifier(self) -> str:
-        """Identity of the source context used to build one construct.
+        """Short deterministic identity of the source context for one construct.
 
         Multiple candidate epitopes from the same source window share this
         value. The peptide and offset are omitted while all biological source
@@ -232,24 +265,53 @@ class ExternalPredictionKey:
         sibling candidate peptides from the same variant cannot be bundled
         into one construct without a shared source window (#356).
         """
-        return json.dumps(
-            self.payload(include_position=False),
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        digest = hashlib.sha256(
+            self.canonical_json(include_position=False).encode("utf-8")
+        ).hexdigest()[:PREDICTION_ID_HEX_LENGTH]
+        return f"{format_prediction_id_prefix(self.source_format)}:ctx:{digest}"
+
+    def matches_identifier(self, candidate_id: str) -> bool:
+        """Return True if *candidate_id* matches this key's token or legacy JSON form."""
+        return candidate_id == self.identifier or candidate_id == self.legacy_identifier
 
     @classmethod
-    def from_identifier(cls, identifier: str) -> "ExternalPredictionKey":
-        """Reconstruct a key from :attr:`identifier`.
+    def from_payload(cls, payload: Mapping[str, Any]) -> "ExternalPredictionKey":
+        """Construct a key from a canonical identity payload mapping."""
+        data = dict(payload)
+        for name in ("gene_ids", "gene_names", "transcript_ids"):
+            data[name] = tuple(data.get(name) or ())
+        return cls(**data)
+
+    @classmethod
+    def from_identifier(
+        cls,
+        identifier: str,
+        *,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> "ExternalPredictionKey":
+        """Reconstruct a key from a compact token (via *provenance*) or legacy JSON.
 
         The annotation fields in :data:`NON_IDENTITY_FIELDS` are absent from
-        the identifier by design, so a reconstructed key carries the identity
+        the identity by design, so a reconstructed key carries the identity
         but not the report's own naming order.
         """
-        payload = json.loads(identifier)
-        for name in ("gene_ids", "gene_names", "transcript_ids"):
-            payload[name] = tuple(payload.get(name) or ())
-        return cls(**payload)
+        if provenance is not None and identifier in provenance:
+            entry = provenance[identifier]
+            if isinstance(entry, cls):
+                return cls.from_payload(entry.payload())
+            if isinstance(entry, Mapping):
+                return cls.from_payload(entry)
+            if isinstance(entry, str):
+                return cls.from_payload(json.loads(entry))
+            raise TypeError(
+                f"Unsupported provenance entry type for {identifier!r}: {type(entry).__name__}"
+            )
+        if isinstance(identifier, str) and identifier.lstrip().startswith("{"):
+            return cls.from_payload(json.loads(identifier))
+        raise ValueError(
+            f"Compact prediction identifier {identifier!r} cannot be decoded "
+            "without a provenance mapping; pass provenance=..."
+        )
 
     @classmethod
     def from_lens_row(cls, row) -> "ExternalPredictionKey | None":
@@ -329,3 +391,33 @@ class ExternalPredictionKey:
             source_sequence=peptide,
             offset=0,
         )
+
+
+def external_prediction_provenance(
+    keys: Iterable[ExternalPredictionKey],
+) -> dict[str, dict[str, Any]]:
+    """Build a deduplicated ``{prediction_id: payload}`` lookup table once per identity.
+
+    Parameters
+    ----------
+    keys : Iterable[ExternalPredictionKey]
+        External prediction keys collected from one or more reports.
+
+    Returns
+    -------
+    dict[str, dict[str, Any]]
+        Mapping from compact ``key.identifier`` token to canonical JSON-compatible
+        payload dict, suitable for writing to a companion provenance file or
+        passing to ``ExternalPredictionKey.from_identifier(..., provenance=...)``.
+    """
+    table: dict[str, dict[str, Any]] = {}
+    for key in keys:
+        token = key.identifier
+        payload = key.payload()
+        existing = table.get(token)
+        if existing is not None and existing != payload:
+            raise ValueError(
+                f"ExternalPredictionKey digest collision for token {token!r}"
+            )
+        table[token] = payload
+    return table

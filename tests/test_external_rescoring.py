@@ -127,7 +127,10 @@ def test_fresh_reports_preserve_original_values_and_allow_new_alleles(tmp_path):
                for e in recovered for p in e.predictions_flat())
     assert all(p.predictor_name == 'unified' for e in epitopes for p in e.predictions_flat())
     assert frame['Predicted mutant pMHC affinity'].eq('').all()
-    assert all(e.prediction_id.startswith('{') for e in recovered)
+    assert all(
+        e.prediction_id.startswith(('lens:', 'pvacseq:')) and '{' not in e.prediction_id
+        for e in recovered
+    )
     assert not frame['Prediction identity'].isna().any()
     assert frame.attrs['topiary_df']['prediction_id'].nunique() == len(epitopes)
     assert frame['Input source'].nunique() == 2
