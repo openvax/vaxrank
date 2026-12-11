@@ -249,3 +249,220 @@ def test_construct_report_preserves_reference_source_biotype(tmp_path, biotype):
     assert biotype.replace("<", "&lt;").replace(">", "&gt;") in html
     assert "unknown<annotation>" not in html
     assert "does not establish expression or presentation" in html
+
+
+def _make_risk_ligand_index_for_peptide(peptide: str, allele: str = "HLA-B*27:05"):
+    from vaxrank.risk_ligand import (
+        PROTEIN_RESOLUTION_REPRESENTATIVE,
+        PatientHLARiskLigandIndex,
+        ProteinResolutionCoverage,
+        RiskLigand,
+        RiskLigandCoverage,
+        RiskLigandIndexProvenance,
+        RiskLigandPrediction,
+        RiskLigandSelectionPolicy,
+        RiskLigandSource,
+    )
+    from vaxrank.tissue_risk import TissueRiskEvidence
+
+    digest = "a" * 64
+    ligand = RiskLigand(
+        peptide=peptide,
+        allele=allele,
+        inclusion_kinds=("pMHC_affinity",),
+        predictions=(
+            RiskLigandPrediction(
+                kind="pMHC_affinity",
+                predictor_name="software_fixture",
+                predictor_version="1",
+                allele=allele,
+                score=0.9,
+                value=25.0,
+                percentile_rank=0.4,
+            ),
+        ),
+        sources=(
+            RiskLigandSource(
+                source_sequence_name="risk_protein_1",
+                protein_sequence_sha256=digest,
+                gene_id="ENSG00000100000",
+                gene_name="MYH6",
+                transcript_ids=("ENST00000100000",),
+                protein_ids=("ENSP00000100000",),
+                protein_offsets=(10,),
+                tissue_evidence=(
+                    TissueRiskEvidence(
+                        tissue_group="cardiac",
+                        hpa_tissue="heart muscle",
+                        cell_type="cardiomyocytes",
+                        level="High",
+                        reliability="Enhanced",
+                    ),
+                ),
+            ),
+        ),
+    )
+    return PatientHLARiskLigandIndex(
+        alleles=(allele,),
+        peptide_lengths=(len(peptide),),
+        selection_policy=RiskLigandSelectionPolicy(),
+        ligands=(ligand,),
+        protein_resolution_coverage=ProteinResolutionCoverage(
+            requested_gene_count=1,
+            resolved_gene_count=1,
+            unresolved_gene_ids=(),
+            protein_coding_transcript_count=1,
+            invalid_sequence_transcript_count=0,
+            distinct_sequence_count=1,
+        ),
+        coverage=RiskLigandCoverage(
+            prediction_row_count=1,
+            configured_prediction_row_count=1,
+            passing_prediction_row_count=1,
+            retained_ligand_count=1,
+        ),
+        provenance=RiskLigandIndexProvenance(
+            genome_release="93",
+            species="Homo sapiens",
+            protein_resolution_policy=PROTEIN_RESOLUTION_REPRESENTATIVE,
+            tissue_risk_policy_sha256="b" * 64,
+            hpa_source_sha256="c" * 64,
+            cta_unfiltered_gene_ids_sha256="d" * 64,
+            predictor_identities=("pMHC_affinity|software_fixture|1",),
+            cache_identity_sha256="e" * 64,
+        ),
+    )
+
+
+def test_construct_audit_attaches_opt_in_near_self_assessment_and_renders_html(tmp_path):
+    from vaxrank.construct_audit import load_risk_ligand_index, save_risk_ligand_index
+
+    record = jlf_construct()
+    query_pep = JLF[:9]
+    # Single-residue conservative substitution (distance 1) against the first 9-mer.
+    alt_first = "I" if query_pep[0] == "L" else "L"
+    risk_pep = alt_first + query_pep[1:]
+    index = _make_risk_ligand_index_for_peptide(risk_pep)
+
+    index_path = tmp_path / "risk_index.json"
+    save_risk_ligand_index(index, index_path)
+    assert load_risk_ligand_index(index_path) == index
+
+    genome = create_mock_genome([
+        create_mock_transcript("SELF_TX", "M" + JLF[-9:], gene_id="ENSG_SELF")],
+        species_name="Homo sapiens", release=93)
+    audit = audit_construct_sequence(
+        record, RecordingPredictor(), genome=genome, risk_ligand_index=index
+    )
+    assert audit.near_self_assessment is not None
+    assert audit.near_self_assessment.has_complete_near_self_coverage is True
+    hits_by_query = {
+        ns.query.peptide: ns for ns in audit.near_self_assessment.near_self_assessments
+    }
+    assert hits_by_query[query_pep].nearest_distance == 1
+    assert hits_by_query[query_pep].nearest_hits[0].risk_ligand.peptide == risk_pep
+
+    json_path, html_path = tmp_path / "audit.json", tmp_path / "audit.html"
+    write_construct_audits([audit], json_path=json_path, html_path=html_path)
+    restored, = from_native_json(json_path.read_text(), list)
+    assert restored == audit
+    html = html_path.read_text()
+    assert "Opt-in tissue-risk near-self similarity" in html
+    assert risk_pep in html
+    assert "MYH6" in html
+    assert "heart muscle" in html
+
+
+def test_audit_cli_runs_opt_in_mhc_cache_and_risk_ligand_index(tmp_path, monkeypatch):
+    from topiary import TopiaryResult
+    from vaxrank.cli import audit_cli
+    from vaxrank.construct_audit import save_risk_ligand_index
+
+    record = jlf_construct()
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([record], constructs_path)
+
+    query_pep = JLF[:9]
+    alt_first = "I" if query_pep[0] == "L" else "L"
+    risk_pep = alt_first + query_pep[1:]
+    index_path = tmp_path / "risk_index.json"
+    save_risk_ligand_index(_make_risk_ligand_index_for_peptide(risk_pep), index_path)
+
+    cache_rows = []
+    for offset in range(len(JLF) - 8):
+        cache_rows.append(dict(
+            peptide=JLF[offset:offset + 9],
+            peptide_offset=offset,
+            peptide_length=9,
+            kind="pMHC_affinity",
+            allele="HLA-B*27:05",
+            prediction_method_name="software_fixture",
+            predictor_version="1",
+            source_sequence_name=record.cache_identity,
+            score=0.5,
+            value=100.0,
+            percentile_rank=1.0,
+        ))
+    cache_path = tmp_path / "mhc_cache.tsv"
+    TopiaryResult(pd.DataFrame(cache_rows)).to_tsv(cache_path)
+
+    genome = create_mock_genome([
+        create_mock_transcript("SELF_TX", "M" + JLF[-9:], gene_id="ENSG_SELF")],
+        species_name="Homo sapiens", release=93)
+    monkeypatch.setattr(audit_cli, "resolve_audit_genome", lambda spec: genome)
+
+    out_json = tmp_path / "cli_audit.json"
+    out_html = tmp_path / "cli_audit.html"
+    rc = audit_cli.run([
+        str(constructs_path),
+        "--output-json", str(out_json),
+        "--output-html", str(out_html),
+        "--mhc-cache", str(cache_path),
+        "--genome", "93",
+        "--risk-ligand-index", str(index_path),
+    ])
+    assert rc == 0
+    restored, = from_native_json(out_json.read_text(), list)
+    assert restored.mhc_status == "predictions_returned"
+    assert restored.near_self_assessment is not None
+    assert any(
+        ns.query.peptide == query_pep and ns.nearest_distance == 1
+        for ns in restored.near_self_assessment.near_self_assessments
+    )
+    assert "Opt-in tissue-risk near-self similarity" in out_html.read_text()
+
+
+def test_audit_cli_rejects_inconsistent_safety_flags(tmp_path):
+    from vaxrank.cli import audit_cli
+    from vaxrank.construct_audit import save_risk_ligand_index
+
+    record = jlf_construct()
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([record], constructs_path)
+    index_path = tmp_path / "risk_index.json"
+    save_risk_ligand_index(_make_risk_ligand_index_for_peptide("SIINFEKLA"), index_path)
+    out_json = tmp_path / "out.json"
+
+    with pytest.raises(ValueError, match="not both"):
+        audit_cli.run([
+            str(constructs_path), "-o", str(out_json),
+            "--genome", "93", "--host-reference", str(tmp_path / "hr.json"),
+        ])
+
+    with pytest.raises(ValueError, match="Near-self risk ligand auditing requires"):
+        audit_cli.run([
+            str(constructs_path), "-o", str(out_json),
+            "--risk-ligand-index", str(index_path),
+        ])
+
+    with pytest.raises(ValueError, match="--mhc-predictor requires --mhc-alleles"):
+        audit_cli.run([
+            str(constructs_path), "-o", str(out_json),
+            "--mhc-predictor", "random",
+        ])
+
+    with pytest.raises(ValueError, match="--save-risk-ligand-index requires"):
+        audit_cli.run([
+            str(constructs_path), "-o", str(out_json),
+            "--save-risk-ligand-index", str(tmp_path / "saved.json"),
+        ])

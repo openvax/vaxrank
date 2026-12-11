@@ -19,10 +19,13 @@ from .construct_half_life import (
 )
 from .construct_sequence import ConstructSequence
 from .native_serialization import from_native_json, to_native_json
+from .risk_ligand import PatientHLARiskLigandIndex
 from .safety_assessment import (
+    AntigenSafetyAssessment,
     ConstructBoundary,
     SafetyAssessmentError,
     WindowSafetyAssessment,
+    assess_antigen_safety,
     assess_vaccine_antigen_window,
 )
 
@@ -73,6 +76,7 @@ class ConstructAudit(DataclassSerializable):
     unassessed_processing_compartments: tuple[str, ...] = ALL_PROCESSING_COMPARTMENTS
     half_life_assessment: Optional[ConstructHalfLifeAssessment] = None
     cleavage_profiles: tuple[CleavageProfile, ...] = field(default_factory=tuple)
+    near_self_assessment: Optional[AntigenSafetyAssessment] = None
 
     def __post_init__(self):
         object.__setattr__(self, "reason_codes", tuple(self.reason_codes))
@@ -109,6 +113,15 @@ class ConstructAudit(DataclassSerializable):
                 raise ValueError("Construct audit cleavage_profiles must contain CleavageProfile records")
             if profile.peptide.sequence != self.construct.sequence:
                 raise ValueError("Cleavage profile does not describe the complete final construct")
+        if self.near_self_assessment is not None:
+            if not isinstance(self.near_self_assessment, AntigenSafetyAssessment):
+                raise ValueError(
+                    "Construct audit near_self_assessment must be an AntigenSafetyAssessment"
+                )
+            if self.mhc_assessment is None or self.near_self_assessment.window_assessment != self.mhc_assessment:
+                raise ValueError(
+                    "Construct audit near_self_assessment must match mhc_assessment"
+                )
         # A compartment may only leave unassessed_processing_compartments when
         # site-resolved CleavageProfile observations exist for it; MHC binding
         # and whole-peptide half-life numbers never fill that gap.
@@ -130,6 +143,7 @@ def audit_construct_sequence(
     half_life_predictor=None,
     cleavage_profiles=(),
     plifepred2_value_verified_hours=False,
+    risk_ligand_index: Optional[PatientHLARiskLigandIndex] = None,
 ):
     """Assess the actual final context through Topiary and existing self policy.
 
@@ -139,7 +153,9 @@ def audit_construct_sequence(
     complete final construct via ``TopiaryPredictor.predict_from_named_peptides``
     without affecting MHC predictions or ranking. Optional site-resolved
     ``cleavage_profiles`` are validated against the final construct sequence.
-    No ranking, filtering or manufacturing occurs.
+    Optional ``risk_ligand_index`` attaches opt-in near-self tissue-risk
+    similarity evidence via ``assess_antigen_safety`` when MHC assessment
+    succeeds. No ranking, filtering or manufacturing occurs.
     """
     profiles = tuple(cleavage_profiles)
     unassessed_compartments = _expected_unassessed_compartments(profiles)
@@ -189,6 +205,11 @@ def audit_construct_sequence(
             half_life_assessment=half_life_assessment,
             cleavage_profiles=profiles,
         )
+    near_self_assessment = (
+        assess_antigen_safety(assessment, risk_ligand_index)
+        if risk_ligand_index is not None
+        else None
+    )
     return ConstructAudit(
         construct,
         "predictions_returned" if assessment.ligands else "no_predictions",
@@ -197,7 +218,24 @@ def audit_construct_sequence(
         unassessed_processing_compartments=unassessed_compartments,
         half_life_assessment=half_life_assessment,
         cleavage_profiles=profiles,
+        near_self_assessment=near_self_assessment,
     )
+
+
+def save_risk_ligand_index(index: PatientHLARiskLigandIndex, path) -> None:
+    """Write a lossless native JSON file for a PatientHLARiskLigandIndex."""
+    if not isinstance(index, PatientHLARiskLigandIndex):
+        raise ValueError("Expected a PatientHLARiskLigandIndex instance")
+    Path(path).write_text(to_native_json(index), encoding="utf8")
+
+
+def load_risk_ligand_index(path) -> PatientHLARiskLigandIndex:
+    """Load a PatientHLARiskLigandIndex from native JSON."""
+    try:
+        loaded = from_native_json(Path(path).read_text(encoding="utf8"), PatientHLARiskLigandIndex)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Invalid risk ligand index {str(path)!r}: {error}") from error
+    return loaded
 
 
 def save_construct_sequences(constructs, path):

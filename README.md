@@ -98,8 +98,9 @@ one-screen summary; `vaxrank help TOPIC` prints one group of options
 (`variants`, `isovar`, `cta`, `predict`, `design`, `peptide`, `mrna`,
 `annotation`, `output`, `advanced`) and `vaxrank help all` prints every option.
 `vaxrank run FLAGS` is an optional spelling of the bare form. Other commands are
-`vaxrank compare RUN_A RUN_B`, `vaxrank policies [show NAME]`, `vaxrank config`,
-`vaxrank replay FILE` and `vaxrank help`. `vaxrank --version` prints the installed release.
+`vaxrank audit FILE`, `vaxrank compare RUN_A RUN_B`, `vaxrank mhc-status`,
+`vaxrank policies [show NAME]`, `vaxrank config`, `vaxrank replay FILE`,
+`vaxrank data`, and `vaxrank help`. `vaxrank --version` prints the installed release.
 
 Besides VCF + BAM input, it designs directly from a LENS or pVACseq report when
 MHC prediction has happened upstream:
@@ -122,6 +123,7 @@ Key formulation, tumor-evolution, and review workflows (all configurable in per-
 - **Cross-species MHC allele status & expression masking**: `--mhc-allele-status FILE` and `--mhc-loh-alleles` mask tumor-lost or transcriptionally silenced MHC alleles (HLA, canine DLA, murine H-2, swine SLA) without masking normal-tissue self-epitopes (`mhc_allele_status`).
 - **Run comparison**: `vaxrank compare RUN_A RUN_B` computes rank-preservation statistics, per-target attribution diffs, and peptide/mRNA construct diffs across policies or RNA-vs-DNA runs.
 - **Tumor board review & AI-ready dossier**: `--output-tumor-board-dossier`, `--interactive-review-html`, and audited `--selection-overrides` replay with deterministic hard safety gates (`tumor_board`).
+- **Final-construct auditing**: `vaxrank audit CONSTRUCTS_OR_MANIFEST.json -o audit.json [--output-html audit.html]` runs non-mutating whole-peptide half-life (`--half-life-cache`), site-resolved cleavage (`--pepsickle`, `--serum-peptidases`), and opt-in complete-construct MHC, exact-self, and tissue-risk near-self safety inventories (`--mhc-cache`/`--mhc-predictor`, `--genome`/`--host-reference`, `--risk-ligand-index`/`--tissue-risk-predictions`).
 
 - **Local caches & regression test data**: `vaxrank data dirs|status|path|prune|test-data` inspects or prunes local reference caches and exports/verifies the shared Sid regression test data ([Test data](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md)).
 

@@ -103,4 +103,19 @@ Source biotypes retain predicted decay and loss-of-function annotations.</p>
 {{ p.predictor_name }} {{ p.predictor_version }}: score={{ p.score }},
 value={{ p.value }}, rank={{ p.percentile_rank }}<br>{% endfor %}</td>
 </tr>{% endfor %}</tbody></table>{% endif %}
+{% if audit.near_self_assessment %}
+<h3>Opt-in tissue-risk near-self similarity</h3>
+<p class="notice">Hamming/BLOSUM62 similarity against tissue-risk ligands is a screening
+heuristic, not proof of T-cell receptor cross-reactivity or clinical safety.
+Complete near-self coverage: {{ 'yes' if audit.near_self_assessment.has_complete_near_self_coverage else 'no' }}.</p>
+<table><thead><tr><th>Query peptide</th><th>Allele</th><th>Status</th>
+<th>Min Hamming</th><th>Closest risk ligand(s)</th><th>Tissue-risk provenance</th></tr></thead><tbody>
+{% for ns in audit.near_self_assessment.near_self_assessments %}<tr>
+<td><code>{{ ns.query.peptide }}</code></td>
+<td>{{ ns.normalized_allele }}</td>
+<td>{{ 'complete' if ns.has_complete_coverage else (ns.reason_codes|join(', ') or 'incomplete') }}</td>
+<td>{{ ns.nearest_distance if ns.nearest_distance is not none else '—' }}</td>
+<td>{% for hit in ns.nearest_hits %}<code>{{ hit.risk_ligand.peptide }}</code> (d={{ hit.hamming_distance }}, BLOSUM62={{ hit.substitution_score_sum }})<br>{% endfor %}</td>
+<td>{% for hit in ns.nearest_hits %}{% for src in hit.risk_ligand.sources %}{{ src.gene_name }} {{ src.gene_id }}{% if src.tissue_evidence %} [{{ src.tissue_evidence|map(attribute='hpa_tissue')|join(', ') }}]{% endif %}<br>{% endfor %}{% endfor %}</td>
+</tr>{% endfor %}</tbody></table>{% endif %}
 </section>{% endfor %}</body></html>
