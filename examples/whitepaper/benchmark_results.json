@@ -3,7 +3,7 @@
   "generated_utc": "2026-12-10T19:57:52Z",
   "predictor_backend": "netmhcpan",
   "package_versions": {
-    "vaxrank": "3.110.0",
+    "vaxrank": "3.112.0",
     "varcode": "14.7.2",
     "isovar": "1.107.7",
     "mhctools": "4.14.6",

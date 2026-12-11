@@ -37,7 +37,7 @@ OUT_SUPP_PDF = PREPRINT_DIR / "vaxrank-preprint-supplement.pdf"
 OUT_COMBINED_PDF = PREPRINT_DIR / "vaxrank-preprint-combined.pdf"
 
 SUPPLEMENT_MARKER = "<!-- PART: SUPPLEMENT -->"
-TAG = "v3.110.0"
+TAG = "v3.112.0"
 TITLE_TEXT = "Vaxrank: Designing personalized cancer vaccines"
 SUBTITLE_TEXT = (
     "Selecting tumor antigens and designing peptide and mRNA vaccines from "
@@ -416,7 +416,7 @@ def md_body_to_tex(
                 out.append(rf"\sectionkicker{{{escape_tex(kicker_text.upper())}}}")
             out.append(rf"\section*{{{md_inline_to_tex(heading_text, link_refs=False)}}}")
             if heading_text == "References":
-                out.append(r"\begingroup\footnotesize\setlength{\parskip}{1.5pt}")
+                out.append(r"\begingroup\footnotesize\raggedright\setlength{\parskip}{1.5pt}")
                 out.append(r"\begin{enumerate}[leftmargin=2.1em, itemsep=2.2pt, topsep=3pt, parsep=0pt]")
                 in_references = True
             continue

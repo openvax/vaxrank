@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="836.4pt" height="454.8pt" viewBox="0 0 836.4 454.8" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="830.2pt" height="322.6pt" viewBox="0 0 830.2 322.6" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-11T01:32:37.467930</dc:date>
+    <dc:date>2026-12-11T10:24:01.879704</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -21,351 +21,235 @@
  </defs>
  <g id="figure_1">
   <g id="patch_1">
-   <path d="M 0 454.8 
-L 836.4 454.8 
-L 836.4 0 
+   <path d="M 0 322.6 
+L 830.2 322.6 
+L 830.2 0 
 L 0 0 
 z
 " style="fill: #ffffff"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 143.652 131.3928 
-L 289.968 131.3928 
-Q 304.764 131.3928 304.764 123.4656 
-L 304.764 71.4984 
-Q 304.764 63.5712 289.968 63.5712 
-L 143.652 63.5712 
-Q 128.856 63.5712 128.856 71.4984 
-L 128.856 123.4656 
-Q 128.856 131.3928 143.652 131.3928 
+    <path d="M 25.9634 191.5036 
+L 184.2286 191.5036 
+Q 197.2814 191.5036 197.2814 186.5724 
+L 197.2814 49.7316 
+Q 197.2814 44.8004 184.2286 44.8004 
+L 25.9634 44.8004 
+Q 12.9106 44.8004 12.9106 49.7316 
+L 12.9106 186.5724 
+Q 12.9106 191.5036 25.9634 191.5036 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #ffffff; stroke: #1f6f78; stroke-width: 1.35; stroke-linejoin: miter"/>
    </g>
    <g id="patch_3">
-    <path d="M 316.272 131.3928 
-L 462.588 131.3928 
-Q 477.384 131.3928 477.384 123.4656 
-L 477.384 71.4984 
-Q 477.384 63.5712 462.588 63.5712 
-L 316.272 63.5712 
-Q 301.476 63.5712 301.476 71.4984 
-L 301.476 123.4656 
-Q 301.476 131.3928 316.272 131.3928 
+    <path d="M 22.7002 185.0314 
+L 24.3318 185.0314 
+Q 26.7792 185.0314 26.7792 184.1068 
+L 26.7792 52.1972 
+Q 26.7792 51.2726 24.3318 51.2726 
+L 22.7002 51.2726 
+Q 20.2528 51.2726 20.2528 52.1972 
+L 20.2528 184.1068 
+Q 20.2528 185.0314 22.7002 185.0314 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #1f6f78"/>
    </g>
    <g id="patch_4">
-    <path d="M 488.892 131.3928 
-L 635.208 131.3928 
-Q 650.004 131.3928 650.004 123.4656 
-L 650.004 71.4984 
-Q 650.004 63.5712 635.208 63.5712 
-L 488.892 63.5712 
-Q 474.096 63.5712 474.096 71.4984 
-L 474.096 123.4656 
-Q 474.096 131.3928 488.892 131.3928 
+    <path d="M 25.9634 296.2916 
+L 184.2286 296.2916 
+Q 197.2814 296.2916 197.2814 291.3604 
+L 197.2814 213.0776 
+Q 197.2814 208.1464 184.2286 208.1464 
+L 25.9634 208.1464 
+Q 12.9106 208.1464 12.9106 213.0776 
+L 12.9106 291.3604 
+Q 12.9106 296.2916 25.9634 296.2916 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #fef3c7; stroke: #d97706; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #f5f7fa; stroke-dasharray: 3.7,1.6; stroke-dashoffset: 0; stroke: #b8c4d0; stroke-linejoin: miter"/>
    </g>
    <g id="patch_5">
-    <path d="M 661.512 131.3928 
-L 807.828 131.3928 
-Q 822.624 131.3928 822.624 123.4656 
-L 822.624 71.4984 
-Q 822.624 63.5712 807.828 63.5712 
-L 661.512 63.5712 
-Q 646.716 63.5712 646.716 71.4984 
-L 646.716 123.4656 
-Q 646.716 131.3928 661.512 131.3928 
+    <path d="M 232.3608 191.5036 
+L 390.626 191.5036 
+Q 403.6788 191.5036 403.6788 186.5724 
+L 403.6788 49.7316 
+Q 403.6788 44.8004 390.626 44.8004 
+L 232.3608 44.8004 
+Q 219.308 44.8004 219.308 49.7316 
+L 219.308 186.5724 
+Q 219.308 191.5036 232.3608 191.5036 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #ffffff; stroke: #b8c4d0; stroke-width: 1.1; stroke-linejoin: miter"/>
    </g>
    <g id="patch_6">
-    <path d="M 143.652 223.8768 
-L 429.708 223.8768 
-Q 444.504 223.8768 444.504 215.9496 
-L 444.504 163.9824 
-Q 444.504 156.0552 429.708 156.0552 
-L 143.652 156.0552 
-Q 128.856 156.0552 128.856 163.9824 
-L 128.856 215.9496 
-Q 128.856 223.8768 143.652 223.8768 
+    <path d="M 437.9424 191.5036 
+L 592.1286 191.5036 
+Q 605.1814 191.5036 605.1814 186.5724 
+L 605.1814 49.7316 
+Q 605.1814 44.8004 592.1286 44.8004 
+L 437.9424 44.8004 
+Q 424.8896 44.8004 424.8896 49.7316 
+L 424.8896 186.5724 
+Q 424.8896 191.5036 437.9424 191.5036 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #ffffff; stroke: #b8c4d0; stroke-width: 1.1; stroke-linejoin: miter"/>
    </g>
    <g id="patch_7">
-    <path d="M 472.452 223.8768 
-L 807.828 223.8768 
-Q 822.624 223.8768 822.624 215.9496 
-L 822.624 163.9824 
-Q 822.624 156.0552 807.828 156.0552 
-L 472.452 156.0552 
-Q 457.656 156.0552 457.656 163.9824 
-L 457.656 215.9496 
-Q 457.656 223.8768 472.452 223.8768 
+    <path d="M 640.2608 280.8816 
+L 805.0524 280.8816 
+Q 818.1052 280.8816 818.1052 275.9504 
+L 818.1052 49.7316 
+Q 818.1052 44.8004 805.0524 44.8004 
+L 640.2608 44.8004 
+Q 627.208 44.8004 627.208 49.7316 
+L 627.208 275.9504 
+Q 627.208 280.8816 640.2608 280.8816 
 z
-" clip-path="url(#p8fbc5165e8)" style="fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; stroke-linejoin: miter"/>
+" clip-path="url(#pc87c1c8ed6)" style="fill: #e9f3f4; stroke: #1f6f78; stroke-width: 1.45; stroke-linejoin: miter"/>
    </g>
-   <g id="patch_8">
-    <path d="M 143.652 316.3608 
-L 314.628 316.3608 
-Q 329.424 316.3608 329.424 308.4336 
-L 329.424 256.4664 
-Q 329.424 248.5392 314.628 248.5392 
-L 143.652 248.5392 
-Q 128.856 248.5392 128.856 256.4664 
-L 128.856 308.4336 
-Q 128.856 316.3608 143.652 316.3608 
-z
-" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_9">
-    <path d="M 349.152 316.3608 
-L 553.008 316.3608 
-Q 567.804 316.3608 567.804 308.4336 
-L 567.804 256.4664 
-Q 567.804 248.5392 553.008 248.5392 
-L 349.152 248.5392 
-Q 334.356 248.5392 334.356 256.4664 
-L 334.356 308.4336 
-Q 334.356 316.3608 349.152 316.3608 
-z
-" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_10">
-    <path d="M 587.532 316.3608 
-L 807.828 316.3608 
-Q 822.624 316.3608 822.624 308.4336 
-L 822.624 256.4664 
-Q 822.624 248.5392 807.828 248.5392 
-L 587.532 248.5392 
-Q 572.736 248.5392 572.736 256.4664 
-L 572.736 308.4336 
-Q 572.736 316.3608 587.532 316.3608 
-z
-" clip-path="url(#p8fbc5165e8)" style="fill: #ccfbf1; stroke: #0d9488; stroke-width: 1.5; stroke-linejoin: miter"/>
-   </g>
-   <g id="patch_11">
-    <path d="M 143.652 435.2688 
-L 807.828 435.2688 
-Q 822.624 435.2688 822.624 427.3416 
-L 822.624 353.3544 
-Q 822.624 345.4272 807.828 345.4272 
-L 143.652 345.4272 
-Q 128.856 345.4272 128.856 353.3544 
-L 128.856 427.3416 
-Q 128.856 435.2688 143.652 435.2688 
-z
-" clip-path="url(#p8fbc5165e8)" style="fill: #ffedd5; stroke: #c2410c; stroke-width: 1.5; stroke-linejoin: miter"/>
+   <g id="line2d_1">
+    <path d="M 198.0972 252.219 
+L 514.6276 252.219 
+" clip-path="url(#pc87c1c8ed6)" style="fill: none; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #5a6675; stroke-width: 1.1"/>
    </g>
    <g id="text_1">
-    <text style="font-weight: 700; font-size: 12.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="418.2" y="25.861559" transform="rotate(-0 418.2 25.861559)">Figure 1. OpenVax Software Architecture and Typed Data Handoffs into Vaxrank</text>
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1f6f78" x="19.437" y="27.4862" transform="rotate(-0 19.437 27.4862)">1  PATIENT INPUTS</text>
    </g>
    <g id="text_2">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #475569" x="418.2" y="41.247042" transform="rotate(-0 418.2 41.247042)">Modular OpenVax libraries for genome annotation, tumor RNA assembly, MHC prediction, self-screening, and vaccine construct design</text>
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1f6f78" x="225.8344" y="27.4862" transform="rotate(-0 225.8344 27.4862)">2  TRANSLATION &amp; PHASING</text>
    </g>
    <g id="text_3">
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #475569" transform="translate(15.42 96.791178)">1. Reference &amp;</text>
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #475569" transform="translate(15.42 106.993502)">Evidence Layer</text>
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1f6f78" x="431.416" y="27.4862" transform="rotate(-0 431.416 27.4862)">3  PRESENTATION &amp; SELF</text>
    </g>
    <g id="text_4">
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #1d4ed8" transform="translate(15.42 189.275178)">2. Variant &amp; RNA</text>
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #1d4ed8" transform="translate(15.42 199.477502)">Reconstruction</text>
+    <text style="font-weight: 700; font-size: 8.8px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1f6f78" x="633.7344" y="27.4862" transform="rotate(-0 633.7344 27.4862)">4  VACCINE DESIGN</text>
    </g>
    <g id="text_5">
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #0f766e" transform="translate(15.42 281.759178)">3. Immunogenicity</text>
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #0f766e" transform="translate(15.42 291.961502)">&amp; Ranking DSL</text>
+    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1b2430" x="33.3056" y="68.3062" transform="rotate(-0 33.3056 68.3062)">Primary inputs</text>
    </g>
    <g id="text_6">
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #7c2d12" transform="translate(15.42 387.455178)">4. Vaccine Design</text>
-    <text style="font-weight: 700; font-size: 8.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #7c2d12" transform="translate(15.42 397.657502)">&amp; Clinical Dossier</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="91.1818" transform="rotate(-0 33.3056 91.1818)">Somatic variants (VCF)</text>
    </g>
    <g id="text_7">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="216.81" y="91.362345" transform="rotate(-0 216.81 91.362345)">PyEnsembl (2.44.7)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="113.3722" transform="rotate(-0 33.3056 113.3722)">Tumor RNA-seq (BAM)</text>
    </g>
    <g id="text_8">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(175.791969 107.490917)">Genome annotations,</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(170.685719 116.612995)">transcripts &amp; proteomes</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="135.5626" transform="rotate(-0 33.3056 135.5626)">MHC alleles (HLA/DLA/H-2)</text>
    </g>
    <g id="text_9">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="389.43" y="91.362345" transform="rotate(-0 389.43 91.362345)">OncoRef (1.64.1)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="157.753" transform="rotate(-0 33.3056 157.753)">Germline VCF (optional)</text>
    </g>
    <g id="text_10">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(343.075937 107.49062)">HPA/GTEx/TCGA/TARGET</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(346.801125 116.612698)">CTA &amp; tissue-risk rules</text>
+    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1b2430" x="33.3056" y="231.6522" transform="rotate(-0 33.3056 231.6522)">Optional imports</text>
    </g>
    <g id="text_11">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="562.05" y="91.362345" transform="rotate(-0 562.05 91.362345)">Hitlist (2.99.0)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="254.5278" transform="rotate(-0 33.3056 254.5278)">LENS or pVACseq tables</text>
    </g>
    <g id="text_12">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(518.781656 107.490917)">HLA Ligand Atlas &amp; MS</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(523.177781 116.612995)">immunopeptidomics</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="33.3056" y="276.7182" transform="rotate(-0 33.3056 276.7182)">Viral ORFs &amp; CTA TPM</text>
    </g>
    <g id="text_13">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="734.67" y="91.362345" transform="rotate(-0 734.67 91.362345)">ORFdata / Osteosarc</text>
+    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1b2430" x="239.703" y="68.3062" transform="rotate(-0 239.703 68.3062)">Variant &amp; RNA assembly</text>
    </g>
    <g id="text_14">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(699.945125 107.49062)">ncORFs (0.63.5) &amp;</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(696.127906 116.612698)">Sid corpus (0.15.15)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="239.703" y="91.1818" transform="rotate(-0 239.703 91.1818)">Varcode: coding effects,</text>
    </g>
    <g id="text_15">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="286.68" y="183.846345" transform="rotate(-0 286.68 183.846345)">Varcode (14.7.2)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="239.703" y="113.3722" transform="rotate(-0 239.703 113.3722)">  cis-haplotype collapse</text>
    </g>
    <g id="text_16">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(183.0635 199.974917)">Somatic SNV/indel/SV consequences, EffectCandidate,</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(203.41725 209.096995)">MutantTranscript &amp; patient-baseline models</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="239.703" y="135.5626" transform="rotate(-0 239.703 135.5626)">Isovar: tumor RNA-seq</text>
    </g>
    <g id="text_17">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="640.14" y="183.845973" transform="rotate(-0 640.14 183.845973)">Isovar (1.107.7)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="239.703" y="157.753" transform="rotate(-0 239.703 157.753)">  ORFs &amp; phasing</text>
    </g>
    <g id="text_18">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(542.187875 199.974917)">Tumor RNA read assembly, phasing, viral-rna ORFs,</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(544.049281 209.096995)">fusion/SV junction verification &amp; ncORF translation</text>
+    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1b2430" x="445.2846" y="68.3062" transform="rotate(-0 445.2846 68.3062)">MHC &amp; self screening</text>
    </g>
    <g id="text_19">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="229.14" y="276.329973" transform="rotate(-0 229.14 276.329973)">MHCgnomes (3.103.6)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="445.2846" y="91.1818" transform="rotate(-0 445.2846 91.1818)">MHCgnomes · MHCtools</text>
    </g>
    <g id="text_20">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(187.056781 292.458917)">Species-agnostic MHC</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(176.200656 301.580995)">allele parsing (HLA/DLA/H2)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="445.2846" y="113.3722" transform="rotate(-0 445.2846 113.3722)">Topiary ranking &amp; filters</text>
    </g>
    <g id="text_21">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="451.08" y="276.330345" transform="rotate(-0 451.08 276.330345)">MHCtools (4.14.6)</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="445.2846" y="135.5626" transform="rotate(-0 445.2846 135.5626)">PyEnsembl host proteome</text>
    </g>
    <g id="text_22">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(405.948469 292.458917)">MHCflurry, NetMHCpan,</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(403.22375 301.580995)">NetMHCIIpan &amp; Pepsickle</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="445.2846" y="157.753" transform="rotate(-0 445.2846 157.753)">OncoRef CTAs · Hitlist MS</text>
    </g>
    <g id="text_23">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #0f172a" x="697.68" y="276.330345" transform="rotate(-0 697.68 276.330345)">Topiary (5.128.0)</text>
+    <text style="font-weight: 700; font-size: 10.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #1f6f78" x="647.603" y="68.3062" transform="rotate(-0 647.603 68.3062)">Vaxrank</text>
    </g>
    <g id="text_24">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(635.349313 292.458917)">Scoring/filter DSL, cached scans,</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(637.857313 301.580995)">foreignness &amp; policy evaluation</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="91.1818" transform="rotate(-0 647.603 91.1818)">Antigen ranking &amp;</text>
    </g>
    <g id="text_25">
-    <text style="font-weight: 700; font-size: 9.5px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; text-anchor: middle; fill: #7c2d12" x="475.74" y="380.925345" transform="rotate(-0 475.74 380.925345)">Vaxrank (3.110.0) — Antigen Ranking, Self-Screening &amp; Vaccine Construct Design</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="113.3722" transform="rotate(-0 647.603 113.3722)">window selection</text>
    </g>
    <g id="text_26">
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(251.500219 405.201317)">Somatic SNV/indel/MNV/fusion, viral &amp; CTA ranking  •  Germline-aware exact self-proteome &amp; normal-tissue screening</text>
-    <text style="font-size: 7.6px; font-family: 'DejaVu Sans', 'Helvetica', 'Arial', sans-serif; fill: #334155" transform="translate(255.246781 414.323395)">Multi-pool SLP formulation &amp; Held-Karp DP mRNA assembly (DnaChisel/CodonFM/Biotite)  •  Reports &amp; offline replay</text>
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="144.8086" transform="rotate(-0 647.603 144.8086)">Peptide vaccines:</text>
    </g>
-   <g id="patch_12">
-    <path d="M 216.81 128.986728 
-Q 216.81 143.722161 216.81 157.179915 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 219.61 152.679915 
-L 216.81 157.179915 
-L 214.01 152.679915 
-z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+   <g id="text_27">
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="166.999" transform="rotate(-0 647.603 166.999)">multi-pool SLPs</text>
    </g>
-   <g id="patch_13">
-    <path d="M 734.67 128.986728 
-Q 734.67 143.722161 734.67 157.179915 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 737.47 152.679915 
-L 734.67 157.179915 
-L 731.87 152.679915 
-z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+   <g id="text_28">
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="198.4354" transform="rotate(-0 647.603 198.4354)">mRNA vaccines:</text>
    </g>
-   <g id="patch_14">
-    <path d="M 438.281604 189.966 
-Q 451.080055 189.966 462.600827 189.966 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 458.100827 187.166 
-L 462.600827 189.966 
-L 458.100827 192.766 
-z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+   <g id="text_29">
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="220.6258" transform="rotate(-0 647.603 220.6258)">junction &amp; CDS design</text>
    </g>
-   <g id="patch_15">
-    <path d="M 323.205016 282.45 
-Q 331.890273 282.45 339.297851 282.45 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 334.797851 279.65 
-L 339.297851 282.45 
-L 334.797851 285.25 
-z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+   <g id="text_30">
+    <text style="font-size: 8.9px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #5a6675" x="647.603" y="252.0622" transform="rotate(-0 647.603 252.0622)">Reports, FASTA &amp; replay</text>
    </g>
-   <g id="patch_16">
-    <path d="M 561.585016 282.45 
-Q 570.270273 282.45 577.677851 282.45 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 573.177851 279.65 
-L 577.677851 282.45 
-L 573.177851 285.25 
+   <g id="patch_8">
+    <path d="M 200.100053 118.152 
+Q 207.886254 118.152 214.323205 118.152 
+" style="fill: none; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 209.823205 115.552 
+L 214.323205 118.152 
+L 209.823205 120.752 
 z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+" style="fill: #1b2430; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
    </g>
-   <g id="patch_17">
-    <path d="M 564.238956 220.031525 
-Q 508.621233 236.207642 454.230351 252.026937 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 459.333267 253.458804 
-L 454.230351 252.026937 
-L 457.769342 248.081618 
+   <g id="patch_9">
+    <path d="M 406.496457 118.152 
+Q 413.876692 118.152 419.907676 118.152 
+" style="fill: none; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 415.407676 115.552 
+L 419.907676 118.152 
+L 415.407676 120.752 
 z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+" style="fill: #1b2430; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
    </g>
-   <g id="patch_18">
-    <path d="M 681.24 221.470728 
-Q 681.24 236.206161 681.24 249.663915 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 684.04 245.163915 
-L 681.24 249.663915 
-L 678.44 245.163915 
+   <g id="patch_10">
+    <path d="M 608.000053 118.152 
+Q 615.786254 118.152 622.223205 118.152 
+" style="fill: none; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 617.723205 115.552 
+L 622.223205 118.152 
+L 617.723205 120.752 
 z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+" style="fill: #1b2430; stroke: #1b2430; stroke-width: 1.35; stroke-linecap: round"/>
    </g>
-   <g id="patch_19">
-    <path d="M 697.68 313.958706 
-Q 697.68 330.894359 697.68 346.552334 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 700.48 342.052334 
-L 697.68 346.552334 
-L 694.88 342.052334 
+   <g id="patch_11">
+    <path d="M 514.6276 250.218578 
+Q 514.6276 222.479147 514.6276 195.848276 
+" style="fill: none; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #5a6675; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 512.2276 200.048276 
+L 514.6276 195.848276 
+L 517.0276 200.048276 
 z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
+" style="fill: #5a6675; stroke-dasharray: 4.07,1.76; stroke-dashoffset: 0; stroke: #5a6675; stroke-width: 1.1; stroke-linecap: round"/>
    </g>
-   <g id="patch_20">
-    <path d="M 451.08 313.958706 
-Q 451.08 330.894359 451.08 346.552334 
-" style="fill: none; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-    <path d="M 453.88 342.052334 
-L 451.08 346.552334 
-L 448.28 342.052334 
-z
-" style="fill: #475569; stroke: #475569; stroke-width: 1.35; stroke-linecap: round"/>
-   </g>
-   <g id="patch_21">
-    <path d="M 388.460594 128.737645 
-Q 332.036669 231.055581 335.891397 346.703874 
-" style="fill: none; stroke-dasharray: 4.44,1.92; stroke-dashoffset: 0; stroke: #b45309; stroke-width: 1.2; stroke-linecap: round"/>
-    <path d="M 338.256757 342.622812 
-L 335.891397 346.703874 
-L 333.259533 342.789376 
-z
-" style="fill: #b45309; stroke-dasharray: 4.44,1.92; stroke-dashoffset: 0; stroke: #b45309; stroke-width: 1.2; stroke-linecap: round"/>
-   </g>
-   <g id="patch_22">
-    <path d="M 562.25398 128.981712 
-Q 573.399307 239.3811 550.379028 346.770025 
-" style="fill: none; stroke-dasharray: 4.44,1.92; stroke-dashoffset: 0; stroke: #b45309; stroke-width: 1.2; stroke-linecap: round"/>
-    <path d="M 553.661903 343.382883 
-L 550.379028 346.770025 
-L 548.772969 342.334873 
-z
-" style="fill: #b45309; stroke-dasharray: 4.44,1.92; stroke-dashoffset: 0; stroke: #b45309; stroke-width: 1.2; stroke-linecap: round"/>
+   <g id="text_31">
+    <text style="font-size: 8.2px; font-family: 'Helvetica Neue', 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #5a6675" x="356.3624" y="272.3534" transform="rotate(-0 356.3624 272.3534)">precomputed epitopes / non-somatic targets</text>
    </g>
   </g>
  </g>
  <defs>
-  <clipPath id="p8fbc5165e8">
-   <rect x="7.2" y="7.2" width="822" height="440.4"/>
+  <clipPath id="pc87c1c8ed6">
+   <rect x="7.2" y="7.2" width="815.8" height="308.2"/>
   </clipPath>
  </defs>
 </svg>
