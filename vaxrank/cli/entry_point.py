@@ -1381,7 +1381,24 @@ def write_run_summary(args, patient_info, source, products=None):
             lines.append("Added prediction namespace: %s" % prefix)
         if getattr(args, 'external_peptide_only', False):
             lines.append("New prediction context: peptide only (flanks excluded)")
-        if getattr(args, 'proxy_expression_cancer_type', None):
+        if getattr(args, 'gene_expression_table', None):
+            proxy_summary = getattr(args, '_proxy_expression_summary', None)
+            label = (
+                proxy_summary['source_label']
+                if proxy_summary
+                else args.gene_expression_table
+            )
+            if getattr(args, 'bam', None):
+                lines.append(
+                    "Expression fallback: %s (applied to 0-read DNA-only loci; n_alt_reads stays 0)"
+                    % label
+                )
+            else:
+                lines.append(
+                    "Expression source: %s (DNA-only translation; n_alt_reads stays 0)"
+                    % label
+                )
+        elif getattr(args, 'proxy_expression_cancer_type', None):
             proxy_summary = getattr(args, '_proxy_expression_summary', None)
             if proxy_summary:
                 lines.append(
@@ -2574,7 +2591,31 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         args, references, _lazy("mhc_alleles_from_args")(args), 'Direct prediction'))
     proxy_expression_lookup = None
     proxy_cancer = getattr(args, 'proxy_expression_cancer_type', None)
-    if proxy_cancer:
+    gene_expr_table = getattr(args, 'gene_expression_table', None)
+    if gene_expr_table:
+        from ..proxy_expression import PatientBulkExpressionLookup
+
+        proxy_expression_lookup = PatientBulkExpressionLookup(
+            gene_expr_table,
+            id_column=getattr(args, 'gene_expression_id_column', None),
+            value_column=getattr(args, 'gene_expression_value_column', None),
+        )
+        args._proxy_expression_summary = {
+            'requested': str(gene_expr_table),
+            'cancer_code': proxy_expression_lookup.cancer_code,
+            'source_cohort': proxy_expression_lookup.source_cohort,
+            'source_label': proxy_expression_lookup.source_label,
+            'n_reference_samples': 1,
+        }
+        logger.info(
+            "Loaded patient bulk-RNA gene expression table %s (%s; id=%s, value=%s) "
+            "for 0-read DNA-only fallback loci.",
+            gene_expr_table,
+            proxy_expression_lookup.source_label,
+            proxy_expression_lookup.id_column,
+            proxy_expression_lookup.value_column,
+        )
+    elif proxy_cancer:
         from ..proxy_expression import (
             OncoRefProxyExpressionLookup,
             validate_human_host_for_proxy_expression,

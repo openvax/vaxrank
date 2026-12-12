@@ -196,6 +196,7 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
     import msgspec
     from ..config.loader import extract_vaccine_config_kwargs, load_vaxrank_config
     from ..vaccine_config import (
+        MIXED_EXPRESSION_COMBINED_SCORE_EXPR,
         PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
         SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR,
         VaccineConfig,
@@ -247,6 +248,11 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
     if "combined_score_expr" not in vaccine_config_kwargs:
         if getattr(args, "proxy_expression_cancer_type", None):
             vaccine_config_kwargs["combined_score_expr"] = PROXY_EXPRESSION_COMBINED_SCORE_EXPR
+        elif getattr(args, "gene_expression_table", None):
+            if getattr(args, "bam", None):
+                vaccine_config_kwargs["combined_score_expr"] = MIXED_EXPRESSION_COMBINED_SCORE_EXPR
+            else:
+                vaccine_config_kwargs["combined_score_expr"] = PROXY_EXPRESSION_COMBINED_SCORE_EXPR
         elif (
             getattr(args, "allow_dna_only_fallback", False)
             and not getattr(args, "bam", None)

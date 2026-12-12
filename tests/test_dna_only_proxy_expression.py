@@ -526,3 +526,231 @@ def test_multi_segment_complex_variant_uses_first_upstream_segment(human_genome_
     assert is_upstream_complex is True
     assert gene_name == "CFTR"
     assert gene_id == upstream_tx.gene_id
+
+
+def test_patient_bulk_expression_lookup_cross_species_and_validation(tmp_path):
+    """#529: PatientBulkExpressionLookup loads TSV/CSV gene-level TPM across
+    species (human/mouse/canine), strips Ensembl versions, and fails loudly on
+    malformed or missing tables."""
+    from vaxrank.proxy_expression import (
+        PATIENT_BULK_RNA_CODE,
+        PatientBulkExpressionLookup,
+    )
+
+    tsv = tmp_path / "patient_salmon.tsv"
+    tsv.write_text(
+        "ensembl_gene_id\tgene_symbol\ttpm\n"
+        "ENSG00000141510.17\tTP53\t42.5\n"
+        "ENSMUSG00000059552.12\tTrp53\t18.0\n"
+        "ENSCAFG00000012345.3\tBRAF\t7.25\n",
+        encoding="utf-8",
+    )
+    lookup = PatientBulkExpressionLookup(tsv)
+    assert lookup.cancer_code == PATIENT_BULK_RNA_CODE
+    assert "Patient bulk RNA" in lookup.source_label
+
+    tp53 = lookup.lookup(gene_id="ENSG00000141510")
+    assert tp53 is not None and tp53.tpm == pytest.approx(42.5)
+    mouse_tp53 = lookup.lookup(gene_id="ENSMUSG00000059552")
+    assert mouse_tp53 is not None and mouse_tp53.tpm == pytest.approx(18.0)
+    dog_braf = lookup.lookup(gene_id="ENSCAFG00000012345.9")
+    assert dog_braf is not None and dog_braf.tpm == pytest.approx(7.25)
+    by_sym = lookup.lookup(gene_name="braf")
+    assert by_sym is not None and by_sym.tpm == pytest.approx(7.25)
+    assert lookup.lookup(gene_id="ENSG00000999999", gene_name="NOPE") is None
+
+    # Explicit column overrides work on non-standard headers.
+    custom_csv = tmp_path / "custom.csv"
+    custom_csv.write_text("feature,abund\nKRAS,31.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Could not detect gene identifier column"):
+        PatientBulkExpressionLookup(custom_csv)
+    custom_lookup = PatientBulkExpressionLookup(
+        custom_csv, id_column="feature", value_column="abund"
+    )
+    kras = custom_lookup.lookup(gene_name="KRAS")
+    assert kras is not None and kras.tpm == pytest.approx(31.0)
+
+    empty_tsv = tmp_path / "empty.tsv"
+    empty_tsv.write_text("gene_id\ttpm\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="contains no rows"):
+        PatientBulkExpressionLookup(empty_tsv)
+
+    with pytest.raises(FileNotFoundError):
+        PatientBulkExpressionLookup(tmp_path / "missing.tsv")
+
+
+def test_effective_expression_dsl_combines_rna_reads_and_dna_only_bulk_tpm():
+    """#529: sqrt(effective_expression) * target_epitope_score uses n_rna_alt
+    for RNA-backed loci and falls back to proxy_expression_tpm on 0-read DNA-only loci."""
+    from vaxrank.combined_score_dsl import evaluate_combined_score
+    from vaxrank.vaccine_config import MIXED_EXPRESSION_COMBINED_SCORE_EXPR
+
+    rna_backed_vp = SimpleNamespace(
+        target_epitope_score=2.0,
+        self_epitope_score=0.0,
+        expression_score=3.0,
+        mutant_protein_fragment=SimpleNamespace(
+            n_alt_reads=9,
+            n_rna_alt=9,
+            n_ref_reads=10,
+            n_overlapping_reads=19,
+            n_other_reads=0,
+            n_alt_reads_supporting_protein_sequence=9,
+            mutant_amino_acid_start_offset=10,
+            mutant_amino_acid_end_offset=11,
+            proxy_expression_tpm=None,
+        ),
+    )
+    assert evaluate_combined_score(
+        MIXED_EXPRESSION_COMBINED_SCORE_EXPR, rna_backed_vp
+    ) == pytest.approx(6.0)
+
+    dna_only_with_bulk_vp = SimpleNamespace(
+        target_epitope_score=2.0,
+        self_epitope_score=0.0,
+        expression_score=0.0,
+        mutant_protein_fragment=SimpleNamespace(
+            n_alt_reads=0,
+            n_rna_alt=0,
+            n_ref_reads=0,
+            n_overlapping_reads=0,
+            n_other_reads=0,
+            n_alt_reads_supporting_protein_sequence=0,
+            mutant_amino_acid_start_offset=10,
+            mutant_amino_acid_end_offset=11,
+            proxy_expression_tpm=25.0,
+        ),
+    )
+    assert evaluate_combined_score(
+        MIXED_EXPRESSION_COMBINED_SCORE_EXPR, dna_only_with_bulk_vp
+    ) == pytest.approx(10.0)
+
+    dna_only_zero_vp = SimpleNamespace(
+        target_epitope_score=2.0,
+        self_epitope_score=0.0,
+        expression_score=0.0,
+        mutant_protein_fragment=SimpleNamespace(
+            n_alt_reads=0,
+            n_rna_alt=0,
+            n_ref_reads=0,
+            n_overlapping_reads=0,
+            n_other_reads=0,
+            n_alt_reads_supporting_protein_sequence=0,
+            mutant_amino_acid_start_offset=10,
+            mutant_amino_acid_end_offset=11,
+            proxy_expression_tpm=0.0,
+        ),
+    )
+    assert evaluate_combined_score(
+        MIXED_EXPRESSION_COMBINED_SCORE_EXPR, dna_only_zero_vp
+    ) == pytest.approx(0.0)
+
+
+def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
+    """#529 end-to-end: CLI validation rules and DNA-only + mixed bulk-RNA
+    fallback runs on B16 mouse variants (cross-species ENSMUSG support)."""
+    import json
+    from pathlib import Path
+    from vaxrank.cli.arg_parser import check_args, parse_vaxrank_args
+    from vaxrank.cli.entry_point import main
+
+    b16_dir = Path(__file__).parent / "data" / "b16.f10"
+    b16_vcf = str(b16_dir / "b16.vcf")
+    b16_bam = str(b16_dir / "b16.combined.bam")
+    bulk_tsv = tmp_path / "b16_bulk_tpm.tsv"
+    bulk_tsv.write_text(
+        "gene_symbol\ttpm\n"
+        "Wdr13\t64.0\n"
+        "Phip\t16.0\n"
+        "Tmem132a\t9.0\n",
+        encoding="utf-8",
+    )
+
+    dummy_csv = str(tmp_path / "dummy.csv")
+    # Validation: cannot combine --gene-expression-table and --proxy-expression-cancer-type
+    with pytest.raises(ValueError, match="not both"):
+        check_args(parse_vaxrank_args([
+            "--vcf", b16_vcf,
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "H2-Kb",
+            "--gene-expression-table", str(bulk_tsv),
+            "--proxy-expression-cancer-type", "SKCM",
+            "--output-csv", dummy_csv,
+        ]))
+
+    # Validation: --gene-expression-table + --bam requires explicit --allow-dna-only-fallback
+    with pytest.raises(ValueError, match="--allow-dna-only-fallback"):
+        check_args(parse_vaxrank_args([
+            "--vcf", b16_vcf,
+            "--bam", b16_bam,
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "H2-Kb",
+            "--gene-expression-table", str(bulk_tsv),
+            "--output-csv", dummy_csv,
+        ]))
+
+    # Validation: column override requires --gene-expression-table
+    with pytest.raises(ValueError, match="require --gene-expression-table"):
+        check_args(parse_vaxrank_args([
+            "--vcf", b16_vcf,
+            "--allow-dna-only-fallback",
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "H2-Kb",
+            "--gene-expression-value-column", "tpm",
+            "--output-csv", dummy_csv,
+        ]))
+
+    # End-to-end DNA-only run on mouse B16 (non-human host works cleanly!)
+    out_txt = tmp_path / "b16_bulk_dna_only.txt"
+    out_dossier = tmp_path / "b16_bulk_dna_only.json"
+    main([
+        "--vcf", b16_vcf,
+        "--genome", "GRCm38",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "H2-Kb",
+        "--mhc-peptide-lengths", "9",
+        "--gene-expression-table", str(bulk_tsv),
+        "--output-ascii-report", str(out_txt),
+        "--output-tumor-board-dossier", str(out_dossier),
+        "--no-output-epitopes",
+    ])
+    report_text = out_txt.read_text(encoding="utf-8")
+    assert "Patient bulk RNA (b16_bulk_tpm.tsv)" in report_text
+    assert "not patient RNA" not in report_text
+    dossier = json.loads(out_dossier.read_text(encoding="utf-8"))
+    assert dossier["candidates"]
+    by_gene = {c["gene_name"]: c for c in dossier["candidates"]}
+    assert any(
+        c["transcriptomic_integrity"]["proxy_expression_cancer_code"] == "patient_bulk_rna"
+        and c["transcriptomic_integrity"]["n_rna_alt_reads"] == 0
+        and c["combined_score"] > 0
+        for c in by_gene.values()
+    )
+    assert any(
+        "patient bulk-RNA gene TPM" in f["detail"]
+        for c in by_gene.values()
+        for f in c["review_flags"]
+    )
+
+    # End-to-end mixed RNA (--bam) + --allow-dna-only-fallback + --gene-expression-table
+    out_mixed = tmp_path / "b16_mixed.json"
+    main([
+        "--vcf", b16_vcf,
+        "--bam", b16_bam,
+        "--genome", "GRCm38",
+        "--allow-dna-only-fallback",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "H2-Kb",
+        "--mhc-peptide-lengths", "9",
+        "--gene-expression-table", str(bulk_tsv),
+        "--output-tumor-board-dossier", str(out_mixed),
+        "--no-output-epitopes",
+    ])
+    mixed_dossier = json.loads(out_mixed.read_text(encoding="utf-8"))
+    assert mixed_dossier["candidates"]
+    # RNA-backed candidates keep their real alt read counts and are NOT tagged as proxy
+    assert any(
+        (c["transcriptomic_integrity"]["n_rna_alt_reads"] or 0) > 0
+        and c["transcriptomic_integrity"]["is_dna_only_proxy"] is False
+        for c in mixed_dossier["candidates"]
+    )

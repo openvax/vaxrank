@@ -48,6 +48,7 @@ from .ranking import RANKING_RULE_REGISTRY
 # user-supplied override) via the DSL — no parallel hardcoded branch.
 DEFAULT_COMBINED_SCORE_EXPR = "sqrt(n_rna_alt) * target_epitope_score"
 PROXY_EXPRESSION_COMBINED_SCORE_EXPR = "sqrt(proxy_expression_tpm) * target_epitope_score"
+MIXED_EXPRESSION_COMBINED_SCORE_EXPR = "sqrt(effective_expression) * target_epitope_score"
 SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR = "target_epitope_score"
 
 # LENS source categories admitted to construct ranking by default.  The

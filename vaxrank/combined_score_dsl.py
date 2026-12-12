@@ -305,6 +305,15 @@ def combined_score_bindings(vp):
             if getattr(frag, 'proxy_expression_tpm', None) is not None
             else None
         ),
+        'effective_expression': (
+            _count(frag, 'n_rna_alt')
+            if _count(frag, 'n_rna_alt') > 0.0
+            else (
+                float(frag.proxy_expression_tpm)
+                if getattr(frag, 'proxy_expression_tpm', None) is not None
+                else 0.0
+            )
+        ),
     })
     return bindings
 
@@ -372,9 +381,9 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
     ]
     if missing_proxy:
         raise ValueError(
-            "Unavailable cohort proxy expression binding(s) %s. Supply "
-            "--proxy-expression-cancer-type (e.g. SKCM, melanoma, BRCA) to attach "
-            "OncoRef whole-gene cohort proxy expression." % sorted(missing_proxy)
+            "Unavailable proxy/fallback expression binding(s) %s. Supply "
+            "--proxy-expression-cancer-type (e.g. SKCM, melanoma, BRCA) or "
+            "--gene-expression-table PATH to attach whole-gene expression." % sorted(missing_proxy)
         )
     namespace = dict(_FUNCTIONS)
     namespace.update(bindings)

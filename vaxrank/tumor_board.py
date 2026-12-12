@@ -563,9 +563,15 @@ def build_tumor_board_dossier(
         # Nuanced soft review flags (trade-offs for human ITB or AI review)
         review_flags: list[dict[str, str]] = []
         if pol.flag_dna_only_proxy_for_review and is_dna_proxy:
+            detail = (
+                "Expression relies on patient bulk-RNA gene TPM "
+                "(no variant-covering alt RNA reads)."
+                if proxy_cancer == "patient_bulk_rna"
+                else "Expression relies on cohort proxy (no direct tumor RNA reads)."
+            )
             review_flags.append({
                 "flag": "dna_only_proxy_expression",
-                "detail": "Expression relies on cohort proxy (no direct tumor RNA reads).",
+                "detail": detail,
                 "evidence_key": "transcriptomic_integrity.is_dna_only_proxy",
             })
         if (not is_dna_proxy
