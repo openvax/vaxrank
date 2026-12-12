@@ -326,6 +326,30 @@ def add_advanced_args(arg_parser):
              "Implies --allow-dna-only-fallback, defaults combined_score_expr to "
              "'sqrt(proxy_expression_tpm) * target_epitope_score' unless overridden, "
              "and stays explicitly labeled as cohort proxy expression (never patient RNA).")
+    advanced_group.add_argument(
+        "--gene-expression-table",
+        default=None,
+        metavar="PATH",
+        help="Patient bulk-RNA gene-level expression table (TSV/CSV, e.g. Salmon, "
+             "Kallisto, STAR, or Cufflinks TPM) used to score 0-read DNA-only variants "
+             "across any species. Without --bam, implies --allow-dna-only-fallback and "
+             "defaults combined_score_expr to 'sqrt(proxy_expression_tpm) * target_epitope_score'. "
+             "With --bam and --allow-dna-only-fallback, defaults combined_score_expr to "
+             "'sqrt(effective_expression) * target_epitope_score' so RNA-backed variants "
+             "rank by n_rna_alt while 0-read DNA-only loci rank by patient bulk-RNA TPM "
+             "(n_alt_reads remains 0).")
+    advanced_group.add_argument(
+        "--gene-expression-id-column",
+        default=None,
+        metavar="COL",
+        help="Optional gene ID or symbol column name in --gene-expression-table "
+             "(auto-detected by default).")
+    advanced_group.add_argument(
+        "--gene-expression-value-column",
+        default=None,
+        metavar="COL",
+        help="Optional expression value column name in --gene-expression-table "
+             "(auto-detected by default, e.g. tpm, fpkm, ntpm).")
     add_prediction_cache_arg(advanced_group)
     advanced_group.add_argument(
         "--tumor-sample-name",
@@ -1143,11 +1167,26 @@ def check_args(args):
         getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     )
     proxy_cancer = getattr(args, 'proxy_expression_cancer_type', None)
+    gene_expr_table = getattr(args, 'gene_expression_table', None)
+    if (
+        getattr(args, 'gene_expression_id_column', None)
+        or getattr(args, 'gene_expression_value_column', None)
+    ) and not gene_expr_table:
+        raise ValueError(
+            "--gene-expression-id-column and --gene-expression-value-column require "
+            "--gene-expression-table."
+        )
+    if proxy_cancer and gene_expr_table:
+        raise ValueError(
+            "Pass --gene-expression-table or --proxy-expression-cancer-type, not both."
+        )
     if proxy_cancer:
         if getattr(args, 'bam', None):
             raise ValueError(
                 "--proxy-expression-cancer-type cannot be combined with --bam. "
-                "Omit --bam when using whole-gene cohort proxy expression for DNA-only runs."
+                "Omit --bam when using whole-gene cohort proxy expression for DNA-only runs, "
+                "or pass --gene-expression-table with --allow-dna-only-fallback for patient "
+                "bulk-RNA fallback on 0-read loci."
             )
         if not has_direct_variants:
             raise ValueError(
@@ -1156,6 +1195,20 @@ def check_args(args):
             )
         # Explicit cohort proxy expression opts into DNA-only translation.
         args.allow_dna_only_fallback = True
+    if gene_expr_table:
+        if not has_direct_variants:
+            raise ValueError(
+                "--gene-expression-table requires direct somatic variant input "
+                "(--vcf, --maf, --variant, or --json-variants)."
+            )
+        if getattr(args, 'bam', None):
+            if not getattr(args, 'allow_dna_only_fallback', False):
+                raise ValueError(
+                    "--gene-expression-table with --bam requires --allow-dna-only-fallback "
+                    "so 0-read DNA-only loci are explicitly opted into bulk-RNA fallback."
+                )
+        else:
+            args.allow_dna_only_fallback = True
     if (
         has_direct_variants
         and not getattr(args, 'bam', None)
@@ -1163,8 +1216,9 @@ def check_args(args):
     ):
         raise ValueError(
             "No --bam file supplied. Pass --bam for tumor RNA-seq support, or pass "
-            "--allow-dna-only-fallback (optionally with --proxy-expression-cancer-type) "
-            "to translate somatic variants from DNA annotation alone."
+            "--allow-dna-only-fallback (optionally with --gene-expression-table or "
+            "--proxy-expression-cancer-type) to translate somatic variants from DNA "
+            "annotation alone."
         )
 
     # ``--output-dir`` is contractually a directory; the file-path

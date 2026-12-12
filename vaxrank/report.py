@@ -441,13 +441,19 @@ class TemplateDataCreator(object):
                     'predicted MHC ligands'
                 ] = self.patient_info.num_variants_with_vaccine_peptides
         if self.proxy_expression_summary:
-            patient_info['Expression source (cohort proxy, not patient RNA)'] = (
-                '%s whole-gene median clean TPM (%s)'
-                % (
-                    self.proxy_expression_summary['cancer_code'],
-                    self.proxy_expression_summary['source_label'],
+            if self.proxy_expression_summary.get('cancer_code') == 'patient_bulk_rna':
+                patient_info['Expression fallback (0-read DNA-only loci)'] = (
+                    '%s (gene-level TPM; n_alt_reads remains 0)'
+                    % self.proxy_expression_summary['source_label']
                 )
-            )
+            else:
+                patient_info['Expression source (cohort proxy, not patient RNA)'] = (
+                    '%s whole-gene median clean TPM (%s)'
+                    % (
+                        self.proxy_expression_summary['cancer_code'],
+                        self.proxy_expression_summary['source_label'],
+                    )
+                )
         elif self.proxy_expression_cancer_type:
             patient_info['Expression source (cohort proxy, not patient RNA)'] = (
                 '%s whole-gene median clean TPM (OncoRef)' % self.proxy_expression_cancer_type
@@ -499,10 +505,15 @@ class TemplateDataCreator(object):
             q1 = getattr(mutant_protein_fragment, 'proxy_expression_q1_tpm', None)
             q3 = getattr(mutant_protein_fragment, 'proxy_expression_q3_tpm', None)
             src = getattr(mutant_protein_fragment, 'proxy_expression_source', '') or 'OncoRef'
-            iqr = (' (IQR %.1f–%.1f)' % (float(q1), float(q3))) if (q1 is not None and q3 is not None) else ''
-            variant_data['Cohort proxy expression (not patient RNA)'] = (
-                '%s: %.1f TPM%s · %s' % (proxy_code, float(proxy_tpm), iqr, src)
-            )
+            if proxy_code == 'patient_bulk_rna':
+                variant_data['Patient bulk-RNA gene expression (DNA-only locus)'] = (
+                    '%.1f TPM · %s' % (float(proxy_tpm), src)
+                )
+            else:
+                iqr = (' (IQR %.1f–%.1f)' % (float(q1), float(q3))) if (q1 is not None and q3 is not None) else ''
+                variant_data['Cohort proxy expression (not patient RNA)'] = (
+                    '%s: %.1f TPM%s · %s' % (proxy_code, float(proxy_tpm), iqr, src)
+                )
         # DNA support for the call itself, where the source reports a
         # depth to derive it from. A fraction alone cannot say how well a
         # variant is backed: 0.45 from two reads and 0.45 from two hundred
@@ -984,7 +995,10 @@ class TemplateDataCreator(object):
                     if proxy_gene and proxy_gene != (getattr(frag, 'gene_name', '') or '')
                     else ''
                 )
-                rna_parts.append('Proxy %s%s: %.1f TPM (OncoRef)' % (proxy_code, gene_tag, float(proxy_tpm)))
+                if proxy_code == 'patient_bulk_rna':
+                    rna_parts.append('Bulk RNA%s: %.1f TPM (DNA-only locus)' % (gene_tag, float(proxy_tpm)))
+                else:
+                    rna_parts.append('Proxy %s%s: %.1f TPM (OncoRef)' % (proxy_code, gene_tag, float(proxy_tpm)))
             elif getattr(frag, 'n_alt_fragments', None) is not None:
                 rna_parts.append('%d alt frags' % int(frag.n_alt_fragments))
             elif getattr(frag, 'n_alt_reads', None) is not None:
@@ -1253,8 +1267,11 @@ class TemplateDataCreator(object):
                         if frag.n_alt_fragments is not None:
                             items.append('%d alt fragments' % frag.n_alt_fragments)
                         if proxy_code and proxy_tpm is not None:
-                            items.append('Proxy %s cohort: %.1f TPM (OncoRef; not patient RNA)' % (
-                                proxy_code, float(proxy_tpm)))
+                            if proxy_code == 'patient_bulk_rna':
+                                items.append('Patient bulk RNA gene: %.1f TPM (DNA-only locus)' % float(proxy_tpm))
+                            else:
+                                items.append('Proxy %s cohort: %.1f TPM (OncoRef; not patient RNA)' % (
+                                    proxy_code, float(proxy_tpm)))
                         evidence_parts.append(', '.join(items))
                     for rec in peptide.antigen.tumor_specificity.evidence_records:
                         if rec.numeric_value is not None and rec.unit:

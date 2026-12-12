@@ -21,9 +21,11 @@ and ``n_alt_reads`` remains 0.
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
 from typing import Optional
 
 HUMAN_TAXON_ID = 9606
+PATIENT_BULK_RNA_CODE = "patient_bulk_rna"
 
 
 def _optional_float(value) -> Optional[float]:
@@ -45,7 +47,7 @@ def _normalize_gene_id(gene_id: Optional[str]) -> str:
     if not gene_id or not isinstance(gene_id, str):
         return ""
     cleaned = gene_id.strip()
-    if cleaned.startswith("ENSG"):
+    if cleaned.upper().startswith("ENS"):
         cleaned = cleaned.split(".", 1)[0]
     return cleaned.upper()
 
@@ -200,6 +202,207 @@ class OncoRefProxyExpressionLookup:
         gene_name: Optional[str] = None,
     ) -> Optional[ProxyGeneExpression]:
         """Look up whole-gene cohort median clean TPM by Ensembl gene ID, then symbol."""
+        norm_id = _normalize_gene_id(gene_id)
+        if norm_id and norm_id in self._by_gene_id:
+            return self._by_gene_id[norm_id]
+        norm_sym = _normalize_symbol(gene_name)
+        if norm_sym and norm_sym in self._by_symbol:
+            return self._by_symbol[norm_sym]
+        return None
+
+
+_DEFAULT_BULK_ID_COLUMNS = (
+    "ensembl_gene_id",
+    "gene_id",
+    "ensembl_id",
+    "gene_symbol",
+    "symbol",
+    "gene_name",
+    "gene",
+    "target_id",
+    "name",
+)
+_DEFAULT_BULK_VALUE_COLUMNS = (
+    "tpm",
+    "ntpm",
+    "tpm_clean",
+    "fpkm",
+    "expression",
+    "est_counts",
+)
+
+
+class PatientBulkExpressionLookup:
+    """Whole-gene patient bulk-RNA expression lookup for 0-read DNA-only loci.
+
+    Loads a TSV or CSV gene-expression table (e.g., Salmon, Kallisto, STAR,
+    RSEM, or Cufflinks output) across any species and exposes the same
+    ``.lookup(gene_id=..., gene_name=...)`` interface as
+    :class:`OncoRefProxyExpressionLookup`. Never fabricates variant-covering
+    alt RNA read counts (``n_alt_reads`` remains 0); provenance stays
+    explicitly labeled as patient bulk-RNA gene expression.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        id_column: Optional[str] = None,
+        value_column: Optional[str] = None,
+    ):
+        import pandas as pd
+        from .text_io import native_table_separator, open_text_auto
+
+        table_path = Path(path)
+        if not table_path.is_file():
+            raise FileNotFoundError(
+                f"--gene-expression-table file not found: {table_path}"
+            )
+        with open_text_auto(str(table_path)) as handle:
+            first_line = handle.readline()
+        sep = native_table_separator(str(table_path), first_line)
+        df = pd.read_csv(str(table_path), sep=sep)
+        if df.empty:
+            raise ValueError(
+                f"Patient bulk-RNA gene expression table {table_path} contains no rows."
+            )
+
+        col_lookup = {str(c).strip().lower(): str(c) for c in df.columns}
+        if id_column is not None:
+            resolved_id_col = col_lookup.get(id_column.strip().lower())
+            if resolved_id_col is None:
+                raise ValueError(
+                    f"--gene-expression-id-column {id_column!r} not found in {table_path}; "
+                    f"available columns: {list(df.columns)}"
+                )
+        else:
+            resolved_id_col = next(
+                (col_lookup[c] for c in _DEFAULT_BULK_ID_COLUMNS if c in col_lookup),
+                None,
+            )
+            if resolved_id_col is None:
+                raise ValueError(
+                    f"Could not detect gene identifier column in {table_path}; "
+                    f"pass --gene-expression-id-column (available: {list(df.columns)})."
+                )
+
+        if value_column is not None:
+            resolved_val_col = col_lookup.get(value_column.strip().lower())
+            if resolved_val_col is None:
+                raise ValueError(
+                    f"--gene-expression-value-column {value_column!r} not found in {table_path}; "
+                    f"available columns: {list(df.columns)}"
+                )
+        else:
+            resolved_val_col = next(
+                (col_lookup[c] for c in _DEFAULT_BULK_VALUE_COLUMNS if c in col_lookup),
+                None,
+            )
+            if resolved_val_col is None:
+                raise ValueError(
+                    f"Could not detect expression value column in {table_path}; "
+                    f"pass --gene-expression-value-column (available: {list(df.columns)})."
+                )
+
+        # Optionally also index a companion symbol or Ensembl gene ID column if present.
+        extra_gene_id_col = next(
+            (
+                col_lookup[c]
+                for c in ("ensembl_gene_id", "gene_id", "ensembl_id")
+                if c in col_lookup and col_lookup[c] != resolved_id_col
+            ),
+            None,
+        )
+        extra_symbol_col = next(
+            (
+                col_lookup[c]
+                for c in ("gene_symbol", "symbol", "gene_name", "gene")
+                if c in col_lookup and col_lookup[c] != resolved_id_col
+            ),
+            None,
+        )
+
+        self.path = str(table_path)
+        self.id_column = resolved_id_col
+        self.value_column = resolved_val_col
+        self.cancer_code = PATIENT_BULK_RNA_CODE
+        self.source_cohort = table_path.name
+        self.n_reference_samples = 1
+        self.source_label = f"Patient bulk RNA ({table_path.name})"
+        self._by_gene_id: dict[str, ProxyGeneExpression] = {}
+        self._by_symbol: dict[str, ProxyGeneExpression] = {}
+
+        loaded_rows = 0
+        for row in df.to_dict(orient="records"):
+            tpm = _optional_float(row.get(resolved_val_col))
+            if tpm is None or tpm < 0.0:
+                continue
+            loaded_rows += 1
+            primary_raw = row.get(resolved_id_col)
+            primary_str = "" if primary_raw is None else str(primary_raw).strip()
+            if not primary_str or primary_str.lower() in ("nan", "none"):
+                continue
+
+            gene_id_candidates: list[str] = []
+            symbol_candidates: list[str] = []
+            if primary_str.upper().startswith("ENS"):
+                gene_id_candidates.append(primary_str)
+            else:
+                symbol_candidates.append(primary_str)
+                # Also allow exact lookup by raw ID for non-Ensembl gene IDs
+                gene_id_candidates.append(primary_str)
+
+            if extra_gene_id_col is not None:
+                extra_gid = row.get(extra_gene_id_col)
+                if extra_gid is not None and str(extra_gid).strip():
+                    gene_id_candidates.append(str(extra_gid).strip())
+            if extra_symbol_col is not None:
+                extra_sym = row.get(extra_symbol_col)
+                if extra_sym is not None and str(extra_sym).strip():
+                    symbol_candidates.append(str(extra_sym).strip())
+
+            for raw_gid in gene_id_candidates:
+                norm_gid = _normalize_gene_id(raw_gid)
+                if not norm_gid:
+                    continue
+                existing = self._by_gene_id.get(norm_gid)
+                if existing is None or tpm > existing.tpm:
+                    self._by_gene_id[norm_gid] = ProxyGeneExpression(
+                        tpm=tpm,
+                        cancer_code=self.cancer_code,
+                        n_samples=1,
+                        source_cohort=self.source_cohort,
+                        normalization=resolved_val_col,
+                        matched_by="gene_id",
+                    )
+            for raw_sym in symbol_candidates:
+                norm_sym = _normalize_symbol(raw_sym)
+                if not norm_sym:
+                    continue
+                existing = self._by_symbol.get(norm_sym)
+                if existing is None or tpm > existing.tpm:
+                    self._by_symbol[norm_sym] = ProxyGeneExpression(
+                        tpm=tpm,
+                        cancer_code=self.cancer_code,
+                        n_samples=1,
+                        source_cohort=self.source_cohort,
+                        normalization=resolved_val_col,
+                        matched_by="symbol",
+                    )
+
+        if loaded_rows == 0 or (not self._by_gene_id and not self._by_symbol):
+            raise ValueError(
+                f"Patient bulk-RNA gene expression table {table_path} contained no "
+                f"finite non-negative expression values in column {resolved_val_col!r}."
+            )
+
+    def lookup(
+        self,
+        *,
+        gene_id: Optional[str] = None,
+        gene_name: Optional[str] = None,
+    ) -> Optional[ProxyGeneExpression]:
+        """Look up patient bulk-RNA whole-gene expression by gene ID, then symbol."""
         norm_id = _normalize_gene_id(gene_id)
         if norm_id and norm_id in self._by_gene_id:
             return self._by_gene_id[norm_id]
