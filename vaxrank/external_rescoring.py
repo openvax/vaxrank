@@ -1306,4 +1306,39 @@ def load_unified_external(args, epitope_config, options, genome):
         patient.mhc_alleles = list(scope.mhc_alleles)
     elif mode in ('fresh', 'additive'):
         patient.mhc_alleles = alleles
+
+    # Auto-ingest inline LENS HLA LOH / HLA expression / APM columns (#264)
+    # underneath any explicit user --mhc-allele-status or --mhc-loh-alleles.
+    from .mhc_allele_status import merge_mhc_allele_status_bundles
+    from .mhc_expression import extract_lens_mhc_allele_status
+
+    lens_mhc_bundle = None
+    mhc_expr_policy = None
+    if getattr(args, 'config', None) or getattr(args, 'policy_bundle', None):
+        from .cli.entry_point import load_vaxrank_config
+        mhc_expr_policy = load_vaxrank_config(args).get('mhc_expression')
+    for report in reports:
+        if report.source_format != 'lens':
+            continue
+        extracted = (
+            extract_lens_mhc_allele_status(
+                report.rows, source_path=report.path, policy=mhc_expr_policy
+            )
+            if mhc_expr_policy is not None and report.rows
+            else (
+                report.mhc_allele_status
+                if report.mhc_allele_status is not None
+                else (
+                    extract_lens_mhc_allele_status(report.rows, source_path=report.path)
+                    if report.rows
+                    else None
+                )
+            )
+        )
+        lens_mhc_bundle = merge_mhc_allele_status_bundles(lens_mhc_bundle, extracted)
+    if lens_mhc_bundle is not None and not lens_mhc_bundle.is_empty():
+        args._detected_dna_mhc_apm_bundle = merge_mhc_allele_status_bundles(
+            getattr(args, '_detected_dna_mhc_apm_bundle', None),
+            lens_mhc_bundle,
+        )
     return ranked, frame, predictions, patient, dna_vaf

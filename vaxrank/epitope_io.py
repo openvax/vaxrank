@@ -1295,6 +1295,9 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
     logger.info(
         "Loaded %d epitope(s) (%d row(s) × %d predictor(s)) from %s",
         len(epitopes), len(report_df), len(chosen), path)
+    from .mhc_expression import extract_lens_mhc_allele_status
+
+    lens_mhc_status = extract_lens_mhc_allele_status(rows, source_path=str(path))
     return ExternalReport(
         source_format="lens",
         path=str(path),
@@ -1302,6 +1305,7 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
         epitopes=tuple(epitopes),
         records=tuple(records),
         rows=tuple(rows),
+        mhc_allele_status=lens_mhc_status,
     )
 
 

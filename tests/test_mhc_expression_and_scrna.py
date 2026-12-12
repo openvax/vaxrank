@@ -325,3 +325,135 @@ def test_scrna_cross_species_mouse_and_cli_mhc_status_subcommand(tmp_path):
         MHCExpressionPolicy.resolve({"bad_knob": 1})
     with pytest.raises(ValueError, match="Unknown scrna_tumor keys"):
         SCRNATumorClusterPolicy.resolve({"bad_knob": 1})
+
+
+def test_extract_lens_mhc_allele_status_parses_loh_expression_and_apm():
+    """#264: LENS inline HLA LOH p-values, HLA RNA read proportions, and
+    B2M/TAP1/TAP2 mutation + TPM columns map onto MHCAlleleStatusBundle."""
+    from vaxrank.mhc_expression import extract_lens_mhc_allele_status
+
+    # Plain LENS rows without LOH or APM columns return None.
+    assert extract_lens_mhc_allele_status([{"allele": "HLA-A02:01", "peptide": "SIINFEKL"}]) is None
+
+    rows = [
+        {
+            "allele": "HLA-A02:01",
+            "lohhla_allele_loss_pval": "0.0005",
+            "hla_allele_proportion_hla_rna_tumor_reads": "0.08",
+            "hla_allele_proportion_rna_tumor_reads": "0.0002",
+            "hla_allele_raw_read_aligned_count": "120",
+            "hla_allele_support": "strong",
+            "b2m_mutations": "1",
+            "b2m_tpm": "5.2",
+            "tap1_mutations": "0",
+            "tap1_tpm": "42.0",
+            "tap2_mutations": "frameshift",
+            "tap2_tpm": "11.5",
+        },
+        {
+            "allele": "HLA-B07:02",
+            "lohhla_allele_loss_pval": "0.48",
+            "hla_allele_proportion_hla_rna_tumor_reads": "0.52",
+            "b2m_mutations": "1",
+            "b2m_tpm": "5.2",
+            "tap1_mutations": "0",
+            "tap1_tpm": "42.0",
+            "tap2_mutations": "frameshift",
+            "tap2_tpm": "11.5",
+        },
+    ]
+    bundle = extract_lens_mhc_allele_status(rows, source_path="pt02.lens.tsv")
+    assert bundle is not None
+    by_allele = bundle.by_allele()
+    assert set(by_allele) == {"HLA-A*02:01", "HLA-B*07:02"}
+
+    a02 = by_allele["HLA-A*02:01"]
+    assert a02.status == "lost"
+    assert a02.dna_loh is True
+    assert a02.dna_loh_pvalue == pytest.approx(0.0005)
+    assert a02.bulk_rna_allele_ratio == pytest.approx(0.08)
+    assert a02.assay_source == "LENS_inline"
+    assert "hla_raw_reads=120" in a02.notes
+    assert resolve_effective_status(a02).effective_status == "lost"
+    assert resolve_effective_status(a02).masked is True
+
+    b07 = by_allele["HLA-B*07:02"]
+    assert b07.status == "retained"
+    assert b07.dna_loh is False
+    assert b07.dna_loh_pvalue == pytest.approx(0.48)
+    assert resolve_effective_status(b07).effective_status == "retained"
+    assert resolve_effective_status(b07).masked is False
+
+    assert bundle.apm is not None
+    assert bundle.apm.disrupted_genes() == ["B2M", "TAP2"]
+    genes_by_name = {g.gene: g for g in bundle.apm.genes}
+    assert genes_by_name["B2M"].dna_status == "mutated"
+    assert genes_by_name["B2M"].rna_ntpm == pytest.approx(5.2)
+    assert genes_by_name["TAP1"].dna_status == "intact"
+    assert genes_by_name["TAP1"].is_disrupted is False
+    assert genes_by_name["TAP2"].dna_status == "mutated"
+    assert genes_by_name["TAP2"].is_disrupted is True
+
+
+def test_lens_cli_auto_ingests_inline_hla_loh_and_apm_and_allows_user_override(tmp_path):
+    """#264 end-to-end: LENS inline HLA LOH masks lost-allele credit during
+    ranking, surfaces APM disruption in reports & tumor board dossier, and
+    lets explicit --mhc-allele-status override the inline LENS call."""
+    from vaxrank.cli.entry_point import main
+
+    lens_path = tmp_path / "pt02.lens.tsv"
+    # TP53 binds only lost HLA-A*02:01 (very strong 5 nM); KRAS binds retained
+    # HLA-B*07:02 (good 40 nM). LOH-naive would rank TP53 #1; LOH-aware ranks
+    # KRAS #1 and masks HLA-A*02:01 credit.
+    lens_path.write_text(
+        "allele\tpeptide\tmhcflurry_2.1.1.aff\tmhcflurry_2.1.1.aff_perc\t"
+        "antigen_source\tvariant_coords\tgene_name\ttpm\tpep_context\t"
+        "snv_ref_allele\tsnv_alt_allele\t"
+        "lohhla_allele_loss_pval\tb2m_mutations\tb2m_tpm\ttap1_mutations\ttap1_tpm\n"
+        "HLA-A02:01\tYMCNSSCMGV\t5.0\t0.1\tSNV\tchr17:7577120\tTP53\t50.0\t"
+        "AAAAAYMCNSSCMGVAAAAA\tC\tT\t0.0002\t1\t4.5\t0\t35.0\n"
+        "HLA-B07:02\tKLVVVGACGV\t40.0\t0.4\tSNV\tchr12:25245350\tKRAS\t50.0\t"
+        "AAAAAKLVVVGACGVAAAAA\tC\tA\t0.65\t1\t4.5\t0\t35.0\n",
+        encoding="utf-8",
+    )
+
+    out_txt = tmp_path / "report.txt"
+    out_dossier = tmp_path / "dossier.json"
+    main([
+        "--input-lens", str(lens_path),
+        "--output-ascii-report", str(out_txt),
+        "--output-tumor-board-dossier", str(out_dossier),
+        "--no-output-epitopes",
+    ])
+    report_text = out_txt.read_text(encoding="utf-8")
+    assert "HLA-A*02:01" in report_text
+    assert "LOSS OF APM: B2M" in report_text
+
+    dossier = json.loads(out_dossier.read_text(encoding="utf-8"))
+    ranked_genes = [c["gene_name"] for c in dossier["candidates"]]
+    assert ranked_genes[0] == "KRAS"
+    assert dossier["candidates"][0]["tumor_evolution_and_mhc"]["apm_disrupted_genes"] == ["B2M"]
+    assert any(
+        f["flag"] == "apm_pathway_disruption"
+        for f in dossier["candidates"][0]["review_flags"]
+    )
+
+    # Explicit --mhc-allele-status overrides inline LENS LOH call.
+    override_path = tmp_path / "override.json"
+    override_path.write_text(
+        json.dumps({
+            "alleles": [
+                {"allele": "HLA-A*02:01", "status": "retained", "dna_loh": False},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    out_dossier_ov = tmp_path / "dossier_override.json"
+    main([
+        "--input-lens", str(lens_path),
+        "--mhc-allele-status", str(override_path),
+        "--output-tumor-board-dossier", str(out_dossier_ov),
+        "--no-output-epitopes",
+    ])
+    dossier_ov = json.loads(out_dossier_ov.read_text(encoding="utf-8"))
+    assert dossier_ov["candidates"][0]["gene_name"] == "TP53"

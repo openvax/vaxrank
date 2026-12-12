@@ -36,6 +36,7 @@ import gzip
 import json
 import logging
 import math
+from collections.abc import Mapping
 from numbers import Real
 from pathlib import Path
 import re
@@ -44,6 +45,8 @@ from typing import Any, Iterable
 import mhcgnomes
 
 from .mhc_allele_status import (
+    APMGeneStatus,
+    APMStatus,
     MHCAlleleStatus,
     MHCAlleleStatusBundle,
     normalize_mhc_allele_name,
@@ -566,6 +569,227 @@ def load_polysolver_mutations(path: str | Path) -> MHCAlleleStatusBundle:
         for canon, vlist in sorted(vars_by_allele.items())
     )
     return MHCAlleleStatusBundle(alleles=records, source_path=str(p))
+
+
+def extract_lens_mhc_allele_status(
+    rows: Iterable[Mapping[Any, Any]],
+    *,
+    source_path: str = "",
+    policy: MHCExpressionPolicy | dict[str, Any] | None = None,
+) -> MHCAlleleStatusBundle | None:
+    """Extract inline HLA LOH, HLA RNA expression, and APM gene status from LENS rows.
+
+    Recognizes LENS report columns (case-insensitive):
+    - Per-allele HLA LOH / RNA support: ``lohhla_allele_loss_pval`` (or
+      ``lohhla_pval`` / ``hla_loh_pval``),
+      ``hla_allele_proportion_hla_rna_tumor_reads``,
+      ``hla_allele_proportion_rna_tumor_reads``,
+      ``hla_allele_raw_read_aligned_count``, ``hla_allele_support``.
+    - Patient-level APM integrity: ``b2m_mutations`` / ``b2m_tpm``,
+      ``tap1_mutations`` / ``tap1_tpm``, ``tap2_mutations`` / ``tap2_tpm``
+      (plus ``nlrc5_*``, ``jak1_*``, ``jak2_*`` when present).
+
+    Parameters
+    ----------
+    rows : Iterable[dict[str, Any]]
+        Normalized or raw LENS report row mappings.
+    source_path : str, optional
+        Source report path recorded on the returned bundle.
+    policy : MHCExpressionPolicy or dict, optional
+        Controls ``lohhla_pvalue_threshold`` (default ``0.01``).
+
+    Returns
+    -------
+    MHCAlleleStatusBundle or None
+        Structured cross-species MHC allele status bundle, or ``None`` if no
+        LENS LOH/HLA-expression/APM columns carry stated values.
+    """
+    pol = MHCExpressionPolicy.resolve(policy)
+
+    allele_pvals: dict[str, list[float]] = {}
+    allele_hla_prop: dict[str, list[float]] = {}
+    allele_notes: dict[str, list[str]] = {}
+    observed_alleles_with_evidence: set[str] = set()
+
+    apm_gene_specs = (
+        ("B2M", "b2m_status", "b2m_mutations", "b2m_tpm"),
+        ("TAP1", "tap1_status", "tap1_mutations", "tap1_tpm"),
+        ("TAP2", "tap2_status", "tap2_mutations", "tap2_tpm"),
+        ("NLRC5", "nlrc5_status", "nlrc5_mutations", "nlrc5_tpm"),
+        ("JAK1", "jak1_status", "jak1_mutations", "jak1_tpm"),
+        ("JAK2", "jak2_status", "jak2_mutations", "jak2_tpm"),
+    )
+    apm_mut_values: dict[str, list[Any]] = {g[0]: [] for g in apm_gene_specs}
+    apm_tpm_values: dict[str, list[float]] = {g[0]: [] for g in apm_gene_specs}
+
+    def _clean_cell(val: Any) -> Any:
+        if val is None:
+            return None
+        if isinstance(val, float) and math.isnan(val):
+            return None
+        if isinstance(val, str):
+            stripped = val.strip()
+            if not stripped or stripped.lower() in ("na", "n/a", "nan", "none", "null", "."):
+                return None
+            return stripped
+        return val
+
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        row_l = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
+
+        # 1. Per-allele HLA LOH & expression
+        raw_allele = _clean_cell(
+            row_l.get("allele") or row_l.get("hla_allele") or row_l.get("mhc_allele")
+        )
+        if raw_allele is not None:
+            pval = _safe_float(
+                row_l.get("lohhla_allele_loss_pval")
+                if row_l.get("lohhla_allele_loss_pval") is not None
+                else (
+                    row_l.get("lohhla_pval")
+                    if row_l.get("lohhla_pval") is not None
+                    else row_l.get("hla_loh_pval")
+                )
+            )
+            prop_hla = _safe_float(row_l.get("hla_allele_proportion_hla_rna_tumor_reads"))
+            prop_rna = _safe_float(row_l.get("hla_allele_proportion_rna_tumor_reads"))
+            raw_count = _safe_float(row_l.get("hla_allele_raw_read_aligned_count"))
+            support = _clean_cell(row_l.get("hla_allele_support"))
+
+            if any(x is not None for x in (pval, prop_hla, prop_rna, raw_count, support)):
+                canon = normalize_mhc_allele_name(str(raw_allele))
+                observed_alleles_with_evidence.add(canon)
+                if pval is not None and 0.0 <= pval <= 1.0:
+                    allele_pvals.setdefault(canon, []).append(pval)
+                if prop_hla is not None and 0.0 <= prop_hla <= 1.0:
+                    allele_hla_prop.setdefault(canon, []).append(prop_hla)
+                notes_list = allele_notes.setdefault(canon, [])
+                if prop_rna is not None:
+                    note = f"hla_rna_tumor_prop={prop_rna:.6g}"
+                    if note not in notes_list:
+                        notes_list.append(note)
+                if raw_count is not None:
+                    note = f"hla_raw_reads={int(round(raw_count))}"
+                    if note not in notes_list:
+                        notes_list.append(note)
+                if support is not None:
+                    note = f"hla_support={support}"
+                    if note not in notes_list:
+                        notes_list.append(note)
+
+        # 2. Patient-level APM integrity columns
+        for gene_name, _, mut_col, tpm_col in apm_gene_specs:
+            mut_val = _clean_cell(row_l.get(mut_col))
+            if mut_val is not None:
+                apm_mut_values[gene_name].append(mut_val)
+            tpm_val = _safe_float(row_l.get(tpm_col))
+            if tpm_val is not None and tpm_val >= 0.0:
+                apm_tpm_values[gene_name].append(tpm_val)
+
+    allele_records: list[MHCAlleleStatus] = []
+    for canon in sorted(observed_alleles_with_evidence):
+        pvals = allele_pvals.get(canon, [])
+        props = allele_hla_prop.get(canon, [])
+        notes = "; ".join(allele_notes.get(canon, []))
+        best_pval = min(pvals) if pvals else None
+        mean_prop = (sum(props) / len(props)) if props else None
+        if best_pval is not None:
+            is_lost = best_pval <= pol.lohhla_pvalue_threshold
+            dna_loh: bool | None = is_lost
+            status = "lost" if is_lost else "retained"
+        else:
+            dna_loh = None
+            status = "unknown"
+        allele_records.append(
+            MHCAlleleStatus(
+                allele=canon,
+                status=status,
+                dna_loh=dna_loh,
+                dna_loh_pvalue=best_pval,
+                bulk_rna_allele_ratio=mean_prop,
+                assay_source="LENS_inline",
+                notes=notes,
+            )
+        )
+
+    apm_genes: list[APMGeneStatus] = []
+    legacy_fields: dict[str, str] = {}
+    neg_tokens = frozenset({
+        "0", "0.0", "none", "false", "no", "intact", "wt", "wildtype", "unmutated",
+    })
+    for gene_name, legacy_attr, mut_col, tpm_col in apm_gene_specs:
+        muts = apm_mut_values[gene_name]
+        tpms = apm_tpm_values[gene_name]
+        if not muts and not tpms:
+            continue
+        dna_status = "unknown"
+        dna_variants: list[dict[str, Any]] = []
+        note_parts: list[str] = []
+        if muts:
+            has_positive_mut = False
+            mut_descriptions: list[str] = []
+            for mval in muts:
+                if isinstance(mval, bool):
+                    if mval:
+                        has_positive_mut = True
+                        mut_descriptions.append("true")
+                else:
+                    num = _safe_float(mval)
+                    if num is not None:
+                        if num > 0:
+                            has_positive_mut = True
+                            fnum = float(num)
+                            mut_descriptions.append(str(int(fnum) if fnum.is_integer() else fnum))
+                    else:
+                        text = str(mval).strip()
+                        if text.lower() not in neg_tokens:
+                            has_positive_mut = True
+                            mut_descriptions.append(text)
+            if has_positive_mut:
+                dna_status = "mutated"
+                unique_desc = list(dict.fromkeys(mut_descriptions))
+                dna_variants.append({
+                    "consequence": "mutated",
+                    "description": ", ".join(unique_desc),
+                    "source": f"LENS:{mut_col}",
+                })
+                note_parts.append(f"{mut_col}={','.join(unique_desc)}")
+                legacy_fields[legacy_attr] = f"mutated ({', '.join(unique_desc)})"
+            else:
+                dna_status = "intact"
+                legacy_fields[legacy_attr] = "intact"
+
+        rna_status = "unknown"
+        rna_tpm: float | None = None
+        if tpms:
+            rna_tpm = sum(tpms) / len(tpms)
+            rna_status = "expressed" if rna_tpm > 0.0 else "undetected"
+            note_parts.append(f"{tpm_col}={rna_tpm:.4g}")
+            if legacy_attr not in legacy_fields:
+                legacy_fields[legacy_attr] = f"{rna_status} ({rna_tpm:.4g} TPM)"
+
+        apm_genes.append(
+            APMGeneStatus(
+                gene=gene_name,
+                dna_status=dna_status,
+                rna_status=rna_status,
+                dna_variants=tuple(dna_variants),
+                rna_ntpm=rna_tpm,
+                assay_source="LENS_inline",
+                notes="; ".join(note_parts),
+            )
+        )
+
+    apm_obj = APMStatus(genes=tuple(apm_genes), **legacy_fields) if apm_genes else None
+    if not allele_records and apm_obj is None:
+        return None
+    return MHCAlleleStatusBundle(
+        alleles=tuple(allele_records),
+        apm=apm_obj,
+        source_path=str(source_path or "lens_inline"),
+    )
 
 
 def load_mhc_status_from_tool(
