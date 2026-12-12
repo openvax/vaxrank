@@ -1,0 +1,151 @@
+{
+  "illumina_slice_depth": {
+    "6p_20_21Mb": {
+      "normal_mean_depth": 37.45,
+      "tumor_mean_depth": 123.95,
+      "raw_tumor_to_normal": 3.3097
+    },
+    "6p_HLA_A": {
+      "normal_mean_depth": 36.29,
+      "tumor_mean_depth": 115.46,
+      "raw_tumor_to_normal": 3.1816
+    },
+    "6p_HLA_C": {
+      "normal_mean_depth": 33.69,
+      "tumor_mean_depth": 105.9,
+      "raw_tumor_to_normal": 3.1434
+    },
+    "6p_HLA_B": {
+      "normal_mean_depth": 36.84,
+      "tumor_mean_depth": 104.69,
+      "raw_tumor_to_normal": 2.8417
+    },
+    "6p_MHC_28_34Mb": {
+      "normal_mean_depth": 36.92,
+      "tumor_mean_depth": 116.44,
+      "raw_tumor_to_normal": 3.1538
+    },
+    "6p_45_46Mb": {
+      "normal_mean_depth": 37.15,
+      "tumor_mean_depth": 122.91,
+      "raw_tumor_to_normal": 3.3085
+    },
+    "6q_100_101Mb": {
+      "normal_mean_depth": 38.15,
+      "tumor_mean_depth": 94.33,
+      "raw_tumor_to_normal": 2.4726
+    },
+    "15q_B2M": {
+      "normal_mean_depth": 39.58,
+      "tumor_mean_depth": 65.67,
+      "raw_tumor_to_normal": 1.6592
+    }
+  },
+  "illumina_direct_germline_baf": {
+    "6p_20_21Mb": {
+      "n_het_snps": 709,
+      "median_minor_baf": 0.4658,
+      "frac_loh_minor_lt_0.10": 0.0014,
+      "frac_imbalanced_0.20_to_0.38": 0.0169,
+      "frac_balanced_gt_0.38": 0.9774,
+      "quantiles_minor_baf": [
+        0.4183,
+        0.4361,
+        0.4493,
+        0.4571,
+        0.4658,
+        0.4727,
+        0.48,
+        0.4872,
+        0.4929
+      ]
+    },
+    "6p_MHC_28_34Mb": {
+      "n_het_snps": 12185,
+      "median_minor_baf": 0.461,
+      "frac_loh_minor_lt_0.10": 0.0002,
+      "frac_imbalanced_0.20_to_0.38": 0.0735,
+      "frac_balanced_gt_0.38": 0.9222,
+      "quantiles_minor_baf": [
+        0.3932,
+        0.4237,
+        0.4404,
+        0.4519,
+        0.461,
+        0.47,
+        0.4783,
+        0.4855,
+        0.4926
+      ]
+    },
+    "6p_HLA_ClassI_29.8_31.5Mb": {
+      "n_het_snps": 3356,
+      "median_minor_baf": 0.4643,
+      "frac_loh_minor_lt_0.10": 0.0003,
+      "frac_imbalanced_0.20_to_0.38": 0.0438,
+      "frac_balanced_gt_0.38": 0.9541,
+      "quantiles_minor_baf": [
+        0.4066,
+        0.43,
+        0.4454,
+        0.4554,
+        0.4643,
+        0.4727,
+        0.4804,
+        0.487,
+        0.4945
+      ]
+    },
+    "6p_45_46Mb": {
+      "n_het_snps": 698,
+      "median_minor_baf": 0.4673,
+      "frac_loh_minor_lt_0.10": 0.0014,
+      "frac_imbalanced_0.20_to_0.38": 0.0387,
+      "frac_balanced_gt_0.38": 0.9599,
+      "quantiles_minor_baf": [
+        0.4111,
+        0.431,
+        0.4455,
+        0.4567,
+        0.4673,
+        0.4743,
+        0.4813,
+        0.4872,
+        0.4937
+      ]
+    },
+    "6q_100_101Mb": {
+      "n_het_snps": 795,
+      "median_minor_baf": 0.3441,
+      "frac_loh_minor_lt_0.10": 0.0013,
+      "frac_imbalanced_0.20_to_0.38": 0.7119,
+      "frac_balanced_gt_0.38": 0.2792,
+      "quantiles_minor_baf": [
+        0.2704,
+        0.2967,
+        0.3125,
+        0.3279,
+        0.3441,
+        0.359,
+        0.3778,
+        0.3951,
+        0.4224
+      ]
+    },
+    "15q_B2M": {
+      "n_het_snps": 9,
+      "median_minor_baf": 0.0,
+      "frac_loh_minor_lt_0.10": 0.8889,
+      "frac_imbalanced_0.20_to_0.38": 0.0,
+      "frac_balanced_gt_0.38": 0.0,
+      "quantiles_minor_baf": null
+    }
+  },
+  "lilac_paired": {
+    "COLO829T.lilac.candidates.coverage.tsv": "Complex\tFragmentId\tFragmentCoords\tType\tFullAlleles\tWildAlleles\nHLA_DQA1\t176.85\t-10.15\t27.00\t0\t-1.00\t-1.97\t0\t0\t188\t39\t149\t0\tDQA1*05:01[94,19,75,0];DQA1*05:05[95,20,75,0]\nHLA_DQA1\t175.27\t-11.28\t30.00\t0\t-1.45\t-2.86\t0\t0\t188\t40\t148\t0\tDQA1*05:01[94,20,74,0];DQA1*05:02[94,20,74,0]\nHLA_DQB1\t145.79\t-12.40\t39.00\t0\t-0.81\t-1.89\t0\t0\t159\t130\t29\t0\tDQB1*02:01[70,55,15,0];DQB1*03:01[90,75,15,0]\nHLA_DQB1\t132.93\t-11.31\t39.00\t0\t-0.76\t-1.94\t1\t0\t145\t124\t21\t0\tDQB1*02:01[74,63,11,0];DQB1*03:22[72,61,11,0]\nHLA_DPB1\t194.92\t-16.61\t39.00\t0\t-1.46\t-2.54\t0\t0\t213\t165\t48\t0\tDPB1*01:01[111,87,24,0];DPB1*02:01[102,78,24,0]\nHLA_DPB1\t185.38\t-14.62\t36.00\t0\t-3.00\t-5.48\t0\t0\t203\t145\t58\t0\tDPB1*01:01[106,77,29,0];DPB1*967:01[97,68,29,0]\nMHC_CLASS_1\t888.96\t-88.65\t45.00\t1\t-7.39\t-8.34\t0\t0\t985\t697\t288\t0\tA*01:01[175,164,11,0];A*01:01[175,164,11,0];B*08:01[144,50,94,0];B*40:02[167,69,98,0];C*03:04[167,133,34,0];C*07:01[157,117,40,0]\nMHC_CLASS_1\t887.90\t-88.56\t45.00\t1\t-7.54\t-8.52\t1\t0\t984\t696\t288\t0\tA*01:01[350,328,22,0];B*08:01[144,50,94,0];B*40:02[167,69,98,0];C*03:03[166,132,34,0];C*07:01[157,117,40,0]\nMHC_CLASS_1\t886.22\t-90.62\t46.00\t0\t-8.16\t-9.20\t1\t0\t985\t397\t588\t0\tA*01:01[194,28,166,0];A*01:03[166,0,166,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t885.41\t-90.71\t46.00\t0\t-9.88\t-11.13\t0\t0\t986\t395\t591\t0\tA*01:01[194,25,169,0];A*01:246[166,1,165,0];B*08:01[141,50,91,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[156,117,39,0]\nMHC_CLASS_1\t885.41\t-90.71\t46.00\t0\t-9.88\t-11.13\t0\t0\t986\t398\t588\t0\tA*01:01[194,28,166,0];A*01:432[167,1,166,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t885.17\t-90.53\t46.00\t0\t-8.30\t-9.38\t2\t0\t984\t396\t588\t0\tA*01:01[194,28,166,0];A*01:03[166,0,166,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:03[165,132,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t885.14\t-90.62\t46.00\t1\t-9.24\t-10.43\t0\t0\t985\t732\t253\t0\tA*01:01[349,327,22,0];B*08:01[162,86,76,0];B*40:384[150,69,81,0];C*03:04[167,133,34,0];C*07:01[157,117,40,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t386\t599\t0\tA*01:01[189,17,172,0];A*01:100[171,0,171,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t390\t595\t0\tA*01:01[194,25,169,0];A*01:177[167,0,167,0];B*08:01[141,50,91,0];B*40:02[164,69,94,0];C*03:04[164,129,35,0];C*07:01[156,117,39,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t391\t594\t0\tA*01:01[192,22,170,0];A*01:213[167,0,167,0];B*08:01[141,50,91,0];B*40:02[164,69,95,0];C*03:04[167,133,34,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t395\t590\t0\tA*01:01[193,26,167,0];A*01:300[167,0,167,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t394\t591\t0\tA*01:01[193,25,168,0];A*01:304[168,0,168,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.51\t-90.62\t46.00\t0\t-9.87\t-11.13\t0\t0\t985\t391\t594\t0\tA*01:01[192,22,170,0];A*01:368[168,0,168,0];B*08:01[141,50,91,0];B*40:02[164,69,95,0];C*03:04[166,133,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.36\t-90.62\t46.00\t0\t-10.02\t-11.31\t1\t0\t985\t394\t591\t0\tA*01:01[194,25,169,0];A*01:246[166,1,165,0];B*08:01[141,50,91,0];B*40:02[163,69,94,0];C*03:03[165,132,33,0];C*07:01[156,117,39,0]\nMHC_CLASS_1\t884.36\t-90.62\t46.00\t0\t-10.02\t-11.31\t1\t0\t985\t397\t588\t0\tA*01:01[194,28,166,0];A*01:432[167,1,166,0];B*08:01[140,50,90,0];B*40:02[163,69,94,0];C*03:03[165,132,33,0];C*07:01[155,117,38,0]\nMHC_CLASS_1\t884.08\t-90.53\t46.00\t1\t-9.39\t-10.60\t1\t0\t984\t731\t253\t0\tA*01:01[349,327,22,0];B*08:01[162,86,76,0];B*40:384[150,69,81,0];C*03:03[166,132,34,0];C*07:01[157,117,40,0]\nHLA_DPA1\t148.66\t-13.69\t42.00\t0\t-0.65\t-1.48\t0\t0\t163\t126\t37\t0\tDPA1*01:03[91,72,19,0];DPA1*02:01[73,54,19,0]\nHLA_DPA1\t140.13\t-12.01\t39.00\t0\t-1.86\t-4.46\t0\t0\t154\t112\t42\t0\tDPA1*01:03[88,67,21,0];DPA1*02:34[66,45,21,0]\n",
+    "COLO829T.lilac.qc.tsv": "Genes\tStatus\tScoreMargin\tNextSolutionAlleles\tMedianBaseQuality\tHlaYAllele\tDiscardedIndels\tDiscardedIndelMaxFrags\tDiscardedAlignmentFragments\tLowCoverageBases\tgeneTypes\tTotalFragments\tFittedFragments\tUnmatchedFragments\tUninformativeFragments\tHlaYFragments\tPercentUnique\tPercentShared\tPercentWildcard\tUnusedAminoAcids\tUnusedAminoAcidMaxFrags\tUnusedHaplotypes\tUnusedHaplotypeMaxFrags\tSomaticVariantsMatched\tSomaticVariantsUnmatched\nHLA_DQA1\tPASS\t1.577\tDQA1*05:02\t37\tNONE\t0\t0\t10\tDQA1=25\tDQA1=2\t245\t188\t6\t51\t0\t0.207\t0.793\t0.000\t0\t0\t0\t0\t0\t0\nHLA_DQB1\tPASS\t12.856\tDQB1*03:22\t37\tNONE\t0\t0\t15\tDQB1=1\tDQB1=2\t252\t159\t8\t88\t0\t0.818\t0.182\t0.000\t0\t0\t0\t0\t0\t0\nHLA_DPB1\tPASS\t9.544\tDPB1*967:01\t37\tNONE\t0\t0\t4\tDPB1=0\tDPB1=2\t295\t213\t3\t80\t0\t0.775\t0.225\t0.000\t0\t0\t0\t0\t0\t0\nMHC_CLASS_1\tPASS\t1.056\tC*03:03\t37\tNONE\t0\t0\t29\tA=0;B=0;C=0\tA=1;B=2;C=2\t1035\t985\t36\t15\t0\t0.708\t0.292\t0.000\t0\t0\t0\t0\t0\t0\nHLA_DPA1\tPASS\t8.525\tDPA1*02:34\t37\tNONE\t0\t0\t0\tDPA1=0\tDPA1=2\t264\t163\t5\t96\t0\t0.773\t0.227\t0.000\t0\t0\t0\t0\t0\t0\n",
+    "COLO829T.lilac.tsv": "Genes\tAllele\tRefTotal\tRefUnique\tRefShared\tRefWild\tTumorTotal\tTumorUnique\tTumorShared\tTumorWild\tRnaTotal\tRnaUnique\tRnaShared\tRnaWild\tTumorCopyNumber\tSomaticMissense\tSomaticNonsenseOrFrameshift\tSomaticSplice\tSomaticSynonymous\tSomaticInframeIndel\nHLA_DQA1\tDQA1*05:01\t94\t19\t75\t0\t271\t41\t230\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DQA1\tDQA1*05:05\t95\t20\t75\t0\t283\t53\t230\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DQB1\tDQB1*02:01\t70\t55\t15\t0\t224\t196\t28\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DQB1\tDQB1*03:01\t90\t75\t15\t0\t220\t192\t28\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DPB1\tDPB1*01:01\t111\t87\t24\t0\t315\t234\t81\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DPB1\tDPB1*02:01\t102\t78\t24\t0\t325\t244\t81\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tA*01:01\t175\t164\t11\t0\t525\t492\t33\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tA*01:01\t175\t164\t11\t0\t525\t492\t33\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tB*08:01\t144\t50\t94\t0\t459\t177\t282\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tB*40:02\t167\t69\t98\t0\t481\t191\t290\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tC*03:04\t167\t133\t34\t0\t530\t409\t121\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nMHC_CLASS_1\tC*07:01\t157\t117\t40\t0\t531\t400\t131\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DPA1\tDPA1*01:03\t91\t72\t19\t0\t287\t230\t57\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\nHLA_DPA1\tDPA1*02:01\t73\t54\t19\t0\t289\t232\t57\t0\t0\t0\t0\t0\t0.00\t0.0\t0.0\t0.0\t0.0\t0.0\n"
+  },
+  "t1k_COLO829R_normal_dna_genotype": "HLA-A\t1\tHLA-A*01:01:01\t59.627857\t38\t.\t0\t-1\t\nHLA-B\t2\tHLA-B*40:02:01\t30.499394\t18\tHLA-B*08:01:04\t22.787688\t12\t\nHLA-C\t2\tHLA-C*07:01:01\t33.153348\t20\tHLA-C*03:04:01\t20.733868\t11\t\nHLA-E\t1\tHLA-E*01:01:01\t76.661823\t57\t.\t0\t-1\t\nHLA-F\t1\tHLA-F*01:01:01\t75.221867\t56\t.\t0\t-1\t\nHLA-G\t1\tHLA-G*01:01:02\t59.933222\t41\t.\t0\t-1\t\nHLA-H\t1\tHLA-H*02:01:01\t64.000000\t43\t.\t0\t-1\t\nHLA-J\t1\tHLA-J*01:01:01\t64.023434\t47\t.\t0\t-1\t\nHLA-K\t1\tHLA-K*01:01:01\t70.003558\t51\t.\t0\t-1\t\nHLA-L\t1\tHLA-L*01:01:02\t69.165153\t52\t.\t0\t-1\t\nHLA-N\t1\tHLA-N*01:01:01\t61.302682\t54\t.\t0\t-1\t\nHLA-P\t1\tHLA-P*01:01:01\t65.513627\t52\t.\t0\t-1\t\nHLA-R\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-S\t1\tHLA-S*01:02:01\t108.544301\t60\t.\t0\t-1\t\nHLA-T\t1\tHLA-T*01:01:01\t62.905844\t52\t.\t0\t-1\t\nHLA-U\t1\tHLA-U*01:01:01\t114.864865\t60\t.\t0\t-1\t\nHLA-V\t1\tHLA-V*01:01:01\t72.616633\t60\t.\t0\t-1\t\nHLA-W\t1\tHLA-W*01:01:01\t84.350133\t60\t.\t0\t-1\t\nHLA-Y\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-DRA\t2\tHLA-DRA*01:02:02\t34.802507\t26\tHLA-DRA*01:01:01\t33.014471\t24\t\nHLA-DRB1\t2\tHLA-DRB1*03:01:01\t30.236233\t21\tHLA-DRB1*11:299\t6.404265\t3\tHLA-DRB1*11:01:01;22.616212;15\nHLA-DRB3\t2\tHLA-DRB3*01:01:02\t23.059096\t15\tHLA-DRB3*02:02:01\t26.700023\t18\t\nHLA-DRB4\t1\tHLA-DRB4*01:01:01,HLA-DRB4*01:02:01,HLA-DRB4*01:03:01,HLA-DRB4*01:03:02,HLA-DRB4*01:03:03,HLA-DRB4*01:03:04,HLA-DRB4*01:03:38,HLA-DRB4*01:03:40,HLA-DRB4*01:03:42,HLA-DRB4*01:03:43,HLA-DRB4*01:03:44,HLA-DRB4*01:03:45,HLA-DRB4*01:03:46,HLA-DRB4*01:03:47,HLA-DRB4*01:03:49,HLA-DRB4*01:17,HLA-DRB4*01:40,HLA-DRB4*01:124,HLA-DRB4*01:152,HLA-DRB4*01:175,HLA-DRB4*01:186,HLA-DRB4*01:188,HLA-DRB4*01:190:01,HLA-DRB4*01:193:01,HLA-DRB4*01:197,HLA-DRB4*01:198,HLA-DRB4*01:199N,HLA-DRB4*01:200,HLA-DRB4*01:205,HLA-DRB4*01:206,HLA-DRB4*01:207,HLA-DRB4*01:208,HLA-DRB4*01:209,HLA-DRB4*01:210,HLA-DRB4*01:211,HLA-DRB4*01:213:01,HLA-DRB4*01:231,HLA-DRB4*01:01:13,HLA-DRB4*01:03:48,HLA-DRB4*01:138,HLA-DRB4*01:01:11,HLA-DRB4*01:03:50,HLA-DRB4*01:03:35,HLA-DRB4*01:03:39,HLA-DRB4*01:195,HLA-DRB4*01:119,HLA-DRB4*01:151,HLA-DRB4*01:183,HLA-DRB4*01:03:37,HLA-DRB4*01:03:20,HLA-DRB4*01:155,HLA-DRB4*01:72:02,HLA-DRB4*01:173,HLA-DRB4*01:01:14,HLA-DRB4*01:191,HLA-DRB4*01:03:36,HLA-DRB4*01:03:23,HLA-DRB4*01:230,HLA-DRB4*01:182,HLA-DRB4*01:03:33\t0.501792\t0\t.\t0\t-1\t\nHLA-DRB5\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-DQA1\t2\tHLA-DQA1*05:01:01\t37.193234\t24\tHLA-DQA1*05:05:01,HLA-DQA1*05:11:01\t17.442620\t9\t\nHLA-DQA2\t2\tHLA-DQA2*01:01:01\t41.425475\t27\tHLA-DQA2*01:01:02\t40.625102\t27\t\nHLA-DQB1\t2\tHLA-DQB1*02:01:01\t21.867470\t15\tHLA-DQB1*03:01:01\t21.262752\t15\t\nHLA-DQB2\t2\tHLA-DQB2*01:01:01\t25.946132\t18\tHLA-DQB2*01:02:02\t19.332033\t13\t\nHLA-DPA1\t2\tHLA-DPA1*02:01:02\t33.882783\t24\tHLA-DPA1*01:03:01\t51.100895\t38\t\nHLA-DPA2\t2\tHLA-DPA2*02:01:01\t35.307451\t26\tHLA-DPA2*01:01:02\t32.530386\t24\t\nHLA-DPB1\t2\tHLA-DPB1*01:01:01\t30.716088\t22\tHLA-DPB1*02:01:02\t27.606868\t19\t\nHLA-DPB2\t2\tHLA-DPB2*01:01:02\t30.884556\t22\tHLA-DPB2*03:01:01\t32.558545\t23\t\nHLA-DMA\t1\tHLA-DMA*01:01:01\t70.478261\t60\t.\t0\t-1\t\nHLA-DMB\t1\tHLA-DMB*01:01:01\t79.382432\t60\t.\t0\t-1\t\nHLA-DOA\t1\tHLA-DOA*01:01:02\t62.248491\t55\t.\t0\t-1\t\nHLA-DOB\t1\tHLA-DOB*01:01:03\t71.353354\t60\t.\t0\t-1\t\nHLA-HFE\t0\t.\t0\t-1\t.\t0\t-1\t\nMICA\t2\tMICA*008:01:01\t32.238977\t22\tMICA*027:01:01\t28.523214\t19\t\nMICB\t2\tMICB*002:01:37\t36.173659\t25\tMICB*008:01:01\t29.720146\t19\t\nTAP1\t1\tTAP1*01:01:01\t79.342977\t60\t.\t0\t-1\t\nTAP2\t2\tTAP2*01:01:03\t48.644271\t36\tTAP2*01:01:07\t35.816132\t25\t\n",
+  "t1k_COLO829T_tumor_dna_genotype": "HLA-A\t1\tHLA-A*01:01:01\t219.757073\t60\t.\t0\t-1\t\nHLA-B\t2\tHLA-B*40:02:01\t98.109166\t56\tHLA-B*08:01:04\t86.737991\t48\t\nHLA-C\t2\tHLA-C*03:04:01\t97.419140\t56\tHLA-C*07:01:01\t101.185109\t59\t\nHLA-E\t1\tHLA-E*01:01:01\t207.809663\t60\t.\t0\t-1\t\nHLA-F\t1\tHLA-F*01:01:01\t237.007505\t60\t.\t0\t-1\t\nHLA-G\t1\tHLA-G*01:01:02\t187.061770\t60\t.\t0\t-1\t\nHLA-H\t1\tHLA-H*02:01:01\t194.216216\t60\t.\t0\t-1\t\nHLA-J\t1\tHLA-J*01:01:01\t202.085096\t60\t.\t0\t-1\t\nHLA-K\t1\tHLA-K*01:01:01\t188.726887\t60\t.\t0\t-1\t\nHLA-L\t1\tHLA-L*01:01:02\t211.651551\t60\t.\t0\t-1\t\nHLA-N\t1\tHLA-N*01:01:01\t293.869727\t60\t.\t0\t-1\t\nHLA-P\t1\tHLA-P*01:01:01\t231.970653\t60\t.\t0\t-1\t\nHLA-R\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-S\t1\tHLA-S*01:02:01\t307.911390\t60\t.\t0\t-1\t\nHLA-T\t1\tHLA-T*01:01:01\t199.107186\t60\t.\t0\t-1\t\nHLA-U\t1\tHLA-U*01:01:01\t403.716216\t60\t.\t0\t-1\t\nHLA-V\t1\tHLA-V*01:01:01\t221.591042\t60\t.\t0\t-1\t\nHLA-W\t1\tHLA-W*01:01:01\t286.919449\t60\t.\t0\t-1\t\nHLA-Y\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-DRA\t2\tHLA-DRA*01:02:02\t120.408162\t60\tHLA-DRA*01:01:01\t126.243168\t60\t\nHLA-DRB1\t2\tHLA-DRB1*03:01:01\t80.248431\t54\tHLA-DRB1*11:299\t12.970835\t5\tHLA-DRB1*11:01:01;61.300673;39\nHLA-DRB3\t2\tHLA-DRB3*01:01:02\t86.365248\t58\tHLA-DRB3*02:02:01\t66.875309\t43\t\nHLA-DRB4\t1\tHLA-DRB4*01:01:01,HLA-DRB4*01:01:12,HLA-DRB4*01:01:15,HLA-DRB4*01:01:16,HLA-DRB4*01:02:01,HLA-DRB4*01:03:01,HLA-DRB4*01:03:02,HLA-DRB4*01:03:03,HLA-DRB4*01:03:04,HLA-DRB4*01:03:38,HLA-DRB4*01:03:40,HLA-DRB4*01:03:42,HLA-DRB4*01:03:43,HLA-DRB4*01:03:44,HLA-DRB4*01:03:45,HLA-DRB4*01:03:46,HLA-DRB4*01:03:47,HLA-DRB4*01:03:49,HLA-DRB4*01:05,HLA-DRB4*01:06,HLA-DRB4*01:17,HLA-DRB4*01:40,HLA-DRB4*01:42,HLA-DRB4*01:124,HLA-DRB4*01:152,HLA-DRB4*01:177,HLA-DRB4*01:186,HLA-DRB4*01:188,HLA-DRB4*01:190:01,HLA-DRB4*01:193:01,HLA-DRB4*01:197,HLA-DRB4*01:198,HLA-DRB4*01:199N,HLA-DRB4*01:200,HLA-DRB4*01:201,HLA-DRB4*01:202,HLA-DRB4*01:204,HLA-DRB4*01:205,HLA-DRB4*01:206,HLA-DRB4*01:207,HLA-DRB4*01:208,HLA-DRB4*01:209,HLA-DRB4*01:210,HLA-DRB4*01:211,HLA-DRB4*01:213:01,HLA-DRB4*01:214,HLA-DRB4*01:215,HLA-DRB4*01:231,HLA-DRB4*02:01N,HLA-DRB4*03:01N,HLA-DRB4*01:01:13,HLA-DRB4*01:03:48,HLA-DRB4*01:138,HLA-DRB4*01:01:11,HLA-DRB4*01:03:50,HLA-DRB4*01:03:35,HLA-DRB4*01:03:39,HLA-DRB4*01:195,HLA-DRB4*01:119,HLA-DRB4*01:151,HLA-DRB4*01:183,HLA-DRB4*01:03:37,HLA-DRB4*01:03:20,HLA-DRB4*01:155,HLA-DRB4*01:72:02,HLA-DRB4*01:173,HLA-DRB4*01:01:14,HLA-DRB4*01:191,HLA-DRB4*01:03:36,HLA-DRB4*01:03:23,HLA-DRB4*01:230,HLA-DRB4*01:182,HLA-DRB4*01:03:33\t0.896057\t0\t.\t0\t-1\t\nHLA-DRB5\t0\t.\t0\t-1\t.\t0\t-1\t\nHLA-DQA1\t2\tHLA-DQA1*05:01:01\t86.379103\t47\tHLA-DQA1*05:05:01\t65.789096\t33\tHLA-DQA1*05:05:17;53.413038;24\nHLA-DQA2\t2\tHLA-DQA2*01:01:02\t159.869826\t60\tHLA-DQA2*01:01:01\t150.576127\t60\t\nHLA-DQB1\t2\tHLA-DQB1*02:01:01\t76.746992\t52\tHLA-DQB1*03:01:01\t76.455667\t51\t\nHLA-DQB2\t2\tHLA-DQB2*01:02:02\t79.760796\t54\tHLA-DQB2*01:01:01\t64.880511\t42\t\nHLA-DPA1\t2\tHLA-DPA1*02:01:02\t164.520657\t60\tHLA-DPA1*01:03:01\t149.925134\t60\t\nHLA-DPA2\t2\tHLA-DPA2*02:01:01\t125.381257\t60\tHLA-DPA2*01:01:02\t92.618738\t60\t\nHLA-DPB1\t2\tHLA-DPB1*02:01:02\t94.444883\t60\tHLA-DPB1*01:01:01\t91.150802\t60\t\nHLA-DPB2\t2\tHLA-DPB2*01:01:02\t111.147166\t60\tHLA-DPB2*03:01:01\t107.527287\t60\t\nHLA-DMA\t1\tHLA-DMA*01:01:01\t194.108770\t60\t.\t0\t-1\t\nHLA-DMB\t1\tHLA-DMB*01:01:01\t217.337935\t60\t.\t0\t-1\t\nHLA-DOA\t1\tHLA-DOA*01:01:02\t210.791008\t60\t.\t0\t-1\t\nHLA-DOB\t1\tHLA-DOB*01:01:03\t213.790952\t60\t.\t0\t-1\t\nHLA-HFE\t0\t.\t0\t-1\t.\t0\t-1\t\nMICA\t2\tMICA*027:01:01\t92.247293\t60\tMICA*008:01:01\t79.742301\t50\t\nMICB\t2\tMICB*008:01:01\t116.821927\t60\tMICB*002:01:37\t87.355064\t55\t\nTAP1\t1\tTAP1*01:01:01\t219.032320\t60\t.\t0\t-1\t\nTAP2\t2\tTAP2*01:01:03\t144.935151\t60\tTAP2*01:01:07\t116.854197\t60\t\n"
+}

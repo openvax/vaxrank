@@ -119,7 +119,9 @@ mhctools>=4.8.1,<5.0.0
 # alongside the 5.127.0 topiary.properties circular-import fix (#671, #674) so
 # vaxrank.manufacturability computes per-peptide properties with zero DataFrame
 # allocation overhead (openvax/vaxrank#360).
-topiary>=5.128.0,<6.0.0
+# 5.130.0 adds isovar 1.108 SV-RNA support and aligns oncoref/isovar/mhctools
+# floors across the OpenVax stack (openvax/topiary#687).
+topiary>=5.130.0,<6.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable

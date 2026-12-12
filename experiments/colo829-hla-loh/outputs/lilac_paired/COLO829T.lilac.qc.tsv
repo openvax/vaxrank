@@ -1,0 +1,6 @@
+Genes	Status	ScoreMargin	NextSolutionAlleles	MedianBaseQuality	HlaYAllele	DiscardedIndels	DiscardedIndelMaxFrags	DiscardedAlignmentFragments	LowCoverageBases	geneTypes	TotalFragments	FittedFragments	UnmatchedFragments	UninformativeFragments	HlaYFragments	PercentUnique	PercentShared	PercentWildcard	UnusedAminoAcids	UnusedAminoAcidMaxFrags	UnusedHaplotypes	UnusedHaplotypeMaxFrags	SomaticVariantsMatched	SomaticVariantsUnmatched
+HLA_DQA1	PASS	1.577	DQA1*05:02	37	NONE	0	0	10	DQA1=25	DQA1=2	245	188	6	51	0	0.207	0.793	0.000	0	0	0	0	0	0
+HLA_DQB1	PASS	12.856	DQB1*03:22	37	NONE	0	0	15	DQB1=1	DQB1=2	252	159	8	88	0	0.818	0.182	0.000	0	0	0	0	0	0
+HLA_DPB1	PASS	9.544	DPB1*967:01	37	NONE	0	0	4	DPB1=0	DPB1=2	295	213	3	80	0	0.775	0.225	0.000	0	0	0	0	0	0
+MHC_CLASS_1	PASS	1.056	C*03:03	37	NONE	0	0	29	A=0;B=0;C=0	A=1;B=2;C=2	1035	985	36	15	0	0.708	0.292	0.000	0	0	0	0	0	0
+HLA_DPA1	PASS	8.525	DPA1*02:34	37	NONE	0	0	0	DPA1=0	DPA1=2	264	163	5	96	0	0.773	0.227	0.000	0	0	0	0	0	0
