@@ -115,6 +115,26 @@ if TYPE_CHECKING:
         IsovarAdmission as IsovarAdmission,
         IsovarSourceOptions as IsovarSourceOptions,
     )
+    from .prep import (
+        PREP_TOOLS as PREP_TOOLS,
+        AssembledVaxrankInputs as AssembledVaxrankInputs,
+        PrepInputs as PrepInputs,
+        PrepPlan as PrepPlan,
+        PrepRunResult as PrepRunResult,
+        PrepStage as PrepStage,
+        PrepToolSpec as PrepToolSpec,
+        assemble_vaxrank_inputs as assemble_vaxrank_inputs,
+        build_prep_command as build_prep_command,
+        build_prep_plan as build_prep_plan,
+        discover_prep_tool_outputs as discover_prep_tool_outputs,
+        get_prep_tool as get_prep_tool,
+        list_prep_tools as list_prep_tools,
+        render_runplz_script as render_runplz_script,
+        run_prep as run_prep,
+    )
+    from .proxy_expression import (
+        rollup_transcript_tpm_to_gene as rollup_transcript_tpm_to_gene,
+    )
     from .near_self import (
         BLOSUM62 as BLOSUM62,
         DEFAULT_NEAR_SELF_COMPARATOR as DEFAULT_NEAR_SELF_COMPARATOR,
@@ -371,6 +391,22 @@ _LAZY_EXPORTS = {
     "self_reference_matches": (".reference_proteome", "self_reference_matches"),
     "to_proteome": (".proteome", "to_proteome"),
     "RNAFeatureEvidence": (".rna_support", "RNAFeatureEvidence"),
+    "PREP_TOOLS": (".prep", "PREP_TOOLS"),
+    "PrepToolSpec": (".prep", "PrepToolSpec"),
+    "PrepInputs": (".prep", "PrepInputs"),
+    "PrepStage": (".prep", "PrepStage"),
+    "PrepPlan": (".prep", "PrepPlan"),
+    "PrepRunResult": (".prep", "PrepRunResult"),
+    "AssembledVaxrankInputs": (".prep", "AssembledVaxrankInputs"),
+    "list_prep_tools": (".prep", "list_prep_tools"),
+    "get_prep_tool": (".prep", "get_prep_tool"),
+    "build_prep_plan": (".prep", "build_prep_plan"),
+    "build_prep_command": (".prep", "build_prep_command"),
+    "render_runplz_script": (".prep", "render_runplz_script"),
+    "discover_prep_tool_outputs": (".prep", "discover_prep_tool_outputs"),
+    "assemble_vaxrank_inputs": (".prep", "assemble_vaxrank_inputs"),
+    "run_prep": (".prep", "run_prep"),
+    "rollup_transcript_tpm_to_gene": (".proxy_expression", "rollup_transcript_tpm_to_gene"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]

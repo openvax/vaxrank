@@ -103,6 +103,10 @@ def build_completion_parser(environ=None):
             from .data_cli import _build_parser as build_data_parser
 
             _attach_subparser(subparsers, name, build_data_parser())
+        elif name == "prep":
+            from .prep_cli import _build_parser as build_prep_parser
+
+            _attach_subparser(subparsers, name, build_prep_parser())
         elif name == "audit":
             from .audit_cli import _build_parser as build_audit_parser
 

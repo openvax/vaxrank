@@ -53,12 +53,23 @@ def pandas_compression(path: str | PathLike[str]) -> Literal["gzip", "infer"]:
 
 
 def native_table_separator(path, header=None):
-    """Read older comma-delimited exports named *.tsv.gz or *.TSV."""
-    if not is_tsv_path(path):
-        return ","
-    if str(path).endswith(".tsv"):
+    """Detect tab vs comma delimiter for tabular exports (``.tsv``, ``.csv``,
+    Salmon ``quant.sf``, RSEM ``.results``, ``.tab``, ``.txt``, etc.)."""
+    name = Path(path).name.lower()
+    if name.endswith(".gz"):
+        name = name[:-3]
+    if is_tsv_path(path):
+        if str(path).endswith(".tsv"):
+            return "\t"
+        if header is None:
+            with open_text_auto(path) as stream:
+                header = next((line for line in stream if not line.startswith("#")), "")
+        return "," if "," in header and "\t" not in header else "\t"
+    if name.endswith((".sf", ".tab", ".results")):
+        if header is None:
+            with open_text_auto(path) as stream:
+                header = next((line for line in stream if not line.startswith("#")), "")
+        return "," if "," in header and "\t" not in header else "\t"
+    if header is not None and "\t" in header and "," not in header:
         return "\t"
-    if header is None:
-        with open_text_auto(path) as stream:
-            header = next((line for line in stream if not line.startswith("#")), "")
-    return "," if "," in header and "\t" not in header else "\t"
+    return ","

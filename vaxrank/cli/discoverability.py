@@ -40,6 +40,7 @@ Examples:
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
 Other activities start with a word:
     vaxrank data COMMAND           inspect/prune caches or export test data (dirs, status, path, prune, test-data)
+    vaxrank prep [FLAGS]           generate missing HLA/LOH/RNA TPM inputs via curated tools & runplz
     vaxrank audit FILE -o OUT.json audit final constructs (whole-peptide half-life, site cleavage profiles)
     vaxrank compare RUN_A RUN_B    diff two runs (ranks, Top-K attribution, constructs)
     vaxrank mhc-status -o FILE ... build cross-species MHC/APM status & scRNA tumor nTPM
@@ -84,7 +85,7 @@ HELP_TOPICS = {
     "advanced": ("advanced options", ("Advanced options",)),
 }
 
-ACTIVITIES = ("run", "data", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
+ACTIVITIES = ("run", "data", "prep", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
 
 # Built once, after HELP_TOPICS: no literal "%" in the text can break import.
 EXAMPLES = _EXAMPLES_TEMPLATE.replace("@TOPICS@", ", ".join(HELP_TOPICS))
@@ -138,7 +139,7 @@ def print_bare_summary(stream=None):
 SHORT_USAGE = (
     "usage: vaxrank [run] FLAGS   run a design from variants and RNA, "
     "or an imported report\n"
-    "       vaxrank data COMMAND | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
+    "       vaxrank data COMMAND | prep [FLAGS] | audit ... | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
 
 
 def print_short_help(stream=None):
@@ -200,6 +201,10 @@ def resolve_command_line(args_list):
         if word == "data":
             from .data_cli import run as run_data_cli
             run_data_cli(rest)
+            return True, tokens
+        if word == "prep":
+            from .prep_cli import run as run_prep_cli
+            run_prep_cli(rest)
             return True, tokens
         if word == "audit":
             from .audit_cli import run as run_audit_cli

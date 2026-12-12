@@ -617,6 +617,56 @@ def test_patient_bulk_expression_rejects_non_tpm_units_issue_1067(tmp_path):
     with pytest.raises(ValueError, match="FPKM, not linear TPM"):
         PatientBulkExpressionLookup(fpkm_only, value_column="fpkm")
 
+
+def test_patient_bulk_expression_rolls_up_kallisto_and_salmon_transcripts(tmp_path):
+    """Kallisto abundance.tsv and Salmon quant.sf transcript TPM tables roll up
+    additively to gene-level TPM (both GENCODE pipe headers and plain Ensembl
+    ENST* IDs mapped via genome), and fail loudly when plain ENST* lacks genome."""
+    from vaxrank.proxy_expression import (
+        PatientBulkExpressionLookup,
+        rollup_transcript_tpm_to_gene,
+    )
+
+    # 1. Plain Ensembl transcript IDs (Salmon quant.sf format)
+    quant_sf = tmp_path / "quant.sf"
+    quant_sf.write_text(
+        "Name\tLength\tEffectiveLength\tTPM\tNumReads\n"
+        "ENST00000269305.9\t2579\t2400\t12.5\t400\n"
+        "ENST00000413465.6\t1900\t1700\t7.5\t180\n"
+        "ENST00000288602.11\t2478\t2300\t31.25\t900\n",
+        encoding="utf-8",
+    )
+    # Without genome, plain ENST* must fail loudly instead of silently returning 0 lookups
+    with pytest.raises(ValueError, match="transcript-level IDs"):
+        PatientBulkExpressionLookup(quant_sf)
+
+    tx_map = {
+        "ENST00000269305": SimpleNamespace(gene_id="ENSG00000141510", gene_name="TP53"),
+        "ENST00000413465": SimpleNamespace(gene_id="ENSG00000141510", gene_name="TP53"),
+        "ENST00000288602": SimpleNamespace(gene_id="ENSG00000157764", gene_name="BRAF"),
+    }
+    stub_genome = SimpleNamespace(transcript_by_id=lambda tid: tx_map[tid])
+    lookup = PatientBulkExpressionLookup(quant_sf, genome=stub_genome)
+    assert lookup.rolled_up_from_transcripts is True
+    tp53 = lookup.lookup(gene_id="ENSG00000141510")
+    assert tp53 is not None and tp53.tpm == pytest.approx(20.0)
+    braf = lookup.lookup(gene_name="BRAF")
+    assert braf is not None and braf.tpm == pytest.approx(31.25)
+
+    # 2. GENCODE pipe-delimited Kallisto abundance.tsv (self-contained, no genome needed)
+    abundance = tmp_path / "abundance.tsv"
+    abundance.write_text(
+        "target_id\tlength\teff_length\test_counts\ttpm\n"
+        "ENST00000269305.9|ENSG00000141510.17|OTTHUMG|OTTHUMT|TP53-201|TP53|2579|protein_coding|\t2579\t2400\t400\t11.0\n"
+        "ENST00000413465.6|ENSG00000141510.17|OTTHUMG|OTTHUMT|TP53-202|TP53|1900|protein_coding|\t1900\t1700\t150\t4.0\n",
+        encoding="utf-8",
+    )
+    out_gene = rollup_transcript_tpm_to_gene(abundance, tmp_path / "gene_tpm.tsv")
+    gene_lookup = PatientBulkExpressionLookup(out_gene)
+    assert gene_lookup.rolled_up_from_transcripts is False
+    tp53_rolled = gene_lookup.lookup(gene_name="TP53")
+    assert tp53_rolled is not None and tp53_rolled.tpm == pytest.approx(15.0)
+
     # 3) Generic untyped 'expression' column is not auto-accepted as TPM.
     generic_expr = tmp_path / "generic_expression.csv"
     generic_expr.write_text("symbol,expression\nTEST,99.0\n", encoding="utf-8")

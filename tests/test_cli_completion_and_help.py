@@ -43,6 +43,7 @@ from vaxrank.cli.help import (
     style_table_header,
 )
 from vaxrank.cli.mhc_status_cli import _build_parser as build_mhc_status_parser
+from vaxrank.cli.prep_cli import _build_parser as build_prep_parser
 from vaxrank.testdata.download import make_arg_parser as build_testdata_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +149,7 @@ def test_requirements_declare_argcomplete_and_datacache_cli_help_floor():
             "ap.cached_run_arg_parser()"
         ),
         "import argcomplete, vaxrank.cli.data_cli as dc; dc._build_parser()",
+        "import argcomplete, vaxrank.cli.prep_cli as pc; pc._build_parser()",
         "import argcomplete, vaxrank.cli.compare_cli as cc; cc._build_parser()",
         "import argcomplete, vaxrank.cli.mhc_status_cli as mc; mc._build_parser()",
         "import argcomplete, vaxrank.testdata.download as dl; dl.make_arg_parser()",
@@ -212,6 +214,7 @@ def test_top_level_package_lazy_exports_preserve_public_api():
             },
         ),
         ("vaxrank audit --", {"--output-json", "--output-html", "--half-life-cache", "--pepsickle", "--serum-peptidases", "--plifepred2-verified-hours"}),
+        ("vaxrank prep --", {"--list-tools", "--assemble-dir", "--dry-run", "--tumor-dna-bam", "--rna-fastq-1", "--tools", "--backend", "--output-dir"}),
         ("vaxrank compare --", {"--output-dir", "--label-a", "--label-b", "--top-k", "--pdf", "--json"}),
         ("vaxrank mhc-status --", {"--output", "--config", "--tumor-purity", "--from-t1k", "--allele-fasta", "--scrna-counts"}),
         ("vaxrank help ", set(HELP_TOPICS) | {"all"}),
@@ -265,6 +268,7 @@ def test_all_cli_parsers_use_help_argument_parser():
         external_input_arg_parser(),
         cached_run_arg_parser(),
         build_data_parser(),
+        build_prep_parser(),
         build_compare_parser(),
         build_mhc_status_parser(),
         build_testdata_parser(),

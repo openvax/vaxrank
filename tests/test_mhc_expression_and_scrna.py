@@ -99,6 +99,51 @@ def test_upstream_companion_tools_human_canine_and_merging(tmp_path):
     assert resolve_effective_status(b_poly.by_allele()["HLA-C*07:02"]).dna_status == "truncating_lof"
 
 
+def test_real_colo829_lilac_and_t1k_rna_parsing_and_merging():
+    """Regression test on real Hartwig LILAC v2.0.1 and T1K v1.0.10 COLO829 outputs:
+    - LILAC TumorCopyNumber=0.00 without PURPLE (despite positive TumorTotal)
+      must be treated as unmeasured rather than false 100% HLA LOH.
+    - Homozygous LILAC rows (A*01:01 twice) deduplicate cleanly.
+    - T1K 3-field alleles (HLA-B*08:01:02) collapse to 2-field protein resolution
+      so they merge with LILAC, and TAP1/TAP2 route into APMStatus.
+    """
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    lilac_tsv = repo_root / "experiments" / "colo829-hla-loh" / "outputs" / "lilac_paired" / "COLO829T.lilac.tsv"
+    t1k_rna_tsv = repo_root / "experiments" / "colo829-hla-loh" / "outputs" / "t1k_rna" / "COLO829_SRR8615617_rna_genotype.tsv"
+
+    b_lilac = load_mhc_status_from_tool(lilac_tsv, "lilac")
+    # 14 raw rows with homozygous A*01:01 duplicated -> 13 unique canonical alleles
+    assert len(b_lilac.alleles) == 13
+    lilac_by_a = b_lilac.by_allele()
+    assert "homozygous" in lilac_by_a["HLA-A*01:01"].notes
+    assert "cn_unmeasured_without_purple" in lilac_by_a["HLA-A*01:01"].notes
+    for rec in b_lilac.alleles:
+        assert rec.dna_copy_number is None
+        assert rec.dna_loh is None
+        assert resolve_effective_status(rec).masked is False
+
+    b_t1k = load_mhc_status_from_tool(t1k_rna_tsv, "t1k", tumor_purity=0.95)
+    t1k_by_a = b_t1k.by_allele()
+    assert "HLA-B*08:01" in t1k_by_a
+    assert "HLA-B*40:02" in t1k_by_a
+    assert "HLA-C*07:01" in t1k_by_a
+    assert "HLA-C*03:04" in t1k_by_a
+    assert not any("TAP1" in k or "TAP2" in k for k in t1k_by_a)
+    assert b_t1k.apm is not None
+    apm_map = {g.gene: g for g in b_t1k.apm.genes}
+    assert apm_map["TAP1"].rna_status == "expressed"
+    assert apm_map["TAP2"].rna_status == "expressed"
+
+    merged = merge_mhc_allele_status_bundles(b_lilac, b_t1k)
+    assert merged is not None
+    merged_b08 = merged.by_allele()["HLA-B*08:01"]
+    assert merged_b08.bulk_rna_tpm == pytest.approx(2666.6933, rel=1e-4)
+    assert "tumor_frags=177/459" in merged_b08.notes
+    assert resolve_effective_status(merged_b08).effective_status == "retained"
+
+
 def test_direct_kmer_bulk_mhc_ase_estimator_canine_and_purity_guard(tmp_path):
     # Personalized canine DLA-88 alleles with distinct polymorphic exon-2 regions
     shared_prefix = "ATGGCGCCCCGAACCCTCCTCCTGCTACTCTCGGGGGCCCTGGCCCTGACCCAGACCTGGGCG"
