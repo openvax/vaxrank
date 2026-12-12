@@ -740,9 +740,12 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
     """#529 end-to-end: CLI validation rules and DNA-only + mixed bulk-RNA
     fallback runs on B16 mouse variants (cross-species ENSMUSG support)."""
     import json
+    import random
     from pathlib import Path
     from vaxrank.cli.arg_parser import check_args, parse_vaxrank_args
     from vaxrank.cli.entry_point import main
+
+    random.seed(0)
 
     b16_dir = Path(__file__).parent / "data" / "b16.f10"
     b16_vcf = str(b16_dir / "b16.vcf")
@@ -797,8 +800,9 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         "--vcf", b16_vcf,
         "--genome", "GRCm38",
         "--mhc-predictor", "random",
-        "--mhc-alleles", "H2-Kb",
+        "--mhc-alleles", "H2-Kb,H2-Db",
         "--mhc-peptide-lengths", "9",
+        "--min-epitope-score", "1e-100",
         "--gene-expression-table", str(bulk_tsv),
         "--output-ascii-report", str(out_txt),
         "--output-tumor-board-dossier", str(out_dossier),
@@ -830,8 +834,9 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         "--genome", "GRCm38",
         "--allow-dna-only-fallback",
         "--mhc-predictor", "random",
-        "--mhc-alleles", "H2-Kb",
+        "--mhc-alleles", "H2-Kb,H2-Db",
         "--mhc-peptide-lengths", "9",
+        "--min-epitope-score", "1e-100",
         "--gene-expression-table", str(bulk_tsv),
         "--output-tumor-board-dossier", str(out_mixed),
         "--no-output-epitopes",
