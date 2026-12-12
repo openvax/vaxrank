@@ -348,8 +348,9 @@ def add_advanced_args(arg_parser):
         "--gene-expression-value-column",
         default=None,
         metavar="COL",
-        help="Optional expression value column name in --gene-expression-table "
-             "(auto-detected by default, e.g. tpm, fpkm, ntpm).")
+        help="Optional linear TPM column name in --gene-expression-table "
+             "(auto-detected by default, e.g. tpm, ntpm, tpm_unstranded; "
+             "non-TPM columns such as counts, FPKM, RPKM, CPM, or log-TPM are rejected).")
     add_prediction_cache_arg(advanced_group)
     advanced_group.add_argument(
         "--tumor-sample-name",

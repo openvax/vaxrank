@@ -559,7 +559,7 @@ def test_patient_bulk_expression_lookup_cross_species_and_validation(tmp_path):
     assert by_sym is not None and by_sym.tpm == pytest.approx(7.25)
     assert lookup.lookup(gene_id="ENSG00000999999", gene_name="NOPE") is None
 
-    # Explicit column overrides work on non-standard headers.
+    # Explicit column overrides work on custom-named linear TPM headers.
     custom_csv = tmp_path / "custom.csv"
     custom_csv.write_text("feature,abund\nKRAS,31.0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Could not detect gene identifier column"):
@@ -569,6 +569,7 @@ def test_patient_bulk_expression_lookup_cross_species_and_validation(tmp_path):
     )
     kras = custom_lookup.lookup(gene_name="KRAS")
     assert kras is not None and kras.tpm == pytest.approx(31.0)
+    assert kras.normalization == "TPM"
 
     empty_tsv = tmp_path / "empty.tsv"
     empty_tsv.write_text("gene_id\ttpm\n", encoding="utf-8")
@@ -577,6 +578,95 @@ def test_patient_bulk_expression_lookup_cross_species_and_validation(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         PatientBulkExpressionLookup(tmp_path / "missing.tsv")
+
+
+def test_patient_bulk_expression_rejects_non_tpm_units_issue_1067(tmp_path):
+    """#1067: Never misreport estimated counts, FPKM, RPKM, CPM, log-TPM, or
+    untyped generic expression columns as linear TPM."""
+    from vaxrank.proxy_expression import (
+        PatientBulkExpressionLookup,
+        classify_non_tpm_expression_unit,
+    )
+
+    assert classify_non_tpm_expression_unit("tpm") is None
+    assert classify_non_tpm_expression_unit("TPM_unstranded") is None
+    assert classify_non_tpm_expression_unit("tumor_rna_tpm") is None
+    assert classify_non_tpm_expression_unit("est_counts") == "counts"
+    assert classify_non_tpm_expression_unit("NumReads") == "counts"
+    assert classify_non_tpm_expression_unit("expected_count") == "counts"
+    assert classify_non_tpm_expression_unit("fpkm") == "FPKM"
+    assert classify_non_tpm_expression_unit("fpkm_unstranded") == "FPKM"
+    assert classify_non_tpm_expression_unit("RPKM") == "RPKM"
+    assert classify_non_tpm_expression_unit("cpm") == "CPM"
+    assert classify_non_tpm_expression_unit("log2_tpm") == "log-transformed expression"
+    assert classify_non_tpm_expression_unit("log2TPM") == "log-transformed expression"
+
+    # 1) Count-only file is rejected by auto-detection AND by explicit override.
+    counts_only = tmp_path / "counts_only.csv"
+    counts_only.write_text("symbol,est_counts\nTEST,3456\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="linear TPM.*est_counts"):
+        PatientBulkExpressionLookup(counts_only)
+    with pytest.raises(ValueError, match="counts, not linear TPM"):
+        PatientBulkExpressionLookup(counts_only, value_column="est_counts")
+
+    # 2) FPKM-only file is rejected by auto-detection AND by explicit override.
+    fpkm_only = tmp_path / "fpkm_only.tsv"
+    fpkm_only.write_text("gene_symbol\tfpkm\nTEST\t125.4\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="linear TPM.*fpkm"):
+        PatientBulkExpressionLookup(fpkm_only)
+    with pytest.raises(ValueError, match="FPKM, not linear TPM"):
+        PatientBulkExpressionLookup(fpkm_only, value_column="fpkm")
+
+    # 3) Generic untyped 'expression' column is not auto-accepted as TPM.
+    generic_expr = tmp_path / "generic_expression.csv"
+    generic_expr.write_text("symbol,expression\nTEST,99.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Could not detect a linear TPM column"):
+        PatientBulkExpressionLookup(generic_expr)
+
+    # 4) File with BOTH counts/FPKM and TPM selects the TPM column cleanly.
+    kallisto_tsv = tmp_path / "kallisto_gene.tsv"
+    kallisto_tsv.write_text(
+        "gene_symbol\test_counts\tfpkm\ttpm\n"
+        "TEST\t3456.0\t120.5\t42.25\n",
+        encoding="utf-8",
+    )
+    lookup = PatientBulkExpressionLookup(kallisto_tsv)
+    assert lookup.value_column == "tpm"
+    entry = lookup.lookup(gene_name="TEST")
+    assert entry is not None
+    assert entry.tpm == pytest.approx(42.25)
+    assert entry.normalization == "TPM"
+
+    # STAR-style tpm_unstranded alongside raw counts and fpkm_unstranded.
+    star_tsv = tmp_path / "star_gene.tsv"
+    star_tsv.write_text(
+        "gene_id\tunstranded\ttpm_unstranded\tfpkm_unstranded\n"
+        "ENSG00000141510.17\t8000\t19.75\t15.2\n",
+        encoding="utf-8",
+    )
+    star_lookup = PatientBulkExpressionLookup(star_tsv)
+    assert star_lookup.value_column == "tpm_unstranded"
+    star_entry = star_lookup.lookup(gene_id="ENSG00000141510")
+    assert star_entry is not None
+    assert star_entry.tpm == pytest.approx(19.75)
+    assert star_entry.normalization == "TPM"
+
+    # 5) Explicit column override accepts custom linear TPM names and rejects non-TPM names.
+    multi_csv = tmp_path / "multi_custom.csv"
+    multi_csv.write_text(
+        "gene_symbol,NumReads,log2_tpm,patient_rna_tpm\n"
+        "TEST,5000,5.4,41.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="counts, not linear TPM"):
+        PatientBulkExpressionLookup(multi_csv, value_column="NumReads")
+    with pytest.raises(ValueError, match="log-transformed expression, not linear TPM"):
+        PatientBulkExpressionLookup(multi_csv, value_column="log2_tpm")
+    ok_override = PatientBulkExpressionLookup(multi_csv, value_column="patient_rna_tpm")
+    assert ok_override.value_column == "patient_rna_tpm"
+    ok_entry = ok_override.lookup(gene_name="TEST")
+    assert ok_entry is not None and ok_entry.tpm == pytest.approx(41.0)
+    assert ok_entry.normalization == "TPM"
 
 
 def test_effective_expression_dsl_combines_rna_reads_and_dna_only_bulk_tpm():
