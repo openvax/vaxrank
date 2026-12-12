@@ -22,6 +22,7 @@ and ``n_alt_reads`` remains 0.
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 from typing import Optional
 
 HUMAN_TAXON_ID = 9606
@@ -222,25 +223,76 @@ _DEFAULT_BULK_ID_COLUMNS = (
     "target_id",
     "name",
 )
-_DEFAULT_BULK_VALUE_COLUMNS = (
+_DEFAULT_BULK_TPM_COLUMNS = (
     "tpm",
     "ntpm",
     "tpm_clean",
-    "fpkm",
-    "expression",
-    "est_counts",
+    "tpm_unstranded",
+    "gene_tpm",
+    "bulk_tpm",
 )
+
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def classify_non_tpm_expression_unit(column_name: str) -> Optional[str]:
+    """Return a human-readable unit label if ``column_name`` denotes a non-TPM unit.
+
+    Returns ``None`` for linear TPM columns or custom column names without a
+    recognized non-TPM unit marker.
+    """
+    raw = str(column_name or "").strip()
+    if not raw:
+        return None
+    camel_split = _CAMEL_BOUNDARY_RE.sub("_", raw)
+    tokens = [tok.lower() for tok in _TOKEN_SPLIT_RE.split(camel_split) if tok]
+    if not tokens:
+        return None
+    token_set = set(tokens)
+    compact = "".join(tokens)
+
+    if token_set & {"log", "log2", "log10", "ln", "logfc", "lfc", "log2tpm", "log10tpm", "logtpm"}:
+        return "log-transformed expression"
+    if compact.startswith(("log2", "log10", "logtpm")):
+        return "log-transformed expression"
+    if token_set & {"fpkm", "fpkmuq"} or compact.startswith("fpkm"):
+        return "FPKM"
+    if "rpkm" in token_set or compact.startswith("rpkm"):
+        return "RPKM"
+    if token_set & {"cpm", "lcpm"}:
+        return "CPM"
+    if token_set & {
+        "count",
+        "counts",
+        "reads",
+        "numreads",
+        "readcount",
+        "readcounts",
+        "estcounts",
+        "expectedcount",
+        "rawcount",
+        "rawcounts",
+    }:
+        return "counts"
+    if "zscore" in token_set or "zscores" in token_set:
+        return "z-score"
+    for left, right in zip(tokens, tokens[1:]):
+        if left == "z" and right in ("score", "scores"):
+            return "z-score"
+    return None
 
 
 class PatientBulkExpressionLookup:
-    """Whole-gene patient bulk-RNA expression lookup for 0-read DNA-only loci.
+    """Whole-gene patient bulk-RNA TPM lookup for 0-read DNA-only loci.
 
-    Loads a TSV or CSV gene-expression table (e.g., Salmon, Kallisto, STAR,
-    RSEM, or Cufflinks output) across any species and exposes the same
+    Loads a TSV or CSV gene-level **linear TPM** table (e.g., Salmon, Kallisto,
+    STAR, or RSEM TPM columns) across any species and exposes the same
     ``.lookup(gene_id=..., gene_name=...)`` interface as
-    :class:`OncoRefProxyExpressionLookup`. Never fabricates variant-covering
-    alt RNA read counts (``n_alt_reads`` remains 0); provenance stays
-    explicitly labeled as patient bulk-RNA gene expression.
+    :class:`OncoRefProxyExpressionLookup`. Rejects count-only, FPKM/RPKM/CPM,
+    and log-transformed columns rather than mislabeling them as TPM. Never
+    fabricates variant-covering alt RNA read counts (``n_alt_reads`` remains 0);
+    provenance stays explicitly labeled as patient bulk-RNA gene expression.
     """
 
     def __init__(
@@ -293,15 +345,36 @@ class PatientBulkExpressionLookup:
                     f"--gene-expression-value-column {value_column!r} not found in {table_path}; "
                     f"available columns: {list(df.columns)}"
                 )
+            non_tpm_unit = classify_non_tpm_expression_unit(resolved_val_col)
+            if non_tpm_unit is not None:
+                raise ValueError(
+                    f"--gene-expression-value-column {resolved_val_col!r} appears to contain "
+                    f"{non_tpm_unit}, not linear TPM. --gene-expression-table requires linear "
+                    f"TPM values for proxy_expression_tpm scoring and reporting."
+                )
         else:
             resolved_val_col = next(
-                (col_lookup[c] for c in _DEFAULT_BULK_VALUE_COLUMNS if c in col_lookup),
+                (col_lookup[c] for c in _DEFAULT_BULK_TPM_COLUMNS if c in col_lookup),
                 None,
             )
             if resolved_val_col is None:
+                non_tpm_found = [
+                    f"{col!r} ({unit})"
+                    for col in df.columns
+                    if (unit := classify_non_tpm_expression_unit(str(col))) is not None
+                ]
+                non_tpm_note = (
+                    f" Found non-TPM column(s) {', '.join(non_tpm_found)}, which cannot be "
+                    f"interpreted as TPM."
+                    if non_tpm_found
+                    else ""
+                )
                 raise ValueError(
-                    f"Could not detect expression value column in {table_path}; "
-                    f"pass --gene-expression-value-column (available: {list(df.columns)})."
+                    f"Could not detect a linear TPM column in {table_path} "
+                    f"(expected one of {list(_DEFAULT_BULK_TPM_COLUMNS)}; "
+                    f"available: {list(df.columns)}).{non_tpm_note} "
+                    f"Supply a TPM column or pass --gene-expression-value-column for a "
+                    f"custom-named linear TPM column."
                 )
 
         # Optionally also index a companion symbol or Ensembl gene ID column if present.
@@ -325,6 +398,7 @@ class PatientBulkExpressionLookup:
         self.path = str(table_path)
         self.id_column = resolved_id_col
         self.value_column = resolved_val_col
+        self.normalization = "nTPM" if resolved_val_col.strip().lower() == "ntpm" else "TPM"
         self.cancer_code = PATIENT_BULK_RNA_CODE
         self.source_cohort = table_path.name
         self.n_reference_samples = 1
@@ -372,7 +446,7 @@ class PatientBulkExpressionLookup:
                         cancer_code=self.cancer_code,
                         n_samples=1,
                         source_cohort=self.source_cohort,
-                        normalization=resolved_val_col,
+                        normalization=self.normalization,
                         matched_by="gene_id",
                     )
             for raw_sym in symbol_candidates:
@@ -386,7 +460,7 @@ class PatientBulkExpressionLookup:
                         cancer_code=self.cancer_code,
                         n_samples=1,
                         source_cohort=self.source_cohort,
-                        normalization=resolved_val_col,
+                        normalization=self.normalization,
                         matched_by="symbol",
                     )
 

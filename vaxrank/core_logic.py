@@ -439,9 +439,9 @@ def build_protein_fragment_for_variant(
                     proxy_expression_gene_name=proxy_gene_name or "",
                 )
                 logger.info(
-                    "Using DNA-only fallback for %s (no patient RNA; OncoRef %s proxy %.2f TPM%s)",
+                    "Using DNA-only fallback for %s (no variant-covering RNA reads; %s %.2f TPM%s)",
                     variant.short_description,
-                    proxy.cancer_code,
+                    proxy_expression_lookup.source_label,
                     proxy.tpm,
                     role_note,
                 )
@@ -453,15 +453,15 @@ def build_protein_fragment_for_variant(
                     proxy_expression_source=(
                         proxy_expression_lookup.source_label
                         + role_note
-                        + " (gene absent from cohort panel)"
+                        + " (gene absent from expression table)"
                     ),
                     proxy_expression_gene_name=proxy_gene_name or "",
                 )
                 logger.info(
-                    "Using DNA-only fallback for %s (no patient RNA; gene %s absent from OncoRef %s panel, proxy=0.0 TPM)",
+                    "Using DNA-only fallback for %s (no variant-covering RNA reads; gene %s absent from %s, proxy=0.0 TPM)",
                     variant.short_description,
                     proxy_gene_name,
-                    proxy_expression_lookup.cancer_code,
+                    proxy_expression_lookup.source_label,
                 )
         else:
             logger.info(
