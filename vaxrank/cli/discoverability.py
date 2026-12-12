@@ -59,7 +59,8 @@ and patient HLA type, and writes peptide or mRNA vaccine constructs plus reports
 
 # topic -> (what it covers, help-group titles it prints)
 HELP_TOPICS = {
-    "variants": ("variant input: VCF, MAF, genome", ("Variants",)),
+    "variants": ("variant input: VCF, MAF, structural variants, genome",
+                 ("Variants", "Structural variants")),
     "isovar": ("RNA reads, assembly, translation and filtering (Isovar)", (
         "RNA", "Determine coding sequence from RNA",
         "Translation from cDNA to protein sequence",

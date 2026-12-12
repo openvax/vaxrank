@@ -360,7 +360,7 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
     def _forbid(*_args, **_kwargs):
         raise AssertionError("Offline replay must not query live OncoRef")
 
-    monkeypatch.setattr("oncoref.cta_selection.sequence_dispositions", _forbid)
+    monkeypatch.setattr("oncoref.antigens.table", _forbid)
     monkeypatch.setattr("oncoref.cta.cta_gene_ids", _forbid)
     monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", _forbid)
     reloaded = CTAExpressionResult.load(saved)
@@ -379,32 +379,44 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
 
 
 def test_real_oncoref_current_selection_excludes_legacy_unsafe_and_admits_new_cta():
-    """Verify real installed OncoRef current selection aligns self-reference exclusions
-    and distinguishes CTA, Unsafe, and Other without blanket legacy exemptions.
+    """Verify real installed OncoRef current selection via oncoref.antigens aligns
+    self-reference exclusions, emits zero DeprecationWarnings, and distinguishes
+    CTA, Unsafe, and Other without blanket legacy exemptions.
     """
+    import warnings
+    from vaxrank.tissue_risk import resolve_tissue_risk_policy
+
     clear_reference_proteome_caches()
-    current = load_cta_selection()
-    assert current["policy_id"].startswith("oncoref.cta-selection.")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        current = load_cta_selection()
+        source_ids = oncoref_cta_source_gene_ids()
+        ts = load_selection_index("target_selection")
+        policy = resolve_tissue_risk_policy()
+    dep_warnings = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    assert dep_warnings == [], f"Unexpected DeprecationWarnings: {[str(w.message) for w in dep_warnings]}"
+    assert policy.tissue_groups
+
+    assert current["policy_id"].startswith("oncoref.target-selection.")
     assert current["source_snapshot_id"].startswith("sha256:")
     assert current["reference_id"]
 
-    # Current CTAs (including PRAME and newly selected WNT8A) are in direct_cta_gene_ids
-    source_ids = oncoref_cta_source_gene_ids()
+    # Clinical positive controls (PRAME, MAGEC2) are in direct_cta_gene_ids
     assert PRAME in source_ids
-    assert WNT8A in source_ids
+    assert MAGEC2 in source_ids
+    assert current["by_gene"][MAGEC2]["category"] == "CTA"
+    assert ts["by_gene"][MAGEC2]["category"] == "CTA"
 
     # Legacy-nominated Unsafe genes are NEVER in current self-reference exclusions
     assert YBX2 not in source_ids
     assert MTCP1 not in source_ids
+    assert WNT8A not in source_ids
     assert current["by_gene"][YBX2]["category"] == "Unsafe"
     assert current["by_gene"][MTCP1]["category"] == "Unsafe"
-    # Other:Nonreproductive (OR10A4) is distinct from CTA and never direct-admitted
+    assert current["by_gene"][WNT8A]["category"] == "Unsafe"
+    # Other (OR10A4) is distinct from CTA and never direct-admitted
     assert OR10A4 not in source_ids
     assert current["by_gene"][OR10A4]["category"] == "Other"
-    # target_selection vs cta_selection keep MAGEC2's policy-specific classification distinct
-    ts = load_selection_index("target_selection")
-    assert current["by_gene"][MAGEC2]["category"] == "Other"
-    assert ts["by_gene"][MAGEC2]["category"] == "CTA"
 
 
 def test_reference_proteome_cache_keys_isolate_cta_selection_policies(monkeypatch):

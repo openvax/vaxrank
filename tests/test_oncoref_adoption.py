@@ -108,7 +108,7 @@ def test_identical_rbmy_transcripts_retain_independent_expression_and_source_ide
         assert decision.assessment.tumor_expression.value == value
         assert decision.assessment.oncoref_version == oncoref.__version__
         assert decision.assessment.category == "CTA"
-        assert decision.assessment.policy_id.startswith("oncoref.cta-selection.")
+        assert decision.assessment.policy_id.startswith("oncoref.target-selection.")
         assert decision.assessment.source_snapshot_id.startswith("sha256:")
         assert decision.assessment.reference_id
 
