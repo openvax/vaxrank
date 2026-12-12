@@ -205,6 +205,26 @@ class TissueRiskAssessment(DataclassSerializable):
         return rows
 
 
+def safety_tissue_groups_from_oncoref() -> dict[str, tuple[str, ...]]:
+    """Return safety-tissue group -> HPA requested-tissue tuples from OncoRef's public mapping table."""
+    import oncoref
+
+    table = oncoref.safety_tissue_mapping_table()
+    hpa = table.loc[table["source_name"] == HPA_NORMAL_TISSUE_SOURCE]
+    groups: dict[str, tuple[str, ...]] = {}
+    for group_name, sub in hpa.groupby("safety_group", sort=True):
+        tissues = tuple(
+            dict.fromkeys(
+                str(t).strip()
+                for t in sub["requested_tissue"].dropna()
+                if str(t).strip()
+            )
+        )
+        if tissues:
+            groups[str(group_name)] = tissues
+    return groups
+
+
 def resolve_tissue_risk_policy(
     tissue_group_names: Optional[tuple[str, ...]] = None,
     *,
@@ -212,18 +232,18 @@ def resolve_tissue_risk_policy(
     allowed_reliabilities: tuple[str, ...] = DEFAULT_HPA_RELIABILITIES,
 ) -> TissueRiskPolicy:
     """Resolve selected group names through oncoref's live vocabulary."""
-    from oncoref.cta_tissues import SAFETY_TISSUE_GROUPS
+    safety_groups = safety_tissue_groups_from_oncoref()
 
     if tissue_group_names is None:
-        tissue_group_names = tuple(sorted(SAFETY_TISSUE_GROUPS))
-    unknown = set(tissue_group_names) - set(SAFETY_TISSUE_GROUPS)
+        tissue_group_names = tuple(sorted(safety_groups))
+    unknown = set(tissue_group_names) - set(safety_groups)
     if unknown:
         raise ValueError(f"Unknown oncoref safety tissue groups: {sorted(unknown)}")
     return TissueRiskPolicy(
         tissue_groups=tuple(
             SafetyTissueGroup(
                 name=name,
-                tissues=tuple(SAFETY_TISSUE_GROUPS[name]),
+                tissues=safety_groups[name],
             )
             for name in tissue_group_names
         ),

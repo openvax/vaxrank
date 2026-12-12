@@ -76,7 +76,7 @@ def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
     monkeypatch.setattr("oncoref.cta.cta_evidence", lambda: actual_frame)
     monkeypatch.setattr("oncoref.cta.cta_gene_ids", lambda: actual_canonical)
     monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", lambda: actual_unfiltered)
-    # Match synthetic CTA curation on current cta_selection.sequence_dispositions too
+    # Match synthetic CTA curation on current oncoref.antigens.table too
     disp_rows = []
     for r in actual_frame.itertuples():
         is_cta = r.Ensembl_Gene_ID in actual_canonical
@@ -85,14 +85,15 @@ def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
             "species": "human",
             "entity_id": f"PEG:stub:{r.Ensembl_Gene_ID}",
             "entity_kind": "protein_equivalence_group",
-            "label": r.Symbol,
-            "gene_ids": (r.Ensembl_Gene_ID,),
+            "protein_group_label": r.Symbol,
+            "member_gene_ids": (r.Ensembl_Gene_ID,),
             "reference_id": "openvax:reference:v1:stub",
             "category": "CTA" if is_cta else "Other",
             "subtype": "" if is_cta else "Held",
             "classification": "CTA" if is_cta else "Other:Held",
             "assessment_status": "screened",
-            "policy_id": "oncoref.cta-selection.stub.1",
+            "identity_translation_pass": True,
+            "policy_id": "oncoref.target-selection.stub.1",
             "reasons": () if is_cta else ("Low/held fixture",),
             "evidence_flags": (),
             "source_snapshot_id": "sha256:" + "a" * 64,
@@ -101,11 +102,11 @@ def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
             "role_policy_id": "oncoref.sequence-roles.stub.1",
         })
     disp_df = pd.DataFrame(disp_rows)
-    monkeypatch.setattr("oncoref.cta_selection.sequence_dispositions", lambda: disp_df)
-    from vaxrank.cta_targeting import _cached_cta_selection
+    monkeypatch.setattr("oncoref.antigens.table", lambda group="CTA", **kw: disp_df)
+    from vaxrank.cta_targeting import _cached_antigens_catalog
     monkeypatch.setattr(
-        "vaxrank.cta_targeting._cached_cta_selection",
-        getattr(_cached_cta_selection, "__wrapped__", _cached_cta_selection),
+        "vaxrank.cta_targeting._cached_antigens_catalog",
+        getattr(_cached_antigens_catalog, "__wrapped__", _cached_antigens_catalog),
     )
     # The CTA curation above is synthetic; supply a matching synthetic primary
     # ID registry while exercising the real public annotation resolver.

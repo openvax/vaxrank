@@ -68,15 +68,20 @@ def _frame():
 
 
 def test_default_policy_is_resolved_from_oncoref_not_copied():
-    from oncoref.cta_tissues import SAFETY_TISSUE_GROUPS
+    import oncoref
+
+    table = oncoref.safety_tissue_mapping_table()
+    hpa = table.loc[table["source_name"] == "hpa_normal_tissue"]
+    expected = {
+        str(group): set(sub["requested_tissue"].dropna().astype(str))
+        for group, sub in hpa.groupby("safety_group")
+    }
 
     policy = resolve_tissue_risk_policy()
-    assert {group.name for group in policy.tissue_groups} == set(
-        SAFETY_TISSUE_GROUPS
-    )
+    assert {group.name for group in policy.tissue_groups} == set(expected)
     assert {
         group.name: set(group.tissues) for group in policy.tissue_groups
-    } == SAFETY_TISSUE_GROUPS
+    } == expected
     assert set(policy.allowed_levels) == set(DEFAULT_HPA_LEVELS)
     assert set(policy.allowed_reliabilities) == set(DEFAULT_HPA_RELIABILITIES)
 
