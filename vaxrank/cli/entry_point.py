@@ -2599,6 +2599,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             gene_expr_table,
             id_column=getattr(args, 'gene_expression_id_column', None),
             value_column=getattr(args, 'gene_expression_value_column', None),
+            genome=(references[0] if references else None),
         )
         args._proxy_expression_summary = {
             'requested': str(gene_expr_table),

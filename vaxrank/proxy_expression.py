@@ -234,6 +234,142 @@ _DEFAULT_BULK_TPM_COLUMNS = (
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+_ENSEMBL_TRANSCRIPT_ID_RE = re.compile(r"^ENS[A-Z]*T\d+(?:\.\d+)?$", re.IGNORECASE)
+_ENSEMBL_GENE_ID_RE = re.compile(r"^ENS[A-Z]*G\d+(?:\.\d+)?$", re.IGNORECASE)
+
+
+def parse_gencode_transcript_header(identifier: str) -> tuple[str, str, str] | None:
+    """Parse a pipe-delimited GENCODE FASTA target ID into ``(tx_id, gene_id, symbol)``.
+
+    GENCODE transcript FASTAs (commonly indexed by Kallisto and Salmon) emit IDs
+    like ``ENST00000456328.2|ENSG00000223972.5|...|...|DDX11L1-202|DDX11L1|1657|...``.
+    Returns ``None`` when ``identifier`` is not a pipe-delimited GENCODE header.
+    """
+    text = str(identifier or "").strip()
+    if "|" not in text:
+        return None
+    parts = [p.strip() for p in text.split("|")]
+    if len(parts) < 2:
+        return None
+    if not _ENSEMBL_TRANSCRIPT_ID_RE.match(parts[0]):
+        return None
+    gene_id = parts[1] if _ENSEMBL_GENE_ID_RE.match(parts[1]) else ""
+    symbol = parts[5] if len(parts) > 5 and parts[5] and parts[5] != "-" else ""
+    if not gene_id and not symbol:
+        return None
+    return parts[0], gene_id, symbol
+
+
+def is_ensembl_transcript_id(identifier: str) -> bool:
+    """Return True if ``identifier`` is a plain or GENCODE-formatted Ensembl transcript ID."""
+    text = str(identifier or "").strip()
+    if not text:
+        return False
+    if _ENSEMBL_TRANSCRIPT_ID_RE.match(text):
+        return True
+    return parse_gencode_transcript_header(text) is not None
+
+
+def build_transcript_to_gene_map(
+    transcript_ids: list[str],
+    genome,
+) -> dict[str, tuple[str, str]]:
+    """Map normalized Ensembl transcript IDs to ``(gene_id, gene_name)`` via ``genome``.
+
+    Uses a single bulk SQLite query when ``genome`` is a full ``pyensembl.Genome``
+    and many transcripts are present, falling back to ``genome.transcript_by_id``
+    for small tables or lightweight genome adapters.
+    """
+    unique_ids = {_normalize_gene_id(tid) for tid in transcript_ids if tid}
+    if not unique_ids or genome is None:
+        return {}
+
+    mapping: dict[str, tuple[str, str]] = {}
+    db = getattr(genome, "db", None)
+    if len(unique_ids) > 500 and db is not None and hasattr(db, "query"):
+        try:
+            rows = db.query(
+                select_column_names=["transcript_id", "gene_id", "gene_name"],
+                filter_column="feature",
+                filter_value="transcript",
+                feature="transcript",
+            )
+            for tx_id, gene_id, gene_name in rows:
+                norm_tx = _normalize_gene_id(tx_id)
+                if norm_tx in unique_ids:
+                    mapping[norm_tx] = (
+                        str(gene_id or "").strip(),
+                        str(gene_name or "").strip(),
+                    )
+            if mapping:
+                return mapping
+        except Exception:
+            pass
+
+    if hasattr(genome, "transcript_by_id"):
+        for norm_tx in unique_ids:
+            try:
+                tx = genome.transcript_by_id(norm_tx)
+            except Exception:
+                continue
+            gene_id, gene_name = _transcript_gene_identity(tx)
+            if gene_id or gene_name:
+                mapping[norm_tx] = (gene_id or "", gene_name or "")
+    return mapping
+
+
+def rollup_transcript_tpm_to_gene(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    genome=None,
+    id_column: Optional[str] = None,
+    value_column: Optional[str] = None,
+) -> Path:
+    """Roll up a transcript-level TPM table (Kallisto ``abundance.tsv`` or Salmon
+    ``quant.sf``) to a gene-level ``gene_id\\tgene_symbol\\ttpm`` TSV.
+
+    Linear TPMs are summed across all isoforms of each gene (``tximport``-style).
+    Supports both pipe-delimited GENCODE target IDs (self-contained, no
+    ``genome`` required) and plain Ensembl transcript IDs (mapped via
+    ``genome``).
+
+    Parameters
+    ----------
+    input_path : str or Path
+        Input transcript-level TPM TSV/CSV (e.g., Kallisto ``abundance.tsv`` or
+        Salmon ``quant.sf``).
+    output_path : str or Path
+        Destination TSV path with columns ``gene_id``, ``gene_symbol``, ``tpm``.
+    genome : pyensembl.Genome, optional
+        Reference genome used to map plain Ensembl transcript IDs (``ENST*``,
+        ``ENSMUST*``, ``ENSCAFT*``) to gene IDs and symbols.
+    id_column : str, optional
+        Override transcript identifier column name.
+    value_column : str, optional
+        Override linear TPM column name.
+
+    Returns
+    -------
+    Path
+        Path to the written gene-level TPM TSV.
+    """
+    import csv
+
+    lookup = PatientBulkExpressionLookup(
+        input_path,
+        id_column=id_column,
+        value_column=value_column,
+        genome=genome,
+    )
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(["gene_id", "gene_symbol", "tpm"])
+        for gene_id, symbol, tpm in lookup.iter_gene_rows():
+            writer.writerow([gene_id, symbol, f"{tpm:.6f}"])
+    return out
 
 
 def classify_non_tpm_expression_unit(column_name: str) -> Optional[str]:
@@ -301,6 +437,7 @@ class PatientBulkExpressionLookup:
         *,
         id_column: Optional[str] = None,
         value_column: Optional[str] = None,
+        genome=None,
     ):
         import pandas as pd
         from .text_io import native_table_separator, open_text_auto
@@ -402,12 +539,124 @@ class PatientBulkExpressionLookup:
         self.cancer_code = PATIENT_BULK_RNA_CODE
         self.source_cohort = table_path.name
         self.n_reference_samples = 1
-        self.source_label = f"Patient bulk RNA ({table_path.name})"
+        self.rolled_up_from_transcripts = False
         self._by_gene_id: dict[str, ProxyGeneExpression] = {}
         self._by_symbol: dict[str, ProxyGeneExpression] = {}
+        self._gene_rows: list[tuple[str, str, float]] = []
 
+        records = df.to_dict(orient="records")
+        # Detect transcript-level tables (Kallisto abundance.tsv / Salmon quant.sf)
+        primary_ids = [
+            str(r.get(resolved_id_col) or "").strip()
+            for r in records
+            if r.get(resolved_id_col) is not None
+        ]
+        non_empty_primary = [
+            pid for pid in primary_ids if pid and pid.lower() not in ("nan", "none")
+        ]
+        n_transcript_ids = sum(1 for pid in non_empty_primary if is_ensembl_transcript_id(pid))
+        is_transcript_table = (
+            bool(non_empty_primary)
+            and extra_gene_id_col is None
+            and extra_symbol_col is None
+            and (n_transcript_ids / len(non_empty_primary)) >= 0.5
+        )
+
+        if is_transcript_table:
+            self.rolled_up_from_transcripts = True
+            self.source_label = f"Patient bulk RNA ({table_path.name}; transcript->gene TPM)"
+            plain_tx_ids = [
+                pid
+                for pid in non_empty_primary
+                if _ENSEMBL_TRANSCRIPT_ID_RE.match(pid)
+            ]
+            if plain_tx_ids and genome is None:
+                raise ValueError(
+                    f"Patient bulk-RNA table {table_path} contains transcript-level IDs "
+                    f"(e.g. {plain_tx_ids[0]!r}) without a gene_id or gene_symbol column. "
+                    f"Pass a pyensembl genome (or roll up Kallisto/Salmon transcript TPMs "
+                    f"to gene level) before loading."
+                )
+            tx_to_gene = build_transcript_to_gene_map(plain_tx_ids, genome) if plain_tx_ids else {}
+
+            gene_tpm_sum: dict[str, float] = {}
+            gene_symbol_for_id: dict[str, str] = {}
+            symbol_only_tpm_sum: dict[str, float] = {}
+            loaded_rows = 0
+
+            for row in records:
+                tpm = _optional_float(row.get(resolved_val_col))
+                if tpm is None or tpm < 0.0:
+                    continue
+                loaded_rows += 1
+                raw_id = str(row.get(resolved_id_col) or "").strip()
+                if not raw_id or raw_id.lower() in ("nan", "none"):
+                    continue
+
+                gencode = parse_gencode_transcript_header(raw_id)
+                if gencode is not None:
+                    _, raw_gid, raw_sym = gencode
+                elif _ENSEMBL_TRANSCRIPT_ID_RE.match(raw_id):
+                    raw_gid, raw_sym = tx_to_gene.get(_normalize_gene_id(raw_id), ("", ""))
+                else:
+                    continue
+
+                norm_gid = _normalize_gene_id(raw_gid)
+                norm_sym = _normalize_symbol(raw_sym)
+                if norm_gid:
+                    gene_tpm_sum[norm_gid] = gene_tpm_sum.get(norm_gid, 0.0) + tpm
+                    if norm_sym and norm_gid not in gene_symbol_for_id:
+                        gene_symbol_for_id[norm_gid] = norm_sym
+                elif norm_sym:
+                    symbol_only_tpm_sum[norm_sym] = symbol_only_tpm_sum.get(norm_sym, 0.0) + tpm
+
+            for norm_gid, total_tpm in sorted(gene_tpm_sum.items()):
+                norm_sym = gene_symbol_for_id.get(norm_gid, "")
+                self._gene_rows.append((norm_gid, norm_sym, total_tpm))
+                self._by_gene_id[norm_gid] = ProxyGeneExpression(
+                    tpm=total_tpm,
+                    cancer_code=self.cancer_code,
+                    n_samples=1,
+                    source_cohort=self.source_cohort,
+                    normalization=self.normalization,
+                    matched_by="gene_id",
+                )
+                if norm_sym:
+                    existing_sym = self._by_symbol.get(norm_sym)
+                    if existing_sym is None or total_tpm > existing_sym.tpm:
+                        self._by_symbol[norm_sym] = ProxyGeneExpression(
+                            tpm=total_tpm,
+                            cancer_code=self.cancer_code,
+                            n_samples=1,
+                            source_cohort=self.source_cohort,
+                            normalization=self.normalization,
+                            matched_by="symbol",
+                        )
+            for norm_sym, total_tpm in sorted(symbol_only_tpm_sum.items()):
+                self._gene_rows.append(("", norm_sym, total_tpm))
+                existing_sym = self._by_symbol.get(norm_sym)
+                if existing_sym is None or total_tpm > existing_sym.tpm:
+                    self._by_symbol[norm_sym] = ProxyGeneExpression(
+                        tpm=total_tpm,
+                        cancer_code=self.cancer_code,
+                        n_samples=1,
+                        source_cohort=self.source_cohort,
+                        normalization=self.normalization,
+                        matched_by="symbol",
+                    )
+
+            if loaded_rows == 0 or (not self._by_gene_id and not self._by_symbol):
+                raise ValueError(
+                    f"Transcript-level bulk-RNA table {table_path} produced no mapped genes "
+                    f"in column {resolved_val_col!r} (check that transcript IDs match the "
+                    f"supplied Ensembl genome release)."
+                )
+            return
+
+        self.source_label = f"Patient bulk RNA ({table_path.name})"
         loaded_rows = 0
-        for row in df.to_dict(orient="records"):
+        gene_row_by_key: dict[tuple[str, str], float] = {}
+        for row in records:
             tpm = _optional_float(row.get(resolved_val_col))
             if tpm is None or tpm < 0.0:
                 continue
@@ -434,6 +683,12 @@ class PatientBulkExpressionLookup:
                 extra_sym = row.get(extra_symbol_col)
                 if extra_sym is not None and str(extra_sym).strip():
                     symbol_candidates.append(str(extra_sym).strip())
+
+            first_gid = _normalize_gene_id(gene_id_candidates[0]) if gene_id_candidates else ""
+            first_sym = _normalize_symbol(symbol_candidates[0]) if symbol_candidates else ""
+            row_key = (first_gid, first_sym)
+            if row_key not in gene_row_by_key or tpm > gene_row_by_key[row_key]:
+                gene_row_by_key[row_key] = tpm
 
             for raw_gid in gene_id_candidates:
                 norm_gid = _normalize_gene_id(raw_gid)
@@ -464,11 +719,18 @@ class PatientBulkExpressionLookup:
                         matched_by="symbol",
                     )
 
+        self._gene_rows = [
+            (gid, sym, val) for (gid, sym), val in sorted(gene_row_by_key.items())
+        ]
         if loaded_rows == 0 or (not self._by_gene_id and not self._by_symbol):
             raise ValueError(
                 f"Patient bulk-RNA gene expression table {table_path} contained no "
                 f"finite non-negative expression values in column {resolved_val_col!r}."
             )
+
+    def iter_gene_rows(self) -> list[tuple[str, str, float]]:
+        """Return sorted ``(gene_id, gene_symbol, tpm)`` tuples indexed by this lookup."""
+        return list(self._gene_rows)
 
     def lookup(
         self,
