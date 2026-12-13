@@ -64,6 +64,17 @@ def _normalize_symbol(symbol: Optional[str]) -> str:
     return symbol.strip().upper()
 
 
+def _clean_cell_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and math.isnan(value):
+        return ""
+    text = str(value).strip()
+    if not text or text.lower() in ("nan", "none"):
+        return ""
+    return text
+
+
 @dataclass(frozen=True)
 class ProxyGeneExpression:
     """Whole-gene cohort expression summary for one gene from OncoRef."""
@@ -545,7 +556,9 @@ class PatientBulkExpressionLookup:
         with open_text_auto(str(table_path)) as handle:
             first_line = handle.readline()
         sep = native_table_separator(str(table_path), first_line)
-        df = pd.read_csv(str(table_path), sep=sep)
+        # Preserve raw identifier text (leading zeros, integer-like IDs alongside blanks)
+        # and coerce only measurement columns numerically (#1069).
+        df = pd.read_csv(str(table_path), sep=sep, dtype=str, keep_default_na=False)
         if df.empty:
             raise ValueError(
                 f"Patient bulk-RNA gene expression table {table_path} contains no rows."
@@ -657,11 +670,8 @@ class PatientBulkExpressionLookup:
                 return []
             out_vals: list[str] = []
             for r in records:
-                val = r.get(col_name)
-                if val is None:
-                    continue
-                text = str(val).strip()
-                if text and text.lower() not in ("nan", "none"):
+                text = _clean_cell_text(r.get(col_name))
+                if text:
                     out_vals.append(text)
             return out_vals
 
@@ -718,24 +728,19 @@ class PatientBulkExpressionLookup:
                 if tpm is None or tpm < 0.0:
                     continue
                 loaded_rows += 1
-                raw_tx = str(row.get(tx_col) or "").strip()
-                if not raw_tx or raw_tx.lower() in ("nan", "none"):
+                raw_tx = _clean_cell_text(row.get(tx_col))
+                raw_gid = (
+                    _clean_cell_text(row.get(rollup_gene_id_col))
+                    if rollup_gene_id_col is not None
+                    else ""
+                )
+                raw_sym = (
+                    _clean_cell_text(row.get(rollup_symbol_col))
+                    if rollup_symbol_col is not None
+                    else ""
+                )
+                if not raw_tx and not raw_gid and not raw_sym:
                     continue
-
-                raw_gid = ""
-                raw_sym = ""
-                if rollup_gene_id_col is not None:
-                    gval = row.get(rollup_gene_id_col)
-                    if gval is not None:
-                        gt = str(gval).strip()
-                        if gt and gt.lower() not in ("nan", "none"):
-                            raw_gid = gt
-                if rollup_symbol_col is not None:
-                    sval = row.get(rollup_symbol_col)
-                    if sval is not None:
-                        st = str(sval).strip()
-                        if st and st.lower() not in ("nan", "none"):
-                            raw_sym = st
 
                 if not raw_gid and not raw_sym:
                     gencode = parse_gencode_transcript_header(raw_tx)
@@ -818,32 +823,41 @@ class PatientBulkExpressionLookup:
             if tpm is None or tpm < 0.0:
                 continue
             loaded_rows += 1
-            primary_raw = row.get(resolved_id_col)
-            primary_str = "" if primary_raw is None else str(primary_raw).strip()
-            if not primary_str or primary_str.lower() in ("nan", "none"):
-                continue
+            # Collect primary and companion identifiers independently, skipping a
+            # row only when no usable identifier is present (#1068).
+            primary_str = _clean_cell_text(row.get(resolved_id_col))
+            extra_gid_str = (
+                _clean_cell_text(row.get(extra_gene_id_col))
+                if extra_gene_id_col is not None
+                else ""
+            )
+            extra_sym_str = (
+                _clean_cell_text(row.get(extra_symbol_col))
+                if extra_symbol_col is not None
+                else ""
+            )
 
             gene_id_candidates: list[str] = []
             symbol_candidates: list[str] = []
-            if primary_str.upper().startswith("ENS"):
-                gene_id_candidates.append(primary_str)
-            else:
-                symbol_candidates.append(primary_str)
-                # Also allow exact lookup by raw ID for non-Ensembl gene IDs
-                gene_id_candidates.append(primary_str)
+            if primary_str:
+                if primary_str.upper().startswith("ENS"):
+                    gene_id_candidates.append(primary_str)
+                elif resolved_id_col == explicit_gene_id_col and extra_symbol_col is not None:
+                    gene_id_candidates.append(primary_str)
+                elif resolved_id_col == explicit_symbol_col and extra_gene_id_col is not None:
+                    symbol_candidates.append(primary_str)
+                else:
+                    symbol_candidates.append(primary_str)
+                    # Also allow exact lookup by raw ID for non-Ensembl gene IDs
+                    gene_id_candidates.append(primary_str)
 
-            if extra_gene_id_col is not None:
-                extra_gid = row.get(extra_gene_id_col)
-                if extra_gid is not None and not pd.isna(extra_gid):
-                    extra_gid_str = str(extra_gid).strip()
-                    if extra_gid_str and extra_gid_str.lower() not in ("nan", "none"):
-                        gene_id_candidates.append(extra_gid_str)
-            if extra_symbol_col is not None:
-                extra_sym = row.get(extra_symbol_col)
-                if extra_sym is not None and not pd.isna(extra_sym):
-                    extra_sym_str = str(extra_sym).strip()
-                    if extra_sym_str and extra_sym_str.lower() not in ("nan", "none"):
-                        symbol_candidates.append(extra_sym_str)
+            if extra_gid_str:
+                gene_id_candidates.append(extra_gid_str)
+            if extra_sym_str:
+                symbol_candidates.append(extra_sym_str)
+
+            if not gene_id_candidates and not symbol_candidates:
+                continue
 
             first_gid = _normalize_gene_id(gene_id_candidates[0]) if gene_id_candidates else ""
             first_sym = _normalize_symbol(symbol_candidates[0]) if symbol_candidates else ""

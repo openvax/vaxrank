@@ -991,3 +991,85 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         and c["transcriptomic_integrity"]["is_dna_only_proxy"] is False
         for c in mixed_dossier["candidates"]
     )
+
+
+def test_patient_bulk_expression_blank_primary_and_companion_ids_issue_1068(tmp_path):
+    """#1068: Blank primary gene IDs must not discard valid companion symbols,
+    and blank selected symbol cells must not discard valid companion gene IDs."""
+    from vaxrank.proxy_expression import PatientBulkExpressionLookup
+
+    # Forward case: primary gene_id is blank on row 2, companion symbol is present.
+    forward = tmp_path / "blank_gene_id.csv"
+    forward.write_text(
+        "gene_id,symbol,TPM\n"
+        "ENSG00000000001,ONE,10\n"
+        ",TWO,20\n"
+        ",,99\n",
+        encoding="utf-8",
+    )
+    fwd_lookup = PatientBulkExpressionLookup(forward)
+    one = fwd_lookup.lookup(gene_name="ONE")
+    two = fwd_lookup.lookup(gene_name="TWO")
+    assert one is not None and one.tpm == pytest.approx(10.0)
+    assert two is not None and two.tpm == pytest.approx(20.0)
+    assert fwd_lookup.lookup(gene_id="ENSG00000000001") is not None
+    assert fwd_lookup.lookup(gene_id="ENSG00000000001").tpm == pytest.approx(10.0)
+    assert fwd_lookup.iter_gene_rows() == [
+        ("", "TWO", pytest.approx(20.0)),
+        ("ENSG00000000001", "ONE", pytest.approx(10.0)),
+    ]
+
+    # Reverse case: explicitly selected symbol column is blank on row 2, companion gene_id is present.
+    reverse = tmp_path / "blank_symbol.csv"
+    reverse.write_text(
+        "gene_id,symbol,TPM\n"
+        "ENSG00000000001,ONE,10\n"
+        "ENSG00000000002,,20\n"
+        ",,99\n",
+        encoding="utf-8",
+    )
+    rev_lookup = PatientBulkExpressionLookup(reverse, id_column="symbol")
+    rev_one = rev_lookup.lookup(gene_name="ONE")
+    rev_two = rev_lookup.lookup(gene_id="ENSG00000000002")
+    assert rev_one is not None and rev_one.tpm == pytest.approx(10.0)
+    assert rev_two is not None and rev_two.tpm == pytest.approx(20.0)
+    assert rev_lookup.iter_gene_rows() == [
+        ("ENSG00000000001", "ONE", pytest.approx(10.0)),
+        ("ENSG00000000002", "", pytest.approx(20.0)),
+    ]
+
+
+def test_patient_bulk_expression_preserves_raw_identifier_text_issue_1069(tmp_path):
+    """#1069: CSV/TSV parsing must preserve raw identifier text (leading zeros
+    and integer-like IDs alongside blanks) and coerce only measurement fields."""
+    from vaxrank.proxy_expression import PatientBulkExpressionLookup
+
+    # Leading zeros must stay distinct from unpadded integers.
+    leading_zeros = tmp_path / "leading_zeros.csv"
+    leading_zeros.write_text("gene_id,TPM\n0012,4\n12,28\n", encoding="utf-8")
+    lz_lookup = PatientBulkExpressionLookup(leading_zeros)
+    rec_0012 = lz_lookup.lookup(gene_id="0012")
+    rec_12 = lz_lookup.lookup(gene_id="12")
+    assert rec_0012 is not None and rec_0012.tpm == pytest.approx(4.0)
+    assert rec_12 is not None and rec_12.tpm == pytest.approx(28.0)
+
+    # Integer-like gene_id column with a blank row must keep "1" and "2" (never "1.0"/"2.0")
+    # and still retain the companion symbol on the blank-ID row.
+    int_with_blank = tmp_path / "int_with_blank.csv"
+    int_with_blank.write_text(
+        "gene_id,symbol,tpm\n"
+        "1,ONE,4\n"
+        "2,TWO,20\n"
+        ",THREE,6\n",
+        encoding="utf-8",
+    )
+    ib_lookup = PatientBulkExpressionLookup(int_with_blank)
+    rec_1 = ib_lookup.lookup(gene_id="1")
+    rec_2 = ib_lookup.lookup(gene_id="2")
+    rec_three = ib_lookup.lookup(gene_name="THREE")
+    assert rec_1 is not None and rec_1.tpm == pytest.approx(4.0)
+    assert rec_2 is not None and rec_2.tpm == pytest.approx(20.0)
+    assert rec_three is not None and rec_three.tpm == pytest.approx(6.0)
+    assert ib_lookup.lookup(gene_id="1.0") is None
+    assert ib_lookup.lookup(gene_id="2.0") is None
+

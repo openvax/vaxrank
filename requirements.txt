@@ -1,128 +1,26 @@
 numpy>=2.0.0,<3.0.0
-# Shared test-data downloads use verified cache hits, explicit roots and bounded
-# HTTP retries via datacache's public API, without fetching during normal tests.
-# The 1.11.1 floor is what inspect_files/Cache.inspect need: download_test_data
-# reports a per-file status (available/missing/corrupt/inaccessible) instead of
-# only raising, and 1.11.1 is the release that shortens over-long cache names.
-# 1.38.0 provides the shared stdlib-only datacache.cli_help module used by all
-# OpenVax CLI parsers (#794).
+# 1.38.0 provides shared stdlib-only datacache.cli_help (#794).
 datacache>=1.38.0,<2.0.0
 # Shell tab completion for console scripts (#794).
 argcomplete>=3
-# Public data acquisition and original-read extraction for the osteosarc corpus.
-# 0.15.6 coordinates runtime and distribution versions for evidence provenance.
+# 0.15.6 coordinates runtime and distribution versions for osteosarc provenance.
 osteosarc>=0.15.6,<0.16
 pandas>=3.0.0,<4.0.0
-# Hitlist's library is standard; its evidence datasets are installed separately.
-# 2.3.0 supplies HLA Ligand Atlas single-allele predicted restriction provenance
-# (#855), Abelin 2019 MAPTAC Class II HLA-DM arms (#853), DLBCL supplements (#901),
-# flat intervention/elution condition columns (#902/#904/#905), and fetch()
-# preflight (#884), superseding the 2.1.18-2.1.19 exclusion.
+# 2.3.0 supplies flat elution/intervention columns, MAPTAC Class II, and fetch() preflight (openvax/hitlist#884, #902).
 hitlist>=2.3.0,<3
-# Vaxrank directly reads captured Hitlist evidence with pandas.read_parquet.
+# Required by pandas.read_parquet for captured Hitlist evidence.
 pyarrow
-# Metadata-only Transcript/Gene restore defers annotation DB access (#563).
-# 2.29.0 exposes resolved assembly identity apart from the cache/display label.
 # 2.35.0 accepts and serializes species and assembly_accession on base Genome.
 pyensembl>=2.35.0,<3.0.0
-# 11.1 supplies shared candidate traversal and local consequence priority.
-# Ordinary annotations can retain realized splice/phase alternatives; the
-# selected comparison and its patient baseline remain distinct from the set.
-# 11.15.1 restores saved effects without eagerly opening the gene database.
-# 12.0.1 drops deprecated 11.x aliases, adds combine_cis_snvs / spanning-deletion
-# provenance, and keeps make_variants_parser --version opt-in (#759).
-# 13.0.3 collapses DNAHypothesis back onto EffectCandidate, unifies closed
-# predictions and open rearrangement templates on MutantTranscript, and
-# preserves dna-annotator candidates across to_dict()/JSON round-trips
-# (openvax/varcode#778, openvax/vaxrank#945).
-# 13.8.0 exposes typed MutantTranscript.protein_completeness (missing/unknown ->
-# UNKNOWN), Effect.local_modifies_protein_sequence, Effect.altered_protein_interval,
-# Candidate.has_enumerated_outcomes, paired candidate_provenance with signed
-# coordinate runs, and effect_serialization_classes(effect_graph_only=True)
-# (openvax/varcode#810, openvax/vaxrank#1006).
-# 14.2.3 unifies EffectCandidate / outcomes and fixes HaplotypeEffect sequence-change
-# flags (openvax/varcode#821).
-# 14.4.0 supplies EffectCollection.collapse_cis_haplotypes() / collapse_cis=True,
-# MutationEffect.refine(...), and varcode.bind_orf_reference(...) for cross-release
-# same-assembly ORFdata binding.
-# 14.4.1 treats overlapping multi-allelic germline variants as mutually exclusive
-# in phase partitioning (openvax/varcode#829).
-# 14.5.0 supplies EffectCollection.effects_for_variant(),
-# groupby_variant(include_haplotype_members=True), and
-# top_priority_effect_per_variant(include_haplotype_members=True) for
-# cis-haplotype member lookup (openvax/varcode#832, openvax/varcode#833).
-# 14.6.2 also fixes somatic-over-germline composition conflicts (#830),
-# drops the sercol dependency (#835), and fixes collapse_cis=True when a
-# cis group contains a redundant MNV alongside its constituent SNVs (#836).
-# 14.7.0+ is required by topiary>=5.127.0.
+# 14.7.0+ is required by topiary>=5.127.0 and supplies cis-haplotype/ORF-binding APIs.
 varcode>=14.7.0,<15.0.0
-# 1.62.2 adds occurrence-scoped RNA support for exported SV ORF placements.
-# 1.61 adds reference-frame ncORF reconstruction. The Isovar input adapters
-# validate each supported result schema; producer evidence is retained losslessly.
-# 1.76 exposes shared read policies for live viral and antigen-isoform sources.
-# 1.78 retains Varcode 11 comparisons and filters by aggregate coding potential.
-# 1.90.9 uses shared IUPAC complementation for structural-variant RNA.
-# 1.91.2 lifts the varcode<12 cap to support varcode>=12.0.1.
-# 1.97.0 adopts varcode>=13.0.2 with EffectCandidate + MutantTranscript support.
-# 1.102.0 forwards GermlineContext to top_varcode_effect and refines
-# predicted_effect with MolecularPhaseResolver after RNA read phasing
-# (openvax/isovar#758, #760; openvax/vaxrank#1009, #1010).
-# 1.105.0 accepts germline_variants, co_somatic_variants, and KnownVariants in
-# reconstruct_variant_orfs and emits phasing provenance (openvax/isovar#768,
-# openvax/vaxrank#1012).
-# 1.106.0 adopts varcode>=14.1.0 and enables default bundled orfdata GRCh38
-# ncORF/uORF screening in run_isovar (openvax/isovar#773).
-# 1.107.4 adopts varcode.bind_orf_reference (1.107.3, #783) and varcode
-# collapse_cis=True / effect.refine() fail-closed cis phasing (#784).
+# 1.107.4 adopts varcode.bind_orf_reference and fail-closed cis phasing (openvax/isovar#783, #784).
 isovar>=1.107.4,<2.0.0
-# 3.33.5 makes bundled YAML loading independent of the host locale.
+# 3.64.4 includes locale-independent YAML loading and current HLA allele coverage.
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 accepts separate --mhc-alleles arguments through the shared parser.
 mhctools>=4.8.1,<5.0.0
-# 5.82.0 is the first release compatible with Osteosarc 0.14. It includes
-# context-correct cached scans, presentation metrics and conflict checks in
-# the DSL used for scoring. Keep these floors aligned when Osteosarc moves.
-# Generalized input persistence uses Topiary's typed table codec and public
-# source combination/ranking APIs, verified together against 5.86.2.
-# Named selection policies require occurrence evaluation, named criteria and
-# retained audit decisions, released together in 5.90.0.
-# Published comparison policies need report-wide DSL normalization and ranking.
-# Native Exacto/mixed report replay requires typed scalar/structured annotations
-# and nullable integer/boolean cells. Public occurrence/reconciliation and
-# additive rescoring APIs are consumed together; 5.93.2 fixes that replay.
-# 5.93.3 accepts Osteosarc 0.15 alongside 0.14, enabling Isovar 1.45.
-# 5.93.6 preserves saved DSL grouping, negative transform bounds and scalar
-# literal compatibility (openvax/topiary#473, #475, #481; vaxrank#582).
-# 5.94.3 infers delimiters from header-only and single-feature expression
-# tables, required by expression-first CTA admission (topiary#486).
-# 5.94.4 preserves categorical predicates and escaped strings in saved policies.
-# 5.95.0 adds the optional foreignness DSL and preserves measurement context
-# through every cache path. Keep the consumer coordinated with that API.
-# 5.95.1 restores typed native TSV/CSV replay under pandas 3.1 (topiary#507).
-# 5.104.0 supplies the public model inventory and correct unknown-length
-# handling used by effective prediction-policy reports (vaxrank#718).
-# 5.106.0 derives current inference flanks from exact source windows while
-# preserving historical invocation metadata (openvax/topiary#545; vaxrank#721).
-# 5.106.1 applies an explicitly selected genotype to contextual protein scans,
-# required when antigen/CTA caches contain other patients (topiary#547; vaxrank#725).
-# 5.108.4 accepts Isovar's unlimited hypothesis cap and exact repeated pairs
-# for patient-background comparisons (topiary#561/#562; vaxrank#716).
-# 5.111.0 supplies the shared exact/expressed patient-allele boundary used by
-# MS attribution and all prediction input validation (topiary#578, vaxrank#789).
-# 5.113.0 exposes the representative-transcript rule shared by CTA and risk
-# protein resolution (vaxrank#836).
-# 5.113.6 lifts the varcode<12 cap to support varcode>=12.0.1.
-# 5.122.0 adopts varcode>=13.0.2 EffectCandidate / MutantTranscript provenance.
-# 5.126.0 adopts varcode>=14.1.0, oncoref.cta_selection, and isovar>=1.106.0
-# phasing provenance and bundled ncORF screening.
-# 5.128.0 adds the pure-Python scalar topiary.peptide_properties() helper
-# alongside the 5.127.0 topiary.properties circular-import fix (#671, #674) so
-# vaxrank.manufacturability computes per-peptide properties with zero DataFrame
-# allocation overhead (openvax/vaxrank#360).
-# 5.130.0 adds isovar 1.108 SV-RNA support and aligns oncoref/isovar/mhctools
-# floors across the OpenVax stack (openvax/topiary#687).
-# 6.0.0 removes only zero-caller deprecated aliases (openvax/topiary#676);
-# vaxrank uses canonical replacements exclusively.
+# 5.130.0 adds isovar 1.108 SV-RNA support and aligns OpenVax stack floors (openvax/topiary#687); <7 admits 6.x canonical APIs.
 topiary>=5.130.0,<7.0.0
 jinja2>=3.1
 weasyprint>=62.0
@@ -133,28 +31,15 @@ platformdirs
 msgspec>=0.18.6,<1.0.0
 dnachisel>=3.2.0,<4.0.0
 serializable>=1.1.0,<2.0.0
-# Current verified sequence roles/representatives and their coverage manifest.
-# PirlyGenes 6.1.1 lifts the former cap and refreshes its owner-derived matrices.
-# The current targeting policy is selected with --cta-sequence-bundle; saved
-# evidence retains its original decisions for offline replay.
-# 1.66.2 expands Ensembl 75-115 alt-haplotype gene-ID alias coverage so dated
-# CTA alt-contig copies (e.g. CTAGE1, CTAGE6, NLRP7, C6orf10, C17orf98) resolve
-# as verified aliases instead of leaking into non-CTA self screening
-# (pirl-unc/oncoref#875, pirl-unc/oncoref#876).
+# 1.66.2 expands Ensembl 75-115 alt-haplotype CTA alias coverage (pirl-unc/oncoref#875, #876).
 oncoref>=1.66.2,<2.0.0
-# 0.53.0 returns native pyensembl.Genome instances from load_genome().
 # 0.63.4 ships the bundled human GRCh38 ncORF/uORF catalog used by isovar>=1.106.0.
 orfdata>=0.63.4,<1.0.0
-# vaxrank.peptide_context imports packaging.version for PEP 440 ordering
-# of predictor_version strings. Always pulled in transitively via setuptools
-# / pip, but pinned explicitly so minimal / --no-deps installs don't break
-# at import time.
+# Imported directly by vaxrank.peptide_context for PEP 440 version ordering.
 packaging>=21.0
 # Batched exact peptide containment in OncoRef sequence segments.
 pyahocorasick>=2.0,<3
-# Independent CDS validation, reverse-complement/translation checks, and
-# biological-report display alignments (#691). Note: dnachisel still pulls in
-# biopython transitively for codon optimization; Vaxrank itself does not import Bio.
+# CDS validation and display alignments (#691); dnachisel pulls biopython transitively, not vaxrank.
 biotite>=1.0,<3.0
-# Progress bars for slow CLI and reference-index steps (vaxrank/progress.py, #783).
+# Progress bars for CLI and reference-index steps (#783).
 tqdm>=4.60.0
