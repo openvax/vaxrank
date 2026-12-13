@@ -759,6 +759,43 @@ def test_transcript_rollup_and_gene_lookup_regressions_1074_to_1078(tmp_path):
     assert lower_lookup.lookup(gene_name="A") is not None
     assert lower_lookup.lookup(gene_name="A").tpm == pytest.approx(90.0)
 
+
+def test_patient_bulk_expression_blank_primary_id_and_numeric_id_preservation_1068_1069(tmp_path):
+    """Regressions for #1068 (blank primary gene_id with valid companion symbol)
+    and #1069 (CSV numeric type inference mutating '0012' -> '12' or '1' -> '1.0')."""
+    from vaxrank.proxy_expression import PatientBulkExpressionLookup
+
+    # #1068: Blank primary gene_id must still index the companion gene symbol
+    mixed = tmp_path / "mixed.csv"
+    mixed.write_text("gene_id,symbol,TPM\nENSG00000000001,ONE,10\n,TWO,20\n", encoding="utf-8")
+    lookup_1068 = PatientBulkExpressionLookup(mixed)
+    one = lookup_1068.lookup(gene_name="ONE")
+    two = lookup_1068.lookup(gene_name="TWO")
+    assert one is not None and one.tpm == pytest.approx(10.0)
+    assert two is not None and two.tpm == pytest.approx(20.0)
+    assert ("", "TWO", pytest.approx(20.0)) in lookup_1068.iter_gene_rows()
+
+    # #1069a: Leading zeros in raw numeric gene IDs must not collapse '0012' onto '12'
+    leading_zeros = tmp_path / "leading_zeros.csv"
+    leading_zeros.write_text("gene_id,TPM\n0012,4\n12,28\n", encoding="utf-8")
+    lookup_lz = PatientBulkExpressionLookup(leading_zeros)
+    r_0012 = lookup_lz.lookup(gene_id="0012")
+    r_12 = lookup_lz.lookup(gene_id="12")
+    assert r_0012 is not None and r_0012.tpm == pytest.approx(4.0)
+    assert r_12 is not None and r_12.tpm == pytest.approx(28.0)
+
+    # #1069b: Numeric gene IDs alongside a blank row must stay '1'/'2' (never '1.0'/'2.0')
+    mixed_num = tmp_path / "mixed_num.csv"
+    mixed_num.write_text("gene_id,symbol,tpm\n1,ONE,4\n2,TWO,20\n,THREE,6\n", encoding="utf-8")
+    lookup_mn = PatientBulkExpressionLookup(mixed_num)
+    g1 = lookup_mn.lookup(gene_id="1")
+    g2 = lookup_mn.lookup(gene_id="2")
+    g3 = lookup_mn.lookup(gene_name="THREE")
+    assert g1 is not None and g1.tpm == pytest.approx(4.0)
+    assert g2 is not None and g2.tpm == pytest.approx(20.0)
+    assert g3 is not None and g3.tpm == pytest.approx(6.0)
+    assert lookup_mn.lookup(gene_id="1.0") is None
+
     # 3) Generic untyped 'expression' column is not auto-accepted as TPM.
     generic_expr = tmp_path / "generic_expression.csv"
     generic_expr.write_text("symbol,expression\nTEST,99.0\n", encoding="utf-8")

@@ -44,7 +44,18 @@ def _optional_int(value) -> Optional[int]:
     return int(round(parsed)) if parsed is not None else None
 
 
-_ENSEMBL_NUMERIC_VERSION_RE = re.compile(r"^(ENS[A-Z0-9]*?)\.\d+(?=$|_)", re.IGNORECASE)
+_MISSING_TEXT_TOKENS = frozenset({"", "na", "n/a", "nan", "none", "null"})
+
+
+def _clean_text_cell(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and math.isnan(value):
+        return ""
+    cleaned = str(value).strip()
+    if cleaned.lower() in _MISSING_TEXT_TOKENS:
+        return ""
+    return cleaned
 
 
 def _normalize_gene_id(gene_id: Optional[str]) -> str:
@@ -52,9 +63,9 @@ def _normalize_gene_id(gene_id: Optional[str]) -> str:
         return ""
     cleaned = gene_id.strip().upper()
     if cleaned.startswith("ENS"):
-        # Strip only the numeric Ensembl/GENCODE version (.N), preserving locus
-        # suffixes such as GENCODE _PAR_Y (#1077).
-        cleaned = _ENSEMBL_NUMERIC_VERSION_RE.sub(r"\1", cleaned)
+        from pyensembl import normalize_ensembl_id
+
+        return normalize_ensembl_id(cleaned, preserve_par_y=True).upper()
     return cleaned
 
 
@@ -259,7 +270,6 @@ _DEFAULT_BULK_TPM_COLUMNS = (
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
 _ENSEMBL_TRANSCRIPT_ID_RE = re.compile(r"^ENS[A-Z]*T\d+(?:\.\d+)?(?:_PAR_Y)?$", re.IGNORECASE)
-_ENSEMBL_GENE_ID_RE = re.compile(r"^ENS[A-Z]*G\d+(?:\.\d+)?(?:_PAR_Y)?$", re.IGNORECASE)
 
 
 def resolve_expression_column(
@@ -327,23 +337,16 @@ def resolve_expression_column(
 def parse_gencode_transcript_header(identifier: str) -> tuple[str, str, str] | None:
     """Parse a pipe-delimited GENCODE FASTA target ID into ``(tx_id, gene_id, symbol)``.
 
-    GENCODE transcript FASTAs (commonly indexed by Kallisto and Salmon) emit IDs
-    like ``ENST00000456328.2|ENSG00000223972.5|...|...|DDX11L1-202|DDX11L1|1657|...``.
-    Returns ``None`` when ``identifier`` is not a pipe-delimited GENCODE header.
+    Delegates to :func:`pyensembl.parse_gencode_fasta_id`, preserving ``_PAR_Y``
+    on both transcript and gene IDs. Returns ``None`` when ``identifier`` is not
+    a pipe-delimited GENCODE header.
     """
-    text = str(identifier or "").strip()
-    if "|" not in text:
+    from pyensembl import parse_gencode_fasta_id
+
+    parsed = parse_gencode_fasta_id(str(identifier or "").strip())
+    if parsed is None or (not parsed.gene_id and not parsed.gene_name):
         return None
-    parts = [p.strip() for p in text.split("|")]
-    if len(parts) < 2:
-        return None
-    if not _ENSEMBL_TRANSCRIPT_ID_RE.match(parts[0]):
-        return None
-    gene_id = parts[1] if _ENSEMBL_GENE_ID_RE.match(parts[1]) else ""
-    symbol = parts[5] if len(parts) > 5 and parts[5] and parts[5] != "-" else ""
-    if not gene_id and not symbol:
-        return None
-    return parts[0], gene_id, symbol
+    return parsed.transcript_id, parsed.gene_id, parsed.gene_name
 
 
 def is_ensembl_transcript_id(identifier: str) -> bool:
@@ -362,36 +365,26 @@ def build_transcript_to_gene_map(
 ) -> dict[str, tuple[str, str]]:
     """Map normalized Ensembl transcript IDs to ``(gene_id, gene_name)`` via ``genome``.
 
-    Uses a single bulk SQLite query when ``genome`` is a full ``pyensembl.Genome``
-    and many transcripts are present, falling back to ``genome.transcript_by_id``
-    for small tables or lightweight genome adapters.
+    Uses :meth:`pyensembl.Genome.transcript_to_gene_map` when available (single
+    bulk SQLite query), falling back to ``genome.transcript_by_id`` for
+    lightweight genome adapters.
     """
     unique_ids = {_normalize_gene_id(tid) for tid in transcript_ids if tid}
     if not unique_ids or genome is None:
         return {}
 
-    mapping: dict[str, tuple[str, str]] = {}
-    db = getattr(genome, "db", None)
-    if len(unique_ids) > 500 and db is not None and hasattr(db, "query"):
-        try:
-            rows = db.query(
-                select_column_names=["transcript_id", "gene_id", "gene_name"],
-                filter_column="feature",
-                filter_value="transcript",
-                feature="transcript",
+    if hasattr(genome, "transcript_to_gene_map"):
+        raw_map = genome.transcript_to_gene_map(unique_ids)
+        return {
+            _normalize_gene_id(tx_id): (
+                str(gene_id or "").strip(),
+                str(gene_name or "").strip(),
             )
-            for tx_id, gene_id, gene_name in rows:
-                norm_tx = _normalize_gene_id(tx_id)
-                if norm_tx in unique_ids:
-                    mapping[norm_tx] = (
-                        str(gene_id or "").strip(),
-                        str(gene_name or "").strip(),
-                    )
-            if mapping:
-                return mapping
-        except Exception:
-            pass
+            for tx_id, (gene_id, gene_name) in raw_map.items()
+            if gene_id or gene_name
+        }
 
+    mapping: dict[str, tuple[str, str]] = {}
     if hasattr(genome, "transcript_by_id"):
         for norm_tx in unique_ids:
             try:
@@ -545,7 +538,9 @@ class PatientBulkExpressionLookup:
         with open_text_auto(str(table_path)) as handle:
             first_line = handle.readline()
         sep = native_table_separator(str(table_path), first_line)
-        df = pd.read_csv(str(table_path), sep=sep)
+        # Read all columns as exact strings so pandas numeric/NA inference never
+        # rewrites raw IDs ("0012" -> "12", "1" -> "1.0") or turns blanks into "NAN" (#1069).
+        df = pd.read_csv(str(table_path), sep=sep, dtype=str, keep_default_na=False)
         if df.empty:
             raise ValueError(
                 f"Patient bulk-RNA gene expression table {table_path} contains no rows."
@@ -813,37 +808,33 @@ class PatientBulkExpressionLookup:
         self.source_label = f"Patient bulk RNA ({table_path.name})"
         loaded_rows = 0
         gene_row_by_key: dict[tuple[str, str], float] = {}
+        primary_is_gene_id_col = resolved_id_col.strip().lower() in _DEFAULT_GENE_ID_COLUMNS
         for row in records:
             tpm = _optional_float(row.get(resolved_val_col))
             if tpm is None or tpm < 0.0:
                 continue
             loaded_rows += 1
-            primary_raw = row.get(resolved_id_col)
-            primary_str = "" if primary_raw is None else str(primary_raw).strip()
-            if not primary_str or primary_str.lower() in ("nan", "none"):
+            primary_str = _clean_text_cell(row.get(resolved_id_col))
+            extra_gid_str = _clean_text_cell(row.get(extra_gene_id_col)) if extra_gene_id_col is not None else ""
+            extra_sym_str = _clean_text_cell(row.get(extra_symbol_col)) if extra_symbol_col is not None else ""
+            # Retain rows whose primary ID is blank when a companion gene_id or symbol is present (#1068).
+            if not primary_str and not extra_gid_str and not extra_sym_str:
                 continue
 
             gene_id_candidates: list[str] = []
             symbol_candidates: list[str] = []
-            if primary_str.upper().startswith("ENS"):
-                gene_id_candidates.append(primary_str)
-            else:
-                symbol_candidates.append(primary_str)
-                # Also allow exact lookup by raw ID for non-Ensembl gene IDs
-                gene_id_candidates.append(primary_str)
+            if primary_str:
+                if primary_str.upper().startswith("ENS") or (primary_is_gene_id_col and extra_symbol_col is not None):
+                    gene_id_candidates.append(primary_str)
+                else:
+                    symbol_candidates.append(primary_str)
+                    # Also allow exact lookup by raw ID for non-Ensembl gene IDs
+                    gene_id_candidates.append(primary_str)
 
-            if extra_gene_id_col is not None:
-                extra_gid = row.get(extra_gene_id_col)
-                if extra_gid is not None and not pd.isna(extra_gid):
-                    extra_gid_str = str(extra_gid).strip()
-                    if extra_gid_str and extra_gid_str.lower() not in ("nan", "none"):
-                        gene_id_candidates.append(extra_gid_str)
-            if extra_symbol_col is not None:
-                extra_sym = row.get(extra_symbol_col)
-                if extra_sym is not None and not pd.isna(extra_sym):
-                    extra_sym_str = str(extra_sym).strip()
-                    if extra_sym_str and extra_sym_str.lower() not in ("nan", "none"):
-                        symbol_candidates.append(extra_sym_str)
+            if extra_gid_str:
+                gene_id_candidates.append(extra_gid_str)
+            if extra_sym_str:
+                symbol_candidates.append(extra_sym_str)
 
             first_gid = _normalize_gene_id(gene_id_candidates[0]) if gene_id_candidates else ""
             first_sym = _normalize_symbol(symbol_candidates[0]) if symbol_candidates else ""
