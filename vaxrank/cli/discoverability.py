@@ -40,13 +40,13 @@ Examples:
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
 Other activities start with a word:
     vaxrank data COMMAND           inspect/prune caches or export test data (dirs, status, path, prune, test-data)
-    vaxrank prep [FLAGS]           generate missing HLA/LOH/RNA TPM inputs via curated tools & runplz
     vaxrank audit FILE -o OUT.json audit final constructs (whole-peptide half-life, site cleavage profiles)
     vaxrank compare RUN_A RUN_B    diff two runs (ranks, Top-K attribution, constructs)
     vaxrank mhc-status -o FILE ... build cross-species MHC/APM status & scRNA tumor nTPM
     vaxrank policies [show NAME]   list the bundled selection policies, or show one
     vaxrank config                 print the default YAML configuration
     vaxrank replay FILE            re-emit a saved run (ranked .json or native evidence)
+    vaxrank prep [FLAGS]           optional upstream prep pipelines (SNV/SV/RNA/HLA/TPM via runplz)
     vaxrank help [TOPIC]           options for one topic (below)
 
 Help topics: @TOPICS@, all (every option)."""
@@ -139,7 +139,7 @@ def print_bare_summary(stream=None):
 SHORT_USAGE = (
     "usage: vaxrank [run] FLAGS   run a design from variants and RNA, "
     "or an imported report\n"
-    "       vaxrank data COMMAND | prep [FLAGS] | audit ... | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
+    "       vaxrank data COMMAND | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
 
 
 def print_short_help(stream=None):
