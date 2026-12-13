@@ -121,7 +121,9 @@ mhctools>=4.8.1,<5.0.0
 # allocation overhead (openvax/vaxrank#360).
 # 5.130.0 adds isovar 1.108 SV-RNA support and aligns oncoref/isovar/mhctools
 # floors across the OpenVax stack (openvax/topiary#687).
-topiary>=5.130.0,<6.0.0
+# 6.0.0 removes only zero-caller deprecated aliases (openvax/topiary#676);
+# vaxrank uses canonical replacements exclusively.
+topiary>=5.130.0,<7.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable
