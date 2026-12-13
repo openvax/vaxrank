@@ -667,6 +667,98 @@ def test_patient_bulk_expression_rolls_up_kallisto_and_salmon_transcripts(tmp_pa
     tp53_rolled = gene_lookup.lookup(gene_name="TP53")
     assert tp53_rolled is not None and tp53_rolled.tpm == pytest.approx(15.0)
 
+
+def test_transcript_rollup_and_gene_lookup_regressions_1074_to_1078(tmp_path):
+    """Regressions for #1074, #1075, #1076, #1077, and #1078."""
+    from vaxrank.proxy_expression import (
+        PatientBulkExpressionLookup,
+        rollup_transcript_tpm_to_gene,
+    )
+
+    # #1074: Table with both target_id and gene_id sums isoforms (12 + 30 = 42),
+    # never max(12, 30) and never emits ENST* into gene_id.
+    tx_with_gene = tmp_path / "tx_with_gene.tsv"
+    tx_with_gene.write_text(
+        "target_id\tgene_id\ttpm\n"
+        "ENST00000123456\tENSG00000123456\t12\n"
+        "ENST00000123457\tENSG00000123456\t30\n",
+        encoding="utf-8",
+    )
+    for col in (None, "target_id"):
+        out = rollup_transcript_tpm_to_gene(tx_with_gene, tmp_path / f"out_{col}.tsv", id_column=col)
+        rolled = PatientBulkExpressionLookup(out)
+        assert rolled.iter_gene_rows() == [("ENSG00000123456", "", pytest.approx(42.0))]
+    direct_lookup = PatientBulkExpressionLookup(tx_with_gene)
+    g1074 = direct_lookup.lookup(gene_id="ENSG00000123456")
+    assert g1074 is not None and g1074.tpm == pytest.approx(42.0)
+
+    # #1075: GENCODE _PAR_Y transcript & gene suffixes are preserved and all 100 TPM accounted for;
+    # unmapped/unsupported targets fail loudly with dropped-TPM diagnostics.
+    par_y_tx = tmp_path / "par_y_tx.tsv"
+    par_y_tx.write_text(
+        "target_id\ttpm\n"
+        "ENST00000123456.1|ENSG00000123456.1|-|-|S-201|S|123|\t10\n"
+        "ENST00000123457.1_PAR_Y|ENSG00000123457.1_PAR_Y|-|-|Y-201|Y|123|\t90\n",
+        encoding="utf-8",
+    )
+    par_y_out = rollup_transcript_tpm_to_gene(par_y_tx, tmp_path / "par_y_out.tsv")
+    par_y_lookup = PatientBulkExpressionLookup(par_y_out)
+    s_rec = par_y_lookup.lookup(gene_id="ENSG00000123456.1")
+    y_rec = par_y_lookup.lookup(gene_id="ENSG00000123457.1_PAR_Y")
+    assert s_rec is not None and s_rec.tpm == pytest.approx(10.0)
+    assert y_rec is not None and y_rec.tpm == pytest.approx(90.0)
+
+    partial_unmapped = tmp_path / "partial_unmapped.tsv"
+    partial_unmapped.write_text(
+        "target_id\ttpm\n"
+        "ENST00000123456.1|ENSG00000123456.1|-|-|S-201|S|123|\t10\n"
+        "CUSTOM_UNMAPPED_TX\t90\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="failed to map 1 target.*90 TPM"):
+        rollup_transcript_tpm_to_gene(partial_unmapped, tmp_path / "dropped.tsv")
+
+    # #1076: Unmapped custom targets in rollup_transcript_tpm_to_gene fail loudly
+    # rather than fabricating gene IDs and symbols.
+    custom_tx = tmp_path / "custom_tx.tsv"
+    custom_tx.write_text("target_id\ttpm\nTX001\t11\nTX002\t21\n", encoding="utf-8")
+    out_1076 = tmp_path / "out_1076.tsv"
+    with pytest.raises(ValueError, match="failed to map 2 target.*32 TPM"):
+        rollup_transcript_tpm_to_gene(custom_tx, out_1076)
+    assert not out_1076.exists()
+
+    # #1077: Gene-level lookup preserves _PAR_Y suffix (strips only numeric .N version).
+    par_y_gene = tmp_path / "par_y_gene.tsv"
+    par_y_gene.write_text(
+        "gene_id\ttpm\n"
+        "ENSG00000123456.1\t2\n"
+        "ENSG00000123456.1_PAR_Y\t80\n",
+        encoding="utf-8",
+    )
+    gene_1077 = PatientBulkExpressionLookup(par_y_gene)
+    assert gene_1077.iter_gene_rows() == [
+        ("ENSG00000123456", "", pytest.approx(2.0)),
+        ("ENSG00000123456_PAR_Y", "", pytest.approx(80.0)),
+    ]
+    x_copy = gene_1077.lookup(gene_id="ENSG00000123456.1")
+    y_copy = gene_1077.lookup(gene_id="ENSG00000123456.1_PAR_Y")
+    assert x_copy is not None and x_copy.tpm == pytest.approx(2.0)
+    assert y_copy is not None and y_copy.tpm == pytest.approx(80.0)
+
+    # #1078: Exact header spelling wins; case-colliding auto-detection or CI match raises ValueError.
+    case_collide = tmp_path / "case_collide.tsv"
+    case_collide.write_text("gene_id\tTPM\ttpm\nA\t10\t90\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Ambiguous.*TPM.*tpm"):
+        PatientBulkExpressionLookup(case_collide)
+    with pytest.raises(ValueError, match="Ambiguous.*TPM.*tpm"):
+        PatientBulkExpressionLookup(case_collide, value_column="Tpm")
+    upper_lookup = PatientBulkExpressionLookup(case_collide, value_column="TPM")
+    lower_lookup = PatientBulkExpressionLookup(case_collide, value_column="tpm")
+    assert upper_lookup.lookup(gene_name="A") is not None
+    assert upper_lookup.lookup(gene_name="A").tpm == pytest.approx(10.0)
+    assert lower_lookup.lookup(gene_name="A") is not None
+    assert lower_lookup.lookup(gene_name="A").tpm == pytest.approx(90.0)
+
     # 3) Generic untyped 'expression' column is not auto-accepted as TPM.
     generic_expr = tmp_path / "generic_expression.csv"
     generic_expr.write_text("symbol,expression\nTEST,99.0\n", encoding="utf-8")
