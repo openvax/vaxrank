@@ -481,3 +481,35 @@ def test_hitlist_2124_bundle_policy_columns_and_policy_verification(tmp_path, mo
     )
     with pytest.raises(ValueError, match='requires target_selection CTA admission'):
         load_hitlist_bundle(tmp_path, legacy_admission)
+
+
+def test_local_hitlist_capture_attaches_samples_parquet_condition_context(installed_data):
+    """When samples.parquet is present in the local Hitlist snapshot,
+    capture_local_hitlist_evidence joins condition/perturbation columns so
+    normalize_observation can gate drug-perturbed observations."""
+    from vaxrank.ms_lookup import normalize_observation
+
+    # Without samples.parquet: works cleanly with samples_context_attached=False.
+    plain = capture_local_hitlist_evidence([SEQUENCE[:9]], ALLELES)
+    assert plain['status'] == 'captured'
+    assert plain['samples_context_attached'] is False
+
+    # Add sample_id to observations.parquet + matching samples.parquet with drug perturbation.
+    obs_path = installed_data / 'observations.parquet'
+    obs_df = pd.read_parquet(obs_path)
+    obs_df['has_ptm'] = False
+    obs_df['sample_id'] = [f's-{i}' for i in range(len(obs_df))]
+    obs_df.to_parquet(obs_path, index=False)
+    samples_df = pd.DataFrame([
+        dict(sample_id='s-0', condition_category='drug_exposure', perturbation='flucloxacillin', condition_drugs='flucloxacillin'),
+        dict(sample_id='s-1', condition_category='unperturbed', perturbation='', condition_drugs=''),
+    ])
+    samples_df.to_parquet(installed_data / 'samples.parquet', index=False)
+
+    enriched = capture_local_hitlist_evidence([SEQUENCE[:9]], ALLELES)
+    assert enriched['status'] == 'captured'
+    assert enriched['samples_context_attached'] is True
+    by_id = {r['provenance_id']: normalize_observation(r) for r in enriched['species_observations']['Homo sapiens']['rows']}
+    assert by_id['observed']['eligible'] is False
+    assert 'perturbed_condition' in by_id['observed']['exclusion_reasons']
+    assert by_id['donor-typed']['eligible'] is True

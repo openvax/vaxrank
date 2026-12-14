@@ -13,42 +13,49 @@ from .file_digest import file_sha256
 from .ms_evidence import _texts
 
 
+from hitlist.condition_categories import (
+    INTERVENTION_CONDITION_COLUMNS as _HITLIST_INTERVENTION_COLUMNS,
+    UNPERTURBED as _HITLIST_UNPERTURBED,
+    categorize_condition as _hitlist_categorize_condition,
+    classify_apm_perturbations as _hitlist_classify_apm_perturbations,
+)
+from hitlist.conditions import asserts_condition as _hitlist_asserts_condition
+
 RECORDS_COLUMN = 'hitlist_ms_records_json'
 
 _UNPERTURBED_CONDITION_CATEGORIES = frozenset({
-    '', 'unperturbed', 'baseline', 'control', 'untreated', 'unknown', 'unannotated',
+    '', _HITLIST_UNPERTURBED, 'baseline', 'control', 'untreated', 'unknown', 'unannotated',
 })
 _UNPERTURBED_PERTURBATION_TEXTS = frozenset({
-    '', 'none', 'unperturbed', 'untreated', 'control', 'baseline',
+    '', 'none', _HITLIST_UNPERTURBED, 'untreated', 'control', 'baseline',
 })
-_APM_PERTURBATION_KEYWORDS = (
-    'apm', 'hla-dm', 'hla_dm', 'hladm', 'erap', 'tap1', 'tap2', 'tapbp',
-    'tapasin', 'b2m', 'psmb', 'immunoproteasome', 'ifng', 'ifn-g', 'ifn_g',
-    'interferon', 'nlrc5', 'ciita', 'jak1', 'jak2', 'stat1',
-)
 _PERTURBATION_FACTOR_TYPES = frozenset({
     'drug', 'drug_treatment', 'chemical', 'perturbation', 'gene_perturbation',
     'genetic_perturbation', 'knockout', 'knockdown', 'crispr', 'sirna', 'shrna',
     'cytokine', 'cytokine_exposure', 'stimulus', 'treatment', 'apm_perturbation',
 })
-_INTERVENTION_CONDITION_COLUMNS = (
-    'condition_drugs',
-    'condition_cytokines',
-    'condition_knockout_genes',
-    'condition_knockdown_genes',
-    'condition_overexpression_genes',
-    'condition_genetic_variants',
-    'condition_transfection',
-    'condition_transduction',
-    'condition_infection',
-    'condition_stimulation',
-    'condition_antigen_exposure',
-)
+_INTERVENTION_CONDITION_COLUMNS = tuple(sorted(_HITLIST_INTERVENTION_COLUMNS))
 _EXPLICIT_PERTURBATION_COLUMNS = (
     'perturbation_type',
     'perturbation_agent',
     'perturbation_target',
     'drug_treatment',
+)
+_NON_POSITIVE_OUTCOME_STATUSES = frozenset({
+    'negative', 'not_detected', 'absent', 'below_threshold', 'non_positive',
+})
+_SOURCE_ORIGIN_FLAG_COLUMNS = (
+    'src_cancer',
+    'src_adjacent_to_tumor',
+    'src_activated_apc',
+    'src_healthy_tissue',
+    'src_healthy_thymus',
+    'src_healthy_reproductive',
+    'src_healthy_reproductive_female',
+    'src_healthy_reproductive_male',
+    'src_cell_line',
+    'src_ebv_lcl',
+    'src_ex_vivo',
 )
 
 
@@ -155,6 +162,11 @@ def normalize_observation(row):
         reasons.append('non_peptide_ligand')
     if row.get('is_potential_contaminant') is True:
         reasons.append('potential_contaminant')
+    if row.get('mhc_species_context_disagrees') is True:
+        reasons.append('species_context_disagrees')
+    outcome_status = text(row.get('ms_outcome_status') or row.get('outcome_status')).lower()
+    if outcome_status in _NON_POSITIVE_OUTCOME_STATUSES:
+        reasons.append('non_positive_ms_outcome')
     sample_attribution = text(row.get('sample_attribution'))
     if sample_attribution == 'elution_conditions_excluded':
         reasons.append('excluded_elution_condition')
@@ -162,17 +174,23 @@ def normalize_observation(row):
     perturbation = text(row.get('perturbation'))
     gene_perturbation = text(row.get('gene_perturbation'))
     cytokine_exposure = text(row.get('cytokine_exposure'))
+    condition_text = text(row.get('condition_text'))
+    condition_control = text(row.get('condition_control')).lower()
     apm_perturbed_raw = row.get('apm_perturbed')
     apm_perturbed = _is_truthy_flag(apm_perturbed_raw)
-    is_control_arm = _is_truthy_flag(row.get('is_control_arm'))
+    is_control_arm = _is_truthy_flag(row.get('is_control_arm')) or (
+        condition_control in ('vehicle', 'untreated')
+    )
     perturbation_texts = [
-        p for p in (perturbation, gene_perturbation, cytokine_exposure)
+        p for p in (perturbation, gene_perturbation, cytokine_exposure, condition_text)
         if p and p.lower() not in _UNPERTURBED_PERTURBATION_TEXTS
     ]
     intervention_fields = {}
     for col in _INTERVENTION_CONDITION_COLUMNS + _EXPLICIT_PERTURBATION_COLUMNS:
         raw_val = text(row.get(col))
         if not raw_val:
+            continue
+        if col in _HITLIST_INTERVENTION_COLUMNS and not _hitlist_asserts_condition(raw_val):
             continue
         tokens = [
             tok.strip() for tok in raw_val.split(';')
@@ -181,18 +199,22 @@ def normalize_observation(row):
         if tokens:
             intervention_fields[col] = '; '.join(tokens)
     all_perturbation_texts = perturbation_texts + list(intervention_fields.values())
+    apm_detected = apm_perturbed or any(
+        _hitlist_classify_apm_perturbations(*all_perturbation_texts).values()
+    )
+    if not condition_category and all_perturbation_texts:
+        inferred_cat = _hitlist_categorize_condition(
+            '; '.join(perturbation_texts) if perturbation_texts else None,
+            condition_columns=row,
+        )
+        if inferred_cat and inferred_cat != _HITLIST_UNPERTURBED:
+            condition_category = inferred_cat
     if intervention_fields:
-        if apm_perturbed or any(
-            any(kw in p.lower() for kw in _APM_PERTURBATION_KEYWORDS)
-            for p in all_perturbation_texts
-        ):
+        if apm_detected:
             reasons.append('apm_perturbed')
         reasons.append('perturbed_condition')
     elif not is_control_arm:
-        if apm_perturbed or any(
-            any(kw in p.lower() for kw in _APM_PERTURBATION_KEYWORDS)
-            for p in perturbation_texts
-        ):
+        if apm_detected:
             reasons.append('apm_perturbed')
         if ((condition_category and condition_category.lower() not in _UNPERTURBED_CONDITION_CATEGORIES)
                 or bool(perturbation_texts)):
@@ -298,15 +320,24 @@ def normalize_observation(row):
     for col, val in intervention_fields.items():
         result[col] = val
 
-    # Preserve source context and genotype uncertainty metadata when provided.
-    source_context = {
+    # Preserve source context, tissue/material origin flags, and genotype uncertainty.
+    source_context: dict[str, Any] = {
         key: text(row.get(key))
         for key in (
             'arm_id', 'condition_id', 'elution_condition_id',
             'cell_type', 'cell_line_name', 'arm_link_status',
+            'monoallelic_host', 'condition_status',
         )
         if text(row.get(key))
     }
+    origin_flags = [
+        col for col in _SOURCE_ORIGIN_FLAG_COLUMNS if _is_truthy_flag(row.get(col))
+    ]
+    if origin_flags:
+        source_context['source_origin_flags'] = origin_flags
+    ptm_raw = text(row.get('peptide_modifications') or row.get('peptide_modifications_raw'))
+    if ptm_raw:
+        source_context['peptide_modifications'] = ptm_raw
     if source_context:
         result['source_context'] = source_context
     genotype_uncertainty = text(row.get('genotype_uncertainty'))
@@ -342,7 +373,7 @@ def verified_package(directory, manifest_digest):
 def verified_evidence_store(directory, manifest_digest):
     """Open and verify a Hitlist EvidenceStore package once per manifest identity."""
     try:
-        from hitlist import EvidenceStore
+        from hitlist.evidence_store import EvidenceStore
     except ImportError as exc:
         raise ValueError(
             'Hitlist EvidenceStore packages require hitlist with EvidenceStore support'
@@ -366,8 +397,15 @@ def _query_store_df(store, evidence_type, *, where=None):
     return pd.DataFrame(list(result))
 
 
-def _summarize_coverage_diagnostics(normalized_rows, *, available_tables=(), unavailable_facets=()):
-    """Summarize lineage, attribution, and eligibility coverage for replay & audit."""
+def _summarize_coverage_diagnostics(
+    normalized_rows,
+    *,
+    available_tables=(),
+    unavailable_facets=(),
+    tcell_observation_count=0,
+    mhc_binding_observation_count=0,
+):
+    """Summarize lineage, attribution, origin, and eligibility coverage for replay & audit."""
     exclusion_counts = {}
     basis_counts = {}
     resolved_native = 0
@@ -377,6 +415,9 @@ def _summarize_coverage_diagnostics(normalized_rows, *, available_tables=(), una
     unique_native_units = set()
     unique_engineered_units = set()
     eligible = 0
+    healthy_tissue_count = 0
+    healthy_thymus_count = 0
+    cancer_count = 0
     for rec in normalized_rows:
         if rec.get('eligible') is True:
             eligible += 1
@@ -397,7 +438,14 @@ def _summarize_coverage_diagnostics(normalized_rows, *, available_tables=(), una
             unresolved += 1
         if rec.get('reuse_ids'):
             with_reuse += 1
-    return dict(
+        origin_flags = set((rec.get('source_context') or {}).get('source_origin_flags') or ())
+        if 'src_healthy_tissue' in origin_flags:
+            healthy_tissue_count += 1
+        if 'src_healthy_thymus' in origin_flags:
+            healthy_thymus_count += 1
+        if 'src_cancer' in origin_flags:
+            cancer_count += 1
+    summary = dict(
         total_observations=len(normalized_rows),
         eligible_observations=eligible,
         excluded_observations=len(normalized_rows) - eligible,
@@ -414,6 +462,17 @@ def _summarize_coverage_diagnostics(normalized_rows, *, available_tables=(), una
         available_tables=sorted(available_tables),
         unavailable_facets=sorted(unavailable_facets),
     )
+    if healthy_tissue_count or healthy_thymus_count or cancer_count:
+        summary['source_origin_counts'] = dict(
+            healthy_tissue=healthy_tissue_count,
+            healthy_thymus=healthy_thymus_count,
+            cancer=cancer_count,
+        )
+    if tcell_observation_count:
+        summary['tcell_observations'] = tcell_observation_count
+    if mhc_binding_observation_count:
+        summary['mhc_binding_observations'] = mhc_binding_observation_count
+    return summary
 
 
 def _capture_evidence_store_package(directory, digest, peptides, species):
@@ -426,13 +485,15 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
         )
     available_tables = [
         name for name in (
-            'mhc_positive_ms', 'assay_context', 'reviewed_lineage',
-            'arm_mhc_claim', 'arm_factor', 'arm_control_link',
+            'mhc_positive_ms', 'assay_context', 'gomez_assay_context_projection',
+            'curated_material_arm', 'reviewed_lineage', 'arm_mhc_claim',
+            'arm_factor', 'arm_control_link', 'mhc_binding',
+            'tcell_functional_peptide', 'tcell_multimer_peptide',
         )
         if name in bindings
     ]
     unavailable_facets = []
-    if 'assay_context' not in bindings:
+    if 'assay_context' not in bindings and 'gomez_assay_context_projection' not in bindings:
         unavailable_facets.append('assay_context')
     if 'reviewed_lineage' not in bindings:
         unavailable_facets.append('reviewed_lineage')
@@ -447,19 +508,34 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
     elif not obs_df.empty and 'peptide' in obs_df.columns:
         obs_df = obs_df.loc[obs_df['peptide'].isin(peptides)].copy()
 
-    ctx_by_obs = {}
-    if not obs_df.empty and 'assay_context' in bindings:
+    ctx_by_obs: dict[str, dict[str, Any]] = {}
+    if not obs_df.empty and 'observation_id' in obs_df.columns:
         obs_ids = set(obs_df['observation_id'].dropna().astype(str))
-        ctx_df = _query_store_df(store, 'assay_context')
-        if not ctx_df.empty and 'observation_id' in ctx_df.columns:
-            ctx_df = ctx_df.loc[ctx_df['observation_id'].astype(str).isin(obs_ids)]
-            for rec in json.loads(ctx_df.to_json(orient='records')):
-                ctx_by_obs[str(rec['observation_id'])] = rec
+        if 'assay_context' in bindings:
+            ctx_df = _query_store_df(store, 'assay_context')
+            if not ctx_df.empty and 'observation_id' in ctx_df.columns:
+                ctx_df = ctx_df.loc[ctx_df['observation_id'].astype(str).isin(obs_ids)]
+                for rec in json.loads(ctx_df.to_json(orient='records')):
+                    ctx_by_obs[str(rec['observation_id'])] = rec
+        if 'gomez_assay_context_projection' in bindings:
+            gomez_df = _query_store_df(store, 'gomez_assay_context_projection')
+            if not gomez_df.empty and 'observation_id' in gomez_df.columns:
+                gomez_df = gomez_df.loc[gomez_df['observation_id'].astype(str).isin(obs_ids)]
+                for rec in json.loads(gomez_df.to_json(orient='records')):
+                    ctx_by_obs.setdefault(str(rec['observation_id']), rec)
 
     arm_ids = {
         str(rec['arm_id']) for rec in ctx_by_obs.values()
         if rec.get('arm_id') is not None and str(rec['arm_id']).strip()
     }
+
+    material_arms_by_id = {}
+    if arm_ids and 'curated_material_arm' in bindings:
+        arm_df = _query_store_df(store, 'curated_material_arm')
+        if not arm_df.empty and 'arm_id' in arm_df.columns:
+            arm_df = arm_df.loc[arm_df['arm_id'].astype(str).isin(arm_ids)]
+            for rec in json.loads(arm_df.to_json(orient='records')):
+                material_arms_by_id[str(rec['arm_id'])] = rec
 
     lineage_by_arm = {}
     if arm_ids and 'reviewed_lineage' in bindings:
@@ -507,8 +583,8 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
         if ctx:
             arm_id = text_or_empty(ctx.get('arm_id'))
             for key in (
-                'arm_id', 'condition_id', 'elution_condition_id',
-                'sample_attribution', 'arm_link_status',
+                'arm_id', 'condition_id', 'elution_condition_id', 'condition_status',
+                'condition_control', 'sample_attribution', 'arm_link_status',
                 'cell_type', 'cell_line_name', 'donor_status', 'specimen_status',
                 'acquisition_status',
             ) + _INTERVENTION_CONDITION_COLUMNS + _EXPLICIT_PERTURBATION_COLUMNS:
@@ -520,6 +596,14 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
                 merged['cellular_mhc_genotype'] = ctx['cellular_mhc_genotype']
             elif ctx.get('candidate_mhc_set') is not None and not merged.get('candidate_mhc_set'):
                 merged['candidate_mhc_set'] = ctx['candidate_mhc_set']
+            elif ctx.get('sample_mhc') is not None and not merged.get('candidate_mhc_set'):
+                merged['candidate_mhc_set'] = ctx['sample_mhc']
+
+        mat_arm = material_arms_by_id.get(arm_id)
+        if mat_arm:
+            for key in ('condition_id', 'condition_text', 'condition_status'):
+                if mat_arm.get(key) is not None and not merged.get(key):
+                    merged[key] = mat_arm[key]
 
         # Apply reviewed arm MHC claims (experimental vs predicted, monoallelic host, genotype uncertainty).
         claims = mhc_claims_by_arm.get(arm_id, ())
@@ -635,6 +719,36 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
             rows_by_species[row_species].append(merged)
             normalized_for_diag.append(normalize_observation(merged))
 
+    # Capture optional curated T-cell and MHC-binding evidence separately from
+    # positive MS elution rows so MS scoring remains strictly elution-only while
+    # audits/dossiers can inspect Hitlist's T-cell and binding assay evidence.
+    tcell_observations = []
+    for tcell_table, tcell_modality in (
+        ('tcell_functional_peptide', 'functional'),
+        ('tcell_multimer_peptide', 'multimer'),
+    ):
+        if tcell_table not in bindings:
+            continue
+        tdf = _query_store_df(store, tcell_table)
+        pep_col = 'peptide_sequence' if 'peptide_sequence' in tdf.columns else 'peptide'
+        if tdf.empty or pep_col not in tdf.columns:
+            continue
+        tdf = tdf.loc[tdf[pep_col].isin(peptides)]
+        for rec in json.loads(tdf.to_json(orient='records')):
+            rec['tcell_modality'] = tcell_modality
+            rec['peptide'] = rec.get('peptide') or rec.get('peptide_sequence')
+            tcell_observations.append(rec)
+
+    mhc_binding_observations = []
+    if 'mhc_binding' in bindings:
+        bdf = _query_store_df(store, 'mhc_binding')
+        pep_col = 'peptide_sequence' if 'peptide_sequence' in bdf.columns else 'peptide'
+        if not bdf.empty and pep_col in bdf.columns:
+            bdf = bdf.loc[bdf[pep_col].isin(peptides)]
+            for rec in json.loads(bdf.to_json(orient='records')):
+                rec['peptide'] = rec.get('peptide') or rec.get('peptide_sequence')
+                mhc_binding_observations.append(rec)
+
     if file_sha256(directory / 'manifest.json') != digest:
         raise ValueError('Hitlist package changed during capture')
 
@@ -643,8 +757,10 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
         normalized_for_diag,
         available_tables=available_tables,
         unavailable_facets=unavailable_facets,
+        tcell_observation_count=len(tcell_observations),
+        mhc_binding_observation_count=len(mhc_binding_observations),
     )
-    return dict(
+    payload = dict(
         schema_version=2,
         hitlist_version=version('hitlist'),
         status='captured',
@@ -664,6 +780,11 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
             for species_name, rows in rows_by_species.items()
         },
     )
+    if tcell_observations:
+        payload['tcell_observations'] = tcell_observations
+    if mhc_binding_observations:
+        payload['mhc_binding_observations'] = mhc_binding_observations
+    return payload
 
 
 def capture_package(directory, sequences, alleles):
