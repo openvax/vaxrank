@@ -936,3 +936,167 @@ def test_annotation_only_ms_uses_query_scope_and_reported_restriction():
     assert counts['unique_emitted_windows_with_score_gain'] == 0
     wrong_species = captured_summaries({'hitlist_local_queries': [query]}, {}, ['H2-K*b'])
     assert wrong_species['GILGFVFTL']['unavailable']
+
+
+def test_hitlist_2131_condition_categories_origin_flags_and_evidence_store_tables(tmp_path, monkeypatch):
+    """Catch-up with Hitlist 2.119+/2.131 schema: canonical condition_categories APM
+    gating, species-context disagreement & non-positive outcome exclusions, tissue
+    origin flags, curated_material_arm / gomez_assay_context_projection joins, and
+    separate capture of T-cell & MHC-binding EvidenceStore tables."""
+    import warnings
+    import vaxrank.ms_lookup as ms_lookup
+
+    base = dict(
+        peptide='GILGFVFTL',
+        has_ptm=False,
+        is_non_peptide_ligand=False,
+        is_potential_contaminant=False,
+        mhc_species='Homo sapiens',
+        mhc_class='I',
+        mhc_restriction=A,
+        restriction_evidence='monoallelic',
+        is_monoallelic=True,
+        pmid='12345678',
+    )
+
+    # 1. Hitlist canonical APM classifier catches SPPL3/PDIA3/TAPBPR without hand-rolled keywords.
+    sppl3 = ms_lookup.normalize_observation(dict(base, perturbation='SPPL3 CRISPR KO'))
+    assert sppl3['eligible'] is False
+    assert 'apm_perturbed' in sppl3['exclusion_reasons']
+    assert 'perturbed_condition' in sppl3['exclusion_reasons']
+    assert sppl3['condition_category'] == 'SPPL3_perturbation'
+
+    # 2. Vehicle control without active interventions stays eligible; active drug overrides control.
+    veh = ms_lookup.normalize_observation(dict(base, condition_control='vehicle', condition_category='drug_exposure'))
+    assert veh['eligible'] is True
+    assert veh['is_control_arm'] is True
+    veh_drug = ms_lookup.normalize_observation(dict(base, condition_control='vehicle', condition_drugs='flucloxacillin'))
+    assert veh_drug['eligible'] is False
+    assert 'perturbed_condition' in veh_drug['exclusion_reasons']
+
+    # 3. mhc_species_context_disagrees and non-positive ms_outcome_status are excluded loudly.
+    disagree = ms_lookup.normalize_observation(dict(base, mhc_species_context_disagrees=True))
+    assert disagree['eligible'] is False
+    assert 'species_context_disagrees' in disagree['exclusion_reasons']
+
+    neg_ms = ms_lookup.normalize_observation(dict(base, ms_outcome_status='not_detected'))
+    assert neg_ms['eligible'] is False
+    assert 'non_positive_ms_outcome' in neg_ms['exclusion_reasons']
+
+    # 4. Source origin flags (healthy tissue / thymus / cancer) and monoallelic_host preserved.
+    healthy = ms_lookup.normalize_observation(
+        dict(base, src_healthy_tissue=True, src_healthy_thymus=True, monoallelic_host='B721.221')
+    )
+    assert healthy['eligible'] is True
+    assert healthy['source_context']['monoallelic_host'] == 'B721.221'
+    assert set(healthy['source_context']['source_origin_flags']) == {
+        'src_healthy_tissue', 'src_healthy_thymus',
+    }
+
+    # 5. verified_evidence_store imports EvidenceStore from hitlist.evidence_store without DeprecationWarning.
+    from hitlist.evidence_store import EvidenceStore
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', DeprecationWarning)
+        manifest = {'schema_version': 40, 'package_family': 'external'}
+        pkg = _write_fake_store_dir(tmp_path, manifest)
+        monkeypatch.setattr(EvidenceStore, 'open', classmethod(lambda cls, p: _FakeEvidenceStore(manifest, {})))
+        ms_lookup.verified_evidence_store.cache_clear()
+        ms_lookup.verified_evidence_store(str(pkg), ms_lookup.file_sha256(pkg / 'manifest.json'))
+    assert not [w for w in caught if 'EvidenceStore' in str(w.message)]
+
+    # 6. EvidenceStore joins curated_material_arm + gomez_assay_context_projection and
+    # captures tcell_functional_peptide / tcell_multimer_peptide / mhc_binding separately.
+    manifest2 = {'schema_version': 40, 'package_family': 'gomez_arm_projection'}
+    pkg2 = _write_fake_store_dir(tmp_path / 'store2', manifest2)
+    tables = {
+        'mhc_positive_ms': pd.DataFrame([
+            dict(
+                observation_id='obs-gomez-1',
+                peptide_sequence='GILGFVFTL',
+                has_ptm=False,
+                is_non_peptide_ligand=False,
+                is_potential_contaminant=False,
+                source_dataset='gomez_2024',
+                source_pmid='38000001',
+                peptide_mhc_restriction=A,
+                restriction_evidence='experimental',
+                src_cancer=True,
+            ),
+            dict(
+                observation_id='obs-arm-ko',
+                peptide_sequence='GILGFVFTL',
+                has_ptm=False,
+                is_non_peptide_ligand=False,
+                is_potential_contaminant=False,
+                source_dataset='hap1_2025',
+                source_pmid='39000001',
+                peptide_mhc_restriction=A,
+                restriction_evidence='experimental',
+            ),
+        ]),
+        'gomez_assay_context_projection': pd.DataFrame([
+            dict(
+                observation_id='obs-gomez-1',
+                arm_id='arm-gomez-wt',
+                sample_attribution='linked',
+                condition_id='wt_baseline',
+                condition_status='unperturbed',
+                sample_mhc=A,
+            ),
+        ]),
+        'assay_context': pd.DataFrame([
+            dict(observation_id='obs-arm-ko', arm_id='arm-sppl3-ko', arm_link_status='linked'),
+        ]),
+        'curated_material_arm': pd.DataFrame([
+            dict(
+                arm_id='arm-sppl3-ko',
+                condition_id='sppl3_ko',
+                condition_text='SPPL3 knockout',
+                condition_status='perturbed',
+            ),
+        ]),
+        'tcell_functional_peptide': pd.DataFrame([
+            dict(
+                source_assay_id='iedb-tcell-1',
+                peptide_sequence='GILGFVFTL',
+                assay_method='ELISPOT',
+                qualitative_result='Positive',
+                peptide_mhc_restriction=A,
+            ),
+        ]),
+        'tcell_multimer_peptide': pd.DataFrame([
+            dict(
+                source_assay_id='iedb-multimer-1',
+                peptide_sequence='GILGFVFTL',
+                assay_method='multimer/tetramer',
+                qualitative_result='Positive',
+                peptide_mhc_restriction=A,
+            ),
+        ]),
+        'mhc_binding': pd.DataFrame([
+            dict(
+                observation_id='bind-1',
+                peptide_sequence='GILGFVFTL',
+                endpoint='IC50',
+                quantitative_value=12.5,
+                measurement_unit='nM',
+                peptide_mhc_restriction=A,
+            ),
+        ]),
+    }
+    monkeypatch.setattr(ms_lookup, 'verified_evidence_store', lambda d, h: _FakeEvidenceStore(manifest2, tables))
+    ev = ms_lookup.capture_package(pkg2, ['GILGFVFTL'], [A])
+    # MS elution rows carry curated_material_arm perturbation gating and gomez projection context.
+    ms_rows = {r['observation_id']: ms_lookup.normalize_observation(r) for r in ev['species_observations']['Homo sapiens']['rows']}
+    assert ms_rows['obs-gomez-1']['eligible'] is True
+    assert ms_rows['obs-gomez-1']['source_context']['source_origin_flags'] == ['src_cancer']
+    assert ms_rows['obs-arm-ko']['eligible'] is False
+    assert 'apm_perturbed' in ms_rows['obs-arm-ko']['exclusion_reasons']
+    # T-cell and binding evidence captured separately without inflating MS observations.
+    assert len(ev['tcell_observations']) == 2
+    assert {r['tcell_modality'] for r in ev['tcell_observations']} == {'functional', 'multimer'}
+    assert len(ev['mhc_binding_observations']) == 1
+    diag = ev['coverage_diagnostics']
+    assert diag['tcell_observations'] == 2
+    assert diag['mhc_binding_observations'] == 1
+    assert diag['source_origin_counts']['cancer'] == 1

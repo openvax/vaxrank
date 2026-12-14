@@ -45,19 +45,40 @@ def capture_local_hitlist_evidence(sequences, alleles):
             return evidence
         metadata_path = dataset_path('observations_meta.json')
         metadata = metadata_path.read_bytes()
+        samples_path = dataset_path('samples.parquet')
+        has_samples = samples_path.exists()
+        samples_before = samples_path.stat() if has_samples else None
         before = path.stat()
+        if has_samples:
+            from hitlist.bundle_tables import attach_sample_context
         for name in species:
             frame = load_ms_observations(peptide=peptides, species=name)
+            if has_samples:
+                frame = attach_sample_context(frame, compute_if_missing=False)
             evidence['species_observations'][name] = dict(
                 columns=list(frame.columns), rows=json.loads(frame.to_json(orient='records') or '[]'))
         after = path.stat()
+        samples_after = samples_path.stat() if has_samples and samples_path.exists() else None
         if (metadata != metadata_path.read_bytes()
                 or (before.st_ino, before.st_size, before.st_mtime_ns)
                 != (after.st_ino, after.st_size, after.st_mtime_ns)
+                or (
+                    has_samples
+                    and (
+                        samples_after is None
+                        or samples_before is None
+                        or (samples_before.st_ino, samples_before.st_size, samples_before.st_mtime_ns)
+                        != (samples_after.st_ino, samples_after.st_size, samples_after.st_mtime_ns)
+                    )
+                )
                 or observations_cache_is_current() is not True):
             raise ValueError('Hitlist data changed during evidence capture; retry with a stable dataset')
-        evidence.update(status='captured', index_metadata=json.loads(metadata),
-                        index_metadata_sha256=hashlib.sha256(metadata).hexdigest())
+        evidence.update(
+            status='captured',
+            index_metadata=json.loads(metadata),
+            index_metadata_sha256=hashlib.sha256(metadata).hexdigest(),
+            samples_context_attached=has_samples,
+        )
     return evidence
 
 

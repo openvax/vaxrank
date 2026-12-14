@@ -6,9 +6,10 @@ datacache>=1.38.0,<2.0.0
 argcomplete>=3  # Shell tab completion for console scripts
 # 0.15.6 coordinates runtime and distribution versions for osteosarc evidence provenance.
 osteosarc>=0.15.6,<0.16
-# 2.3.0 supplies HLA Ligand Atlas predicted-restriction provenance, Abelin MAPTAC arms,
-# DLBCL supplements, flat elution/perturbation columns, and fetch() preflight.
-hitlist>=2.3.0,<3
+# 2.119.1 supplies canonical hitlist.evidence_store.EvidenceStore (v40),
+# hitlist.condition_categories, samples.parquet attach_sample_context, and
+# curated T-cell / binding / arm condition tables.
+hitlist>=2.119.1,<3
 # 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
 # Genome.transcript_to_gene_map().
 pyensembl>=2.45.0,<3.0.0
