@@ -385,20 +385,23 @@ def effective_kind_support(df, kind_support=None):
     Offline replay of saved native TSVs has no live ``TopiaryPredictor`` to
     provide ``kind_support``, so allele-free ``immunogenicity`` models like
     ``Calis`` would otherwise trigger Topiary's missing-allele warning.
+    Returns ``kind_support`` unmodified (preserving identity) when no extra
+    entries are needed.
     """
-    merged = {k: dict(v) for k, v in (kind_support or {}).items()}
     if df is None or df.empty or "prediction_method_name" not in df.columns:
-        return merged or None
+        return kind_support
     methods = {
         str(m).strip().lower()
         for m in df["prediction_method_name"].dropna().unique()
         if str(m).strip()
     }
-    if "calis" in methods and not any(k.lower() == "calis" for k in merged):
-        merged["calis"] = {
-            "immunogenicity": {"mhc_dependence": "none", "mhc_class": "I"},
-        }
-    return merged or None
+    if "calis" not in methods or any(k.lower() == "calis" for k in (kind_support or ())):
+        return kind_support
+    merged = {k: dict(v) for k, v in (kind_support or {}).items()}
+    merged["calis"] = {
+        "immunogenicity": {"mhc_dependence": "none", "mhc_class": "I"},
+    }
+    return merged
 
 
 def score_predictions(epitopes, cfg, *, topiary_df=None,
