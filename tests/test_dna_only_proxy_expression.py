@@ -637,7 +637,7 @@ def test_patient_bulk_expression_rolls_up_kallisto_and_salmon_transcripts(tmp_pa
         encoding="utf-8",
     )
     # Without genome, plain ENST* must fail loudly instead of silently returning 0 lookups
-    with pytest.raises(ValueError, match="transcript-level IDs"):
+    with pytest.raises(ValueError, match="Failed to map 3 transcript target.*mass=51.25"):
         PatientBulkExpressionLookup(quant_sf)
 
     tx_map = {
@@ -715,7 +715,7 @@ def test_transcript_rollup_and_gene_lookup_regressions_1074_to_1078(tmp_path):
         "CUSTOM_UNMAPPED_TX\t90\n",
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="failed to map 1 target.*90 TPM"):
+    with pytest.raises(ValueError, match="Failed to map 1 transcript target.*mass=90"):
         rollup_transcript_tpm_to_gene(partial_unmapped, tmp_path / "dropped.tsv")
 
     # #1076: Unmapped custom targets in rollup_transcript_tpm_to_gene fail loudly
@@ -723,7 +723,7 @@ def test_transcript_rollup_and_gene_lookup_regressions_1074_to_1078(tmp_path):
     custom_tx = tmp_path / "custom_tx.tsv"
     custom_tx.write_text("target_id\ttpm\nTX001\t11\nTX002\t21\n", encoding="utf-8")
     out_1076 = tmp_path / "out_1076.tsv"
-    with pytest.raises(ValueError, match="failed to map 2 target.*32 TPM"):
+    with pytest.raises(ValueError, match="Failed to map 2 transcript target.*mass=32"):
         rollup_transcript_tpm_to_gene(custom_tx, out_1076)
     assert not out_1076.exists()
 
@@ -846,6 +846,51 @@ def test_patient_bulk_expression_blank_primary_id_and_numeric_id_preservation_10
     ok_entry = ok_override.lookup(gene_name="TEST")
     assert ok_entry is not None and ok_entry.tpm == pytest.approx(41.0)
     assert ok_entry.normalization == "TPM"
+
+
+def test_patient_bulk_expression_topiary_formats_gzip_ntpm_and_hygiene(tmp_path):
+    """Topiary 6.1.0 delegation supports RSEM isoforms, piscem, gzipped tables,
+    nTPM normalization, negative-TPM filtering, and literal NA token cleanup."""
+    import gzip
+    from vaxrank.proxy_expression import (
+        PatientBulkExpressionLookup,
+        rollup_transcript_tpm_to_gene,
+    )
+
+    # 1. RSEM isoforms.results additive roll-up via topiary.rna.load_gene_expression
+    rsem_iso = tmp_path / "sample.isoforms.results"
+    rsem_iso.write_text(
+        "transcript_id\tgene_id\tlength\teffective_length\texpected_count\tTPM\tFPKM\tIsoPct\n"
+        "ENST00000269305.9\tENSG00000141510.17\t2579\t2400\t400\t14.5\t10.0\t60.0\n"
+        "ENST00000413465.6\tENSG00000141510.17\t1900\t1700\t180\t5.5\t3.0\t40.0\n",
+        encoding="utf-8",
+    )
+    rsem_lookup = PatientBulkExpressionLookup(rsem_iso)
+    assert rsem_lookup.rolled_up_from_transcripts is True
+    assert rsem_lookup.source_format == "rsem_transcript"
+    tp53 = rsem_lookup.lookup(gene_id="ENSG00000141510")
+    assert tp53 is not None and tp53.tpm == pytest.approx(20.0)
+
+    # 2. Gzipped table + nTPM normalization + negative value filtering + literal NA symbol cleanup
+    gz_path = tmp_path / "patient_ntpm.tsv.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as handle:
+        handle.write(
+            "gene_id\tgene_symbol\tnTPM\n"
+            "ENSG00000141510.17\tNA\t25.0\n"
+            "ENSG00000157764.14\tBRAF\t-4.0\n"
+        )
+    gz_lookup = PatientBulkExpressionLookup(gz_path)
+    assert gz_lookup.normalization == "nTPM"
+    tp53_gz = gz_lookup.lookup(gene_id="ENSG00000141510")
+    assert tp53_gz is not None and tp53_gz.tpm == pytest.approx(25.0)
+    assert gz_lookup.lookup(gene_name="NA") is None
+    assert gz_lookup.lookup(gene_id="ENSG00000157764") is None
+
+    # 3. rollup_transcript_tpm_to_gene rejects a plain gene-level table loudly
+    gene_only = tmp_path / "gene_only.tsv"
+    gene_only.write_text("gene_id\ttpm\nENSG00000141510\t15.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="requires a transcript-level"):
+        rollup_transcript_tpm_to_gene(gene_only, tmp_path / "should_not_exist.tsv")
 
 
 def test_effective_expression_dsl_combines_rna_reads_and_dna_only_bulk_tpm():
