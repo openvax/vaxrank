@@ -65,7 +65,7 @@ HELP_TOPICS = {
         "RNA", "Determine coding sequence from RNA",
         "Translation from cDNA to protein sequence",
         "Protein sequences (grouping equivalent translations)", "Filtering",
-        "Matched germline", "Read phasing")),
+        "Matched germline", "Read phasing", "Parallel execution")),
     "cta": ("patient cancer-testis antigen expression input",
             ("Patient CTA expression input",)),
     "predict": ("MHC / T-cell epitope prediction and scoring", (
@@ -167,7 +167,9 @@ def topic_help(topic):
     formatter = parser._get_formatter()
     formatter.add_text("vaxrank help %s: %s" % (topic, description))
     for title in titles:
-        group = groups[title]
+        group = groups.get(title)
+        if group is None:
+            continue
         formatter.start_section(title)
         formatter.add_text(group.description)
         formatter.add_arguments(group._group_actions)

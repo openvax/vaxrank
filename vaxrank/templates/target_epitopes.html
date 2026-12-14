@@ -33,7 +33,22 @@
 <div>Pepsickle max internal: {{ row['Processing: max internal'] }}</div>
 <div>Cleavage composite: {{ row['Processing: combined'] }}</div>
 {% elif 'Processing: C-term' in row %}<div class="note">Pepsickle: unassessed for this occurrence.</div>{% endif %}
-{% if row.get('Presentation score', '—') == '—' and row.get('Integrated processing score', '—') == '—' and 'Processing: C-term' not in row %}<span class="note">No results recorded</span>{% endif %}
+{% if row.get('Stability', '—') != '—' %}
+<div>Stability: {{ row['Stability'] | e }}</div>
+{% endif %}
+{% if row.get('Immunogenicity', '—') != '—' %}
+<div>Immunogenicity: {{ row['Immunogenicity'] | e }}</div>
+{% endif %}
+{% if row.get('WT immunogenicity', '—') != '—' %}
+<div>WT immunogenicity: {{ row['WT immunogenicity'] | e }}</div>
+{% endif %}
+{% if row.get('Foreignness', '—') != '—' %}
+<div>Foreignness: {{ row['Foreignness'] | e }}</div>
+{% endif %}
+{% if row.get('WT foreignness', '—') != '—' %}
+<div>WT foreignness: {{ row['WT foreignness'] | e }}</div>
+{% endif %}
+{% if row.get('Presentation score', '—') == '—' and row.get('Integrated processing score', '—') == '—' and 'Processing: C-term' not in row and row.get('Stability', '—') == '—' and row.get('Immunogenicity', '—') == '—' and row.get('Foreignness', '—') == '—' %}<span class="note">No results recorded</span>{% endif %}
 </td>
 </tr>{% endfor %}</tbody>
 </table>

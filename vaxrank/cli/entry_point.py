@@ -2648,13 +2648,24 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         from topiary import TopiaryPredictor
         mhc_predictor = TopiaryPredictor(models=predictors_list)
         logger.info(
-            "Running %d MHC predictors: %s. Each (peptide, allele) "
-            "lands in the report once per predictor; combine them via "
+            "Running %d MHC/epitope predictors: %s. Combine scores opt-in via "
             "``epitopes.score_expr`` (e.g. "
-            "``affinity[mhcflurry] * 0.5 + affinity[netmhcpan] * 0.5``).",
+            "``affinity[mhcflurry] * 0.5 + affinity[netmhcpan] * 0.5``, "
+            "``peptide_view(immunogenicity[calis].score)``, or "
+            "``peptide_view(foreignness[weirdo].score)``).",
             len(predictors_list),
             [getattr(p, '__class__', type(p)).__name__
              for p in predictors_list])
+
+    from ..epitope_logic import validate_candidate_models
+    from ..input_scope import InputScope, resolve_host_scope
+
+    host_taxon_id = (
+        resolve_host_scope(InputScope(), variants.genome).host_taxon_id
+        if getattr(variants, 'genome', None) is not None
+        else None
+    )
+    validate_candidate_models(mhc_predictor, host_taxon_id=host_taxon_id)
 
     capture_native = epitope_dataset is None and any(getattr(args, name, None) for name in (
         'output_epitopes', 'output_antigens', 'output_ascii_report', 'output_html_report', 'output_pdf_report'))

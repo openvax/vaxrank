@@ -204,7 +204,60 @@ def epitope_report_row_inputs(epitope):
                 key,
                 EpitopeReportRowInput(prediction, allele),
             )
+    if not row_inputs_by_key:
+        for kind in ('pMHC_stability', 'immunogenicity', 'foreignness'):
+            for prediction in predictions:
+                if prediction.kind != kind:
+                    continue
+                alleles = (
+                    (cells.text(prediction.allele),)
+                    if cells.text(prediction.allele)
+                    else (epitope.patient_alleles or ("",))
+                )
+                for allele in alleles:
+                    key = (
+                        allele,
+                        prediction.predictor_name,
+                        prediction.predictor_version,
+                    )
+                    row_inputs_by_key.setdefault(
+                        key,
+                        EpitopeReportRowInput(prediction, allele),
+                    )
     return tuple(row_inputs_by_key.values())
+
+
+def format_supplementary_prediction_summary(peptide_obj, kind, row_allele):
+    """Format immunogenicity, foreignness, or stability predictions for one report row."""
+    if peptide_obj is None:
+        return '—'
+    parts = []
+    seen = set()
+    for pred in peptide_obj.predictions_flat():
+        if pred.kind != kind:
+            continue
+        pred_allele = cells.text(pred.allele)
+        if pred_allele and row_allele and pred_allele != row_allele:
+            continue
+        name = pred.predictor_name or kind
+        score = finite_prediction_value(pred.score)
+        value = finite_prediction_value(pred.value)
+        pr = finite_prediction_value(pred.percentile_rank)
+        if kind == 'pMHC_stability' and value is not None:
+            metric = '%.2fh' % value
+        elif score is not None:
+            metric = '%.3f' % score
+        elif value is not None:
+            metric = '%.3f' % value
+        else:
+            continue
+        if pr is not None:
+            metric = '%s (%.1f%%)' % (metric, pr)
+        label = '%s: %s' % (name, metric)
+        if label not in seen:
+            seen.add(label)
+            parts.append(label)
+    return '; '.join(parts) if parts else '—'
 
 
 class TemplateDataCreator(object):
@@ -770,7 +823,9 @@ class TemplateDataCreator(object):
 
     def epitope_data(self, epitope, prediction, include_processing=False,
                      include_additional_prediction_axes=False, allele=None,
-                     include_comparison=False):
+                     include_comparison=False, include_immunogenicity=False,
+                     include_wt_immunogenicity=False, include_foreignness=False,
+                     include_wt_foreignness=False, include_stability=False):
         """Returns an OrderedDict with epitope data for one
         (CandidateEpitope, mutant Prediction) row.
 
@@ -854,23 +909,29 @@ class TemplateDataCreator(object):
                 evidence.get('prediction_state', '').replace('_', ' ') if evidence else '')
         if include_additional_prediction_axes:
             presentation = None
+            sibling_presentation = None
             antigen_processing = None
             for related in epitope.predictions_flat():
-                if (
-                    related.predictor_name != prediction.predictor_name
-                    or related.predictor_version != prediction.predictor_version
-                ):
-                    continue
+                same_model = (
+                    related.predictor_name == prediction.predictor_name
+                    and related.predictor_version == prediction.predictor_version
+                )
                 if (
                     related.kind == 'pMHC_presentation'
                     and related.allele == row_allele
                 ):
-                    presentation = related
+                    if same_model:
+                        presentation = related
+                    elif sibling_presentation is None:
+                        sibling_presentation = related
                 elif (
-                    related.kind == 'antigen_processing'
+                    same_model
+                    and related.kind == 'antigen_processing'
                     and not related.allele
                 ):
                     antigen_processing = related
+            if presentation is None:
+                presentation = sibling_presentation
             epitope_data['Presentation score'] = (
                 '%.3f' % presentation.score
                 if presentation is not None else '—')
@@ -883,6 +944,21 @@ class TemplateDataCreator(object):
             epitope_data['Integrated processing score'] = (
                 '%.3f' % antigen_processing.score
                 if antigen_processing is not None else '—')
+        if include_stability:
+            epitope_data['Stability'] = format_supplementary_prediction_summary(
+                epitope, 'pMHC_stability', row_allele)
+        if include_immunogenicity:
+            epitope_data['Immunogenicity'] = format_supplementary_prediction_summary(
+                epitope, 'immunogenicity', row_allele)
+        if include_wt_immunogenicity:
+            epitope_data['WT immunogenicity'] = format_supplementary_prediction_summary(
+                epitope.reference_comparator, 'immunogenicity', row_allele)
+        if include_foreignness:
+            epitope_data['Foreignness'] = format_supplementary_prediction_summary(
+                epitope, 'foreignness', row_allele)
+        if include_wt_foreignness:
+            epitope_data['WT foreignness'] = format_supplementary_prediction_summary(
+                epitope.reference_comparator, 'foreignness', row_allele)
         if include_processing:
             # Column headers are predictor-agnostic ("Processing: …")
             # so a future per-position predictor (NetChop, PAProC)
@@ -1513,6 +1589,28 @@ class TemplateDataCreator(object):
                         'pMHC_presentation', 'antigen_processing'}
                     for epitope in vaccine_peptide.target_epitopes
                     for prediction in epitope.predictions_flat())
+                any_stability = any(
+                    prediction.kind == 'pMHC_stability'
+                    for epitope in vaccine_peptide.target_epitopes
+                    for prediction in epitope.predictions_flat())
+                any_immunogenicity = any(
+                    prediction.kind == 'immunogenicity'
+                    for epitope in vaccine_peptide.target_epitopes
+                    for prediction in epitope.predictions_flat())
+                any_wt_immunogenicity = any(
+                    prediction.kind == 'immunogenicity'
+                    for epitope in vaccine_peptide.target_epitopes
+                    if epitope.reference_comparator is not None
+                    for prediction in epitope.reference_comparator.predictions_flat())
+                any_foreignness = any(
+                    prediction.kind == 'foreignness'
+                    for epitope in vaccine_peptide.target_epitopes
+                    for prediction in epitope.predictions_flat())
+                any_wt_foreignness = any(
+                    prediction.kind == 'foreignness'
+                    for epitope in vaccine_peptide.target_epitopes
+                    if epitope.reference_comparator is not None
+                    for prediction in epitope.reference_comparator.predictions_flat())
 
                 epitopes = []
                 any_patient_comparison = any(e.comparison_evidence is not None
@@ -1529,7 +1627,13 @@ class TemplateDataCreator(object):
                             include_processing=any_processing,
                             include_additional_prediction_axes=(
                                 any_additional_prediction_axes),
-                            allele=row_input.allele, include_comparison=any_patient_comparison)
+                            allele=row_input.allele,
+                            include_comparison=any_patient_comparison,
+                            include_immunogenicity=any_immunogenicity,
+                            include_wt_immunogenicity=any_wt_immunogenicity,
+                            include_foreignness=any_foreignness,
+                            include_wt_foreignness=any_wt_foreignness,
+                            include_stability=any_stability)
                         epitopes.append(row)
                         epitope_displays.append(epitope_display(
                             e, vaccine_peptide.antigen, row, row_input.prediction))

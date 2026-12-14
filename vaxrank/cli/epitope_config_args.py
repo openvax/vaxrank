@@ -109,6 +109,19 @@ def add_epitope_prediction_args(arg_parser : argparse.ArgumentParser):
         metavar="METHOD",
         help="Method name to use for unqualified pMHC_presentation DSL "
              "references.")
+    default_method_args.add_argument(
+        "--default-immunogenicity-predictor",
+        default=None,
+        metavar="METHOD",
+        help="Method name to use for unqualified immunogenicity DSL "
+             "references when multiple immunogenicity models are present "
+             "(e.g. 'calis', 'prime', 'bigmhc_im', 'deepimmuno', 'tlimmuno2').")
+    default_method_args.add_argument(
+        "--default-foreignness-predictor",
+        default=None,
+        metavar="METHOD",
+        help="Method name to use for unqualified foreignness DSL "
+             "references (e.g. 'weirdo').")
 
 
 def epitope_config_from_args(args: argparse.Namespace, merged_config=None) -> "EpitopeConfig":
@@ -160,13 +173,15 @@ def epitope_config_from_args(args: argparse.Namespace, merged_config=None) -> "E
             raise ValueError("With a selection_policy, override epitopes.selection_policy.score_by instead of --scoring-mode")
         epitope_config_kwargs["scoring_mode"] = args.scoring_mode
 
-    # Merge CLI --default-{affinity,stability,presentation}-predictor
+    # Merge CLI --default-{affinity,stability,presentation,immunogenicity,foreignness}-predictor
     # into default_methods. CLI values override YAML.
     cli_defaults = {}
     for cli_attr, kind in (
         ("default_affinity_predictor", "pMHC_affinity"),
         ("default_stability_predictor", "pMHC_stability"),
         ("default_presentation_predictor", "pMHC_presentation"),
+        ("default_immunogenicity_predictor", "immunogenicity"),
+        ("default_foreignness_predictor", "foreignness"),
     ):
         val = getattr(args, cli_attr, None)
         if val is not None:
@@ -190,5 +205,6 @@ def has_epitope_config_overrides(args, merged_config):
             "min_epitope_score", "scoring_mode", "allele_free_evidence",
             "allele_selection_axis", "default_affinity_predictor",
             "default_stability_predictor", "default_presentation_predictor",
+            "default_immunogenicity_predictor", "default_foreignness_predictor",
             "comparison_reference", "patient_background_baseline",
             "cta_sequence_bundle", "cta_target_policy"))

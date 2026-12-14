@@ -500,6 +500,7 @@ class Peptide(DataclassSerializable):
     def best_presentation(self): return self.best('pMHC_presentation')
     def best_stability(self): return self.best('pMHC_stability')
     def best_immunogenicity(self): return self.best('immunogenicity')
+    def best_foreignness(self): return self.best('foreignness')
     def best_cleavage(self): return self.best('proteasome_cleavage')
     def best_antigen_processing(self): return self.best('antigen_processing')
 
