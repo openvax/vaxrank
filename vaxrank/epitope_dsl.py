@@ -84,6 +84,19 @@ _METHOD_KIND_MAP = {
     "mhcflurry": "pMHC_affinity",
     "netmhcpan": "pMHC_affinity",
     "netmhcstabpan": "pMHC_stability",
+    "bigmhc_el": "pMHC_presentation",
+    "bigmhc-el": "pMHC_presentation",
+    "bigmhc_im": "immunogenicity",
+    "bigmhc-im": "immunogenicity",
+    "caphla_ba": "pMHC_affinity",
+    "caphla-ba": "pMHC_affinity",
+    "caphla_el": "pMHC_presentation",
+    "caphla-el": "pMHC_presentation",
+    "calis": "immunogenicity",
+    "prime": "immunogenicity",
+    "deepimmuno": "immunogenicity",
+    "tlimmuno2": "immunogenicity",
+    "weirdo": "foreignness",
     # pVACseq aggregates across predictors without naming one; treat it as
     # a generic affinity predictor so default DSL nodes light up.
     "pvacseq": "pMHC_affinity",
@@ -366,6 +379,28 @@ def genotype_lookup(epitopes, group_columns):
     return lookup
 
 
+def effective_kind_support(df, kind_support=None):
+    """Merge caller ``kind_support`` with known allele-free predictors present in ``df``.
+
+    Offline replay of saved native TSVs has no live ``TopiaryPredictor`` to
+    provide ``kind_support``, so allele-free ``immunogenicity`` models like
+    ``Calis`` would otherwise trigger Topiary's missing-allele warning.
+    """
+    merged = {k: dict(v) for k, v in (kind_support or {}).items()}
+    if df is None or df.empty or "prediction_method_name" not in df.columns:
+        return merged or None
+    methods = {
+        str(m).strip().lower()
+        for m in df["prediction_method_name"].dropna().unique()
+        if str(m).strip()
+    }
+    if "calis" in methods and not any(k.lower() == "calis" for k in merged):
+        merged["calis"] = {
+            "immunogenicity": {"mhc_dependence": "none", "mhc_class": "I"},
+        }
+    return merged or None
+
+
 def score_predictions(epitopes, cfg, *, topiary_df=None,
                       kind_support=None):
     """Score external-input epitopes using the configured Topiary DSL.
@@ -408,6 +443,7 @@ def score_predictions(epitopes, cfg, *, topiary_df=None,
     resolved_versions = resolve_default_versions(cfg, df)
     group_columns = prediction_group_columns(df)
     alleles = genotype_lookup(epitopes, group_columns)
+    kind_support = effective_kind_support(df, kind_support)
 
     if cfg.ms_evidence is not None:
         from .ms_evidence import score_frame

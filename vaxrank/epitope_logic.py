@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from mhctools.pred import Prediction
+import pandas as pd
 from pyensembl import Genome
 from topiary import TopiaryPredictor
 from topiary.ranking import EvalContext, apply_filter
@@ -41,6 +42,290 @@ from .vaccine_antigen import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Whole-construct pharmacokinetic / cell-penetration kinds must be scored on
+# complete final constructs (e.g. ``vaxrank audit`` / ``predict_from_named_peptides``),
+# never as sliding MHC epitope windows.
+WHOLE_CONSTRUCT_PREDICTION_KINDS = frozenset({
+    "peptide_half_life",
+    "serum_half_life",
+    "plasma_half_life",
+    "blood_half_life",
+    "systemic_elimination_half_life",
+    "systemic_clearance",
+    "distribution_volume",
+    "systemic_exposure",
+    "cpp_classification",
+    "cellular_uptake",
+    "tissue_concentration",
+})
+
+_DEFAULT_EPITOPE_WINDOW_LENGTHS = (8, 9, 10, 11)
+_OCCURRENCE_COLUMNS = (
+    "source_sequence_name",
+    "peptide",
+    "peptide_offset",
+    "peptide_length",
+    "n_flank",
+    "c_flank",
+)
+
+
+class IncompatibleCandidateModelError(ValueError):
+    """Raised when a configured candidate predictor cannot be applied to this run."""
+
+
+def _model_supported_kinds(model) -> set[str]:
+    if callable(getattr(model, "kind_support", None)):
+        try:
+            return {str(k) for k in model.kind_support()}
+        except Exception:
+            pass
+    supported = getattr(model, "supported_kinds", None)
+    if supported:
+        return {str(k) for k in supported}
+    return set()
+
+
+def _model_length_bounds(model) -> tuple[Optional[int], Optional[int]]:
+    min_len = getattr(model, "min_peptide_length", None)
+    max_len = getattr(model, "max_peptide_length", None)
+    return (
+        int(min_len) if isinstance(min_len, int) else None,
+        int(max_len) if isinstance(max_len, int) else None,
+    )
+
+
+def _peptide_fits_model(peptide: str, model) -> bool:
+    min_len, max_len = _model_length_bounds(model)
+    n = len(peptide)
+    if min_len is not None and n < min_len:
+        return False
+    if max_len is not None and n > max_len:
+        return False
+    return True
+
+
+def _resolve_host_taxon_id(genome) -> Optional[int]:
+    if genome is None:
+        return None
+    from .input_scope import InputScope, resolve_host_scope
+
+    try:
+        return resolve_host_scope(InputScope(), genome).host_taxon_id
+    except Exception:
+        return None
+
+
+def validate_candidate_models(
+    mhc_predictor,
+    *,
+    host_taxon_id: Optional[int] = None,
+) -> None:
+    """Fail early when a candidate predictor is incompatible with epitope scanning or host.
+
+    Rejects whole-construct PK/half-life/CPP models passed to epitope window
+    scanning and prevents host-specific foreignness models (e.g. human-only
+    WEIRDO ``human-self-complement-v1``) from scoring non-human hosts.
+    """
+    topiary_predictor = resolve_topiary_predictor(mhc_predictor)
+    for model in getattr(topiary_predictor, "models", ()) or ():
+        kinds = _model_supported_kinds(model)
+        if kinds and kinds <= WHOLE_CONSTRUCT_PREDICTION_KINDS:
+            raise IncompatibleCandidateModelError(
+                f"{type(model).__name__} predicts whole-construct properties "
+                f"({', '.join(sorted(kinds))}), not MHC epitope windows. "
+                f"Score complete vaccine constructs with `vaxrank audit` or "
+                f"`TopiaryPredictor.predict_from_named_peptides()` instead."
+            )
+        inner = getattr(model, "_model", None)
+        model_host = getattr(inner, "host_taxon_id", None)
+        if (
+            model_host is not None
+            and host_taxon_id is not None
+            and int(model_host) != int(host_taxon_id)
+        ):
+            raise IncompatibleCandidateModelError(
+                f"{type(model).__name__} uses reference host taxon {model_host} "
+                f"and cannot be applied to host taxon {host_taxon_id}."
+            )
+
+
+def _extract_sliding_occurrences(
+    name_to_sequence: Mapping[str, str],
+    models: Sequence[Any],
+    *,
+    allow_x: bool = False,
+) -> pd.DataFrame:
+    lengths: set[int] = set()
+    for model in models:
+        default_lengths = getattr(model, "default_peptide_lengths", None)
+        if default_lengths:
+            lengths.update(int(length) for length in default_lengths)
+    if not lengths:
+        lengths = set(_DEFAULT_EPITOPE_WINDOW_LENGTHS)
+        bounds = [_model_length_bounds(m) for m in models]
+        mins = [lo for lo, _ in bounds if lo is not None]
+        maxs = [hi for _, hi in bounds if hi is not None]
+        if mins or maxs:
+            lo = min(mins) if mins else min(lengths)
+            hi = max(maxs) if maxs else max(lengths)
+            bounded = {length for length in lengths if lo <= length <= hi}
+            if bounded:
+                lengths = bounded
+
+    rows = []
+    for source_name, seq in name_to_sequence.items():
+        seq_str = str(seq or "")
+        seq_len = len(seq_str)
+        for length in sorted(lengths):
+            if length < 1 or length > seq_len:
+                continue
+            for offset in range(seq_len - length + 1):
+                pep = seq_str[offset : offset + length]
+                if not allow_x and "X" in pep.upper():
+                    continue
+                n_flank = seq_str[max(0, offset - 15) : offset]
+                c_flank = seq_str[offset + length : min(seq_len, offset + length + 15)]
+                rows.append({
+                    "source_sequence_name": source_name,
+                    "peptide": pep,
+                    "peptide_offset": offset,
+                    "peptide_length": length,
+                    "n_flank": n_flank,
+                    "c_flank": c_flank,
+                })
+    if not rows:
+        return pd.DataFrame(columns=list(_OCCURRENCE_COLUMNS))
+    return pd.DataFrame(rows)
+
+
+def predict_candidate_sequences(
+    topiary_predictor: TopiaryPredictor,
+    name_to_sequence: Mapping[str, str],
+    *,
+    host_taxon_id: Optional[int] = None,
+) -> pd.DataFrame:
+    """Predict candidate epitopes across both protein-window and whole-peptide models.
+
+    Protein-window predictors (e.g. ``MHCflurry``, ``NetMHCpan``, ``PRIME``,
+    ``NetMHCstabpan``) scan ``name_to_sequence`` via
+    ``predict_from_named_sequences()``. Whole-peptide epitope models (e.g.
+    ``Calis``, ``WEIRDO``, ``BigMHC_IM``, ``BigMHC_EL``, ``CapHLA``,
+    ``DeepImmuno``, ``TLimmuno2``, ``DeepTAP``, ``ERAMER`` — see
+    ``openvax/topiary#699``) then score the unique candidate peptides within
+    each model's supported length bounds and join back onto the exact
+    ``(source_sequence_name, peptide, peptide_offset)`` occurrences.
+    """
+    from topiary import concat_frames, from_predictions
+
+    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
+    models = tuple(getattr(topiary_predictor, "models", ()) or ())
+    if not models:
+        return topiary_predictor.predict_from_named_sequences(name_to_sequence)
+    protein_models = [
+        m
+        for m in models
+        if callable(getattr(m, "predict_proteins_dataframe", None))
+    ]
+    peptide_models = [
+        m
+        for m in models
+        if not callable(getattr(m, "predict_proteins_dataframe", None))
+    ]
+    if not peptide_models:
+        return topiary_predictor.predict_from_named_sequences(name_to_sequence)
+
+    frames: list[pd.DataFrame] = []
+    if protein_models:
+        protein_predictor = TopiaryPredictor(
+            models=protein_models,
+            protein_x_policy=getattr(topiary_predictor, "protein_x_policy", "skip"),
+        )
+        protein_df = protein_predictor.predict_from_named_sequences(name_to_sequence)
+        if not protein_df.empty:
+            frames.append(protein_df)
+            occ_cols = [c for c in _OCCURRENCE_COLUMNS if c in protein_df.columns]
+            occurrences_df = protein_df[occ_cols].drop_duplicates().reset_index(drop=True)
+            for col in ("n_flank", "c_flank"):
+                if col not in occurrences_df.columns:
+                    occurrences_df[col] = ""
+        else:
+            occurrences_df = pd.DataFrame(columns=list(_OCCURRENCE_COLUMNS))
+    else:
+        occurrences_df = _extract_sliding_occurrences(
+            name_to_sequence,
+            peptide_models,
+            allow_x=getattr(topiary_predictor, "protein_x_policy", "skip") != "skip",
+        )
+
+    if occurrences_df.empty:
+        return frames[0] if frames else from_predictions([])
+
+    unique_peptides = list(dict.fromkeys(occurrences_df["peptide"].astype(str).tolist()))
+    for model in peptide_models:
+        eligible = [p for p in unique_peptides if _peptide_fits_model(p, model)]
+        if not eligible:
+            continue
+        sub_predictor = TopiaryPredictor(models=[model])
+        model_df = sub_predictor.predict_from_named_peptides(
+            {pep: pep for pep in eligible}
+        )
+        if model_df.empty:
+            continue
+        drop_cols = [c for c in _OCCURRENCE_COLUMNS if c != "peptide" and c in model_df.columns]
+        joined = occurrences_df.merge(
+            model_df.drop(columns=drop_cols),
+            on="peptide",
+            how="inner",
+        )
+        if not joined.empty:
+            frames.append(joined)
+
+    if not frames:
+        return from_predictions([])
+    if len(frames) == 1:
+        return frames[0]
+    return concat_frames(frames)
+
+
+def predict_named_peptides_by_length(
+    topiary_predictor: TopiaryPredictor,
+    named_peptides: Mapping[str, str],
+) -> pd.DataFrame:
+    """Predict named peptides while honoring each model's peptide-length bounds."""
+    from topiary import concat_frames, from_predictions
+
+    if not named_peptides:
+        return from_predictions([])
+    models = tuple(getattr(topiary_predictor, "models", ()) or ())
+    if not models:
+        return topiary_predictor.predict_from_named_peptides(dict(named_peptides))
+    all_fit = all(
+        _peptide_fits_model(str(pep), model)
+        for model in models
+        for pep in named_peptides.values()
+    )
+    if all_fit:
+        return topiary_predictor.predict_from_named_peptides(dict(named_peptides))
+
+    frames: list[pd.DataFrame] = []
+    for model in models:
+        subset = {
+            name: pep
+            for name, pep in named_peptides.items()
+            if _peptide_fits_model(str(pep), model)
+        }
+        if not subset:
+            continue
+        sub_df = TopiaryPredictor(models=[model]).predict_from_named_peptides(subset)
+        if not sub_df.empty:
+            frames.append(sub_df)
+    if not frames:
+        return from_predictions([])
+    if len(frames) == 1:
+        return frames[0]
+    return concat_frames(frames)
 
 
 def _measurement_context(row):
@@ -185,7 +470,11 @@ def score_prediction_frame(
 
     from .allele_validation import validate_prediction_frame
 
-    validate_prediction_frame(predictions_df, f"MHC output for {source_name!r}")
+    validate_prediction_frame(
+        predictions_df,
+        f"MHC output for {source_name!r}",
+        kind_support=getattr(topiary_predictor, "kind_support", None),
+    )
 
     if annotate is not None:
         annotate(predictions_df)
@@ -416,14 +705,18 @@ def predict_wt_comparators(
     from .allele_validation import validate_prediction_frame
 
     try:
-        wt_df = topiary_predictor.predict_from_named_peptides(dict(valid_wt_peptides))
+        wt_df = predict_named_peptides_by_length(topiary_predictor, valid_wt_peptides)
     except Exception:
         logger.error(
             "MHC prediction for WT peptides errored, with traceback: %s",
             traceback.format_exc(),
         )
         return {}
-    validate_prediction_frame(wt_df, f"WT MHC output for {source_name!r}")
+    validate_prediction_frame(
+        wt_df,
+        f"WT MHC output for {source_name!r}",
+        kind_support=getattr(topiary_predictor, "kind_support", None),
+    )
     return index_wt_predictions(wt_df)
 
 
@@ -448,6 +741,29 @@ def assemble_candidate_epitopes(
     # ``candidate_epitopes_from_rows`` groups them by
     # (peptide, source, offset) into one CandidateEpitope per
     # peptide position at the end.
+    # Identify peptide occurrences that survive min_epitope_score so companion
+    # allele-free evidence (e.g. Calis immunogenicity, WEIRDO foreignness,
+    # integrated antigen processing) stays attached to surviving CandidateEpitope
+    # records even when the active score_expr is allele-scoped (giving allele=''
+    # rows a 0.0 group score).
+    enforce_min_score = (
+        epitope_config.selection_policy is None
+        and epitope_config.ms_evidence is None
+    )
+    surviving_occurrences: set[tuple[Any, Any, Any]] = set()
+    if enforce_min_score:
+        for _, row in scored.predictions_df.iterrows():
+            gkey = (
+                row["source_sequence_name"],
+                row["peptide"],
+                row["peptide_offset"],
+                row["allele"],
+            )
+            if gkey in score_series and float(score_series[gkey]) >= epitope_config.min_epitope_score:
+                surviving_occurrences.add(
+                    (row["source_sequence_name"], row["peptide"], row["peptide_offset"])
+                )
+
     rows = []
     num_total = 0
     num_occurs_in_reference = 0
@@ -481,10 +797,15 @@ def assemble_candidate_epitopes(
             num_low_scoring += 1
             continue
         epitope_score = float(score_series[group_key])
+        is_allele_free_companion = (
+            not row["allele"]
+            and (row["source_sequence_name"], peptide, peptide_start_offset)
+            in surviving_occurrences
+        )
         if (
-            epitope_config.selection_policy is None
-            and epitope_config.ms_evidence is None
+            enforce_min_score
             and epitope_score < epitope_config.min_epitope_score
+            and not is_allele_free_companion
         ):
             num_low_scoring += 1
             continue
@@ -696,10 +1017,16 @@ def predict_epitopes(
         source_name,
         len(antigen.amino_acids),
     )
+    host_taxon_id = _resolve_host_taxon_id(genome)
+    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     try:
-        predictions_df = topiary_predictor.predict_from_named_sequences(
-            {source_name: antigen.amino_acids}
+        predictions_df = predict_candidate_sequences(
+            topiary_predictor,
+            {source_name: antigen.amino_acids},
+            host_taxon_id=host_taxon_id,
         )
+    except IncompatibleCandidateModelError:
+        raise
     except Exception:
         if epitope_config.ms_evidence is not None:
             raise
@@ -817,8 +1144,23 @@ def predict_epitopes_batch(
         len(resolved_items),
         len(batch_key_to_seq),
     )
+    host_taxon_id = next(
+        (
+            taxon
+            for req, _antigen, _src in resolved_items
+            if (taxon := _resolve_host_taxon_id(req.genome)) is not None
+        ),
+        None,
+    )
+    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     try:
-        batch_df = topiary_predictor.predict_from_named_sequences(batch_key_to_seq)
+        batch_df = predict_candidate_sequences(
+            topiary_predictor,
+            batch_key_to_seq,
+            host_taxon_id=host_taxon_id,
+        )
+    except IncompatibleCandidateModelError:
+        raise
     except Exception:
         if epitope_config.ms_evidence is not None:
             raise
@@ -889,7 +1231,9 @@ def predict_epitopes_batch(
         from .allele_validation import validate_prediction_frame
 
         try:
-            wt_batch_df = topiary_predictor.predict_from_named_peptides(unique_wt_peptides)
+            wt_batch_df = predict_named_peptides_by_length(
+                topiary_predictor, unique_wt_peptides
+            )
         except Exception:
             logger.warning(
                 "Batched WT MHC prediction errored for %d peptides; falling back to "
@@ -899,9 +1243,13 @@ def predict_epitopes_batch(
             )
             wt_rows_by_wt_seq = None
         else:
-            validate_prediction_frame(wt_batch_df, "WT MHC batch output")
+            validate_prediction_frame(
+                wt_batch_df,
+                "WT MHC batch output",
+                kind_support=getattr(topiary_predictor, "kind_support", None),
+            )
             wt_rows_by_wt_seq = {}
-            for _, row in wt_batch_df.iterrows():
+            for row in wt_batch_df.to_dict(orient="records"):
                 wt_seq = str(row["source_sequence_name"])
                 suffix = (
                     row["allele"],

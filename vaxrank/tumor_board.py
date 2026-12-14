@@ -469,14 +469,49 @@ def build_tumor_board_dossier(
             if idx_ep < 5:
                 ep_best_rank = ep_best_rank_retained if ep_best_rank_retained is not None else ep_best_rank_any
                 ep_best_allele = ep_best_allele_retained if ep_best_rank_retained is not None else ep_best_allele_any
-                top_epitopes.append({
+                ep_entry: dict[str, Any] = {
                     "sequence": ep.sequence,
                     "offset": ep.offset,
                     "overlaps_mutation": bool(ep.overlaps_mutation),
                     "best_percentile_rank": ep_best_rank,
                     "best_allele": ep_best_allele,
                     "score": _finite_or_none(sum((ep.per_allele_scores or {}).values())),
-                })
+                }
+                wt_comp = getattr(ep, "reference_comparator", None)
+                wt_by_key = {
+                    (p.kind, p.predictor_name or "", p.predictor_version or "", p.allele or ""): p
+                    for p in (wt_comp.predictions_flat() if wt_comp is not None else ())
+                }
+                for kind_key, field_name in (
+                    ("immunogenicity", "immunogenicity"),
+                    ("foreignness", "foreignness"),
+                    ("pMHC_stability", "stability"),
+                ):
+                    kind_records = []
+                    for pred in ep.predictions_flat():
+                        if pred.kind != kind_key:
+                            continue
+                        rec: dict[str, Any] = {
+                            "predictor_name": pred.predictor_name or "",
+                            "predictor_version": pred.predictor_version or "",
+                            "allele": pred.allele or "",
+                            "score": _finite_or_none(pred.score),
+                            "value": _finite_or_none(pred.value),
+                            "percentile_rank": _finite_or_none(pred.percentile_rank),
+                        }
+                        ctx = getattr(pred, "measurement_context", None)
+                        semantics = getattr(ctx, "score_semantics", None) if ctx is not None else None
+                        if semantics:
+                            rec["score_semantics"] = semantics
+                        wt_match = wt_by_key.get(
+                            (kind_key, pred.predictor_name or "", pred.predictor_version or "", pred.allele or "")
+                        )
+                        if wt_match is not None:
+                            rec["wt_score"] = _finite_or_none(wt_match.score)
+                        kind_records.append(rec)
+                    if kind_records:
+                        ep_entry[field_name] = kind_records
+                top_epitopes.append(ep_entry)
         best_rank = best_rank_retained if best_rank_retained is not None else best_rank_any
         best_allele = best_allele_retained if best_rank_retained is not None else best_allele_any
         immunogenicity_and_geometry = {
