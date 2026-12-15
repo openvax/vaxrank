@@ -81,7 +81,7 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
              "auditing. Repeat to compose multiple cached models.",
     )
     parser.add_argument(
-        "--mhc-predictor", default=None,
+        "--predictor", "--mhc-predictor", dest="mhc_predictor", default=None,
         help="Optional live mhctools predictor name (e.g. random, netmhcpan, mhcflurry) "
              "for opt-in final-construct MHC safety auditing. Requires --mhc-alleles.",
     )

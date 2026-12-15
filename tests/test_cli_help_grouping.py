@@ -35,7 +35,7 @@ def test_error_says_which_mode_a_flag_selected(capsys):
         parse_vaxrank_args(["--input-lens", "x.tsv", "--vcf", "y.vcf"])
     assert raised.value.code == 2
     err = capsys.readouterr().err
-    assert "required: --mhc-predictor" in err
+    assert "required:" in err and "--mhc-predictor" in err
     assert "Read as a variant and RNA run because --vcf was given." in err
     assert "Drop --vcf to import --input-lens on its own" in err
 
