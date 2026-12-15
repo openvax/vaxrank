@@ -230,7 +230,8 @@ class EpitopeDataset:
         if isinstance(result, pd.DataFrame):
             result = TopiaryResult(result)
         if "source_observation_id" not in result.df:
-            result = combine_sources({label: result}, sample_name=sample_name)
+            from .epitope_dsl import result_with_kind_support
+            result = combine_sources({label: result_with_kind_support(result)}, sample_name=sample_name)
         from topiary import reconcile_evidence
         result = reconcile_evidence(result)
         # Pandas may represent missing strings as NaN (notably with its
@@ -436,7 +437,8 @@ class EpitopeDataset:
             # The table reader adds a transport filename as `source`. Recorded
             # input scope/labels provide identity; moving a native file cannot.
             rows = rows.drop(columns='source', errors='ignore')
-            combined = combine_sources({label: TopiaryResult(rows)}, sample_name=sample)
+            from .epitope_dsl import result_with_kind_support
+            combined = combine_sources({label: result_with_kind_support(rows)}, sample_name=sample)
             frames.append(combined.long_df)
         return evidence_views(TopiaryResult(pd.concat(frames, ignore_index=True),
                                             metadata=self.result.metadata))

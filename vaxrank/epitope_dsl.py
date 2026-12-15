@@ -93,10 +93,17 @@ _METHOD_KIND_MAP = {
     "caphla_el": "pMHC_presentation",
     "caphla-el": "pMHC_presentation",
     "calis": "immunogenicity",
+    "neoag_gbm": "immunogenicity",
+    "neoag-gbm": "immunogenicity",
+    "repitope": "immunogenicity",
     "prime": "immunogenicity",
     "deepimmuno": "immunogenicity",
     "tlimmuno2": "immunogenicity",
     "weirdo": "foreignness",
+    "iedb_foreignness": "foreignness",
+    "iedb-foreignness": "foreignness",
+    "self_dissimilarity": "foreignness",
+    "self-dissimilarity": "foreignness",
     # pVACseq aggregates across predictors without naming one; treat it as
     # a generic affinity predictor so default DSL nodes light up.
     "pvacseq": "pMHC_affinity",
@@ -379,14 +386,17 @@ def genotype_lookup(epitopes, group_columns):
     return lookup
 
 
+_ALLELE_FREE_IMMUNOGENICITY_METHODS = ("calis", "neoag_gbm", "neoag-gbm", "repitope")
+
+
 def effective_kind_support(df, kind_support=None):
     """Merge caller ``kind_support`` with known allele-free predictors present in ``df``.
 
     Offline replay of saved native TSVs has no live ``TopiaryPredictor`` to
     provide ``kind_support``, so allele-free ``immunogenicity`` models like
-    ``Calis`` would otherwise trigger Topiary's missing-allele warning.
-    Returns ``kind_support`` unmodified (preserving identity) when no extra
-    entries are needed.
+    ``Calis``, ``NeoAgGBM``, or ``Repitope`` would otherwise trigger Topiary's
+    missing-allele warning. Returns ``kind_support`` unmodified (preserving
+    identity) when no extra entries are needed.
     """
     if df is None or df.empty or "prediction_method_name" not in df.columns:
         return kind_support
@@ -395,13 +405,35 @@ def effective_kind_support(df, kind_support=None):
         for m in df["prediction_method_name"].dropna().unique()
         if str(m).strip()
     }
-    if "calis" not in methods or any(k.lower() == "calis" for k in (kind_support or ())):
+    existing = {k.lower() for k in (kind_support or ())}
+    missing = [m for m in _ALLELE_FREE_IMMUNOGENICITY_METHODS if m in methods and m not in existing]
+    if not missing:
         return kind_support
     merged = {k: dict(v) for k, v in (kind_support or {}).items()}
-    merged["calis"] = {
-        "immunogenicity": {"mhc_dependence": "none", "mhc_class": "I"},
-    }
+    for method in missing:
+        merged[method] = {
+            "immunogenicity": {"mhc_dependence": "none", "mhc_class": "I"},
+        }
     return merged
+
+
+def result_with_kind_support(result_or_df, kind_support=None):
+    """Wrap a DataFrame or TopiaryResult with known allele-free kind_support metadata."""
+    from copy import deepcopy
+    from topiary import TopiaryResult
+
+    if isinstance(result_or_df, TopiaryResult):
+        existing_ks = result_or_df._kind_support() if kind_support is None else kind_support
+        merged_ks = effective_kind_support(result_or_df.df, existing_ks)
+        if merged_ks is existing_ks:
+            return result_or_df
+        metadata = deepcopy(result_or_df.metadata)
+        metadata.extra["kind_support"] = merged_ks
+        return TopiaryResult(result_or_df.df, metadata=metadata, form=result_or_df.form)
+    merged_ks = effective_kind_support(result_or_df, kind_support)
+    if merged_ks:
+        return TopiaryResult(result_or_df, extra={"kind_support": merged_ks})
+    return TopiaryResult(result_or_df)
 
 
 def score_predictions(epitopes, cfg, *, topiary_df=None,

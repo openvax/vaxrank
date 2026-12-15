@@ -305,7 +305,12 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         if config.comparison_reference == 'patient_background':
             attach_antigen_backgrounds(dataset, predictor, patient_backgrounds, source_evidence)
         return dataset
-    frame = predictor.predict_from_named_sequences({name: a.amino_acids for name, a in antigens.items()})
+    from .epitope_logic import predict_candidate_sequences
+    frame = predict_candidate_sequences(
+        predictor,
+        {name: a.amino_acids for name, a in antigens.items()},
+        host_taxon_id=provenance.scope.host_taxon_id,
+    )
     if config.ms_evidence is not None:
         from .ms_lookup import complete_candidate_frame
         frame = complete_candidate_frame(frame, {n: a.amino_acids for n, a in antigens.items()},
@@ -313,7 +318,11 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
     if frame.empty:
         raise ValueError('Antigen predictor returned no peptide measurements')
     frame = frame.reset_index(drop=True)
-    validate_prediction_frame(frame, 'Native antigen prediction')
+    validate_prediction_frame(
+        frame,
+        'Native antigen prediction',
+        kind_support=getattr(predictor, 'kind_support', None),
+    )
     reference = host_reference.proteome.reference if host_reference is not None else genome
     validate_host_taxon(provenance.scope, reference, 'Native antigen predictor output',
                         [a for a in frame.allele if cell_text(a)])
@@ -389,10 +398,14 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         self_reference_match=matches[e.source_name][e.sequence],
         host_reference_match=(host_matches[e.source_name][e.sequence]
                               if host_reference is not None else None)) for e in dataset.epitopes)
-    dataset.result.df['occurs_in_reference'] = [host_matches[r.source_sequence_name][r.peptide].occurs
-                                               for r in frame.itertuples()]
-    dataset.result.df['occurs_in_non_CTA_reference'] = [matches[r.source_sequence_name][r.peptide].occurs
-                                                       for r in frame.itertuples()]
+    dataset.result.df['occurs_in_reference'] = [
+        host_matches[str(r.source_sequence_name)][str(r.peptide)].occurs
+        for r in frame.itertuples()
+    ]
+    dataset.result.df['occurs_in_non_CTA_reference'] = [
+        matches[str(r.source_sequence_name)][str(r.peptide)].occurs
+        for r in frame.itertuples()
+    ]
     dataset.provenance = (provenance,)
     dataset.host_reference = host_reference
     dataset.config = config or EpitopeConfig()

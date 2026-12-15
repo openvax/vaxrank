@@ -95,7 +95,7 @@ jobs:
           # Exercise the portable Hitlist evidence consumer on every supported
           # Python, alongside the common CTA policy. Resolve together:
           # an earlier base-only install can leave an orphaned PirlyGenes pin.
-          bash scripts/pip_install.sh '.' 'topiary>=5.130.0,<7'
+          bash scripts/pip_install.sh '.' 'topiary>=6.3.1,<7'
           python -m pip check
           python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
           python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"
@@ -187,11 +187,13 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Run 2 xdist workers in CI (each runner has 4 vCPUs / ~16 GB RAM).
-          # Collect coverage only on Python 3.14 (PEP 669 sys.monitoring) so
-          # 3.11-3.13 skip tracer overhead while preserving full coverage upload.
+          # Collect coverage only on Python 3.14 (PEP 669 sys.monitoring) and run
+          # it serially: 2 xdist workers + coverage instrumentation push past the
+          # ~16 GB RAM ceiling of ubuntu-latest runners (causing OOM/SIGTERM kills).
+          # Python 3.11-3.13 run with 2 xdist workers without tracer overhead.
+          export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon pytest -n 2 --max-worker-restart=0 --cov=vaxrank/ --cov-report=term-missing tests
+            COVERAGE_CORE=sysmon pytest --cov=vaxrank/ --cov-report=term-missing tests
           else
             pytest -n 2 --max-worker-restart=0 tests
           fi
