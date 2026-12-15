@@ -10,222 +10,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Whole-gene cohort proxy expression from OncoRef for DNA-only ranking.
+"""Whole-gene patient bulk-RNA and OncoRef cohort proxy expression for DNA-only ranking.
+
+Delegates expression table loading, transcript-to-gene TPM roll-up, Ensembl ID /
+``_PAR_Y`` normalization, and OncoRef cancer-type cohort surrogate lookup to
+``topiary.rna`` (:class:`~topiary.rna.BulkGeneExpressionLookup`,
+:class:`~topiary.rna.CohortProxyExpressionLookup`,
+:func:`~topiary.rna.rollup_transcript_tpm_to_gene`, and
+:func:`~topiary.rna.validate_human_host_for_cohort_expression`).
 
 Cohort reference expression (e.g. TCGA/Treehouse median clean TPM for ``SKCM``)
-is a prior over whether a gene is expressed in a given human cancer type when
-patient tumor RNA-seq is unavailable. It is *never* treated as observed patient
-RNA-seq reads: provenance stays explicitly labeled as cohort proxy expression
-and ``n_alt_reads`` remains 0.
+stays tagged as ``"approximated"`` cohort proxy expression and *never* populates
+variant-covering RNA read counts (``n_alt_reads`` remains ``0``).
 """
 
 from dataclasses import dataclass
-import math
 from pathlib import Path
 from typing import Optional
 
-HUMAN_TAXON_ID = 9606
-PATIENT_BULK_RNA_CODE = "patient_bulk_rna"
+from topiary.rna import (
+    BulkGeneExpressionLookup,
+    CohortProxyExpressionLookup,
+    GeneExpressionLookupEntry,
+    HUMAN_TAXON_ID,
+    PATIENT_BULK_RNA_SOURCE,
+    classify_expression_unit,
+    rollup_transcript_tpm_to_gene as _topiary_rollup_transcript_tpm_to_gene,
+    validate_human_host_for_cohort_expression,
+)
 
+PATIENT_BULK_RNA_CODE = PATIENT_BULK_RNA_SOURCE
 
-def _optional_float(value) -> Optional[float]:
-    if value is None:
-        return None
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    return parsed if math.isfinite(parsed) else None
-
-
-def _optional_int(value) -> Optional[int]:
-    parsed = _optional_float(value)
-    return int(round(parsed)) if parsed is not None else None
-
-
-_MISSING_TEXT_TOKENS = frozenset({"", "na", "n/a", "nan", "none", "null"})
-
-
-def _clean_text_cell(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, float) and math.isnan(value):
-        return ""
-    cleaned = str(value).strip()
-    if cleaned.lower() in _MISSING_TEXT_TOKENS:
-        return ""
-    return cleaned
-
-
-def _normalize_gene_id(gene_id: Optional[str]) -> str:
-    if not gene_id or not isinstance(gene_id, str):
-        return ""
-    cleaned = gene_id.strip().upper()
-    if cleaned.startswith("ENS"):
-        from pyensembl import normalize_ensembl_id
-
-        return normalize_ensembl_id(cleaned, preserve_par_y=True).upper()
-    return cleaned
-
-
-def _normalize_symbol(symbol: Optional[str]) -> str:
-    if not symbol or not isinstance(symbol, str):
-        return ""
-    return symbol.strip().upper()
-
-
-@dataclass(frozen=True)
-class ProxyGeneExpression:
-    """Whole-gene cohort expression summary for one gene from OncoRef."""
-
-    tpm: float
-    cancer_code: str
-    q1_tpm: Optional[float] = None
-    q3_tpm: Optional[float] = None
-    n_samples: Optional[int] = None
-    source_cohort: str = ""
-    normalization: str = "tpm_clean"
-    data_version: str = ""
-    matched_by: str = ""
-
-
-class OncoRefProxyExpressionLookup:
-    """Fast whole-gene median TPM lookup for a single OncoRef human cancer type.
-
-    Parameters
-    ----------
-    cancer_type : str
-        Canonical OncoRef cancer code (e.g. ``SKCM``, ``BRCA``, ``SARC_OS``)
-        or common-name alias (e.g. ``melanoma``, ``breast``, ``osteosarcoma``).
-    """
-
-    def __init__(self, cancer_type: str):
-        if not isinstance(cancer_type, str) or not cancer_type.strip():
-            raise ValueError("--proxy-expression-cancer-type must be a non-empty cancer code or name")
-        try:
-            import oncoref
-        except ImportError as error:
-            raise ValueError(
-                "--proxy-expression-cancer-type requires the `oncoref` package to be installed"
-            ) from error
-
-        self.requested_cancer_type = cancer_type.strip()
-        self.cancer_code = oncoref.resolve_cancer_type(self.requested_cancer_type)
-        df = oncoref.cancer_reference_expression(self.cancer_code)
-        if df is None or df.empty:
-            raise ValueError(
-                f"OncoRef has no whole-gene reference expression cohort for cancer type "
-                f"{self.cancer_code!r} (requested as {self.requested_cancer_type!r})."
-            )
-
-        meta = {}
-        if hasattr(oncoref, "cancer_reference_expression_source_metadata"):
-            try:
-                meta = oncoref.cancer_reference_expression_source_metadata(self.cancer_code) or {}
-            except Exception:
-                meta = {}
-        self.source_cohort = str(
-            meta.get("source_cohort")
-            or (df["source_cohort"].dropna().iloc[0] if "source_cohort" in df and not df["source_cohort"].dropna().empty else "")
-        )
-        self.source_project = str(
-            meta.get("source_project")
-            or (df["source_project"].dropna().iloc[0] if "source_project" in df and not df["source_project"].dropna().empty else "")
-        )
-        self.n_reference_samples = _optional_int(
-            meta.get("n_reference_samples")
-            if meta.get("n_reference_samples") is not None
-            else (df["n_samples"].dropna().iloc[0] if "n_samples" in df and not df["n_samples"].dropna().empty else None)
-        )
-        self.data_version = str(
-            df["data_version"].dropna().iloc[0]
-            if "data_version" in df and not df["data_version"].dropna().empty
-            else ""
-        )
-        self.oncoref_version = str(getattr(oncoref, "__version__", "") or "")
-        self.source_label = self._build_source_label()
-
-        self._by_gene_id: dict[str, ProxyGeneExpression] = {}
-        self._by_symbol: dict[str, ProxyGeneExpression] = {}
-
-        has_gene_id = "Ensembl_Gene_ID" in df.columns
-        has_symbol = "Symbol" in df.columns
-        has_q1 = "q1" in df.columns
-        has_q3 = "q3" in df.columns
-        has_n = "n_samples" in df.columns
-        has_norm = "normalization" in df.columns
-        has_cohort = "source_cohort" in df.columns
-        has_ver = "data_version" in df.columns
-
-        for row in df.itertuples(index=False):
-            tpm = _optional_float(getattr(row, "expression", None))
-            if tpm is None:
-                continue
-            tpm = max(0.0, tpm)
-            q1 = _optional_float(getattr(row, "q1", None)) if has_q1 else None
-            q3 = _optional_float(getattr(row, "q3", None)) if has_q3 else None
-            n_samples = _optional_int(getattr(row, "n_samples", None)) if has_n else self.n_reference_samples
-            norm = str(getattr(row, "normalization", "") or "tpm_clean") if has_norm else "tpm_clean"
-            cohort = str(getattr(row, "source_cohort", "") or self.source_cohort) if has_cohort else self.source_cohort
-            ver = str(getattr(row, "data_version", "") or self.data_version) if has_ver else self.data_version
-
-            gene_id = _normalize_gene_id(getattr(row, "Ensembl_Gene_ID", None)) if has_gene_id else ""
-            symbol = _normalize_symbol(getattr(row, "Symbol", None)) if has_symbol else ""
-
-            if gene_id:
-                existing = self._by_gene_id.get(gene_id)
-                if existing is None or tpm > existing.tpm:
-                    self._by_gene_id[gene_id] = ProxyGeneExpression(
-                        tpm=tpm,
-                        cancer_code=self.cancer_code,
-                        q1_tpm=q1,
-                        q3_tpm=q3,
-                        n_samples=n_samples,
-                        source_cohort=cohort,
-                        normalization=norm,
-                        data_version=ver,
-                        matched_by="ensembl_gene_id",
-                    )
-            if symbol:
-                existing = self._by_symbol.get(symbol)
-                if existing is None or tpm > existing.tpm:
-                    self._by_symbol[symbol] = ProxyGeneExpression(
-                        tpm=tpm,
-                        cancer_code=self.cancer_code,
-                        q1_tpm=q1,
-                        q3_tpm=q3,
-                        n_samples=n_samples,
-                        source_cohort=cohort,
-                        normalization=norm,
-                        data_version=ver,
-                        matched_by="symbol",
-                    )
-
-    def _build_source_label(self) -> str:
-        parts = ["OncoRef"]
-        if self.source_project:
-            parts.append(self.source_project)
-        elif self.source_cohort:
-            parts.append(self.source_cohort)
-        if self.n_reference_samples:
-            parts.append(f"n={self.n_reference_samples}")
-        return " · ".join(parts)
-
-    def lookup(
-        self,
-        *,
-        gene_id: Optional[str] = None,
-        gene_name: Optional[str] = None,
-    ) -> Optional[ProxyGeneExpression]:
-        """Look up whole-gene cohort median clean TPM by Ensembl gene ID, then symbol."""
-        norm_id = _normalize_gene_id(gene_id)
-        if norm_id and norm_id in self._by_gene_id:
-            return self._by_gene_id[norm_id]
-        norm_sym = _normalize_symbol(gene_name)
-        if norm_sym and norm_sym in self._by_symbol:
-            return self._by_symbol[norm_sym]
-        return None
-
+__all__ = [
+    "HUMAN_TAXON_ID",
+    "PATIENT_BULK_RNA_CODE",
+    "ProxyGeneExpression",
+    "OncoRefProxyExpressionLookup",
+    "PatientBulkExpressionLookup",
+    "classify_non_tpm_expression_unit",
+    "rollup_transcript_tpm_to_gene",
+    "validate_human_host_for_proxy_expression",
+    "resolve_proxy_expression_gene",
+]
 
 _NON_TPM_UNIT_LABELS = {
     "counts": "counts",
@@ -237,6 +63,73 @@ _NON_TPM_UNIT_LABELS = {
 }
 
 
+@dataclass(frozen=True)
+class ProxyGeneExpression(GeneExpressionLookupEntry):
+    """Whole-gene expression summary for one gene from OncoRef or patient bulk RNA.
+
+    Subclasses :class:`topiary.rna.GeneExpressionLookupEntry` and exposes
+    ``.normalization`` as an alias for ``.unit`` for Vaxrank callers.
+    """
+
+    @property
+    def normalization(self) -> str:
+        return self.unit
+
+    @classmethod
+    def from_topiary_entry(
+        cls,
+        entry: GeneExpressionLookupEntry,
+        *,
+        cancer_code: Optional[str] = None,
+        normalization: Optional[str] = None,
+    ) -> "ProxyGeneExpression":
+        """Convert a :class:`topiary.rna.GeneExpressionLookupEntry` into ``ProxyGeneExpression``."""
+        return cls(
+            tpm=entry.tpm,
+            source=entry.source,
+            provenance=entry.provenance,
+            unit=normalization if normalization is not None else entry.unit,
+            cancer_code=cancer_code if cancer_code is not None else (entry.cancer_code or ""),
+            q1_tpm=entry.q1_tpm,
+            q3_tpm=entry.q3_tpm,
+            n_samples=entry.n_samples,
+            source_cohort=entry.source_cohort,
+            data_version=entry.data_version,
+            matched_by=entry.matched_by,
+        )
+
+
+class OncoRefProxyExpressionLookup(CohortProxyExpressionLookup):
+    """Whole-gene median TPM lookup for a single OncoRef human cancer type.
+
+    Thin Vaxrank adapter over :class:`topiary.rna.CohortProxyExpressionLookup`
+    returning :class:`ProxyGeneExpression` records tagged ``provenance="approximated"``.
+
+    Parameters
+    ----------
+    cancer_type : str
+        Canonical OncoRef cancer code (e.g. ``SKCM``, ``BRCA``, ``SARC_OS``)
+        or common-name alias (e.g. ``melanoma``, ``breast``, ``osteosarcoma``).
+    """
+
+    def __init__(self, cancer_type: str):
+        if not isinstance(cancer_type, str) or not cancer_type.strip():
+            raise ValueError("--proxy-expression-cancer-type must be a non-empty cancer code or name")
+        super().__init__(cancer_type)
+
+    def lookup(
+        self,
+        *,
+        gene_id: Optional[str] = None,
+        gene_name: Optional[str] = None,
+    ) -> Optional[ProxyGeneExpression]:
+        """Look up whole-gene cohort median clean TPM by Ensembl gene ID, then symbol."""
+        entry = super().lookup(gene_id=gene_id, gene_name=gene_name)
+        if entry is None:
+            return None
+        return ProxyGeneExpression.from_topiary_entry(entry)
+
+
 def classify_non_tpm_expression_unit(column_name: str) -> Optional[str]:
     """Return a human-readable unit label if ``column_name`` denotes a non-TPM unit.
 
@@ -244,8 +137,6 @@ def classify_non_tpm_expression_unit(column_name: str) -> Optional[str]:
     Returns ``None`` for linear TPM / nTPM columns or custom column names without
     a recognized non-TPM unit marker.
     """
-    from topiary.rna import classify_expression_unit
-
     unit = classify_expression_unit(str(column_name or ""))
     if unit is None:
         return None
@@ -261,69 +152,28 @@ def rollup_transcript_tpm_to_gene(
     value_column: Optional[str] = None,
     allow_unmapped: bool = False,
 ) -> Path:
-    """Roll up a transcript-level TPM table (Kallisto ``abundance.tsv``, Salmon
-    ``quant.sf``, piscem, oarfish, RSEM isoforms, StringTie GTF, or
-    transcript-with-gene tables) to a gene-level ``gene_id\\tgene_symbol\\ttpm`` TSV.
+    """Roll up a transcript-level TPM table to a gene-level ``gene_id\\tgene_symbol\\ttpm`` TSV.
 
-    Delegates loading and additive (``tximport``-style) linear TPM roll-up to
-    :func:`topiary.rna.load_gene_expression`. Fails loudly if targets are
-    unsupported or unmapped (unless ``allow_unmapped=True``) rather than
-    fabricating gene IDs.
-
-    Parameters
-    ----------
-    input_path : str or Path
-        Input transcript-level TPM TSV/CSV/GTF.
-    output_path : str or Path
-        Destination TSV path with columns ``gene_id``, ``gene_symbol``, ``tpm``.
-    genome : pyensembl.Genome, optional
-        Reference genome used to map plain Ensembl transcript IDs (``ENST*``,
-        ``ENSMUST*``, ``ENSCAFT*``) to gene IDs and symbols.
-    id_column : str, optional
-        Override transcript identifier column name.
-    value_column : str, optional
-        Override linear TPM column name.
-    allow_unmapped : bool, optional
-        If ``False`` (default), raise ``ValueError`` with dropped TPM mass when
-        any transcript targets cannot be mapped to a gene.
-
-    Returns
-    -------
-    Path
-        Path to the written gene-level TPM TSV.
+    Delegates directly to :func:`topiary.rna.rollup_transcript_tpm_to_gene`.
     """
-    import csv
-
-    lookup = PatientBulkExpressionLookup(
+    return _topiary_rollup_transcript_tpm_to_gene(
         input_path,
+        output_path,
+        genome=genome,
         id_column=id_column,
         value_column=value_column,
-        genome=genome,
-        require_transcript_rollup=True,
         allow_unmapped=allow_unmapped,
     )
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, delimiter="\t")
-        writer.writerow(["gene_id", "gene_symbol", "tpm"])
-        for gene_id, symbol, tpm in lookup.iter_gene_rows():
-            writer.writerow([gene_id, symbol, f"{tpm:.6f}"])
-    return out
 
 
-class PatientBulkExpressionLookup:
+class PatientBulkExpressionLookup(BulkGeneExpressionLookup):
     """Whole-gene patient bulk-RNA TPM lookup for 0-read DNA-only loci.
 
-    Delegates expression table parsing, unit validation, and additive
-    transcript-to-gene roll-up to :func:`topiary.rna.load_gene_expression`
-    (supporting Salmon, Kallisto, piscem, oarfish, RSEM, StringTie GTF, and
-    generic TSV/CSV tables across any species). Exposes the same
-    ``.lookup(gene_id=..., gene_name=...)`` interface as
-    :class:`OncoRefProxyExpressionLookup`. Rejects count-only, FPKM/RPKM/CPM,
-    and log-transformed columns rather than mislabeling them as TPM. Never
-    fabricates variant-covering alt RNA read counts (``n_alt_reads`` remains 0);
-    provenance stays explicitly labeled as patient bulk-RNA gene expression.
+    Thin Vaxrank adapter over :class:`topiary.rna.BulkGeneExpressionLookup`
+    exposing the same ``.lookup(gene_id=..., gene_name=...)`` interface as
+    :class:`OncoRefProxyExpressionLookup` while preserving ``provenance="measured"``
+    and never fabricating variant-covering alt RNA read counts (``n_alt_reads``
+    remains ``0``).
     """
 
     def __init__(
@@ -336,106 +186,24 @@ class PatientBulkExpressionLookup:
         require_transcript_rollup: bool = False,
         allow_unmapped: bool = False,
     ):
-        from topiary.rna import load_gene_expression
-
-        table_path = Path(path)
-        if not table_path.is_file():
-            raise FileNotFoundError(
-                f"--gene-expression-table file not found: {table_path}"
-            )
-
-        table = load_gene_expression(
-            table_path,
-            require_unit=("tpm", "ntpm"),
+        super().__init__(
+            path,
             id_column=id_column,
             value_column=value_column,
             genome=genome,
-            allow_unmapped=allow_unmapped,
+            require_unit=("tpm", "ntpm"),
             require_transcript_rollup=require_transcript_rollup,
-        )
-        if table.df.empty:
-            raise ValueError(
-                f"Patient bulk-RNA gene expression table {table_path} contains no rows."
-            )
-
-        resolved_id_col = table.id_column or id_column or ""
-        resolved_val_col = table.value_column or value_column or ""
-
-        self.path = str(table_path)
-        self.id_column = resolved_id_col
-        self.value_column = resolved_val_col
-        self.source_format = table.source_format
-        self.normalization = (
-            "nTPM"
-            if table.unit == "ntpm" or resolved_val_col.strip().lower() in ("ntpm", "n_tpm", "normalized_tpm")
-            else "TPM"
+            allow_unmapped=allow_unmapped,
         )
         self.cancer_code = PATIENT_BULK_RNA_CODE
-        self.source_cohort = table_path.name
-        self.n_reference_samples = 1
-        self.rolled_up_from_transcripts = table.rolled_up_from_transcripts
-        self.unmapped_transcript_count = table.unmapped_transcript_count
-        self.unmapped_tpm_mass = table.unmapped_tpm_mass
-        self.source_label = (
-            f"Patient bulk RNA ({table_path.name}; transcript->gene TPM)"
-            if table.rolled_up_from_transcripts
-            else f"Patient bulk RNA ({table_path.name})"
-        )
-        self._by_gene_id: dict[str, ProxyGeneExpression] = {}
-        self._by_symbol: dict[str, ProxyGeneExpression] = {}
-
-        gene_row_by_key: dict[tuple[str, str], float] = {}
-        for row in table.df.itertuples(index=False):
-            tpm = _optional_float(getattr(row, "value", None))
-            if tpm is None or tpm < 0.0:
-                continue
-            norm_gid = _normalize_gene_id(_clean_text_cell(getattr(row, "gene_id", "")))
-            norm_sym = _normalize_symbol(_clean_text_cell(getattr(row, "gene_symbol", "")))
-            if not norm_gid and not norm_sym:
-                continue
-
-            row_key = (norm_gid, norm_sym)
-            if row_key not in gene_row_by_key or tpm > gene_row_by_key[row_key]:
-                gene_row_by_key[row_key] = tpm
-
-            if norm_gid:
-                existing_id = self._by_gene_id.get(norm_gid)
-                if existing_id is None or tpm > existing_id.tpm:
-                    self._by_gene_id[norm_gid] = ProxyGeneExpression(
-                        tpm=tpm,
-                        cancer_code=self.cancer_code,
-                        n_samples=1,
-                        source_cohort=self.source_cohort,
-                        normalization=self.normalization,
-                        matched_by="gene_id",
-                    )
-            symbol_key = norm_sym or (
-                norm_gid if norm_gid and not norm_gid.startswith("ENS") else ""
-            )
-            if symbol_key:
-                existing_sym = self._by_symbol.get(symbol_key)
-                if existing_sym is None or tpm > existing_sym.tpm:
-                    self._by_symbol[symbol_key] = ProxyGeneExpression(
-                        tpm=tpm,
-                        cancer_code=self.cancer_code,
-                        n_samples=1,
-                        source_cohort=self.source_cohort,
-                        normalization=self.normalization,
-                        matched_by="symbol",
-                    )
-
-        self._gene_rows = [
-            (gid, sym, val) for (gid, sym), val in sorted(gene_row_by_key.items())
-        ]
-        if not self._by_gene_id and not self._by_symbol:
-            raise ValueError(
-                f"Patient bulk-RNA gene expression table {table_path} contained no "
-                f"finite non-negative expression values in column {resolved_val_col!r}."
-            )
-
-    def iter_gene_rows(self) -> list[tuple[str, str, float]]:
-        """Return sorted ``(gene_id, gene_symbol, tpm)`` tuples indexed by this lookup."""
-        return list(self._gene_rows)
+        if self.unit == "ntpm" or self.value_column.strip().lower() in (
+            "ntpm",
+            "n_tpm",
+            "normalized_tpm",
+        ):
+            self.normalization = "nTPM"
+        else:
+            self.normalization = "TPM"
 
     def lookup(
         self,
@@ -444,22 +212,23 @@ class PatientBulkExpressionLookup:
         gene_name: Optional[str] = None,
     ) -> Optional[ProxyGeneExpression]:
         """Look up patient bulk-RNA whole-gene expression by gene ID, then symbol."""
-        norm_id = _normalize_gene_id(gene_id)
-        if norm_id and norm_id in self._by_gene_id:
-            return self._by_gene_id[norm_id]
-        norm_sym = _normalize_symbol(gene_name)
-        if norm_sym and norm_sym in self._by_symbol:
-            return self._by_symbol[norm_sym]
-        return None
+        entry = super().lookup(gene_id=gene_id, gene_name=gene_name)
+        if entry is None:
+            return None
+        return ProxyGeneExpression.from_topiary_entry(
+            entry,
+            cancer_code=self.cancer_code,
+            normalization=self.normalization,
+        )
 
 
 def validate_human_host_for_proxy_expression(host_taxon_id: Optional[int], cancer_type: str) -> None:
     """Reject non-human hosts when human OncoRef cohort expression is requested."""
-    if host_taxon_id is not None and int(host_taxon_id) != HUMAN_TAXON_ID:
-        raise ValueError(
-            f"--proxy-expression-cancer-type {cancer_type!r} uses human OncoRef cancer cohorts "
-            f"(NCBI taxon {HUMAN_TAXON_ID}), which cannot be applied to host taxon {host_taxon_id}."
-        )
+    validate_human_host_for_cohort_expression(
+        species=None,
+        host_taxon_id=host_taxon_id,
+        cancer_type=cancer_type,
+    )
 
 
 def _transcript_gene_identity(transcript) -> tuple[Optional[str], Optional[str]]:
