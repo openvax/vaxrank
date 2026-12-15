@@ -95,7 +95,7 @@ jobs:
           # Exercise the portable Hitlist evidence consumer on every supported
           # Python, alongside the common CTA policy. Resolve together:
           # an earlier base-only install can leave an orphaned PirlyGenes pin.
-          bash scripts/pip_install.sh '.' 'topiary>=6.5.0,<7'
+          bash scripts/pip_install.sh '.' 'topiary>=6.6.0,<7'
           python -m pip check
           python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
           python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"

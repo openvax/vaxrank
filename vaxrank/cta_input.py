@@ -54,7 +54,9 @@ def validate_cta_args(args):
             and not getattr(args, 'host_reference', None)
             and any(fmt == 'cta_expression' and not d.get('host_reference') for fmt, _, d in specs)):
         raise ValueError('CTA expression inputs require --ensembl-release or a mapped host_reference')
-    if getattr(args, 'external_predictions', 'input') != 'input' or getattr(args, 'external_peptide_only', False):
+    from .external_rescoring import normalize_external_prediction_mode
+    if (normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input')) != 'input'
+            or getattr(args, 'external_peptide_only', False)):
         raise ValueError('CTA expression inputs predict native proteins; external prediction modes do not apply')
     if getattr(args, 'cta_no_gene_exclusions', False) and args.cta_exclude_gene_pattern:
         raise ValueError('--cta-no-gene-exclusions conflicts with --cta-exclude-gene-pattern')

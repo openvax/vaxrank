@@ -1370,12 +1370,15 @@ def write_run_summary(args, patient_info, source, products=None):
         for label, path in input_labels:
             lines.append("Input: %s — %s" % (label, path))
         from ..direct_input import has_direct_input
+        from ..external_rescoring import normalize_external_prediction_mode
+        prediction_mode = normalize_external_prediction_mode(
+            getattr(args, 'external_predictions', 'input'))
         if has_direct_input(args):
             lines.append("Prediction evidence: direct variant predictions")
             if any(p.source_format != 'vcf_bam' for p in provenance):
-                lines.append("Imported prediction evidence: %s" % getattr(args, 'external_predictions', 'input'))
+                lines.append("Imported prediction evidence: %s" % prediction_mode)
         else:
-            lines.append("Prediction evidence: %s" % getattr(args, 'external_predictions', 'input'))
+            lines.append("Prediction evidence: %s" % prediction_mode)
         prefix = getattr(args, 'external_prediction_prefix', None)
         if prefix:
             lines.append("Added prediction namespace: %s" % prefix)
@@ -1435,9 +1438,12 @@ def write_run_summary(args, patient_info, source, products=None):
     if alleles:
         inferred = getattr(args, '_inferred_mhc_alleles_from_lens', None)
         declared = any(p.scope.mhc_alleles is not None for p in provenance)
-        if source == 'external' and getattr(args, 'external_predictions', 'input') == 'fresh':
+        from ..external_rescoring import normalize_external_prediction_mode
+        mode_for_note = normalize_external_prediction_mode(
+            getattr(args, 'external_predictions', 'input'))
+        if source == 'external' and mode_for_note == 'fresh':
             note = " (fresh prediction targets)"
-        elif source == 'external' and getattr(args, 'external_predictions', 'input') == 'additive':
+        elif source == 'external' and mode_for_note == 'additive':
             note = " (additive prediction targets)"
         elif declared:
             note = " (declared genotype)"

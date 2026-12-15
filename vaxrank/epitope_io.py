@@ -29,7 +29,7 @@ them by complete ``ExternalPredictionKey`` identity.
 import json
 import logging
 import os
-from dataclasses import dataclass
+from typing import Any, Optional
 
 import pandas as pd
 from mhctools.pred import Prediction
@@ -755,9 +755,12 @@ def read_pvacseq_report(path, epitope_config=None, *, score_epitopes=True):
         One ``vaxrank.candidate_epitope.CandidateEpitope`` per unique
         external prediction identity.
     """
-    from topiary import read_pvacseq
+    from topiary import load_external_source
 
-    result = read_pvacseq(path)
+    source = load_external_source(path, format="pvacseq")
+    result = source.predictions
+    if result is None:
+        raise ValueError(f"pVACseq file {path} returned no prediction table")
     topiary_df = result.df.copy()
     validate_prediction_frame(topiary_df, str(path))
 
@@ -821,152 +824,57 @@ def read_pvacseq_report(path, epitope_config=None, *, score_epitopes=True):
         epitopes=tuple(epitopes),
         records=tuple(records),
         rows=tuple(rows),
+        external_source=source,
+        fragments=tuple(source.fragments),
     )
 
 
 # ── LENS import ──────────────────────────────────────────────────────────────
-
-# ── LENS import ──────────────────────────────────────────────────────────────
 #
-# LENS column names vary across versions — v1.4 writes ``mhcflurry_2.1.1.aff``,
-# v1.9 writes something else, and each tool spells its metrics differently.
-# vaxrank used to absorb that itself with a ``<tool>_<version>.<metric>`` regex
-# and a per-tool registry of metric-name preferences.
-#
-# ``topiary.read_lens`` already does it, for every LENS version topiary knows,
-# and normalizes onto a regular ``<tool>_<kind>_<metric>`` scheme. Reading that
-# instead of re-deriving it means new LENS versions arrive with a topiary
-# upgrade rather than a vaxrank patch — and it surfaces signals the local
-# registry never listed, notably netmhcpan presentation and netmhcstabpan
-# score.
+# ``topiary.load_external_source(path, format="lens")`` handles all LENS
+# versions, normalizes predictions directly to long form (matching pVACseq),
+# and extracts aligned ``ProteinFragment`` records alongside carried scores.
 
 # Two printings of one processing score are "the same value" below this.
 # Wide enough to absorb a file that writes 0.8 on one row and 0.8000 on the
 # next, tight enough that a genuinely different score still gets reported.
 PROCESSING_SCORE_TOLERANCE = 1e-9
 
-# (topiary metric suffix, mhctools Kind, which Prediction field it fills).
-# ``value`` is the predicted quantity (IC50 nM, stability half-life);
-# ``score`` is a normalized 0-1 signal; ``rank`` is a percentile.
-_LENS_KIND_METRICS = (
-    ("affinity", "pMHC_affinity"),
-    ("presentation", "pMHC_presentation"),
-    ("stability", "pMHC_stability"),
-    ("antigen_processing", "antigen_processing"),
-)
+_LONG_FORM_MEASUREMENT_COLUMNS = frozenset({
+    "kind",
+    "prediction_method_name",
+    "predictor_version",
+    "value",
+    "score",
+    "percentile_rank",
+    "affinity",
+    "wt_value",
+    "wt_score",
+    "wt_percentile_rank",
+    "wt_affinity",
+    "wt_prediction_method_name",
+    "wt_predictor_version",
+})
 
 
-@dataclass(slots=True)
-class DetectedPredictor:
-    """One ``(tool, kind)`` signal found in a topiary-normalized LENS frame.
-
-    Built from the columns ``topiary.read_lens`` produced rather than from
-    raw LENS spellings. ``value_col`` / ``score_col`` / ``rank_col`` are
-    ``None`` where that metric is absent for this tool and kind.
-    """
-    tool: str
-    kind: str
-    value_col: str | None = None
-    score_col: str | None = None
-    rank_col: str | None = None
-    agretopicity_col: str | None = None
-    # Retained so report columns and log lines keep naming a version.
-    version: str = ""
-
-
-def _parse_lens_binding_column(column):
-    """Split a topiary-normalized LENS binding column into its parts.
-
-    Returns ``(tool, version, kind, field)`` or ``None``. Two shapes exist:
-
-        mhcflurry_affinity_value             tool, kind, metric
-        netmhcpan_4.1b_affinity_value        tool, VERSION, kind, metric
-
-    topiary qualifies with the version only when two versions of one tool
-    would otherwise claim the same column name (openvax/topiary#208), so
-    both forms appear — sometimes in the same frame. Parsing from the right
-    handles that without guessing: the metric and kind are a known suffix,
-    and whatever precedes them is the tool, optionally followed by a
-    version. Splitting from the left cannot work, because a version segment
-    is indistinguishable from part of a tool name until you know where the
-    kind starts.
-    """
-    text = str(column)
-    for metric, kind in _LENS_KIND_METRICS:
-        for field in ("value", "score", "rank"):
-            suffix = "_%s_%s" % (metric, field)
-            if not text.endswith(suffix):
-                continue
-            prefix = text[:-len(suffix)]
-            if not prefix:
-                return None
-            head, _, tail = prefix.rpartition("_")
-            # A trailing segment starting with a digit is a version, not
-            # part of the tool name — the convention LENS itself uses.
-            if head and tail[:1].isdigit():
-                return head, tail, kind, field
-            return prefix, "", kind, field
-    return None
-
-
-def detect_lens_predictors(columns, versions=None):
-    """Return a :class:`DetectedPredictor` per ``(tool, version, kind)``.
-
-    ``columns`` are the columns of a ``topiary.read_lens`` frame; ``versions``
-    is topiary's ``{method: version}`` map. A version parsed out of a column
-    name wins over that map, which cannot represent two versions of one tool
-    — it is a plain ``{tool: version}`` dict, so on a multi-version table it
-    reports only one of them and every leaf would be stamped with it.
-
-    Tools are whatever topiary emitted; vaxrank keeps no list of its own, so
-    a predictor topiary learns to read needs no change here.
-    """
-    versions = versions or {}
-    parsed = {}
-    for column in columns:
-        fields = _parse_lens_binding_column(column)
-        if fields is None:
-            continue
-        tool, version, kind, field = fields
-        parsed.setdefault((tool, version, kind), {})[field] = str(column)
-
-    detected = []
-    for (tool, version, kind), present in parsed.items():
-        agretopicity = "%s_agretopicity" % tool
-        detected.append(DetectedPredictor(
-            tool=tool,
-            kind=kind,
-            value_col=present.get("value"),
-            score_col=present.get("score"),
-            rank_col=present.get("rank"),
-            agretopicity_col=(
-                agretopicity if agretopicity in set(columns) else None),
-            version=version or str(versions.get(tool, "") or ""),
-        ))
-    detected.sort(key=lambda d: (d.tool, d.version, d.kind))
-    return detected
-
-
-def _pick_canonical_predictor(affinity_preds):
-    """Pick the :class:`DetectedPredictor` whose value drives display columns.
+def _pick_canonical_affinity_tool(affinity_tools):
+    """Pick the canonical pMHC_affinity predictor name for headline display columns.
 
     Uses topiary's ``CANONICAL_METHOD_PREFERENCE`` so the report's headline
     affinity names the same model the DSL resolves an unqualified reference
-    to. vaxrank used to keep its own preference order here, and it had
-    drifted from topiary's.
+    to.
     """
-    if not affinity_preds:
+    if not affinity_tools:
         return None
     from topiary.ranking import CANONICAL_METHOD_PREFERENCE
 
-    def rank(detected):
+    def rank(tool):
         try:
-            return (CANONICAL_METHOD_PREFERENCE.index(detected.tool),
-                    detected.tool)
+            return (CANONICAL_METHOD_PREFERENCE.index(tool), tool)
         except ValueError:
-            return (len(CANONICAL_METHOD_PREFERENCE), detected.tool)
+            return (len(CANONICAL_METHOD_PREFERENCE), tool)
 
-    return sorted(affinity_preds, key=rank)[0]
+    return sorted(set(affinity_tools), key=rank)[0]
 
 
 def normalize_mhc_allele(allele):
@@ -1037,22 +945,17 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
         inputs may carry distinct ``pMHC_affinity``, ``pMHC_presentation``,
         and allele-independent ``antigen_processing`` leaves.
     """
-    # low_memory=False avoids mixed-dtype warnings — LENS reports have many
-    # optional columns that are mostly NA for a given antigen type.
-    from topiary import read_lens
+    from topiary import load_external_source
+    from topiary.ranking import kind_short_name
 
-    # topiary owns LENS parsing: it detects the version, absorbs the
-    # per-version column spellings, and normalizes every predictor onto
-    # ``<tool>_<kind>_<metric>``. Metadata columns arrive under topiary's
-    # names too — ``gene``, ``variant``, ``effect``, ``gene_tpm`` — which is
-    # the vocabulary the rest of this module now reads.
-    result = read_lens(path)
+    # Topiary owns LENS parsing and normalization: load_external_source
+    # detects the LENS version, melts all predictor columns onto long form
+    # (matching pVACseq), and extracts aligned ProteinFragment records.
+    source = load_external_source(path, format="lens")
+    result = source.predictions
+    if result is None:
+        raise ValueError(f"LENS file {path} returned no prediction table")
     df = result.df
-    # topiary detects each binding model's version while parsing and records
-    # it on the metadata. vaxrank's version-qualified DSL references
-    # (``affinity['mhcflurry', '2.1.1']``) depend on those reaching the
-    # Prediction leaves, so read them from there rather than re-deriving.
-    lens_versions = dict(getattr(result.metadata, "models", None) or {})
 
     required = {"peptide", "allele"}
     missing = required - set(df.columns)
@@ -1060,93 +963,138 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
         raise ValueError(
             f"LENS file {path} missing required columns: {missing}")
 
-    detected = detect_lens_predictors(df.columns, lens_versions)
-    if not detected:
+    has_models = bool(getattr(result.metadata, "models", None)) or bool(
+        (result.extra or {}).get("topiary_model_keys")
+    )
+    has_kind_rows = (
+        not df.empty
+        and "kind" in df.columns
+        and "prediction_method_name" in df.columns
+        and bool((df["kind"].notna() & df["prediction_method_name"].notna()).any())
+    )
+    if not has_models and not has_kind_rows:
         raise ValueError(
             f"LENS file {path} has no recognized predictor columns. "
-            f"topiary normalizes LENS binding columns to "
-            f"'<tool>_<kind>_<metric>' (e.g. 'mhcflurry_affinity_value'); "
-            f"none were present after reading.")
+            f"topiary normalizes LENS binding columns to long-form "
+            f"(kind, prediction_method_name) rows; none were present after reading.")
+
+    long_rows = df.to_dict(orient="records")
+    detected_pairs: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    affinity_tools: list[str] = []
+    chosen_tools_set: set[str] = set()
+    for row in long_rows:
+        tool = cells.text(row.get("prediction_method_name"))
+        kind = cells.text(row.get("kind"))
+        if not tool or not kind:
+            continue
+        chosen_tools_set.add(tool)
+        if kind == "pMHC_affinity":
+            affinity_tools.append(tool)
+        pair = (tool, kind)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            detected_pairs.append(pair)
+    chosen_tools = sorted(chosen_tools_set)
+    display_tool = _pick_canonical_affinity_tool(affinity_tools)
 
     logger.info(
         "LENS file %s (version %s): detected %s",
         path, (result.extra or {}).get("lens_version", "unknown"),
-        sorted({(d.tool, d.kind) for d in detected}))
+        sorted(detected_pairs))
 
-    # Report columns like 'Predicted mutant pMHC affinity' and '%ile rank'
-    # render a single predictor's value. Pick the canonical pMHC_affinity
-    # predictor for that display role (every per-tool raw value is also
-    # exposed in its own column further down). Stability / presentation
-    # predictors are never chosen for display.
-    affinity_preds = [d for d in detected if d.kind == "pMHC_affinity"]
-    display_pred = (
-        _pick_canonical_predictor(affinity_preds) if affinity_preds else None)
-    chosen = list(detected)
+    model_key_for: dict[tuple[str, str], str] = {}
+    for model_key, pair in ((result.extra or {}).get("topiary_model_keys") or {}).items():
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            model_key_for[(str(pair[0]), str(pair[1]))] = str(model_key)
 
-    # One materialization of the source rows. Construct ranking consumes
-    # these same dicts, so LENS evidence columns (read counts, VAF, alleles)
-    # never require a second read of the file.
-    rows = df.to_dict(orient="records")
+    # Group melted long-form rows back by source candidate occurrence + raw
+    # allele so each original LENS row yields one ExternalRecord and one
+    # user-facing report row, while every (tool, version, kind) row emits a
+    # Prediction leaf.
+    grouped_entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     records = []
+    rows = []
     epitope_rows = []
-    report_rows = []
     processing_rows_by_position: dict[tuple, dict] = {}
-    # Rows whose peptide isn't a substring of a non-empty pep_context —
-    # peptide and pep_context came from different isoforms / annotation
-    # snapshots upstream. Dropped here (not carried into the report,
-    # constructs, or pepsickle); summarized once after the loop.
     n_dropped_peptide_context_mismatch = 0
-    mismatch_examples = []
-    # (peptide, tool, kept score, conflicting score) for allele rows that
-    # disagreed about an allele-independent processing score.
+    mismatch_examples: list[tuple[str, str]] = []
+    dropped_mismatch_keys: set[tuple[str, str, str]] = set()
     processing_conflicts = []
-    for row_number, row in enumerate(rows, start=2):
+
+    for row_number, row in enumerate(long_rows, start=2):
         peptide = cells.text(row.get("peptide"))
         if not peptide:
             continue
 
+        tool = cells.text(row.get("prediction_method_name"))
+        kind = cells.text(row.get("kind"))
+        version = cells.text(row.get("predictor_version"))
+        value = cells.number(row.get("value"))
+        score = cells.number(row.get("score"))
+        rank = cells.number(row.get("percentile_rank"))
+        if not tool or not kind or (value is None and score is None and rank is None):
+            continue
+
         allele_raw = row.get("allele", "")
-        for prediction in chosen:
-            columns = (prediction.value_col, prediction.score_col, prediction.rank_col)
-            if any(column and not cells.missing(row.get(column)) for column in columns):
-                validate_prediction_allele(
-                    prediction.kind, allele_raw, f"{path}, LENS row {row_number}")
+        validate_prediction_allele(
+            kind, allele_raw, f"{path}, LENS row {row_number}", predictor_name=tool)
         allele = normalize_hla_allele(cells.text(allele_raw))
 
-        # mhcflurry_agretopicity = MT_IC50 / WT_IC50 in LENS's
-        # convention (small values ≪ 1 = mutation strengthened
-        # binding). WT_IC50 = MT_IC50 / agretopicity is the only
-        # way to recover wildtype affinity from a LENS row, since
-        # LENS doesn't emit a WT IC50 column directly. Computed
-        # once per row (shared across detected predictors).
-        agretopicities = {
-            d.tool: cells.number(row.get(d.agretopicity_col))
-            for d in detected if d.agretopicity_col}
-        # Locate the neoepitope inside its surrounding context once per
-        # row (pep_context is a row-level column, not per-predictor).
-        # LENS centers the peptide within pep_context but doesn't emit
-        # the offset directly; substring search recovers it. When
-        # pep_context is non-empty but doesn't contain the peptide, the
-        # two were built from different isoforms / annotation snapshots
-        # (an upstream LENS issue) — drop the row here rather than carry
-        # a fabricated offset downstream into the report, constructs,
-        # and pepsickle. An empty pep_context is a different case (no
-        # SLP window at all): keep it, offset 0, bare-neoepitope fallback.
         pep_context = cells.text(row.get("pep_context"))
         position = lens_epitope_position(peptide, pep_context)
         if position is None:
-            n_dropped_peptide_context_mismatch += 1
-            if len(mismatch_examples) < 1:
-                mismatch_examples.append((peptide, pep_context))
+            mismatch_key = (peptide, pep_context, allele)
+            if mismatch_key not in dropped_mismatch_keys:
+                dropped_mismatch_keys.add(mismatch_key)
+                n_dropped_peptide_context_mismatch += 1
+                if len(mismatch_examples) < 1:
+                    mismatch_examples.append((peptide, pep_context))
             continue
         peptide, pep_context, offset = position
         prediction_key = ExternalPredictionKey.from_lens_row(row)
         if prediction_key is None:
             continue
         prediction_id = prediction_key.identifier
-        row["prediction_id"] = prediction_id
-        records.append(ExternalRecord(key=prediction_key, row=row))
-        row_added = False
+
+        group_key = (prediction_id, allele, str(peptide), str(offset))
+        entry: Optional[dict[str, Any]] = grouped_entries.get(group_key)
+        if entry is None:
+            meta_row = {
+                k: v for k, v in row.items()
+                if k not in _LONG_FORM_MEASUREMENT_COLUMNS
+            }
+            meta_row["prediction_id"] = prediction_id
+            records.append(ExternalRecord(key=prediction_key, row=meta_row))
+            rows.append(meta_row)
+            preds_map: dict[tuple[str, str], dict[str, Any]] = {}
+            entry = {
+                "meta_row": meta_row,
+                "allele": allele,
+                "peptide": str(peptide),
+                "prediction_id": prediction_id,
+                "source_sequence_name": pep_context or str(peptide),
+                "peptide_offset": offset,
+                "preds_by_tool_kind": preds_map,
+            }
+            grouped_entries[group_key] = entry
+        else:
+            preds_map = entry["preds_by_tool_kind"]
+
+        preds_map.setdefault(
+            (tool, kind),
+            {"value": value, "score": score, "rank": rank},
+        )
+        short_kind = kind_short_name(kind)
+        model_key = model_key_for.get((tool, version), tool)
+        metric_prefix = f"{model_key}_{short_kind}"
+        if value is not None:
+            entry["meta_row"][f"{metric_prefix}_value"] = value
+        if score is not None:
+            entry["meta_row"][f"{metric_prefix}_score"] = score
+        if rank is not None:
+            entry["meta_row"][f"{metric_prefix}_rank"] = rank
+
         shared_epitope_fields = {
             'peptide': str(peptide),
             'source': pep_context,
@@ -1160,96 +1108,82 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
             'occurs_in_reference': False,
             'occurs_in_non_CTA_reference': False,
         }
-        # One detected entry per (tool, kind); each fills whichever of
-        # value / score / rank topiary's normalized frame carries for it.
-        for d in chosen:
-            value = cells.number(row.get(d.value_col)) if d.value_col else None
-            score = cells.number(row.get(d.score_col)) if d.score_col else None
-            rank = cells.number(row.get(d.rank_col)) if d.rank_col else None
-            if value is None and score is None and rank is None:
+
+        if kind == "antigen_processing":
+            if score is None:
                 continue
-
-            if d.kind == "antigen_processing":
-                if score is None:
-                    continue
-                # Processing depends on peptide + flanks, not MHC. LENS
-                # repeats it on every allele row, while mhctools emits one
-                # allele-less prediction per peptide position; preserve that
-                # canonical shape.
-                processing_key = (prediction_id, d.tool, d.version)
-                existing = processing_rows_by_position.get(processing_key)
-                if existing is not None:
-                    kept = existing['mutant'].score
-                    if abs(kept - score) > PROCESSING_SCORE_TOLERANCE:
-                        processing_conflicts.append(
-                            (peptide, d.tool, kept, score))
-                    if allele:
-                        existing['patient_alleles'].add(allele)
-                else:
-                    processing_row = {
-                        **shared_epitope_fields,
-                        'mutant': Prediction(
-                            kind=d.kind, predictor_name=d.tool,
-                            predictor_version=d.version, allele="",
-                            peptide=str(peptide), value=None, score=score,
-                            percentile_rank=None,
-                        ),
-                        'wt': None,
-                        'patient_alleles': {allele} if allele else set(),
-                    }
-                    processing_rows_by_position[processing_key] = (
-                        processing_row)
-                    epitope_rows.append(processing_row)
-                row_added = True
-                continue
-
-            # Allele-scoped kinds. ``Prediction.score`` is required, so a
-            # signal that only carries a percentile keeps a neutral 0.0
-            # rather than discarding the percentile evidence.
-            value = physical_prediction_value(d.kind, value)
-            mutant = Prediction(
-                kind=d.kind, predictor_name=d.tool,
-                predictor_version=d.version, allele=allele,
-                peptide=str(peptide), value=value,
-                score=score if score is not None else 0.0,
-                percentile_rank=rank,
-            )
-
-            # Agretopicity is MT/WT on this tool's own value scale, so it
-            # recovers a WT comparator only for that tool's affinity — LENS
-            # emits no WT column of its own.
-            wt = None
-            agretopicity = agretopicities.get(d.tool)
-            if (d.kind == "pMHC_affinity" and value is not None
-                    and agretopicity is not None and agretopicity > 0):
-                # No WT peptide sequence exists upstream; an empty sequence
-                # is the anonymous-WT signal candidate_epitopes_from_rows
-                # keeps because the value is non-None.
-                wt = Prediction(
-                    kind=d.kind, predictor_name=d.tool,
-                    predictor_version=d.version, allele=allele,
-                    peptide="", value=value / agretopicity, score=0.0,
-                    percentile_rank=None,
-                )
-
-            epitope_rows.append({
-                **shared_epitope_fields, 'mutant': mutant, 'wt': wt})
-            row_added = True
-
-        if not row_added:
+            # Processing depends on peptide + flanks, not MHC. LENS
+            # repeats it on every allele row, while mhctools emits one
+            # allele-less prediction per peptide position; preserve that
+            # canonical shape.
+            processing_key = (prediction_id, tool, version)
+            existing = processing_rows_by_position.get(processing_key)
+            if existing is not None:
+                kept = existing['mutant'].score
+                if abs(kept - score) > PROCESSING_SCORE_TOLERANCE:
+                    processing_conflicts.append((peptide, tool, kept, score))
+                if allele:
+                    existing['patient_alleles'].add(allele)
+            else:
+                processing_row = {
+                    **shared_epitope_fields,
+                    'mutant': Prediction(
+                        kind=kind, predictor_name=tool,
+                        predictor_version=version, allele="",
+                        peptide=str(peptide), value=None, score=score,
+                        percentile_rank=None,
+                    ),
+                    'wt': None,
+                    'patient_alleles': {allele} if allele else set(),
+                }
+                processing_rows_by_position[processing_key] = processing_row
+                epitope_rows.append(processing_row)
             continue
 
-        report_rows.append(_build_lens_report_row(
-            row=row,
-            allele=allele,
-            peptide=peptide,
-            prediction_id=prediction_id,
-            source_sequence_name=pep_context or str(peptide),
-            peptide_offset=offset,
-            detected=detected,
-            display_pred=display_pred,
-            chosen_tools=sorted({d.tool for d in chosen}),
-        ))
+        # Allele-scoped kinds. ``Prediction.score`` is required, so a
+        # signal that only carries a percentile keeps a neutral 0.0
+        # rather than discarding the percentile evidence.
+        phys_value = physical_prediction_value(kind, value)
+        mutant = Prediction(
+            kind=kind, predictor_name=tool,
+            predictor_version=version, allele=allele,
+            peptide=str(peptide), value=phys_value,
+            score=score if score is not None else 0.0,
+            percentile_rank=rank,
+        )
+
+        # Agretopicity is MT/WT on this tool's own value scale, so it
+        # recovers a WT comparator only for that tool's affinity — LENS
+        # emits no WT column of its own.
+        wt = None
+        agretopicity = cells.number(row.get(f"{tool}_agretopicity"))
+        if (kind == "pMHC_affinity" and phys_value is not None
+                and agretopicity is not None and agretopicity > 0):
+            wt = Prediction(
+                kind=kind, predictor_name=tool,
+                predictor_version=version, allele=allele,
+                peptide="", value=phys_value / agretopicity, score=0.0,
+                percentile_rank=None,
+            )
+
+        epitope_rows.append({
+            **shared_epitope_fields, 'mutant': mutant, 'wt': wt})
+
+    report_rows = [
+        _build_lens_report_row(
+            row=entry["meta_row"],
+            allele=entry["allele"],
+            peptide=entry["peptide"],
+            prediction_id=entry["prediction_id"],
+            source_sequence_name=entry["source_sequence_name"],
+            peptide_offset=entry["peptide_offset"],
+            preds_by_tool_kind=entry["preds_by_tool_kind"],
+            display_tool=display_tool,
+            chosen_tools=chosen_tools,
+            detected_pairs=detected_pairs,
+        )
+        for entry in grouped_entries.values()
+    ]
 
     if processing_conflicts:
         ex_peptide, ex_tool, ex_kept, ex_other = processing_conflicts[0]
@@ -1294,7 +1228,7 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
     report_df = annotate_credited_alleles(report_df, epitopes)
     logger.info(
         "Loaded %d epitope(s) (%d row(s) × %d predictor(s)) from %s",
-        len(epitopes), len(report_df), len(chosen), path)
+        len(epitopes), len(report_df), len(detected_pairs), path)
     from .mhc_expression import extract_lens_mhc_allele_status
 
     lens_mhc_status = extract_lens_mhc_allele_status(rows, source_path=str(path))
@@ -1306,17 +1240,20 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
         records=tuple(records),
         rows=tuple(rows),
         mhc_allele_status=lens_mhc_status,
+        external_source=source,
+        fragments=tuple(source.fragments),
     )
 
 
 def _build_lens_report_row(row, allele, peptide, prediction_id,
-                           source_sequence_name, peptide_offset, detected,
-                           display_pred, chosen_tools):
+                           source_sequence_name, peptide_offset,
+                           preds_by_tool_kind, display_tool, chosen_tools,
+                           detected_pairs):
     """Assemble one row of the LENS neoepitope report DataFrame.
 
-    ``display_pred`` (if not None) drives the legacy Affinity / %ile
-    columns; every *detected* predictor's raw value is also exposed as
-    '<Tool> value (nM/hours)' so downstream DSL / scripts can see both.
+    ``display_tool`` (if not None) drives the legacy Affinity / %ile
+    columns; every detected ``(tool, kind)`` pair's raw value is also exposed
+    as '<tool> value (nM/hours)' so downstream DSL / scripts can see all signals.
     """
     antigen_source = cells.text(row.get("antigen_source"))
     gene = cells.text(row.get("gene"))
@@ -1326,15 +1263,16 @@ def _build_lens_report_row(row, allele, peptide, prediction_id,
     if not variant_pos:
         variant_pos = cells.text(row.get("origin_descriptor"))
 
-    display_value = (
-        cells.number(row.get(display_pred.value_col))
-        if display_pred and display_pred.value_col else None)
-    display_percentile = (
-        cells.number(row.get(display_pred.rank_col))
-        if display_pred and display_pred.rank_col else None)
+    display_metrics = (
+        preds_by_tool_kind.get((display_tool, "pMHC_affinity"))
+        if display_tool else None
+    )
+    display_value = display_metrics["value"] if display_metrics else None
+    display_percentile = display_metrics["rank"] if display_metrics else None
     display_agretopicity = (
-        cells.number(row.get(display_pred.agretopicity_col))
-        if display_pred and display_pred.agretopicity_col else None)
+        cells.number(row.get(f"{display_tool}_agretopicity"))
+        if display_tool else None
+    )
 
     # Shared core columns (WT affinity isn't predicted on the import
     # path → None → blank); then LENS-specific extras.
@@ -1356,24 +1294,21 @@ def _build_lens_report_row(row, allele, peptide, prediction_id,
     # per-tool signals side-by-side in the report, even if not chosen
     # for DSL scoring.
     unit_by_kind = {"pMHC_affinity": "nM", "pMHC_stability": "hours"}
-    for d in detected:
-        unit = unit_by_kind.get(d.kind, "")
-        if d.value_col:
-            label = f"{d.tool} value ({unit})" if unit else f"{d.tool} value"
-            out[label] = cells.number(row.get(d.value_col))
-        if d.kind == "pMHC_affinity" and d.rank_col:
-            out[f"{d.tool} affinity percentile rank"] = cells.number(
-                row.get(d.rank_col))
-        if d.kind == "pMHC_presentation":
-            if d.score_col:
-                out[f"{d.tool} presentation score"] = cells.number(
-                    row.get(d.score_col))
-            if d.rank_col:
-                out[f"{d.tool} presentation percentile rank"] = cells.number(
-                    row.get(d.rank_col))
-        if d.kind == "antigen_processing" and d.score_col:
-            out[f"{d.tool} processing score"] = cells.number(
-                row.get(d.score_col))
+    for tool, kind in sorted(detected_pairs):
+        metrics = preds_by_tool_kind.get((tool, kind), {})
+        unit = unit_by_kind.get(kind, "")
+        if kind in ("pMHC_affinity", "pMHC_stability") or metrics.get("value") is not None:
+            label = f"{tool} value ({unit})" if unit else f"{tool} value"
+            out[label] = metrics.get("value")
+        if kind == "pMHC_affinity" and metrics.get("rank") is not None:
+            out[f"{tool} affinity percentile rank"] = metrics.get("rank")
+        if kind == "pMHC_presentation":
+            if metrics.get("score") is not None:
+                out[f"{tool} presentation score"] = metrics.get("score")
+            if metrics.get("rank") is not None:
+                out[f"{tool} presentation percentile rank"] = metrics.get("rank")
+        if kind == "antigen_processing" and metrics.get("score") is not None:
+            out[f"{tool} processing score"] = metrics.get("score")
     return out
 
 

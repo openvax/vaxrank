@@ -36,8 +36,8 @@ def _exacto_identity(path, options):
 
 
 def read_exacto_report(path, *, scope_declarations=None, **_):
-    """Use Topiary's native reader, retaining unknown admission and MHC scope."""
-    from topiary import read_exacto
+    """Use Topiary's native Exacto reader and cohabiting ExternalSource fragments."""
+    from topiary import load_external_source, read_exacto
     from .external_report import ExternalReport
     declarations = dict(scope_declarations or {})
     options = declarations.pop('exacto', {})
@@ -46,6 +46,14 @@ def read_exacto_report(path, *, scope_declarations=None, **_):
         raise ValueError('Native Exacto inputs require an explicit sample_id in --input-manifest')
     result = read_exacto(path, sample_name=scope.sample_id, reference_name=scope.reference_assembly,
                         library_id=scope.library_id, **options)
+    source = load_external_source(
+        path,
+        format='exacto',
+        sample_name=scope.sample_id,
+        reference_name=scope.reference_assembly,
+        library_id=scope.library_id,
+        **options,
+    )
     # These coordinates/context are producer-supplied only with the companion
     # primary structure. Preserve unknown source coordinates in the table.
     result.df['peptide_offset'] = result.df.peptide_start
@@ -53,8 +61,15 @@ def read_exacto_report(path, *, scope_declarations=None, **_):
     label = _exacto_identity(path, options) + ':' + hashlib.sha256(
         json.dumps(scope_dict(scope), sort_keys=True).encode()).hexdigest()
     dataset = EpitopeDataset.from_topiary(result, label=label)
-    return ExternalReport('exacto', str(path), report_df=dataset.report_frame(),
-                          epitopes=dataset.epitopes, dataset=dataset)
+    return ExternalReport(
+        'exacto',
+        str(path),
+        report_df=dataset.report_frame(),
+        epitopes=dataset.epitopes,
+        dataset=dataset,
+        external_source=source,
+        fragments=tuple(source.fragments),
+    )
 
 
 READERS = {
@@ -65,6 +80,60 @@ READERS = {
 }
 INPUT_FORMATS = (*READERS, 'antigens', 'cta_expression', 'isovar')
 SEQUENCE_FORMATS = ('antigens', 'cta_expression', 'isovar')
+
+# Map Topiary's canonical ExternalSource policies (keep / augment / rescore)
+# onto Vaxrank's internal prediction modes (input / additive / fresh) so both
+# vocabularies work uniformly across CLI and Python APIs (#1089).
+_TOPIARY_POLICY_TO_MODE = {
+    'keep': 'input',
+    'augment': 'additive',
+    'rescore': 'fresh',
+    'input': 'input',
+    'additive': 'additive',
+    'fresh': 'fresh',
+}
+_MODE_TO_TOPIARY_POLICY = {
+    'input': 'keep',
+    'additive': 'augment',
+    'fresh': 'rescore',
+}
+
+
+def normalize_external_prediction_mode(mode):
+    """Normalize a Vaxrank mode or Topiary ExternalSource policy name."""
+    normalized = _TOPIARY_POLICY_TO_MODE.get(str(mode or 'input').strip().lower())
+    if normalized is None:
+        raise ValueError(
+            "Prediction mode must be input/keep, fresh/rescore or additive/augment"
+        )
+    return normalized
+
+
+def read_external_report(
+    path,
+    *,
+    source_format=None,
+    epitope_config=None,
+    score_epitopes=True,
+    scope_declarations=None,
+):
+    """Load a LENS, pVACseq, Exacto, Topiary, or Vaxrank report via one entry point.
+
+    When ``source_format`` is omitted, format auto-detection delegates to
+    :func:`topiary.detect_external_source_format` (handling LENS, pVACseq,
+    and Exacto TSVs uniformly).
+    """
+    from topiary import detect_external_source_format
+
+    fmt = source_format or detect_external_source_format(path)
+    if fmt not in READERS:
+        raise ValueError(f"Unsupported external report format: {fmt!r}")
+    kwargs = {'score_epitopes': score_epitopes}
+    if fmt in ('lens', 'pvacseq'):
+        kwargs['epitope_config'] = epitope_config
+    if fmt in ('topiary', 'exacto'):
+        kwargs['scope_declarations'] = scope_declarations
+    return READERS[fmt](path, **kwargs)
 
 
 def external_inputs(args):
@@ -80,9 +149,19 @@ def external_input_specs(args):
               if getattr(args, 'input_' + fmt, None)]
     for value in getattr(args, 'external_input', None) or ():
         fmt, sep, path = value.partition('=')
-        if fmt == 'cta_expression':
+        if not sep:
+            # Bare path (or auto=PATH): detect LENS / pVACseq / Exacto via Topiary.
+            from topiary import detect_external_source_format
+            candidate = Path(value)
+            if not candidate.is_file():
+                raise ValueError("--external-input requires " + ", ".join(fmt + "=PATH" for fmt in INPUT_FORMATS))
+            fmt, path = detect_external_source_format(candidate), value
+        elif fmt == 'auto' and path:
+            from topiary import detect_external_source_format
+            fmt = detect_external_source_format(path)
+        elif fmt == 'cta_expression':
             raise ValueError('CTA expression contracts require --input-manifest or --input-cta-expression')
-        if not sep or fmt not in INPUT_FORMATS or not path:
+        elif fmt not in INPUT_FORMATS or not path:
             raise ValueError("--external-input requires " + ", ".join(fmt + "=PATH" for fmt in INPUT_FORMATS))
         inputs.append((fmt, path))
     manifest = getattr(args, 'input_manifest', None)
@@ -787,8 +866,7 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                     hitlist_local_evidence=False):
     """Read once and score with fresh common models or source input values."""
     from topiary import is_stated
-    if mode not in ('input', 'fresh', 'additive'):
-        raise ValueError("Prediction mode must be input, fresh or additive")
+    mode = normalize_external_prediction_mode(mode)
     if prediction_prefix is not None and mode != 'additive':
         raise ValueError('A prediction prefix requires additive prediction mode')
     inputs = list(inputs)
@@ -994,6 +1072,17 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         dataset.selection['source_evidence'] = source_evidence
     if mode in ('input', 'additive'):
         dataset.selection['score_groups'] = [list(f.prediction_id.unique()) for f in input_frames]
+    external_fragments = {}
+    for report in updated:
+        if report.fragments and report.input_provenance is not None:
+            external_fragments[report.input_provenance.input_id] = {
+                'source_format': report.source_format,
+                'count': len(report.fragments),
+                'fragment_ids': [getattr(f, 'fragment_id', '') for f in report.fragments],
+            }
+    if external_fragments:
+        dataset.selection['external_fragments'] = external_fragments
+    dataset.selection['external_policy'] = _MODE_TO_TOPIARY_POLICY[mode]
     frame.attrs['epitope_dataset'] = dataset
     frame.attrs['saved_evidence_input'] = any(r.dataset is not None for r in reports)
     return updated, frame, scored
@@ -1009,7 +1098,8 @@ def load_unified_external(args, epitope_config, options, genome):
     from .ranking import rank_constructs
     from .epitope_dataset import dataset_ranking_result
     genome = resolve_input_genome(genome)
-    mode = getattr(args, 'external_predictions', 'input')
+    mode = normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input'))
+    args.external_predictions = mode
     if mode == 'input' and getattr(args, 'external_peptide_only', False):
         raise ValueError('--external-peptide-only requires fresh or additive prediction mode')
     model_factory, alleles = None, []

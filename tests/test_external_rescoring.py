@@ -457,3 +457,80 @@ def test_empty_prediction_table_is_not_an_empty_native_run(tmp_path, contents):
     path.write_text(contents)
     with pytest.raises(ValueError, match='empty replay requires a native epitope dataset'):
         prepare_reports([('epitopes', path)])
+
+
+def test_read_external_report_autodetects_lens_pvacseq_and_exacto_with_fragments():
+    from topiary import ProteinFragment
+    from vaxrank.external_rescoring import read_external_report
+
+    lens_report = read_external_report(INPUTS[0][1])
+    assert lens_report.source_format == 'lens'
+    assert lens_report.external_source is not None
+    assert lens_report.external_source.format == 'lens'
+    assert len(lens_report.fragments) == len(lens_report.epitopes)
+    assert all(isinstance(f, ProteinFragment) for f in lens_report.fragments)
+
+    pvac_report = read_external_report(INPUTS[1][1])
+    assert pvac_report.source_format == 'pvacseq'
+    assert pvac_report.external_source is not None
+    assert pvac_report.external_source.format == 'pvacseq'
+    assert len(pvac_report.fragments) == len(pvac_report.epitopes)
+    assert all(isinstance(f, ProteinFragment) for f in pvac_report.fragments)
+
+    exacto_dir = Path(__file__).parent / 'data' / 'epitope_fixtures' / 'exacto'
+    exacto_report = read_external_report(
+        exacto_dir / 'peptide-variants.tsv',
+        scope_declarations={
+            'sample_id': 'tumor-rna',
+            'library_id': 'rna-library',
+            'exacto': {
+                'primary_structures': str(exacto_dir / 'primary-structures.tsv'),
+                'transcript_read_support': str(exacto_dir / 'transcript-read-support.tsv'),
+                'read_set_id': 'source-read-namespace',
+            },
+        },
+    )
+    assert exacto_report.source_format == 'exacto'
+    assert exacto_report.external_source is not None
+    assert exacto_report.external_source.format == 'exacto'
+    assert exacto_report.fragments
+    assert all(isinstance(f, ProteinFragment) for f in exacto_report.fragments)
+
+
+def test_external_input_bare_path_and_topiary_policy_aliases():
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+    from vaxrank.external_rescoring import (
+        external_inputs,
+        normalize_external_prediction_mode,
+    )
+
+    lens_path, pvac_path = INPUTS[0][1], INPUTS[1][1]
+    resolved = external_inputs(SimpleNamespace(
+        external_input=[lens_path, f'auto={pvac_path}']))
+    assert resolved == [('lens', lens_path), ('pvacseq', pvac_path)]
+
+    for policy, expected_mode in [('keep', 'input'), ('augment', 'additive'), ('rescore', 'fresh')]:
+        parsed = parse_vaxrank_args([
+            '--external-input', lens_path,
+            '--external-predictions', policy,
+        ])
+        assert parsed.external_predictions == policy
+        assert normalize_external_prediction_mode(policy) == expected_mode
+    with pytest.raises(ValueError, match='input/keep'):
+        normalize_external_prediction_mode('bogus')
+
+
+def test_prepare_reports_records_external_fragments_and_topiary_policy():
+    _, keep_frame, _ = scoped_reports(INPUTS, mode='keep')
+    keep_selection = keep_frame.attrs['epitope_dataset'].selection
+    assert keep_selection['external_policy'] == 'keep'
+    fragments_meta = keep_selection['external_fragments']
+    assert {entry['source_format'] for entry in fragments_meta.values()} == {'lens', 'pvacseq'}
+    assert all(entry['count'] > 0 and len(entry['fragment_ids']) == entry['count']
+               for entry in fragments_meta.values())
+
+    _, rescore_frame, _ = scoped_reports(
+        INPUTS, config(), mode='rescore', models=[ContextPredictor()], alleles=ALLELES)
+    rescore_selection = rescore_frame.attrs['epitope_dataset'].selection
+    assert rescore_selection['external_policy'] == 'rescore'
+    assert len(rescore_selection['external_fragments']) == 2

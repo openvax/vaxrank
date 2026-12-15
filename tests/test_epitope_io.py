@@ -728,7 +728,6 @@ def test_load_pvacseq_populates_per_allele_scores():
 
 def test_load_pvacseq_preserves_upstream_presentation_rows():
     """A multi-kind Topiary result keeps pVACseq presentation evidence."""
-    from types import SimpleNamespace
     from unittest.mock import patch
 
     import pandas as pd
@@ -777,13 +776,15 @@ def test_load_pvacseq_preserves_upstream_presentation_rows():
             "wt_percentile_rank": 12.3,
         },
     ])
-    fake_result = SimpleNamespace(
-        df=topiary_df, extra={"pvacseq_format": "aggregated"})
+    from topiary import TopiaryResult
+
+    fake_result = TopiaryResult(
+        topiary_df, extra={"pvacseq_format": "aggregated"}, form="long")
     path = os.path.join(DATA_DIR, "pvacseq_example.tsv")
     config = EpitopeConfig(
         score_expr="presentation[mhcflurry].score")
 
-    with patch("topiary.read_pvacseq", return_value=fake_result):
+    with patch("topiary.external_sources.read_pvacseq", return_value=fake_result):
         loaded = read_pvacseq_report(path, epitope_config=config)
 
     assert len(loaded.report_df) == 1

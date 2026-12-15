@@ -430,7 +430,9 @@ def validate_antigen_args(args):
                          'to declare their shared patient, reference and genotype')
     if not getattr(args, 'mhc_predictor', None):
         raise ValueError('--input-antigens requires --mhc-predictor for new predictions')
-    if getattr(args, 'external_predictions', 'input') != 'input' or getattr(args, 'external_peptide_only', False):
+    from .external_rescoring import normalize_external_prediction_mode
+    if (normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input')) != 'input'
+            or getattr(args, 'external_peptide_only', False)):
         raise ValueError('--input-antigens predicts native sequences; external prediction modes do not apply')
 
 
