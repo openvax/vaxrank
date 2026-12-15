@@ -103,8 +103,8 @@ def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_
                  ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov",
                   "pytest-xdist", "ruff", "ty>=1.1,<2", "pandas-stubs>=3,<4"],
                  cpu_torch,
-                 ["-m", "pip", "install", ".", "topiary>=5.130.0,<7"],
-                 ["-m", "pip", "install", "--no-cache-dir", ".", "topiary>=5.130.0,<7"]]
+                 ["-m", "pip", "install", ".", "topiary>=6.3.1,<7"],
+                 ["-m", "pip", "install", "--no-cache-dir", ".", "topiary>=6.3.1,<7"]]
                 if job == "build" else [cpu_torch,
                                         ["-m", "pip", "install", ".", "pytest", "msgspec==0.18.6"],
                                         ["-m", "pip", "install", "--no-cache-dir", ".", "pytest", "msgspec==0.18.6"]])
