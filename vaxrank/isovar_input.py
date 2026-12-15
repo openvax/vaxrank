@@ -11,7 +11,11 @@ import json
 import msgspec
 
 from .input_scope import InputScope, combine_scopes, scope_from_mapping
-from .isovar_antigens import RESULT_FAMILIES, antigens_from_isovar
+from .isovar_antigens import (
+    antigens_from_isovar,
+    is_isovar_result_document,
+    isovar_result_family,
+)
 from .isovar_options import FAMILIES, IsovarSourceOptions, merge_options, producer_options, source_options
 from .native_serialization import _json_loads
 
@@ -355,7 +359,7 @@ def load_isovar_input(path, *, scope=None, genome=None, options=None, configured
     document = _read_json(path)
     if not isinstance(document, dict):
         raise ValueError('Isovar input must be an object')
-    if document.get('schema') in RESULT_FAMILIES:
+    if is_isovar_result_document(document):
         document = dict(schema=ISOVAR_INPUT_SCHEMA, result=document)
     if document.get('schema') != ISOVAR_INPUT_SCHEMA:
         raise ValueError('Expected ' + ISOVAR_INPUT_SCHEMA + ' or a supported Isovar result')
@@ -381,7 +385,7 @@ def load_isovar_input(path, *, scope=None, genome=None, options=None, configured
         result = document['result']
         if isinstance(result, str):
             result = _read_json(_resolve_path(result, path.parent))
-        family = RESULT_FAMILIES.get(result.get('schema'))
+        family = isovar_result_family(result)
         resolved = merge_options(document.get('options'), sources.get(family), options)
         dataset = antigens_from_isovar(result, options=resolved, **adapter)
     else:

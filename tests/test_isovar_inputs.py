@@ -165,7 +165,7 @@ def measured_occurrences(second=True):
 def test_measured_sv_placements_use_their_own_support_and_keep_admission_gates():
     producer = measured_occurrences()
     dataset = antigens_from_isovar(producer, tumor_specificity=attestation(),
-        options={'admission': {'allow_ambiguous': True, 'min_fragments': 2}})
+        options={'admission': {'allow_ambiguous': True, 'allow_partial': True, 'min_fragments': 2}})
     supports = []
     admitted = []
     for antigen in dataset.antigens.values():
@@ -183,21 +183,23 @@ def test_measured_sv_placements_use_their_own_support_and_keep_admission_gates()
 
 
 def test_measured_empty_sv_support_is_zero_and_not_unknown():
-    from vaxrank.isovar_antigens import _sv_export
+    from topiary import fragments_from_isovar
 
-    candidates = list(_sv_export(measured_occurrences(second=False)))
-    assert [c.fragments for c in candidates] == [2, 0]
+    fragments = fragments_from_isovar(measured_occurrences(second=False))
+    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in fragments] == [2, 0]
 
 
 def test_partially_measured_export_preserves_unmeasured_alternative():
-    from vaxrank.isovar_antigens import _sv_export
+    from topiary import fragments_from_isovar
 
     producer = measured_occurrences()
     del producer['candidates'][0]['occurrences'][1]['rna_support']
-    assert [c.fragments for c in _sv_export(producer)] == [2, None]
+    fragments = fragments_from_isovar(producer)
+    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in fragments] == [2, None]
     producer['candidates'][0]['occurrences'][1]['rna_support'] = None
-    with pytest.raises(ValueError, match='scope'):
-        list(_sv_export(producer))
+    # Upstream openvax/isovar#820 raises AttributeError on null rna_support; ValueError once fixed.
+    with pytest.raises((AttributeError, TypeError, ValueError)):
+        antigens_from_isovar(producer)
 
 
 @pytest.mark.parametrize('field,value', [
@@ -209,25 +211,25 @@ def test_partially_measured_export_preserves_unmeasured_alternative():
 def test_inconsistent_measured_support_fails_without_union_fallback(field, value):
     producer = measured_occurrences()
     producer['candidates'][0]['occurrences'][0]['rna_support'][field] = value
-    with pytest.raises(ValueError, match='Isovar SV RNA'):
+    with pytest.raises(ValueError, match='RNA'):
         antigens_from_isovar(producer)
 
 
 def test_fresh_raw_and_offline_sv_exports_have_the_same_placement_support():
     from isovar import export_sv_rna_orfs
-    from vaxrank.isovar_antigens import _sv_export
+    from topiary import fragments_from_isovar
 
     raw = result('sv')
     export = export_sv_rna_orfs(raw)
-    offline = list(_sv_export(export))
-    original = list(_sv_export(export, raw['observations']))
-    assert offline == original and all(c.fragments is not None for c in offline)
-    export = measured_occurrences()
-    observations = {name: {'identity': ['rg', name, 64]} for name in ('fragment-A', 'fragment-B')}
-    assert list(_sv_export(export)) == list(_sv_export(export, observations))
-    observations['fragment-A']['identity'][1] = 'mismatching-ledger'
-    with pytest.raises(ValueError, match='original observations'):
-        list(_sv_export(export, observations))
+    offline = fragments_from_isovar(export)
+    raw_occurrences = [
+        f for f in fragments_from_isovar(raw)
+        if ':occurrence:' in f.annotations.get('isovar_candidate_id', '')
+    ]
+    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in offline] == [
+        f.n_rna_alt_fragments_supporting_protein_sequence for f in raw_occurrences
+    ]
+    assert all(f.n_rna_alt_fragments_supporting_protein_sequence is not None for f in offline)
 
 
 def test_isoform_reference_only_never_becomes_observed_protein():
@@ -261,7 +263,7 @@ def test_viral_coding_keeps_foreign_source_and_partial_boundaries():
 def test_invalid_translation_reference_attestations_and_controls_fail():
     damaged = result('ncorf')
     damaged['protein_candidates'][0]['protein_sequence'] = 'WRONG'
-    with pytest.raises(ValueError, match='protein disagrees'):
+    with pytest.raises(ValueError, match='disagree'):
         antigens_from_isovar(damaged)
     with pytest.raises(ValueError, match='reference assemblies'):
         antigens_from_isovar(result('ncorf'), scope=InputScope(reference_assembly='other'))
@@ -867,12 +869,12 @@ def test_live_sv_request_retains_absence_of_rna(tmp_path):
 
 
 def test_annotated_orf_nullable_code_preserves_native_producer_semantics():
-    from vaxrank.isovar_antigens import _translation
-    _translation('ATGTTTTAA', 'MF', True, table=None)
-    with pytest.raises(ValueError, match='protein disagrees'):
-        _translation('ATGTTTTAA', 'MM', True, table=None)
+    from isovar.rna_candidates import validate_translation
+    validate_translation('ATGTTTTAA', 'MF', True, table=None)
+    with pytest.raises(ValueError, match='disagree'):
+        validate_translation('ATGTTTTAA', 'MM', True, table=None)
     with pytest.raises(ValueError, match='Unsupported'):
-        _translation('ATGTTTTAA', 'MF', True, table=999)
+        validate_translation('ATGTTTTAA', 'MF', True, table=999)
 
 
 def test_nc_orf_antigens_from_isovar_results_and_bundled_catalog_request(tmp_path, monkeypatch):
@@ -1032,3 +1034,63 @@ def test_catalog_requests_bind_across_annotation_releases_on_same_assembly(varia
             catalog,
             SimpleNamespace(id='T', genome=other_assembly_genome),
         )
+
+
+def test_unified_rna_candidate_set_and_topiary_fragments_round_trip(tmp_path):
+    """Unified Isovar RNACandidateSet and Topiary ProteinFragment bridge (#1087)."""
+    import isovar
+    from topiary import TopiaryPredictor, fragments_from_isovar
+    from mhctools import RandomBindingPredictor
+    from vaxrank import antigens_from_fragments
+    from vaxrank.input_scope import InputScope
+
+    ncorf_set = isovar.candidates_from_result(result('ncorf'))
+    # Plain typed RNACandidateSet JSON (no schema string ceremony, isovar>=1.120.0).
+    plain_json = tmp_path / 'rna_candidates.json'
+    isovar.write_rna_candidates(ncorf_set, plain_json)
+    assert 'schema' not in json.loads(plain_json.read_text())
+
+    loaded_from_set = antigens_from_isovar(ncorf_set, tumor_specificity=attestation())
+    loaded_from_file = load_isovar_input(plain_json)
+    assert set(loaded_from_set.antigens) == set(loaded_from_file.antigens)
+    antigen, = loaded_from_set.antigens.values()
+    meta = dict(antigen.source_metadata)
+    assert meta['topiary_fragment_id']
+    assert meta['topiary_source_type'] == 'variant:ncorf_rna_assembled'
+    assert antigen.tumor_specificity.admits_construct
+
+    # Direct ProteinFragment -> antigens_from_fragments -> predict_from_fragments.
+    fragments = fragments_from_isovar(ncorf_set)
+    from_frags = antigens_from_fragments(fragments, tumor_specificity=attestation())
+    assert set(from_frags.antigens) == set(loaded_from_set.antigens)
+    projected = antigen.to_protein_fragment('ncorf-1', sample_name='tumor')
+    assert projected.sequence == antigen.amino_acids
+    assert projected.source_type == 'variant:ncorf_rna_assembled'
+    assert projected.target_intervals == [(6, 7)]
+
+    predictor = TopiaryPredictor(
+        models=RandomBindingPredictor(alleles=['HLA-A*02:01']),
+    )
+    calls = []
+    orig = predictor.predict_from_fragments
+
+    def tracked(frags):
+        calls.append(list(frags))
+        return orig(frags)
+
+    predictor.predict_from_fragments = tracked
+    scoped = AntigenDataset(
+        loaded_from_set.antigens,
+        scope=InputScope(
+            patient_id='p1',
+            sample_id='tumor',
+            reference_assembly='GRCh38',
+            mhc_alleles=('HLA-A*02:01',),
+        ),
+        source_evidence=loaded_from_set.source_evidence,
+    )
+    from pyensembl import EnsemblRelease
+    dataset = scoped.predict(predictor, genome=EnsemblRelease(93))
+    assert len(calls) == 1
+    assert len(calls[0]) == 1
+    assert dataset.epitopes

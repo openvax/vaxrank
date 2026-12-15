@@ -305,12 +305,23 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         if config.comparison_reference == 'patient_background':
             attach_antigen_backgrounds(dataset, predictor, patient_backgrounds, source_evidence)
         return dataset
-    from .epitope_logic import predict_candidate_sequences
-    frame = predict_candidate_sequences(
-        predictor,
-        {name: a.amino_acids for name, a in antigens.items()},
-        host_taxon_id=provenance.scope.host_taxon_id,
-    )
+    from .epitope_logic import predict_candidate_fragments, predict_candidate_sequences
+    if callable(getattr(predictor, 'predict_from_fragments', None)):
+        fragments = [
+            antigen.to_protein_fragment(name, sample_name=provenance.scope.sample_id)
+            for name, antigen in antigens.items()
+        ]
+        frame = predict_candidate_fragments(
+            predictor,
+            fragments,
+            host_taxon_id=provenance.scope.host_taxon_id,
+        )
+    else:
+        frame = predict_candidate_sequences(
+            predictor,
+            {name: a.amino_acids for name, a in antigens.items()},
+            host_taxon_id=provenance.scope.host_taxon_id,
+        )
     if config.ms_evidence is not None:
         from .ms_lookup import complete_candidate_frame
         frame = complete_candidate_frame(frame, {n: a.amino_acids for n, a in antigens.items()},

@@ -177,5 +177,12 @@ def test_legacy_protein_reports_retain_available_facts(evidence_state, extension
 
 
 def test_protein_hypothesis_input_still_requires_events():
-    with pytest.raises(KeyError, match='events'):
-        antigens_from_isovar({'schema': 'isovar.protein_hypotheses.v2', 'sample_id': 'tumor'})
+    with pytest.raises((KeyError, ValueError), match='events'):
+        antigens_from_isovar({
+            'schema': 'isovar.protein_hypotheses.v2',
+            'interval_convention': 'zero_based_half_open',
+            'sample_id': 'tumor',
+            'source': 'tumor.bam',
+            'evidence_scope': ['tumor', 'tumor.bam'],
+            'evidence_sets': {},
+        })

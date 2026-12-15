@@ -16,12 +16,13 @@ pyensembl>=2.45.0,<3.0.0
 # 14.7.0+ aligns with topiary and supplies cis-haplotype collapse/member lookup and MutantTranscript.
 varcode>=14.7.0,<15.0.0
 # 1.107.4 supplies varcode.bind_orf_reference, fail-closed cis phasing, and SV-RNA support.
-isovar>=1.107.4,<2.0.0
+# 1.120.0 supplies unified RNACandidate / RNACandidateSet across all 6 RNA families without schema ceremony.
+isovar>=1.120.0,<2.0.0
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 supplies shared --mhc-alleles parsing, CleavageModel.scored_endpoint, and half-life kinds.
 mhctools>=4.8.1,<5.0.0
-# 6.6.0 supplies hybrid expression (#706), cohabiting external sources (#707), and DNA-only parity (#705).
-topiary>=6.6.0,<7.0.0
+# 6.7.0 bridges Isovar RNACandidateSet across all 6 RNA families into ProteinFragment (#704).
+topiary>=6.7.0,<7.0.0
 # 1.66.2 resolves dated Ensembl alt-haplotype CTA aliases without self-reference collisions.
 oncoref>=1.66.2,<2.0.0
 # 0.63.4 ships the bundled GRCh38 ncORF/uORF catalog used by isovar.

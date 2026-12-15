@@ -160,6 +160,17 @@ def predict_candidate_sequences(
     return topiary_predictor.predict_from_named_sequences(name_to_sequence)
 
 
+def predict_candidate_fragments(
+    topiary_predictor: TopiaryPredictor,
+    fragments: Sequence[Any],
+    *,
+    host_taxon_id: Optional[int] = None,
+) -> pd.DataFrame:
+    """Predict candidate epitopes from Topiary :class:`~topiary.ProteinFragment` records."""
+    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
+    return topiary_predictor.predict_from_fragments(list(fragments))
+
+
 def predict_named_peptides_by_length(
     topiary_predictor: TopiaryPredictor,
     named_peptides: Mapping[str, str],
