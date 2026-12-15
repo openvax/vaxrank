@@ -1444,15 +1444,17 @@ def add_external_rescoring_args(arg_parser):
              "Not needed for VCF + BAM alone or a single report.")
     arg_parser.add_argument(
         "--external-input", action="append", default=None, metavar="FORMAT=PATH",
-        help="Candidate input: lens=PATH, pvacseq=PATH, topiary=PATH, epitopes=PATH, exacto=PATH "
-             "or experimental antigens=PATH. Repeat to "
-             "rank reports together; use --input-manifest when their patient, "
+        help="Candidate input: lens=PATH, pvacseq=PATH, topiary=PATH, epitopes=PATH, exacto=PATH, "
+             "experimental antigens=PATH, or bare/auto=PATH (auto-detects LENS, pVACseq, or Exacto). "
+             "Repeat to rank reports together; use --input-manifest when their patient, "
              "reference assembly or genotype is not declared in the files.")
     arg_parser.add_argument(
-        "--external-predictions", choices=("input", "fresh", "additive"), default="input",
-        help="Reuse the input tables' original prediction values (default), or "
-             "add named model features while retaining original measurements, or "
-             "replace legacy report predictions with fresh exact-window predictions.")
+        "--external-predictions",
+        choices=("input", "fresh", "additive", "keep", "rescore", "augment"),
+        default="input",
+        help="Reuse the input tables' original prediction values (input/keep, default), "
+             "add named model features while retaining original measurements (additive/augment), or "
+             "replace legacy report predictions with fresh exact-window predictions (fresh/rescore).")
     arg_parser.add_argument(
         '--external-prediction-prefix', default=None,
         help='Required unique feature namespace for --external-predictions additive. '

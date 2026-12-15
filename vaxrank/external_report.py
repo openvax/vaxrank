@@ -89,6 +89,8 @@ class ExternalReport:
     input_provenance: InputProvenance | None = None
     dataset: EpitopeDataset | None = None
     mhc_allele_status: Any = None
+    external_source: Any = None
+    fragments: tuple = ()
 
     def prediction_provenance(self) -> dict[str, dict[str, Any]]:
         """Return deduplicated ``{prediction_id: payload}`` provenance for this report."""
