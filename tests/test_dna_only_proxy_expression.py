@@ -306,10 +306,14 @@ def test_oncoref_proxy_expression_lookup_and_guards(monkeypatch):
     import pandas as pd
 
     lookup = OncoRefProxyExpressionLookup("melanoma")
+    from topiary.rna import CohortProxyExpressionLookup
+    assert isinstance(lookup, CohortProxyExpressionLookup)
     assert lookup.cancer_code == "SKCM"
     sf3b1 = lookup.lookup(gene_id="ENSG00000115524.12", gene_name="SF3B1")
     gria1 = lookup.lookup(gene_name="GRIA1")
     assert sf3b1 is not None and sf3b1.tpm > 50.0
+    assert sf3b1.provenance == "approximated"
+    assert sf3b1.source == "oncoref_cohort_proxy"
     assert gria1 is not None and gria1.tpm < 0.5
 
     with pytest.raises(ValueError, match="Unknown cancer type"):
