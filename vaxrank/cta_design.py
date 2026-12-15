@@ -132,7 +132,11 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
             if requested:
                 frame = predictor.predict_from_named_sequences(requested)
                 from .allele_validation import validate_prediction_frame
-                validate_prediction_frame(frame, 'CTA final products')
+                validate_prediction_frame(
+                    frame,
+                    'CTA final products',
+                    kind_support=getattr(predictor, 'kind_support', None),
+                )
                 for row in frame.itertuples():
                     if sequences[row.source_sequence_name][int(row.peptide_offset):int(row.peptide_offset) + len(row.peptide)] != row.peptide:
                         raise ValueError('Final product prediction differs from its exact sequence context')

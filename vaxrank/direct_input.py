@@ -2,7 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from topiary import TopiaryResult, combine_sources
+from topiary import combine_sources
 
 from .epitope_dataset import EpitopeDataset
 from .epitope_dsl import epitopes_to_topiary_df
@@ -163,8 +163,11 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
     frame['input_source'] = provenance.input_id
     frame['input_format'] = 'vcf_bam'
     frame['input_path'] = provenance.path
-    dataset.result = combine_sources({provenance.input_id: TopiaryResult(frame)},
-                                     sample_name=scope.sample_id or scope.patient_id or provenance.input_id)
+    from .epitope_dsl import result_with_kind_support
+    dataset.result = combine_sources(
+        {provenance.input_id: result_with_kind_support(frame)},
+        sample_name=scope.sample_id or scope.patient_id or provenance.input_id,
+    )
     identities = dataset.result.df[['prediction_id', 'source_observation_id']].drop_duplicates()
     if identities.prediction_id.duplicated().any():
         raise ValueError('Direct prediction rows disagree about source occurrence identity')

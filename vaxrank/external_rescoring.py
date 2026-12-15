@@ -734,9 +734,12 @@ def _add_predictions(reports, models, prefix, use_flanks):
         source = (report.dataset.result if report.dataset is not None
                   else TopiaryResult(report.report_df.attrs['topiary_df']))
         if 'source_observation_id' not in source.df:
+            from .epitope_dsl import result_with_kind_support
             scope = report.input_provenance.scope
-            source = combine_sources({report.input_provenance.input_id: source}, sample_name=(
-                scope.sample_id or scope.patient_id or report.input_provenance.input_id))
+            source = combine_sources(
+                {report.input_provenance.input_id: result_with_kind_support(source)},
+                sample_name=(scope.sample_id or scope.patient_id or report.input_provenance.input_id),
+            )
             frame = source.long_df.copy()
             frame['vaxrank_prediction_id'] = frame.prediction_id
         else:

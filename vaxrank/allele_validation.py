@@ -17,6 +17,9 @@ def parse_prediction_allele(allele):
 
 _ALLELE_FREE_METHOD_KINDS = frozenset({
     ("calis", "immunogenicity"),
+    ("neoag_gbm", "immunogenicity"),
+    ("neoag-gbm", "immunogenicity"),
+    ("repitope", "immunogenicity"),
 })
 
 

@@ -256,9 +256,14 @@ def attach_patient_background(epitopes, predictor, context, *, baseline='focal')
         records[index] = record
     predictions = {}
     if inputs:
-        frame = predictor.predict_from_named_peptides(inputs)
-        validate_prediction_frame(frame, 'Patient-background comparator predictions')
-        for _, row in frame.iterrows():
+        from .epitope_logic import predict_named_peptides_by_length
+        frame = predict_named_peptides_by_length(predictor, inputs)
+        validate_prediction_frame(
+            frame,
+            'Patient-background comparator predictions',
+            kind_support=getattr(predictor, 'kind_support', None),
+        )
+        for row in frame.to_dict(orient='records'):
             key = str(row['source_sequence_name'])
             if key not in inputs or row['peptide'] != inputs[key]:
                 raise ValueError('Patient-background predictor returned an unexpected peptide')

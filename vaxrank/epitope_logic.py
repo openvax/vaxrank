@@ -60,16 +60,6 @@ WHOLE_CONSTRUCT_PREDICTION_KINDS = frozenset({
     "tissue_concentration",
 })
 
-_DEFAULT_EPITOPE_WINDOW_LENGTHS = (8, 9, 10, 11)
-_OCCURRENCE_COLUMNS = (
-    "source_sequence_name",
-    "peptide",
-    "peptide_offset",
-    "peptide_length",
-    "n_flank",
-    "c_flank",
-)
-
 
 class IncompatibleCandidateModelError(ValueError):
     """Raised when a configured candidate predictor cannot be applied to this run."""
@@ -151,55 +141,6 @@ def validate_candidate_models(
             )
 
 
-def _extract_sliding_occurrences(
-    name_to_sequence: Mapping[str, str],
-    models: Sequence[Any],
-    *,
-    allow_x: bool = False,
-) -> pd.DataFrame:
-    lengths: set[int] = set()
-    for model in models:
-        default_lengths = getattr(model, "default_peptide_lengths", None)
-        if default_lengths:
-            lengths.update(int(length) for length in default_lengths)
-    if not lengths:
-        lengths = set(_DEFAULT_EPITOPE_WINDOW_LENGTHS)
-        bounds = [_model_length_bounds(m) for m in models]
-        mins = [lo for lo, _ in bounds if lo is not None]
-        maxs = [hi for _, hi in bounds if hi is not None]
-        if mins or maxs:
-            lo = min(mins) if mins else min(lengths)
-            hi = max(maxs) if maxs else max(lengths)
-            bounded = {length for length in lengths if lo <= length <= hi}
-            if bounded:
-                lengths = bounded
-
-    rows = []
-    for source_name, seq in name_to_sequence.items():
-        seq_str = str(seq or "")
-        seq_len = len(seq_str)
-        for length in sorted(lengths):
-            if length < 1 or length > seq_len:
-                continue
-            for offset in range(seq_len - length + 1):
-                pep = seq_str[offset : offset + length]
-                if not allow_x and "X" in pep.upper():
-                    continue
-                n_flank = seq_str[max(0, offset - 15) : offset]
-                c_flank = seq_str[offset + length : min(seq_len, offset + length + 15)]
-                rows.append({
-                    "source_sequence_name": source_name,
-                    "peptide": pep,
-                    "peptide_offset": offset,
-                    "peptide_length": length,
-                    "n_flank": n_flank,
-                    "c_flank": c_flank,
-                })
-    if not rows:
-        return pd.DataFrame(columns=list(_OCCURRENCE_COLUMNS))
-    return pd.DataFrame(rows)
-
-
 def predict_candidate_sequences(
     topiary_predictor: TopiaryPredictor,
     name_to_sequence: Mapping[str, str],
@@ -208,85 +149,15 @@ def predict_candidate_sequences(
 ) -> pd.DataFrame:
     """Predict candidate epitopes across both protein-window and whole-peptide models.
 
-    Protein-window predictors (e.g. ``MHCflurry``, ``NetMHCpan``, ``PRIME``,
-    ``NetMHCstabpan``) scan ``name_to_sequence`` via
-    ``predict_from_named_sequences()``. Whole-peptide epitope models (e.g.
-    ``Calis``, ``WEIRDO``, ``BigMHC_IM``, ``BigMHC_EL``, ``CapHLA``,
-    ``DeepImmuno``, ``TLimmuno2``, ``DeepTAP``, ``ERAMER`` — see
-    ``openvax/topiary#699``) then score the unique candidate peptides within
-    each model's supported length bounds and join back onto the exact
-    ``(source_sequence_name, peptide, peptide_offset)`` occurrences.
+    Delegates two-stage candidate staging (protein-window models + whole-peptide
+    epitope models such as ``Calis``, ``WEIRDO``, ``BigMHC_IM``, ``BigMHC_EL``,
+    ``CapHLA``, ``DeepImmuno``, ``TLimmuno2``, ``DeepTAP``, ``ERAMER``,
+    ``NeoAgGBM``, and ``Repitope``) to ``topiary>=6.3.1``'s
+    :meth:`TopiaryPredictor.predict_from_named_sequences` after validating
+    whole-construct exclusion and host-species compatibility.
     """
-    from topiary import concat_frames, from_predictions
-
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
-    models = tuple(getattr(topiary_predictor, "models", ()) or ())
-    if not models:
-        return topiary_predictor.predict_from_named_sequences(name_to_sequence)
-    protein_models = [
-        m
-        for m in models
-        if callable(getattr(m, "predict_proteins_dataframe", None))
-    ]
-    peptide_models = [
-        m
-        for m in models
-        if not callable(getattr(m, "predict_proteins_dataframe", None))
-    ]
-    if not peptide_models:
-        return topiary_predictor.predict_from_named_sequences(name_to_sequence)
-
-    frames: list[pd.DataFrame] = []
-    if protein_models:
-        protein_predictor = TopiaryPredictor(
-            models=protein_models,
-            protein_x_policy=getattr(topiary_predictor, "protein_x_policy", "skip"),
-        )
-        protein_df = protein_predictor.predict_from_named_sequences(name_to_sequence)
-        if not protein_df.empty:
-            frames.append(protein_df)
-            occ_cols = [c for c in _OCCURRENCE_COLUMNS if c in protein_df.columns]
-            occurrences_df = protein_df[occ_cols].drop_duplicates().reset_index(drop=True)
-            for col in ("n_flank", "c_flank"):
-                if col not in occurrences_df.columns:
-                    occurrences_df[col] = ""
-        else:
-            occurrences_df = pd.DataFrame(columns=list(_OCCURRENCE_COLUMNS))
-    else:
-        occurrences_df = _extract_sliding_occurrences(
-            name_to_sequence,
-            peptide_models,
-            allow_x=getattr(topiary_predictor, "protein_x_policy", "skip") != "skip",
-        )
-
-    if occurrences_df.empty:
-        return frames[0] if frames else from_predictions([])
-
-    unique_peptides = list(dict.fromkeys(occurrences_df["peptide"].astype(str).tolist()))
-    for model in peptide_models:
-        eligible = [p for p in unique_peptides if _peptide_fits_model(p, model)]
-        if not eligible:
-            continue
-        sub_predictor = TopiaryPredictor(models=[model])
-        model_df = sub_predictor.predict_from_named_peptides(
-            {pep: pep for pep in eligible}
-        )
-        if model_df.empty:
-            continue
-        drop_cols = [c for c in _OCCURRENCE_COLUMNS if c != "peptide" and c in model_df.columns]
-        joined = occurrences_df.merge(
-            model_df.drop(columns=drop_cols),
-            on="peptide",
-            how="inner",
-        )
-        if not joined.empty:
-            frames.append(joined)
-
-    if not frames:
-        return from_predictions([])
-    if len(frames) == 1:
-        return frames[0]
-    return concat_frames(frames)
+    return topiary_predictor.predict_from_named_sequences(name_to_sequence)
 
 
 def predict_named_peptides_by_length(
@@ -500,7 +371,10 @@ def score_prediction_frame(
     # mhc_dependence, and without it those guards resolve by scanning rows,
     # which is a guess. We are holding the predictor that knows the answer,
     # so forward it rather than making topiary infer it (openvax/topiary#178).
-    kind_support = getattr(topiary_predictor, "kind_support", None)
+    from .epitope_dsl import effective_kind_support
+    kind_support = effective_kind_support(
+        predictions_df, getattr(topiary_predictor, "kind_support", None)
+    )
 
     # Attribute peptide-level evidence to alleles before filtering, so the
     # policy ranks on the evidence the predictor produced rather than on

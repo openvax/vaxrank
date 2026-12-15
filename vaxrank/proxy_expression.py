@@ -19,12 +19,9 @@ RNA-seq reads: provenance stays explicitly labeled as cohort proxy expression
 and ``n_alt_reads`` remains 0.
 """
 
-from contextlib import ExitStack
 from dataclasses import dataclass
 import math
 from pathlib import Path
-import shutil
-import tempfile
 from typing import Optional
 
 HUMAN_TAXON_ID = 9606
@@ -230,49 +227,6 @@ class OncoRefProxyExpressionLookup:
         return None
 
 
-_DEFAULT_TRANSCRIPT_ID_COLUMNS = (
-    "transcript_id",
-    "target_id",
-    "tname",
-    "transcript",
-    "reference_id",
-    "name",
-)
-_DEFAULT_BULK_ID_COLUMNS = (
-    "transcript_id",
-    "target_id",
-    "tname",
-    "transcript",
-    "reference_id",
-    "ensembl_gene_id",
-    "gene_id",
-    "ensembl_id",
-    "gene_symbol",
-    "symbol",
-    "gene_name",
-    "hgnc_symbol",
-    "gene",
-    "name",
-    "tracking_id",
-)
-_DEFAULT_BULK_TPM_COLUMNS = (
-    "tpm",
-    "ntpm",
-    "n_tpm",
-    "normalized_tpm",
-    "tpm_clean",
-    "tpm_unstranded",
-    "gene_tpm",
-    "transcript_tpm",
-    "tx_tpm",
-    "expression_tpm",
-    "tpm_expression",
-    "tpm_value",
-    "mean_tpm",
-    "median_tpm",
-    "bulk_tpm",
-)
-
 _NON_TPM_UNIT_LABELS = {
     "counts": "counts",
     "fpkm": "FPKM",
@@ -281,7 +235,6 @@ _NON_TPM_UNIT_LABELS = {
     "log_expression": "log-transformed expression",
     "zscore": "z-score",
 }
-_COMPRESSED_SUFFIXES = frozenset({".gz", ".bz2", ".xz"})
 
 
 def classify_non_tpm_expression_unit(column_name: str) -> Optional[str]:
@@ -383,9 +336,7 @@ class PatientBulkExpressionLookup:
         require_transcript_rollup: bool = False,
         allow_unmapped: bool = False,
     ):
-        import pandas as pd
-        from topiary.rna import load_gene_expression, resolve_column
-        from .text_io import native_table_separator, open_text_auto
+        from topiary.rna import load_gene_expression
 
         table_path = Path(path)
         if not table_path.is_file():
@@ -393,148 +344,22 @@ class PatientBulkExpressionLookup:
                 f"--gene-expression-table file not found: {table_path}"
             )
 
-        with ExitStack() as stack:
-            load_path = table_path
-            # Work around openvax/topiary#697 until load_gene_expression reads
-            # compressed headers transparently.
-            if table_path.suffix.lower() in _COMPRESSED_SUFFIXES:
-                tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-                load_path = tmp_dir / table_path.stem
-                with open_text_auto(str(table_path)) as src, open(
-                    load_path, "w", encoding="utf-8", newline=""
-                ) as dst:
-                    shutil.copyfileobj(src, dst)
-
-            is_gtf = load_path.name.lower().endswith(".gtf")
-            if is_gtf:
-                table = load_gene_expression(
-                    load_path,
-                    require_unit="tpm",
-                    id_column=id_column,
-                    value_column=value_column,
-                    genome=genome,
-                    allow_unmapped=allow_unmapped,
-                )
-                resolved_id_col = id_column or "reference_id"
-                resolved_val_col = value_column or "TPM"
-            else:
-                with open(load_path, "r", encoding="utf-8") as handle:
-                    first_line = ""
-                    for line in handle:
-                        if line.startswith("#") or not line.strip():
-                            continue
-                        first_line = line
-                        break
-                if not first_line:
-                    raise ValueError(
-                        f"Patient bulk-RNA gene expression table {table_path} contains no rows."
-                    )
-                sep = native_table_separator(str(load_path), first_line)
-                try:
-                    header_df = pd.read_csv(
-                        load_path, sep=sep, comment="#", nrows=0, dtype=str
-                    )
-                except pd.errors.EmptyDataError as error:
-                    raise ValueError(
-                        f"Patient bulk-RNA gene expression table {table_path} contains no rows."
-                    ) from error
-                columns = [str(c) for c in header_df.columns]
-
-                id_candidates = (
-                    _DEFAULT_TRANSCRIPT_ID_COLUMNS + _DEFAULT_BULK_ID_COLUMNS
-                    if require_transcript_rollup
-                    else _DEFAULT_BULK_ID_COLUMNS
-                )
-                resolved_id_col = resolve_column(
-                    columns,
-                    id_column,
-                    candidates=id_candidates,
-                    role="--gene-expression-id-column" if id_column is not None else "gene identifier column",
-                    path=table_path,
-                )
-                if resolved_id_col is None:
-                    raise ValueError(
-                        f"Could not detect gene identifier column in {table_path}; "
-                        f"pass --gene-expression-id-column (available: {columns})."
-                    )
-
-                if value_column is not None:
-                    resolved_val_col = resolve_column(
-                        columns,
-                        value_column,
-                        role="--gene-expression-value-column",
-                        path=table_path,
-                    )
-                    assert resolved_val_col is not None
-                    non_tpm_unit = classify_non_tpm_expression_unit(resolved_val_col)
-                    if non_tpm_unit is not None:
-                        raise ValueError(
-                            f"--gene-expression-value-column {resolved_val_col!r} appears to contain "
-                            f"{non_tpm_unit}, not linear TPM. --gene-expression-table requires linear "
-                            f"TPM values for proxy_expression_tpm scoring and reporting."
-                        )
-                else:
-                    # Reject case-colliding TPM columns first via resolve_column, then reject
-                    # multiple distinct TPM candidates rather than silently picking one.
-                    resolved_val_col = resolve_column(
-                        columns,
-                        None,
-                        candidates=_DEFAULT_BULK_TPM_COLUMNS,
-                        role="linear TPM column",
-                        path=table_path,
-                    )
-                    if resolved_val_col is not None:
-                        distinct_tpm = [
-                            col
-                            for col in columns
-                            if col.strip().lower() in _DEFAULT_BULK_TPM_COLUMNS
-                        ]
-                        if len(distinct_tpm) > 1:
-                            raise ValueError(
-                                f"Ambiguous linear TPM column in {table_path}: multiple candidate "
-                                f"columns found ({distinct_tpm}). Pass --gene-expression-value-column "
-                                f"with an exact column name."
-                            )
-                    else:
-                        non_tpm_found = [
-                            f"{col!r} ({unit})"
-                            for col in columns
-                            if (unit := classify_non_tpm_expression_unit(col)) is not None
-                        ]
-                        non_tpm_note = (
-                            f" Found non-TPM column(s) {', '.join(non_tpm_found)}, which cannot be "
-                            f"interpreted as TPM."
-                            if non_tpm_found
-                            else ""
-                        )
-                        raise ValueError(
-                            f"Could not detect a linear TPM column in {table_path} "
-                            f"(expected one of {list(_DEFAULT_BULK_TPM_COLUMNS)}; "
-                            f"available: {columns}).{non_tpm_note} "
-                            f"Supply a TPM column or pass --gene-expression-value-column for a "
-                            f"custom-named linear TPM column."
-                        )
-
-                # Unit enforcement (including custom linear TPM overrides and nTPM) is
-                # validated above until openvax/topiary#697 lands upstream.
-                table = load_gene_expression(
-                    load_path,
-                    require_unit=None,
-                    id_column=id_column,
-                    value_column=resolved_val_col,
-                    genome=genome,
-                    allow_unmapped=allow_unmapped,
-                )
-
-        if require_transcript_rollup and not table.rolled_up_from_transcripts:
-            raise ValueError(
-                f"Transcript-to-gene roll-up for {table_path} requires a transcript-level "
-                f"expression table (detected format {table.source_format!r} was loaded at gene level)."
-            )
+        table = load_gene_expression(
+            table_path,
+            require_unit=("tpm", "ntpm"),
+            id_column=id_column,
+            value_column=value_column,
+            genome=genome,
+            allow_unmapped=allow_unmapped,
+            require_transcript_rollup=require_transcript_rollup,
+        )
         if table.df.empty:
             raise ValueError(
                 f"Patient bulk-RNA gene expression table {table_path} contains no rows."
             )
+
+        resolved_id_col = table.id_column or id_column or ""
+        resolved_val_col = table.value_column or value_column or ""
 
         self.path = str(table_path)
         self.id_column = resolved_id_col

@@ -286,7 +286,8 @@ def test_standalone_whole_peptide_models_and_mixed_length_batch(human_genome_grc
         genome=human_genome_grch37,
     )
     assert ep_standalone
-    assert all(len(e.sequence) == 9 for e in ep_standalone)
+    assert {len(e.sequence) for e in ep_standalone} <= {8, 9, 10, 11}
+    assert any(len(e.sequence) == 9 for e in ep_standalone)
     assert all(e.predictions_for("immunogenicity", predictor="calis") for e in ep_standalone)
 
     # 2. Mixed 9-mer + 15-mer batch: Calis (8-11mer) cleanly scores 9-mers and skips 15-mers.
@@ -385,10 +386,14 @@ def test_cli_end_to_end_calis_and_weirdo_in_reports_dossier_and_native_replay(tm
     assert first["foreignness"][0]["score_semantics"] == "human-self-complement-v1"
     assert first["foreignness"][0]["wt_score"] is not None
 
-    # Saved native epitopes.tsv reloads cleanly with all three kinds preserved.
+    # Saved native epitopes.tsv reloads cleanly with all three kinds preserved
+    # and accurate allele-free mhc_dependence on Calis rows.
     reloaded = EpitopeDataset.load(out_ep)
     kinds = {p.kind for e in reloaded.epitopes for p in e.predictions_flat()}
     assert {"pMHC_affinity", "immunogenicity", "foreignness"} <= kinds
+    calis_rows = reloaded.result.df[reloaded.result.df["prediction_method_name"] == "calis"]
+    assert not calis_rows.empty
+    assert set(calis_rows["source_prediction_mhc_dependence"].dropna()) == {"none"}
 
 
 def test_report_renders_stability_and_multiple_immunogenicity_models(human_genome_grch37):

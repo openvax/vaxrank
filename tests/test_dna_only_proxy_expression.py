@@ -562,7 +562,7 @@ def test_patient_bulk_expression_lookup_cross_species_and_validation(tmp_path):
     # Explicit column overrides work on custom-named linear TPM headers.
     custom_csv = tmp_path / "custom.csv"
     custom_csv.write_text("feature,abund\nKRAS,31.0\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="Could not detect gene identifier column"):
+    with pytest.raises(ValueError, match="Could not detect"):
         PatientBulkExpressionLookup(custom_csv)
     custom_lookup = PatientBulkExpressionLookup(
         custom_csv, id_column="feature", value_column="abund"
@@ -604,17 +604,17 @@ def test_patient_bulk_expression_rejects_non_tpm_units_issue_1067(tmp_path):
     # 1) Count-only file is rejected by auto-detection AND by explicit override.
     counts_only = tmp_path / "counts_only.csv"
     counts_only.write_text("symbol,est_counts\nTEST,3456\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="linear TPM.*est_counts"):
+    with pytest.raises(ValueError, match="est_counts.*counts"):
         PatientBulkExpressionLookup(counts_only)
-    with pytest.raises(ValueError, match="counts, not linear TPM"):
+    with pytest.raises(ValueError, match="est_counts.*counts"):
         PatientBulkExpressionLookup(counts_only, value_column="est_counts")
 
     # 2) FPKM-only file is rejected by auto-detection AND by explicit override.
     fpkm_only = tmp_path / "fpkm_only.tsv"
     fpkm_only.write_text("gene_symbol\tfpkm\nTEST\t125.4\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="linear TPM.*fpkm"):
+    with pytest.raises(ValueError, match="fpkm.*fpkm"):
         PatientBulkExpressionLookup(fpkm_only)
-    with pytest.raises(ValueError, match="FPKM, not linear TPM"):
+    with pytest.raises(ValueError, match="fpkm.*fpkm"):
         PatientBulkExpressionLookup(fpkm_only, value_column="fpkm")
 
 
@@ -799,7 +799,7 @@ def test_patient_bulk_expression_blank_primary_id_and_numeric_id_preservation_10
     # 3) Generic untyped 'expression' column is not auto-accepted as TPM.
     generic_expr = tmp_path / "generic_expression.csv"
     generic_expr.write_text("symbol,expression\nTEST,99.0\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="Could not detect a linear TPM column"):
+    with pytest.raises(ValueError, match="Could not detect an expression value column"):
         PatientBulkExpressionLookup(generic_expr)
 
     # 4) File with BOTH counts/FPKM and TPM selects the TPM column cleanly.
@@ -837,9 +837,9 @@ def test_patient_bulk_expression_blank_primary_id_and_numeric_id_preservation_10
         "TEST,5000,5.4,41.0\n",
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="counts, not linear TPM"):
+    with pytest.raises(ValueError, match="NumReads.*counts"):
         PatientBulkExpressionLookup(multi_csv, value_column="NumReads")
-    with pytest.raises(ValueError, match="log-transformed expression, not linear TPM"):
+    with pytest.raises(ValueError, match="log2_tpm.*log_expression"):
         PatientBulkExpressionLookup(multi_csv, value_column="log2_tpm")
     ok_override = PatientBulkExpressionLookup(multi_csv, value_column="patient_rna_tpm")
     assert ok_override.value_column == "patient_rna_tpm"
