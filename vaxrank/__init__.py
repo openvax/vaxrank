@@ -90,6 +90,10 @@ if TYPE_CHECKING:
         build_cta_vaccine_antigen as build_cta_vaccine_antigen,
         resolve_cta_reference_evidence as resolve_cta_reference_evidence,
     )
+    from .cta_targeting import (
+        cta_fragments_from_bundle as cta_fragments_from_bundle,
+        self_proteome_from_bundle as self_proteome_from_bundle,
+    )
     from .epitope_config import EpitopeConfig as EpitopeConfig
     from .epitope_logic import (
         EpitopePredictionRequest as EpitopePredictionRequest,
@@ -361,6 +365,8 @@ _LAZY_EXPORTS = {
     "assess_cta_antigen": (".cta_admission", "assess_cta_antigen"),
     "build_cta_vaccine_antigen": (".cta_admission", "build_cta_vaccine_antigen"),
     "resolve_cta_reference_evidence": (".cta_admission", "resolve_cta_reference_evidence"),
+    "cta_fragments_from_bundle": (".cta_targeting", "cta_fragments_from_bundle"),
+    "self_proteome_from_bundle": (".cta_targeting", "self_proteome_from_bundle"),
     "clear_reference_proteome_caches": (
         ".reference_proteome",
         "clear_reference_proteome_caches",
