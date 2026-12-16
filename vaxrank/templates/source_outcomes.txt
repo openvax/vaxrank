@@ -5,7 +5,8 @@ Rows group identical recorded outcomes and context; every source identity is ret
 {{ source.members | length }} source record(s) / {{ source.gene }} / {{ source.context }} ({{ source.family }})
   Sources: {% for member in source.members %}{{ member.identifier }}{% if member.rank %} (rank {{ member.rank }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
   {{ source.origin }}; {{ source.stage }}: {{ source.reasons | join('; ') }}
-  {{ source.product_outcome }}{% if source.retained_epitopes is not none %}; {{ source.retained_epitopes }} retained epitope records{% endif %}
+{% if source.truncation_warnings %}  Truncation warning: {{ source.truncation_warnings | join('; ') }}
+{% endif %}  {{ source.product_outcome }}{% if source.retained_epitopes is not none %}; {{ source.retained_epitopes }} retained epitope records{% endif %}
 
 {% endfor %}
 {% for producer in input_coverage.producers %}
@@ -18,7 +19,8 @@ Original variant outcomes: {{ original.input_id }}
 Recorded Isovar thresholds: {{ original.isovar_filter_thresholds | tojson }}
 Failed RNA filters alone do not establish final exclusion when DNA fallback is enabled.
 {% for row in original.variant_outcomes %}{{ row.gene_name }} {{ row.contig }}:{{ row.start }} {{ row.ref }}>{{ row.alt }}: coding={{ row.is_coding_nonsynonymous }}, RNA protein={{ row.rna_support }}, candidate window={{ row.has_vaccine_peptide if row.has_vaccine_peptide is not none else "Not assessed at this stage" }}
-  Isovar filter outcomes: {{ row.isovar_filter_results | tojson }}
+{% if row.truncation_warnings %}  Truncation warning: {{ row.truncation_warnings | join('; ') }}
+{% endif %}  Isovar filter outcomes: {{ row.isovar_filter_results | tojson }}
 {% endfor %}{% for row in original.annotation_unavailable %}{{ row.contig }}:{{ row.start }} {{ row.ref }}>{{ row.alt }}: annotation result unavailable
 {% endfor %}{% endfor %}
 {% for expression in input_coverage.expression %}

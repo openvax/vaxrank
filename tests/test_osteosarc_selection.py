@@ -118,9 +118,12 @@ def test_pinned_predictions_are_complete_real_model_outputs():
     assert expected_vaccine_config.pop("max_windows_per_antigen_source") == 3
     assert expected_vaccine_config.pop("antigen_allocation") is None
     assert expected_vaccine_config.pop("shared_sequence_rna_policy") == "source"
-    # The pinned manifest predates the rename of the LENS source gate.
+    # The pinned manifest predates the rename of the LENS source gate and the
+    # #1099 lowering of default min_peptide_length from 25 to 15.
     expected_vaccine_config["included_antigen_sources"] = (
         expected_vaccine_config.pop("included_lens_sources"))
+    assert expected_vaccine_config["min_peptide_length"] == 15
+    expected_vaccine_config["min_peptide_length"] = 25
     assert metadata["vaccine_config"] == expected_vaccine_config
     expected_epitope_config = msgspec.to_builtins(EpitopeConfig())
     assert expected_epitope_config.pop("selection_policy") is None

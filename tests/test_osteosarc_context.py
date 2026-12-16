@@ -129,12 +129,17 @@ def test_short_rna_context_is_not_selected_below_configured_minimum(osteosarc, s
         fragment.amino_acids[start:start + 9], ic50=100., wt_ic50=1000.,
         source_sequence=fragment.amino_acids, offset=start)
     assert vaccine_peptides_from_epitopes(
-        result.variant, fragment, [epitope], vaccine_config=VaccineConfig()) == []
+        result.variant, fragment, [epitope],
+        vaccine_config=VaccineConfig(min_peptide_length=25)) == []
     permitted, = vaccine_peptides_from_epitopes(
         result.variant, fragment, [epitope],
         vaccine_config=VaccineConfig(min_peptide_length=length))
     assert permitted.mutant_protein_fragment.amino_acids == fragment.amino_acids
     assert len(permitted.mutant_protein_fragment) == length
+    # Default VaccineConfig (min_peptide_length=15, #1099) also admits 20- and 24-aa fragments.
+    default_permitted, = vaccine_peptides_from_epitopes(
+        result.variant, fragment, [epitope], vaccine_config=VaccineConfig())
+    assert default_permitted.mutant_protein_fragment.amino_acids == fragment.amino_acids
 
 
 @pytest.mark.parametrize("sample", ["bulk_star_t0", "ont_t1"])

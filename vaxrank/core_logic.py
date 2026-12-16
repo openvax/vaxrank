@@ -728,9 +728,10 @@ def vaccine_peptides_from_epitopes(
         epitope_config = EpitopeConfig()
 
     if vaccine_config is None:
+        from .config.defaults import DEFAULT_MIN_PEPTIDE_LENGTH
         vaccine_config = VaccineConfig(
             preferred_peptide_length=vaccine_peptide_length,
-            min_peptide_length=vaccine_peptide_length,
+            min_peptide_length=min(DEFAULT_MIN_PEPTIDE_LENGTH, vaccine_peptide_length),
             max_peptide_length=vaccine_peptide_length,
             max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
             num_target_epitopes_to_keep=num_target_epitopes_to_keep,
@@ -776,7 +777,7 @@ def vaccine_peptides_from_epitopes(
         # retains such fragments, but they are not eligible vaccine peptides
         # unless the caller explicitly permits that length.
         if len(candidate_fragment) < vaccine_config.min_peptide_length:
-            logger.info(
+            logger.warning(
                 "Skipping %d-aa RNA/antigen fragment below minimum peptide length %d for %s",
                 len(candidate_fragment), vaccine_config.min_peptide_length,
                 variant.short_description)

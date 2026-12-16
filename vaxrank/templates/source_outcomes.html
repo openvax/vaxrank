@@ -7,6 +7,7 @@ they are not disjoint losses. “No ranked window” does not identify a biologi
 {% for source in groups %}<tr><td>{{ source.members | length }} source record(s){% if source.gene %}<br>{{ source.gene | e }}{% endif %}{% if source.context %}<br>{{ source.context | e }}{% endif %}<br>{{ source.origin | e }}<br>
 {% for member in source.members %}<a href="#source-{{ member.identifier }}">{{ member.identifier }}</a>{% if member.rank %} (rank {{ member.rank }}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</td><td>{{ source.family }}</td>
 <td>{{ source.stage }}{% for reason in source.reasons %}<br>{{ reason | e }}{% endfor %}
+{% for warning in source.truncation_warnings or () %}<br><strong>Warning:</strong> {{ warning | e }}{% endfor %}
 {% if source.retained_epitopes is not none %}<br>{{ source.retained_epitopes }} retained epitope records{% endif %}</td><td>{{ source.product_outcome | e }}</td></tr>{% endfor %}
 </tbody></table>
 {% endmacro %}
@@ -37,7 +38,7 @@ they are not disjoint losses. “No ranked window” does not identify a biologi
 {% endif %}
 <table class="pure-table pure-table-bordered"><thead><tr><th>Variant</th><th>Coding effect</th><th>RNA protein</th><th>Candidate window</th><th>Isovar filter outcomes</th></tr></thead><tbody>
 {% for row in original.variant_outcomes %}<tr><td>{{ row.gene_name | e }} {{ row.contig }}:{{ row.start }} {{ row.ref | compact_allele | e }}&gt;{{ row.alt | compact_allele | e }}</td>
-{% for key in ('is_coding_nonsynonymous', 'rna_support', 'has_vaccine_peptide') %}<td>{{ ('Yes' if row[key] else 'No') if row[key] is not none else 'Not assessed at this stage' }}</td>{% endfor %}<td>{% if row.isovar_filter_results %}{% for name, passed in row.isovar_filter_results.items() %}{{ name | e }}: {{ 'Pass' if passed else 'Fail' }}<br>{% endfor %}{% else %}Not recorded{% endif %}</td></tr>{% endfor %}
+{% for key in ('is_coding_nonsynonymous', 'rna_support', 'has_vaccine_peptide') %}<td>{{ ('Yes' if row[key] else 'No') if row[key] is not none else 'Not assessed at this stage' }}</td>{% endfor %}<td>{% if row.isovar_filter_results %}{% for name, passed in row.isovar_filter_results.items() %}{{ name | e }}: {{ 'Pass' if passed else 'Fail' }}<br>{% endfor %}{% else %}Not recorded{% endif %}{% for warning in row.truncation_warnings or () %}<br><strong>Warning:</strong> {{ warning | e }}{% endfor %}</td></tr>{% endfor %}
 {% for row in original.annotation_unavailable %}<tr><td>{{ row.contig }}:{{ row.start }} {{ row.ref | compact_allele | e }}&gt;{{ row.alt | compact_allele | e }}</td><td colspan="4">Annotation result unavailable</td></tr>{% endfor %}</tbody></table>
 {% if n_direct_rows > 20 %}</details>{% endif %}{% endfor %}
 {% for expression in input_coverage.expression %}

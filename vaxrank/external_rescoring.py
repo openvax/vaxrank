@@ -1365,7 +1365,13 @@ def load_unified_external(args, epitope_config, options, genome):
                        r.path) for r in reports]
     patient.input_provenance = [r.input_provenance for r in reports]
     from .input_coverage import ranking_coverage
-    patient.input_coverage = ranking_coverage(dataset, reports, outcomes, ranked)
+    vc = options.vaccine_config
+    patient.input_coverage = ranking_coverage(
+        dataset, reports, outcomes, ranked,
+        **(dict(min_peptide_length=vc.min_peptide_length,
+                preferred_peptide_length=vc.preferred_peptide_length)
+           if vc is not None else {}),
+    )
     if dataset.selection.get('antigen_inputs') or any(key not in dataset.mutation_fragments for key in dataset.antigens):
         from collections import Counter
         from .antigen_input import AntigenDataset

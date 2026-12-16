@@ -179,8 +179,11 @@ isovar:
 
 vaccine_peptides:
   # ---- Length / position ----
+  # Fragments >= preferred_length emit preferred_length windows; min_length=15
+  # keeps 15-24 aa frameshift tails, terminal variants, and short RNA contigs
+  # eligible rather than silently dropping them (#1099).
   preferred_length: 25
-  min_length: 25
+  min_length: 15
   max_length: 25
   # Explicit legacy RNA request: preferred_length + 2*padding; null uses adaptive
   # RNA context. Explicit isovar.protein_sequence_length takes precedence.
