@@ -2,7 +2,7 @@ numpy>=2.0.0,<3.0.0
 pandas>=3.0.0,<4.0.0
 pyarrow  # Direct parquet reads of captured Hitlist MS evidence tables
 # 1.38.0 provides shared stdlib-only datacache.cli_help used by OpenVax CLIs.
-datacache>=1.38.0,<2.0.0
+datacache>=1.38.0,<3.0.0
 argcomplete>=3  # Shell tab completion for console scripts
 # 0.15.6 coordinates runtime and distribution versions for osteosarc evidence provenance.
 osteosarc>=0.15.6,<0.16
