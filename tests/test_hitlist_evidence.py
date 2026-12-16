@@ -513,3 +513,75 @@ def test_local_hitlist_capture_attaches_samples_parquet_condition_context(instal
     assert by_id['observed']['eligible'] is False
     assert 'perturbed_condition' in by_id['observed']['exclusion_reasons']
     assert by_id['donor-typed']['eligible'] is True
+
+
+def test_hitlist_ci_corpus_v11_samples_provenance_and_perturbation_gating(installed_data):
+    """ci-corpus-v11 PRAME SLLQHLIGL schema: unperturbed native MS stays eligible while
+    APM-perturbed, drug-treated, and PTM observations are gated with provenance intact."""
+    from vaxrank.ms_lookup import normalize_observation
+
+    obs_rows = [
+        dict(
+            peptide='SLLQHLIGL', mhc_species='Homo sapiens', mhc_class='I',
+            mhc_restriction='HLA-A*02:01', restriction_evidence='monoallelic',
+            mhc_allele_provenance='restriction', mhc_allele_set='HLA-A*02:01',
+            source='iedb', reference_iri='ref:1', pmid=12345,
+            assay_method='mass spectrometry', qualitative_measurement='Positive',
+            source_organism='Homo sapiens', host='Homo sapiens',
+            provenance_id='prame-native', has_ptm=False, sample_id='s-native',
+        ),
+        dict(
+            peptide='SLLQHLIGL', mhc_species='Homo sapiens', mhc_class='I',
+            mhc_restriction='HLA-A*02:01', restriction_evidence='monoallelic',
+            mhc_allele_provenance='restriction', mhc_allele_set='HLA-A*02:01',
+            source='iedb', reference_iri='ref:2', pmid=12346,
+            assay_method='mass spectrometry', qualitative_measurement='Positive',
+            source_organism='Homo sapiens', host='Homo sapiens',
+            provenance_id='prame-apm', has_ptm=False, sample_id='s-apm',
+        ),
+        dict(
+            peptide='SLLQHLIGL', mhc_species='Homo sapiens', mhc_class='I',
+            mhc_restriction='HLA-A*02:01', restriction_evidence='monoallelic',
+            mhc_allele_provenance='restriction', mhc_allele_set='HLA-A*02:01',
+            source='iedb', reference_iri='ref:3', pmid=12347,
+            assay_method='mass spectrometry', qualitative_measurement='Positive',
+            source_organism='Homo sapiens', host='Homo sapiens',
+            provenance_id='prame-ptm', has_ptm=True, sample_id='s-native',
+        ),
+    ]
+    pd.DataFrame(obs_rows).to_parquet(installed_data / 'observations.parquet', index=False)
+    samples_df = pd.DataFrame([
+        dict(
+            sample_id='s-native',
+            condition_category='unperturbed',
+            perturbation='',
+            condition_drugs='',
+            apm_perturbed=False,
+            src_cancer=True,
+            src_healthy_tissue=False,
+        ),
+        dict(
+            sample_id='s-apm',
+            condition_category='cytokine_exposure',
+            perturbation='IFN-gamma; ERAP1 KO',
+            condition_drugs='',
+            apm_perturbed=True,
+            src_cancer=True,
+            src_healthy_tissue=False,
+        ),
+    ])
+    samples_df.to_parquet(installed_data / 'samples.parquet', index=False)
+
+    captured = capture_local_hitlist_evidence(['SLLQHLIGL'], ['HLA-A*02:01'])
+    assert captured['status'] == 'captured'
+    assert captured['samples_context_attached'] is True
+    by_id = {
+        row['provenance_id']: normalize_observation(row)
+        for row in captured['species_observations']['Homo sapiens']['rows']
+    }
+    assert by_id['prame-native']['eligible'] is True
+    assert 'src_cancer' in by_id['prame-native']['source_context']['source_origin_flags']
+    assert by_id['prame-apm']['eligible'] is False
+    assert {'apm_perturbed', 'perturbed_condition'} <= set(by_id['prame-apm']['exclusion_reasons'])
+    assert by_id['prame-ptm']['eligible'] is False
+    assert 'modified_or_unknown_chemical_form' in by_id['prame-ptm']['exclusion_reasons']

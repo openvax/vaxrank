@@ -1094,3 +1094,43 @@ def test_unified_rna_candidate_set_and_topiary_fragments_round_trip(tmp_path):
     assert len(calls) == 1
     assert len(calls[0]) == 1
     assert dataset.epitopes
+
+
+def test_nc_orf_antigens_from_live_isovar_result_candidates():
+    """Live IsovarResult.nc_orf_protein_candidates adapt via Topiary nc_orf_fragments_from_isovar_result."""
+    from types import SimpleNamespace
+    from vaxrank import AminoAcidInterval, nc_orf_antigens_from_isovar_results
+    from vaxrank.input_scope import InputScope
+
+    live_result = SimpleNamespace(
+        variant=SimpleNamespace(
+            contig='1',
+            start=100,
+            end=100,
+            ref='G',
+            alt='A',
+            short_description='chr1 g.100G>A',
+        ),
+        nc_orf_result=None,
+        nc_orf_protein_candidates=[
+            dict(
+                candidate_id='ncorf-live-1',
+                orf_id='ORF_LIVE_1',
+                orf_class='uORF',
+                protein_sequence='MSLLQHLIGLAAA',
+                mutation_interval=[1, 2],
+                coding_support=dict(reads=14, fragments=9),
+            ),
+        ],
+    )
+    dataset = nc_orf_antigens_from_isovar_results(
+        [live_result],
+        scope=InputScope(sample_id='tumor-live'),
+        somatic=True,
+    )
+    assert len(dataset.antigens) == 1
+    antigen, = dataset.antigens.values()
+    assert antigen.amino_acids == 'MSLLQHLIGLAAA'
+    assert antigen.tumor_specificity.admits_construct
+    assert antigen.targetable_mask.intervals == (AminoAcidInterval(1, 2),)
+    assert dict(antigen.source_metadata)['topiary_source_type'] == 'variant:ncorf_rna_assembled'

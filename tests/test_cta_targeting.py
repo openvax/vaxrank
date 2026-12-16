@@ -556,3 +556,35 @@ def test_target_policy_config_validation_and_replay_consistency():
     with pytest.raises(ValueError, match='Saved CTA targeting retains its target policy'):
         report_config([report], EpitopeConfig(
             cta_sequence_bundle='current', cta_target_policy='target_selection_cancer_antigens'))
+
+
+def test_topiary_oncoref_bundle_bridges(bundle):
+    import pandas as pd
+    import vaxrank
+
+    self_proteome = vaxrank.self_proteome_from_bundle(
+        bundle,
+        peptide_lengths=(8, 9),
+        include='exclude',
+    )
+    assert self_proteome.source == 'oncoref_bundle'
+    matches = self_proteome.match_candidates(['SIINFEKL', 'GILGFVFTL'], max_mismatches=0).df
+    by_peptide = matches.set_index('peptide').to_dict(orient='index')
+    assert by_peptide['SIINFEKL']['self_peptide'] == 'SIINFEKL'
+    assert by_peptide['SIINFEKL']['self_mismatches'] == 0
+    assert by_peptide['SIINFEKL']['self_in_scope'] is True
+    assert pd.isna(by_peptide['GILGFVFTL']['self_peptide'])
+
+    fragments = vaxrank.cta_fragments_from_bundle(
+        bundle,
+        target_policy='direct_cta',
+        include_roles=('allow',),
+        sample_name='tumor-1',
+    )
+    assert len(fragments) == 1
+    frag = fragments[0]
+    assert frag.source_type == 'cta'
+    assert frag.gene == 'PRAME'
+    assert frag.sequence == 'SIINFEKLGILGFVFTL'
+    assert frag.sample_name == 'tumor-1'
+    assert frag.annotations['oncoref_bundle_id'] == 'oncoref:fixture'
