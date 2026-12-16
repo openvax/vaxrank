@@ -295,7 +295,7 @@ def load_bundle(path):
 def self_proteome_from_bundle(
     bundle=None,
     *,
-    peptide_lengths=(8, 9, 10, 11),
+    peptide_lengths=None,
     include='all',
     expected_id=None,
     require_current=True,
@@ -307,8 +307,9 @@ def self_proteome_from_bundle(
     bundle : SequenceBundle, str, Path, or None
         Loaded OncoRef sequence bundle, local bundle path, ``"current"``, or
         ``None`` for the active local OncoRef pin.
-    peptide_lengths : iterable of int, default (8, 9, 10, 11)
-        Peptide lengths to index.
+    peptide_lengths : iterable of int, optional
+        Peptide lengths to index (defaults to ``topiary.DEFAULT_CLASS1_EPITOPE_LENGTHS``,
+        i.e. ``(8, 9, 10, 11, 12)``).
     include : {"all", "exclude_and_review", "exclude"}, default "all"
         Which OncoRef occurrence roles to include in the index.
     expected_id : str, optional
@@ -320,12 +321,17 @@ def self_proteome_from_bundle(
     -------
     topiary.SelfProteome
     """
-    from topiary import SelfProteome
+    from topiary import DEFAULT_CLASS1_EPITOPE_LENGTHS, SelfProteome
 
     resolved = None if bundle == 'current' else bundle
+    lengths = (
+        DEFAULT_CLASS1_EPITOPE_LENGTHS
+        if peptide_lengths is None
+        else peptide_lengths
+    )
     return SelfProteome.from_oncoref_bundle(
         resolved,
-        peptide_lengths=peptide_lengths,
+        peptide_lengths=lengths,
         include=include,
         expected_id=expected_id,
         require_current=require_current,

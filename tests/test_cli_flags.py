@@ -170,7 +170,7 @@ def test_unpinned_assembly_still_allows_explicit_release_selection(assembly):
 @pytest.mark.parametrize('input_args', [
     ['--vcf', 'missing.vcf', '--bam', 'missing.bam', '--mhc-alleles', 'HLA-A*02:01',
      '--mhc-predictor', 'random'],
-    ['--input-lens', 'missing.tsv'],
+    ['--external-input', 'missing.tsv'],
 ])
 def test_cli_rejects_conflicting_release_before_loading_any_inputs(input_args, tmp_path):
     from vaxrank.cli.entry_point import run_cli

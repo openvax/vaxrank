@@ -36,14 +36,14 @@ def test_candidate_table_preserves_sources_and_empty_mutation_fields(tmp_path):
     assert len(pd.ExcelFile(xlsx).sheet_names) == 4
 
 
-@pytest.mark.parametrize('flag,filename', [('--input-lens', 'lens_example.tsv'),
-                                           ('--input-pvacseq', 'pvacseq_example.tsv')])
+@pytest.mark.parametrize('flag,filename', [('--external-input', 'lens_example.tsv'),
+                                           ('--external-input', 'pvacseq_example.tsv')])
 def test_cli_rank_tables_have_parity_with_native_reload(tmp_path, monkeypatch, flag, filename):
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     native = tmp_path / 'native.tsv'
     frames = []
     for label, inputs in [('source', [flag, str(DATA / filename)]),
-                          ('native', ['--input-epitopes', str(native)])]:
+                          ('native', ['--external-input', str(native)])]:
         csv, xlsx, predictions = [tmp_path / (label + suffix) for suffix in ('.csv', '.xlsx', '-predictions.csv')]
         run_cli(inputs + ['--output-csv', str(csv), '--output-xlsx-report', str(xlsx),
                          '--output-neoepitope-report', str(predictions), '--no-processing-aware-annotation']
@@ -63,7 +63,7 @@ def test_successful_empty_native_writes_requested_table_schemas(tmp_path, monkey
     native = tmp_path / 'empty.tsv'
     EpitopeDataset.from_predictions(()).save(native)
     csv, xlsx, predictions = [tmp_path / n for n in ('rank.csv', 'rank.xlsx', 'predictions.csv')]
-    run_cli(['--input-epitopes', str(native), '--output-csv', str(csv),
+    run_cli(['--external-input', str(native), '--output-csv', str(csv),
              '--output-xlsx-report', str(xlsx), '--output-neoepitope-report', str(predictions),
              '--no-processing-aware-annotation'])
     assert pd.read_csv(csv).empty and pd.read_excel(xlsx).empty
@@ -75,7 +75,7 @@ def test_native_bundle_replays_without_optional_policy_exports(tmp_path, monkeyp
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.cli.entry_point.make_pdf_report', lambda **kwargs: None)
     first, second, policy = [tmp_path / p for p in ('first', 'second', 'policy')]
-    run_cli(['--input-lens', str(DATA / 'lens_example.tsv'), '--config', 'builtin:lens-v1',
+    run_cli(['--external-input', str(DATA / 'lens_example.tsv'), '--config', 'builtin:lens-v1',
              '--output-dir', str(first), '--vaccine-type', 'peptide', '--output-policy-dir', str(policy),
              '--no-processing-aware-annotation'])
     native = first / 'candidate_predictions.tsv'
@@ -88,7 +88,7 @@ def test_native_bundle_replays_without_optional_policy_exports(tmp_path, monkeyp
     assert not (first / 'ranked_vaccine_peptides.json').exists()
     assert not Path(str(native) + '.policy').exists()
     shutil.rmtree(policy)
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(second),
+    run_cli(['--external-input', str(native), '--output-dir', str(second),
              '--no-processing-aware-annotation'])
     assert (first / 'vaccine.fasta').read_bytes() == (second / 'vaccine.fasta').read_bytes()
     restored = EpitopeDataset.load(second / 'candidate_predictions.tsv')
@@ -108,5 +108,5 @@ def test_construct_configuration_never_reads_a_stale_output_file(tmp_path):
 def test_conflicting_output_paths_fail_before_loading_input(tmp_path):
     path = tmp_path / 'same.csv'
     with pytest.raises(ValueError, match='different output files'):
-        run_cli(['--input-epitopes', str(tmp_path / 'missing.tsv'),
+        run_cli(['--external-input', str(tmp_path / 'missing.tsv'),
                  '--output-csv', str(path), '--output-neoepitope-report', str(path)])

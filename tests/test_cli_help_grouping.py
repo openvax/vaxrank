@@ -14,10 +14,10 @@ from vaxrank.cli.arg_parser import infer_mode, parse_vaxrank_args
     (["--maf", "a.maf"], "run", "--maf"),
     (["--variant", "chr1", "100", "A", "T"], "run", "--variant"),
     (["--json-variants", "a.json"], "run", "--json-variants"),
-    (["--maf", "a.maf", "--input-lens", "l.tsv"], "run", "--maf"),
-    (["--input-pvacseq", "p.tsv"], "import", "--input-pvacseq"),
-    (["--input-lens=l.tsv"], "import", "--input-lens"),
-    (["--input-epitopes", "e.tsv"], "import", "--input-epitopes"),
+    (["--maf", "a.maf", "--external-input", "l.tsv"], "run", "--maf"),
+    (["--external-input", "p.tsv"], "import", "--external-input"),
+    (["--external-input=l.tsv"], "import", "--external-input"),
+    (["--external-input", "e.tsv"], "import", "--external-input"),
     ([], "run", None),
     (["--output-dir", "o"], "run", None),
 ])
@@ -32,12 +32,12 @@ def test_a_saved_run_wins_over_pipeline_flags():
 def test_error_says_which_mode_a_flag_selected(capsys):
     """``--vcf`` with a LENS report explains both the chosen mode and the mixed inputs."""
     with pytest.raises(SystemExit) as raised:
-        parse_vaxrank_args(["--input-lens", "x.tsv", "--vcf", "y.vcf"])
+        parse_vaxrank_args(["--external-input", "x.tsv", "--vcf", "y.vcf"])
     assert raised.value.code == 2
     err = capsys.readouterr().err
     assert "required:" in err and "--mhc-predictor" in err
     assert "Read as a variant and RNA run because --vcf was given." in err
-    assert "Drop --vcf to import --input-lens on its own" in err
+    assert "Drop --vcf to import --external-input on its own" in err
 
 
 def test_flag_from_another_mode_names_the_mode_that_rejected_it(capsys):
@@ -96,7 +96,7 @@ def test_activity_words_rewrite_to_the_equivalent_flags():
     assert resolve_command_line(["replay", "ranked.json", "--output-dir", "o"]) == (
         False, ["--input-json-file", "ranked.json", "--output-dir", "o"])
     assert resolve_command_line(["replay", "design.tsv"]) == (
-        False, ["--input-epitopes", "design.tsv"])
+        False, ["--external-input", "design.tsv"])
     # A run takes flags only: nothing is rewritten.
     run = ["--vcf", "a.vcf", "--bam", "b.bam"]
     assert resolve_command_line(run) == (False, run)

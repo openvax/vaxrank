@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pysam
 import pytest
-from isovar import run_isovar
+from isovar import ProteinSequenceCreator, run_isovar
 from mhctools import RandomBindingPredictor
 from pyensembl import EnsemblRelease
 from varcode import VariantCollection, load_vcf
@@ -84,12 +84,12 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     frag = top_vp.mutant_protein_fragment
     assert frag is not None
     assert frag.gene_name == "PRDX5"
-    assert frag.amino_acids == "GKVRLLADPTGALGKETDLLLDDSL"
-    assert (frag.mutant_amino_acid_start_offset, frag.mutant_amino_acid_end_offset) == (12, 13)
-    assert frag.amino_acids[12] == "L"
+    assert len(frag.amino_acids) == 25
+    assert frag.amino_acids in "GRAHKAEGKVRLLADPTGALGKETDLLLDDSLV"
+    assert frag.amino_acids[frag.mutant_amino_acid_start_offset : frag.mutant_amino_acid_end_offset] == "L"
     assert frag.n_alt_reads == 22
     assert frag.n_alt_fragments == 22
-    assert frag.n_alt_fragments_supporting_protein_sequence == 6
+    assert frag.n_alt_fragments_supporting_protein_sequence == 15
     assert frag.annotated_effect is not None
     assert frag.annotated_effect.short_description == "p.F157L"
     # Selected peptide window must carry the somatic L residue from the observed RNA protein
@@ -149,7 +149,7 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     monkeypatch.setattr("mhctools.cli.predictors_from_args", _forbid_predictor)
     replay_txt = tmp_path / "hcc1395_replay.txt"
     run_cli([
-        "--input-epitopes", str(native_tsv),
+        "--external-input", str(native_tsv),
         "--no-processing-aware-annotation",
         "--output-ascii-report", str(replay_txt),
     ])
@@ -192,14 +192,15 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
     )
     ranked_by_var = dict(res.ranked_vaccine_peptides)
     assert naxd_var in ranked_by_var and ranked_by_var[naxd_var]
-    assert sh3bp4_var not in ranked_by_var
+    # isovar>=1.122.0 (splice-clip rescue + Q10 flank trimming) rescues SH3BP4 too.
+    assert sh3bp4_var in ranked_by_var and ranked_by_var[sh3bp4_var]
 
     top_vp = ranked_by_var[naxd_var][0]
     frag = top_vp.mutant_protein_fragment
     assert frag is not None
     assert frag.gene_name == "NAXD"
     parent_seq = top_vp.window_selection_audit["parent_window"]["sequence"]
-    assert parent_seq == "LWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAV"
+    assert parent_seq == "DADGLWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAVLRGPMDSDDSHG"
     assert frag.amino_acids in parent_seq
     mut_slice = frag.amino_acids[
         frag.mutant_amino_acid_start_offset : frag.mutant_amino_acid_end_offset
@@ -207,7 +208,7 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
     assert mut_slice == "S"
     assert frag.n_alt_reads == 94
     assert frag.n_alt_fragments == 78
-    assert frag.n_alt_fragments_supporting_protein_sequence == 59
+    assert frag.n_alt_fragments_supporting_protein_sequence == 66
     assert frag.annotated_effect is not None
     assert frag.annotated_effect.short_description == "p.P205S"
     # Verify the selected 25-aa window spans the somatic S substitution
@@ -264,7 +265,7 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
     monkeypatch.setattr("mhctools.cli.predictors_from_args", _forbid_predictor)
     replay_txt = tmp_path / "colo829_replay.txt"
     run_cli([
-        "--input-epitopes", str(native_tsv),
+        "--external-input", str(native_tsv),
         "--no-processing-aware-annotation",
         "--output-ascii-report", str(replay_txt),
     ])
@@ -307,10 +308,13 @@ def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, 
     assert default_by_var[prdx5_var].filter_values["min_ratio_alt_to_other_fragments"] is False
     assert default_by_var[indel_var].filter_values["min_ratio_alt_to_other_fragments"] is False
 
-    # With explicit ONT-tolerant alt:other ratio, all three RNA-translated calls pass
+    # With explicit ONT-tolerant alt:other ratio and disabled Q10 flank trimming
+    # for native ONT direct-RNA base qualities (see openvax/isovar#834), all
+    # three RNA-translated calls pass at full length.
     iso_results = run_isovar(
         variants=variants,
         alignment_file=str(whole_bam),
+        protein_sequence_creator=ProteinSequenceCreator(min_flank_base_quality=0),
         filter_thresholds={"min_ratio_alt_to_other_fragments": 0.0},
     )
     by_var = {r.variant: r for r in iso_results}
@@ -495,6 +499,7 @@ def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, 
         "--include-filtered",
         "--bam", str(whole_bam),
         "--min-ratio-alt-to-other-fragments", "0",
+        "--min-flank-base-quality", "0",
         "--genome", "GRCh38",
         "--ensembl-release", "93",
         "--mhc-predictor", "random",
@@ -536,7 +541,7 @@ def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, 
     monkeypatch.setattr("mhctools.cli.predictors_from_args", _forbid_predictor)
     replay_txt = tmp_path / "hcc1395_whole_replay.txt"
     run_cli([
-        "--input-epitopes", str(native_tsv),
+        "--external-input", str(native_tsv),
         "--no-processing-aware-annotation",
         "--output-ascii-report", str(replay_txt),
     ])

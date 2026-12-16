@@ -10,7 +10,7 @@ This directory contains the reproducible Sid osteosarcoma workflows:
 
    ```bash
    python -m examples.osteosarc_test_data.run_sid_standard_report \
-     --input-epitopes /path/to/sid_native_predictions.tsv \
+     --external-input /path/to/sid_native_predictions.tsv \
      --tumor-single-cell-evidence /path/to/sid_tumor_single_cell.json \
      --longitudinal-policy latest_assessed_support \
      --output-dir output/sid_standard_report
@@ -20,7 +20,7 @@ This directory contains the reproducible Sid osteosarcoma workflows:
 
    ```bash
    vaxrank \
-     --input-epitopes /path/to/sid_native_predictions.tsv \
+     --external-input /path/to/sid_native_predictions.tsv \
      --tumor-single-cell-evidence /path/to/sid_tumor_single_cell.json \
      --require-tumor-single-cell \
      --tumor-single-cell-expected-visits T1,T2,T3 \

@@ -193,7 +193,7 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         raise AssertionError('Native report replay must not reconstruct or predict')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.isovar_input.reconstruct_isovar_antigens', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-html-report', str(tmp_path / 'replay.html'),
+    run_cli(['--external-input', str(native), '--output-html-report', str(tmp_path / 'replay.html'),
         '--report-candidate-details', '--no-processing-aware-annotation'])
     fresh, replay = ((tmp_path / (name + '.html')).read_text() for name in ('fresh', 'replay'))
     for text in (fresh, replay):

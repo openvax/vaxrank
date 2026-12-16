@@ -7,7 +7,7 @@ including fresh and additive prediction modes. CTA expression inputs continue
 to query automatically. An explicit CTA evidence bundle keeps precedence.
 
 ```bash
-vaxrank --input-topiary predictions.tsv --hitlist-local-evidence \
+vaxrank --external-input predictions.tsv --hitlist-local-evidence \
   --output-epitopes annotated.tsv
 ```
 
@@ -15,7 +15,7 @@ Lookup alone adds annotations. To require measured monoallelic support for the
 candidate allele, explicitly select that facet in the existing DSL:
 
 ```bash
-vaxrank --input-topiary predictions.tsv --hitlist-local-evidence \
+vaxrank --external-input predictions.tsv --hitlist-local-evidence \
   --config-text 'epitopes.filter_expr=hitlist_ms_monoallelic > 0' \
   --output-epitopes selected.tsv
 ```
@@ -37,7 +37,7 @@ Each query keeps its own peptide/species scope. Original occurrence IDs, antigen
 source records, prediction values, and patient allele membership are preserved.
 Explicit filtering limits scored alleles without removing the original evidence.
 
-Reloading `--input-epitopes annotated.tsv` uses saved annotations and raw evidence
+Reloading `--external-input annotated.tsv` uses saved annotations and raw evidence
 without requiring the local index. Supplying the flag again only queries rows
 that lack a captured annotation; unavailable results are frozen too. To query a
 new index for existing candidates, start from the original unannotated input.

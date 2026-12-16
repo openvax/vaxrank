@@ -94,7 +94,7 @@ def test_conflicting_input_declarations_fail_before_models_or_scoring(tmp_path, 
     document['inputs'][1][field] = other
     path.write_text(json.dumps(document))
     args = parse_vaxrank_args([
-        '--input-manifest', str(path), '--external-predictions', 'fresh',
+        '--input-manifest', str(path), '--external-policy', 'rescore',
         '--mhc-predictor', 'random', '--mhc-alleles', 'HLA-A*02:01'])
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     monkeypatch.setattr(module, 'attach_per_allele_scores', forbidden)
@@ -213,7 +213,7 @@ def test_samples_and_rna_observations_survive_selection_slice_and_native_reload(
 
 def test_legacy_single_report_remains_usable_with_explicitly_unknown_scope():
     ranked, _, predictions, patient, _ = load_external_ranked(
-        SimpleNamespace(input_pvacseq=INPUTS[1][1]))
+        SimpleNamespace(external_input=[INPUTS[1][1]]))
     assert ranked and predictions
     assert patient.input_provenance[0].scope.patient_id is None
     assert patient.input_provenance[0].scope.mhc_alleles is None
@@ -250,7 +250,7 @@ def test_manifest_relative_paths_and_unchanged_direct_cli(tmp_path):
 
 def test_manifest_cannot_hide_extra_cli_inputs(tmp_path):
     args = manifest_args(tmp_path)
-    args.input_lens = INPUTS[0][1]
+    args.external_input = [INPUTS[0][1]]
     with pytest.raises(ValueError, match='cannot be combined'):
         load_external_ranked(args)
 
@@ -343,7 +343,7 @@ def test_fresh_summary_distinguishes_prediction_targets_from_declared_genotype(t
     args = manifest_args(tmp_path)
     patient = load_external_ranked(args)[3]
     args = parse_vaxrank_args([
-        '--input-manifest', args.input_manifest, '--external-predictions', 'fresh',
+        '--input-manifest', args.input_manifest, '--external-policy', 'rescore',
         '--mhc-predictor', 'random', '--mhc-alleles', 'HLA-A*02:01'])
     args.output_dir = str(tmp_path)
     args._inferred_mhc_alleles_from_lens = patient.mhc_alleles

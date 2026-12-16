@@ -313,7 +313,7 @@ def test_standalone_whole_peptide_models_and_mixed_length_batch(human_genome_grc
 def test_cli_default_immunogenicity_and_foreignness_predictor_flags():
     args = parse_vaxrank_args([
         "--vcf", "somatic.vcf",
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--mhc-predictor", "random", "calis", "weirdo",
         "--mhc-alleles", "HLA-A*02:01",
         "--default-immunogenicity-predictor", "calis",
@@ -350,7 +350,7 @@ def test_cli_end_to_end_calis_and_weirdo_in_reports_dossier_and_native_replay(tm
         "--vcf", str(vcf),
         "--genome", "GRCh37",
         "--ensembl-release", "75",
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--mhc-predictor", "random", "calis", "weirdo",
         "--mhc-alleles", "HLA-A*02:01,HLA-A*01:01,HLA-B*07:02,HLA-B*08:01",
         "--mhc-peptide-lengths", "9",

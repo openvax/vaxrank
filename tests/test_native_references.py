@@ -134,7 +134,7 @@ def test_missing_reference_identity_survives_cli_resave(tmp_path, reference, mon
     monkeypatch.setattr(mhctools.cli, "predictors_from_args", forbidden)
     monkeypatch.setattr(pyensembl.download_cache.DownloadCache, "_fetch", forbidden)
     second = tmp_path / "replay" / "native.tsv"
-    run_cli(["--input-epitopes", str(path), "--output-epitopes", str(second),
+    run_cli(["--external-input", str(path), "--output-epitopes", str(second),
              "--vaccine-peptide-length", "10", "--no-processing-aware-annotation"])
     loaded = EpitopeDataset.load(second)
     def identity(resources):
@@ -168,7 +168,7 @@ def test_legacy_archive_reuses_recorded_protein_ids_without_annotation(tmp_path,
     loaded = EpitopeDataset.load(path)
     assert loaded.mutation_fragments['occurrence'].supporting_reference_protein_ids == ('p',)
     second = tmp_path / 'legacy-replay.tsv'
-    run_cli(['--input-epitopes', str(path), '--output-epitopes', str(second),
+    run_cli(['--external-input', str(path), '--output-epitopes', str(second),
              '--vaccine-peptide-length', '10', '--no-processing-aware-annotation'])
     assert EpitopeDataset.load(second).antigens
 
@@ -238,7 +238,7 @@ def test_native_cli_scores_and_constructs_replay_after_relocation(tmp_path, refe
     first = tmp_path / "first.tsv"
     options = ["--vaccine-peptide-length", "10", "--no-processing-aware-annotation",
                "--mrna-codon-species", "h_sapiens"]
-    run_cli(["--input-epitopes", str(path), "--output-epitopes", str(first)] + options)
+    run_cli(["--external-input", str(path), "--output-epitopes", str(first)] + options)
     # Move the original archive, then remove both raw annotations and indexes.
     moved = tmp_path / "moved"
     shutil.move(str(path.parent), str(moved))
@@ -247,7 +247,7 @@ def test_native_cli_scores_and_constructs_replay_after_relocation(tmp_path, refe
     monkeypatch.setattr(mhctools.cli, "predictors_from_args", forbidden)
     monkeypatch.setattr(pyensembl.download_cache.DownloadCache, "_fetch", forbidden)
     output = tmp_path / "report"
-    run_cli(["--input-epitopes", str(path), "--index-native-references",
+    run_cli(["--external-input", str(path), "--index-native-references",
              "--output-dir", str(output), "--output-epitopes", str(tmp_path / "second.tsv")] + options)
     before, after = EpitopeDataset.load(first), EpitopeDataset.load(tmp_path / "second.tsv")
     assert [e.per_allele_scores for e in before.epitopes] == [e.per_allele_scores for e in after.epitopes]
@@ -259,5 +259,5 @@ def test_index_option_requires_native_input(tmp_path):
     table = tmp_path / "table.tsv"
     evidence().to_tsv(table)
     with pytest.raises(ValueError, match="requires a native"):
-        run_cli(["--input-topiary", str(table), "--index-native-references",
+        run_cli(["--external-input", str(table), "--index-native-references",
                  "--output-csv", str(tmp_path / "report.csv")])

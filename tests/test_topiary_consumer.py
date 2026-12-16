@@ -118,7 +118,7 @@ def test_cli_additive_feature_selection_and_construct_reload(tmp_path, monkeypat
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', lambda args: [model])
     first = tmp_path / 'first'
     native = tmp_path / 'native.tsv'
-    run_cli(['--input-topiary', str(source), '--external-predictions', 'additive',
+    run_cli(['--external-input', str(source), '--external-policy', 'augment',
              '--external-prediction-prefix', 'chosen', '--mhc-predictor', 'random',
              '--mhc-alleles', ','.join(ALLELES), '--output-dir', str(first),
              '--host-species', 'human',
@@ -130,7 +130,7 @@ def test_cli_additive_feature_selection_and_construct_reload(tmp_path, monkeypat
     assert [e.sequence for e in epitopes_for_ranking(saved.epitopes, saved.config)] == ['GILGFVFTL']
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     second = tmp_path / 'second'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(second),
+    run_cli(['--external-input', str(native), '--output-dir', str(second),
              '--no-processing-aware-annotation'])
     fasta_files = list(first.rglob('*.fasta'))
     assert len(fasta_files) >= 2 and list(first.rglob('*.pdf'))
@@ -151,7 +151,7 @@ def test_cli_external_cache_hits_and_version_checked_fallback(tmp_path, monkeypa
     cache.save(cache_path)
     model = RerankingPredictor()
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', lambda args: [model])
-    argv = ['--input-topiary', str(source), '--external-predictions', 'additive',
+    argv = ['--external-input', str(source), '--external-policy', 'augment',
             '--external-prediction-prefix', 'cached', '--mhc-predictor', 'random',
             '--mhc-alleles', ','.join(ALLELES), '--prediction-cache', str(cache_path),
             '--output-epitopes', str(tmp_path / 'saved.tsv'), '--no-processing-aware-annotation',
@@ -260,7 +260,7 @@ def test_measured_allele_free_evidence_scores_and_replays_without_hla(tmp_path, 
     evidence(allele=['', ''], kind=['proteasome_cleavage'] * 2,
              value=[None, None], score=[.4, .8]).to_tsv(source)
     native = tmp_path / 'native.tsv'
-    run_cli(['--input-topiary', str(source), '--output-epitopes', str(native),
+    run_cli(['--external-input', str(source), '--output-epitopes', str(native),
              '--config-value', 'epitopes.score_expr=10 * peptide_view(proteasome_cleavage.score)',
              '--min-epitope-score', '0'])
     dataset = EpitopeDataset.load(native)

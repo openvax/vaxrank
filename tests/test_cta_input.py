@@ -45,7 +45,7 @@ def cli_dependencies(monkeypatch, genome):
 
 
 def argv(path, output, level='gene'):
-    return ['--input-cta-expression', str(path), '--cta-expression-level', level,
+    return ['--gene-expression', str(path), '--cta-expression-level', level,
             '--cta-id-column', 'feature_id', '--cta-value-column', 'patient_tpm',
             '--cta-expression-unit', 'TPM', '--cta-sample-id', 'patient-001',
             '--cta-expression-source', 'Salmon', '--cta-expression-version', '1.10.3',
@@ -142,7 +142,7 @@ def test_expression_only_cli_outputs_and_offline_replay(tmp_path, monkeypatch, c
     monkeypatch.setattr(vaxrank.cta_input, 'admit_cta_expression', forbidden)
     monkeypatch.setattr(vaxrank.cta_input, 'load_hitlist_bundle', forbidden)
     monkeypatch.setattr(vaxrank.cta_input, 'capture_local_hitlist_evidence', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(tmp_path / 'replay'),
+    run_cli(['--external-input', str(native), '--output-dir', str(tmp_path / 'replay'),
              '--vaccine-type', 'peptide', 'mrna', '--no-processing-aware-annotation'])
     for file in first.rglob('*.fasta'):
         assert file.read_bytes() == (tmp_path / 'replay' / file.relative_to(first)).read_bytes()
@@ -153,14 +153,14 @@ def test_expression_only_cli_outputs_and_offline_replay(tmp_path, monkeypatch, c
         # A capacity override must invalidate its audit even when this one
         # source still produces exactly the same product sequences.
         limits = tmp_path / 'changed_limits'
-        run_cli(['--input-epitopes', str(native), '--output-dir', str(limits),
+        run_cli(['--external-input', str(native), '--output-dir', str(limits),
                  '--peptide-max-constructs', '20', '--no-processing-aware-annotation'])
         assert (first / 'peptide' / 'vaccine.fasta').read_bytes() == (limits / 'peptide' / 'vaccine.fasta').read_bytes()
         audit = from_native_json((limits / 'cta_design.json').read_text(), dict)['final_product_audit']
         assert audit['mhc_status'] == 'unassessed'
     # Explicit new settings cannot inherit either old products or their audit.
     changed = tmp_path / 'changed'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(changed),
+    run_cli(['--external-input', str(native), '--output-dir', str(changed),
              '--vaccine-type', 'peptide', 'mrna', '--peptide-max-constructs', '20',
              '--mrna-no-optimize-linkers'] +
             (['--mrna-poly-a-length', '120'] if level == 'gene' else ['--mrna-poly-a-length=120']) + [
@@ -230,7 +230,7 @@ def test_cta_contextual_cache_hits_misses_and_native_replay(
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.cta_input.admit_cta_expression', forbidden)
     replay = tmp_path / 'replay.tsv'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(native), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(replay)
     assert restored.epitopes == saved.epitopes
@@ -288,7 +288,7 @@ def test_verified_alternate_sources_survive_cli_native_occurrences(tmp_path, mon
     monkeypatch.setattr(vaxrank.cta_input, 'admit_cta_expression', forbidden)
     monkeypatch.setattr(oncoref, 'resolve_gene_identity', forbidden)
     monkeypatch.setattr(oncoref, 'cta_annotation_gene_identities', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(tmp_path / 'replay'),
+    run_cli(['--external-input', str(native), '--output-dir', str(tmp_path / 'replay'),
              '--vaccine-type', 'peptide', '--no-processing-aware-annotation'])
     assert (first / 'cta_design.json').read_bytes() == (tmp_path / 'replay' / 'cta_design.json').read_bytes()
 
@@ -301,7 +301,7 @@ def mhctools_cli():
 def test_missing_contract_fails_before_prediction(tmp_path, monkeypatch):
     monkeypatch.setattr(mhctools_cli(), 'predictors_from_args', forbidden)
     with pytest.raises(ValueError, match='cta-expression-level'):
-        run_cli(['--input-cta-expression', 'missing.tsv', '--output-dir', str(tmp_path / 'out')])
+        run_cli(['--gene-expression', 'missing.tsv', '--output-dir', str(tmp_path / 'out')])
 
 
 def test_ms_annotations_never_imply_unobserved_nested_peptide_support():
@@ -428,7 +428,7 @@ def test_real_verified_hitlist_bundle_cli_and_portable_replay(tmp_path, monkeypa
     shutil.rmtree(bundle)
     monkeypatch.setattr(mhctools_cli(), 'predictors_from_args', forbidden)
     monkeypatch.setattr(evidence_bundle, 'verify_evidence_bundle', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(tmp_path / 'replay'),
+    run_cli(['--external-input', str(native), '--output-dir', str(tmp_path / 'replay'),
         '--vaccine-type', 'peptide', 'mrna', '--no-processing-aware-annotation'])
     assert (first / 'cta_design.json').read_bytes() == (tmp_path / 'replay' / 'cta_design.json').read_bytes()
     for file in first.rglob('*.fasta'):

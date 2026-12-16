@@ -80,7 +80,7 @@ def test_policy_changes_actual_products_and_replays(tmp_path):
     source, obs = tmp_path / "inputs.tsv", tmp_path / "obs.json"
     sequences = source_table(source)
     obs.write_text(json.dumps(measurements()))
-    common = ["--input-topiary", str(source), "--vaccine-type", "peptide", "mrna",
+    common = ["--external-input", str(source), "--vaccine-type", "peptide", "mrna",
               "--vaccine-peptide-length", "25", "--peptide-max-constructs", "2",
               "--mrna-antigens-per-construct", "2", "--mrna-max-constructs", "1",
               "--mrna-no-optimize-linkers", "--no-processing-aware-annotation",
@@ -102,12 +102,12 @@ def test_policy_changes_actual_products_and_replays(tmp_path):
     audit = saved["longitudinal_selection"]
     assert [d["selected_rank"] for d in audit["decisions"]] == [None, None, 1, 2]
     assert audit["decisions"][1]["windows"][0]["assessments"][0]["last_positive"] == "T1"
-    run_cli(["--input-epitopes", str(native), "--output-dir", str(replay), "--no-processing-aware-annotation"])
+    run_cli(["--external-input", str(native), "--output-dir", str(replay), "--no-processing-aware-annotation"])
     again = EpitopeDataset.load(replay / "candidate_predictions.tsv").selection
     assert again["longitudinal_selection"] == audit
     assert manifests(replay) == manifests(latest)
     restored = tmp_path / "rediscovered"
-    run_cli(["--input-epitopes", str(native), "--output-dir", str(restored),
+    run_cli(["--external-input", str(native), "--output-dir", str(restored),
              "--longitudinal-policy", "any_time_discovery", "--no-processing-aware-annotation"])
     assert manifests(restored) == manifests(discovery)
     carried = tmp_path / "carried"
@@ -285,7 +285,7 @@ def test_longitudinal_selection_ascii_report_does_not_html_escape(tmp_path):
     ]))
     txt_report, html_report = tmp_path / "report.txt", tmp_path / "report.html"
     run_cli([
-        "--input-topiary", str(source),
+        "--external-input", str(source),
         "--longitudinal-observations", str(obs),
         "--longitudinal-policy", "latest_assessed_support",
         "--no-processing-aware-annotation",

@@ -40,10 +40,10 @@ def reconstruct(osteosarc, sample, gene, flags=()):
 
 
 @pytest.mark.parametrize("sample,gene,window_count", [
-    ("bulk_star_t0", "DYNC1H1", 25), ("ont_t1", "DYNC1H1", 0),
-    ("bulk_star_t0", "EXOC4", 25), ("ont_t1", "EXOC4", 1),
-    ("bulk_star_t0", "H1-2", None), ("ont_t1", "H1-2", 6),
-    ("bulk_star_t0", "GTF3C5", 24), ("ont_t1", "GTF3C5", 5),
+    ("bulk_star_t0", "DYNC1H1", 25), ("ont_t1", "DYNC1H1", 1),
+    ("bulk_star_t0", "EXOC4", 25), ("ont_t1", "EXOC4", 12),
+    ("bulk_star_t0", "H1-2", None), ("ont_t1", "H1-2", 12),
+    ("bulk_star_t0", "GTF3C5", 24), ("ont_t1", "GTF3C5", 6),
 ])
 def test_original_rna_yields_expected_mutation_windows(osteosarc, sample, gene, window_count):
     result = reconstruct(osteosarc, sample, gene)
@@ -79,8 +79,10 @@ def test_original_rna_yields_expected_mutation_windows(osteosarc, sample, gene, 
 
 
 def test_small_ont_fixture_cannot_silently_relax_relative_support_budget(osteosarc):
+    # Pin --min-flank-base-quality 0 to isolate the relative-support budget
+    # boundary on the 20-aa / 11-fragment vs 37-aa / 9-fragment transition.
     result = reconstruct(osteosarc, "ont_t1", "DYNC1H1", [
-        "--max-protein-sequences-per-variant", "0"])
+        "--min-flank-base-quality", "0", "--max-protein-sequences-per-variant", "0"])
     top = result.top_protein_sequence
     assert len(top.amino_acids) == 20
     assert top.num_supporting_fragments == 11
@@ -91,9 +93,9 @@ def test_small_ont_fixture_cannot_silently_relax_relative_support_budget(osteosa
     # An explicitly looser budget admits 37 aa / 9 names; context-first
     # admits 49 aa / 7 names. Neither is the default or a confidence claim.
     looser = reconstruct(osteosarc, "ont_t1", "DYNC1H1", [
-        "--min-protein-sequence-support-fraction", "0.8"])
+        "--min-flank-base-quality", "0", "--min-protein-sequence-support-fraction", "0.8"])
     context = reconstruct(osteosarc, "ont_t1", "DYNC1H1", [
-        "--protein-sequence-preference", "context"])
+        "--min-flank-base-quality", "0", "--protein-sequence-preference", "context"])
     assert (len(looser.top_protein_sequence.amino_acids),
             looser.top_protein_sequence.num_supporting_fragments) == (37, 9)
     assert (len(context.top_protein_sequence.amino_acids),
@@ -116,7 +118,7 @@ def test_absolute_coverage_floor_is_independent_of_relative_budget(osteosarc):
 
 
 @pytest.mark.parametrize("sample,gene,length,flags", [
-    ("ont_t1", "DYNC1H1", 20, []),
+    ("ont_t1", "DYNC1H1", 20, ["--min-flank-base-quality", "0"]),
     ("bulk_star_t0", "H1-2", 24, ["--min-variant-sequence-coverage", "1", "--protein-sequence-length", "24"])])
 def test_short_rna_context_is_not_selected_below_configured_minimum(osteosarc, sample, gene, length, flags):
     result = reconstruct(osteosarc, sample, gene, flags)

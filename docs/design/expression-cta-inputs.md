@@ -11,7 +11,7 @@ To combine expression with viral sequences or saved mutations, use a
 For one table:
 
 ```bash
-vaxrank --input-cta-expression patient-expression.tsv \
+vaxrank --gene-expression patient-expression.tsv \
   --cta-expression-level gene --cta-id-column gene_id --cta-value-column TPM \
   --cta-expression-unit TPM --cta-min-expression 2 \
   --cta-sample-id patient-001 --cta-expression-source 'patient RNA workflow' \
@@ -46,7 +46,7 @@ Alongside standard reports and constructs, outputs include:
 | `cta_design.json` | Selected coordinates and final product inventories |
 | `cta_product_predictions.tsv` | Final product measurements, without changing native ranking |
 
-Reload with `--input-epitopes cta-design/native.tsv --output-dir replay`.
+Reload with `--external-input cta-design/native.tsv --output-dir replay`.
 Unchanged products, settings and audits replay without original inputs or new
 queries. Changed products invalidate prior audits. See
 [junction optimization](../vaccine-designs.md#junction-linker-optimization) for

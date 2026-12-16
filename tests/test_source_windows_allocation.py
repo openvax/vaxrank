@@ -385,7 +385,7 @@ def test_mixed_cli_report_and_native_replay(tmp_path, monkeypatch):
     source = tmp_path / 'mixed.tsv'
     mixed_source_table(source)
     out = tmp_path / 'design'
-    run_cli(['--input-topiary', str(source), '--output-dir', str(out),
+    run_cli(['--external-input', str(source), '--output-dir', str(out),
         '--output-html-report', str(out / 'review.html'), '--output-ascii-report', str(out / 'review.txt'),
         '--no-processing-aware-annotation', '--vaccine-peptide-length', '12',
         '--peptide-max-constructs', '5', '--mrna-max-constructs', '1',
@@ -402,7 +402,7 @@ def test_mixed_cli_report_and_native_replay(tmp_path, monkeypatch):
     assert 'Unmet mutation goal' in (out / 'review.txt').read_text()
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
-    run_cli(['--input-epitopes', str(out / 'candidate_predictions.tsv'), '--output-dir', str(tmp_path / 'replay'),
+    run_cli(['--external-input', str(out / 'candidate_predictions.tsv'), '--output-dir', str(tmp_path / 'replay'),
              '--no-processing-aware-annotation'])
     for first in out.rglob('*.fasta'):
         assert first.read_bytes() == (tmp_path / 'replay' / first.relative_to(out)).read_bytes()

@@ -215,7 +215,7 @@ those scores to order candidates within each support tier.
 For example, replay saved predictions and require DNA evidence at two visits:
 
 ```sh
-vaxrank --input-epitopes discovery/candidate_predictions.tsv \
+vaxrank --external-input discovery/candidate_predictions.tsv \
   --longitudinal-observations visits.tsv --longitudinal-policy persistence \
   --longitudinal-required-assays bulk_dna --longitudinal-min-power bulk_dna=30 \
   --longitudinal-min-visits 2 --output-dir persistent

@@ -26,10 +26,12 @@ from .hitlist_evidence import capture_local_hitlist_evidence, hitlist_annotation
 
 def validate_cta_args(args):
     """Reject ambiguous input contracts before reference loading/prediction."""
-    standalone = bool(getattr(args, 'input_cta_expression', None))
+    from .external_rescoring import cta_gene_expression_path, external_input_specs, normalize_external_prediction_mode
+
+    standalone = bool(cta_gene_expression_path(args))
     if not standalone:
         if getattr(args, 'hitlist_evidence_bundle', None):
-            raise ValueError('--hitlist-evidence-bundle requires --input-cta-expression')
+            raise ValueError('--hitlist-evidence-bundle requires --gene-expression with --cta-* options')
         explicit = getattr(args, '_explicit_cli_args', ())
         if any(name.startswith('cta_') and name not in ('cta_sequence_bundle', 'cta_target_policy') for name in explicit):
             raise ValueError('Declare CTA expression options per input in --input-manifest')
@@ -41,11 +43,10 @@ def validate_cta_args(args):
                if getattr(args, name, None) is None]
     if standalone and missing:
         raise ValueError('CTA expression input requires ' + ', '.join(missing))
-    from .external_rescoring import external_input_specs
     specs = external_input_specs(args)
     if not any(fmt == 'cta_expression' for fmt, _, _ in specs):
         return
-    if any(getattr(args, name, None) for name in ('vcf', 'bam')) and not getattr(args, 'input_manifest', None):
+    if any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf', 'bam')) and not getattr(args, 'input_manifest', None):
         raise ValueError('Combine direct VCF/BAM and CTA expression in --input-manifest '
                          'to declare their shared patient, reference and genotype')
     if not getattr(args, 'mhc_predictor', None):
@@ -54,10 +55,12 @@ def validate_cta_args(args):
             and not getattr(args, 'host_reference', None)
             and any(fmt == 'cta_expression' and not d.get('host_reference') for fmt, _, d in specs)):
         raise ValueError('CTA expression inputs require --ensembl-release or a mapped host_reference')
-    from .external_rescoring import normalize_external_prediction_mode
-    if (normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input')) != 'input'
+    raw_policy = getattr(args, 'external_policy', None)
+    if raw_policy is None:
+        raw_policy = getattr(args, 'external_predictions', 'keep')
+    if (normalize_external_prediction_mode(raw_policy) != 'input'
             or getattr(args, 'external_peptide_only', False)):
-        raise ValueError('CTA expression inputs predict native proteins; external prediction modes do not apply')
+        raise ValueError('CTA expression inputs predict native proteins; --external-policy modes do not apply')
     if getattr(args, 'cta_no_gene_exclusions', False) and args.cta_exclude_gene_pattern:
         raise ValueError('--cta-no-gene-exclusions conflicts with --cta-exclude-gene-pattern')
 

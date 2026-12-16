@@ -758,7 +758,7 @@ def test_dna_only_cli_and_rna_fallback_honor_germline_vcf_colo829_prc1(tmp_path)
     run_cli([
         "--vcf", str(somatic_vcf),
         "--germline-vcf", str(hom_vcf),
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--genome", "GRCh38",
         "--ensembl-release", "93",
         "--mhc-predictor", "random",

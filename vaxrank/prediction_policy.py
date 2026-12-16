@@ -6,8 +6,11 @@ from typing import Any
 
 import pandas as pd
 
-from .config.defaults import DEFAULT_CLASS1_PEPTIDE_LENGTHS
+from topiary import DEFAULT_CLASS1_EPITOPE_LENGTHS
+
 from .processing_prediction import ProcessingPrediction
+
+DEFAULT_CLASS1_PEPTIDE_LENGTHS = DEFAULT_CLASS1_EPITOPE_LENGTHS
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +18,7 @@ logger = logging.getLogger(__name__)
 def apply_default_class1_peptide_lengths(
     models,
     *,
-    peptide_lengths=DEFAULT_CLASS1_PEPTIDE_LENGTHS,
+    peptide_lengths=DEFAULT_CLASS1_EPITOPE_LENGTHS,
 ):
     """Expand narrow 9-mer-only Class I MHC defaults to cover 8-12mers.
 

@@ -331,9 +331,15 @@ class TemplateDataCreator(object):
         self.prediction_configuration = args_for_report.get('_effective_prediction_configuration', {})
         self.processing_enabled = args_for_report.get('processing_aware_annotation')
         self.proxy_expression_summary = args_for_report.get('_proxy_expression_summary')
-        self.proxy_expression_cancer_type = args_for_report.get('proxy_expression_cancer_type')
+        self.proxy_expression_cancer_type = (
+            args_for_report.get('cancer_type')
+            or args_for_report.get('proxy_expression_cancer_type')
+        )
         self.dna_only_mode = bool(
-            args_for_report.get('allow_dna_only_fallback')
+            (
+                args_for_report.get('reference_fallback') == 'always'
+                or args_for_report.get('allow_dna_only_fallback')
+            )
             and not args_for_report.get('bam')
             and any(args_for_report.get(k) for k in ('vcf', 'maf', 'variant', 'json_variants'))
         )

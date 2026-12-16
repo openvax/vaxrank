@@ -516,7 +516,7 @@ def test_cli_renders_html_pdf_txt_audit_json_and_replays_offline(tmp_path, monke
     monkeypatch.setattr("mhctools.cli.predictors_from_args", _forbid_predictor)
 
     run_cli([
-        "--input-epitopes", str(saved_native),
+        "--external-input", str(saved_native),
         "--tumor-single-cell-evidence", str(sc_input),
         "--no-processing-aware-annotation",
         "--output-patient-id", "SYN-SID",
@@ -558,7 +558,7 @@ def test_cli_renders_html_pdf_txt_audit_json_and_replays_offline(tmp_path, monke
     replay_dir = tmp_path / "replay_out"
     replay_txt = replay_dir / "replay.txt"
     run_cli([
-        "--input-epitopes", str(native_out),
+        "--external-input", str(native_out),
         "--no-processing-aware-annotation",
         "--output-dir", str(replay_dir),
         "--output-ascii-report", str(replay_txt),
@@ -585,7 +585,7 @@ def test_missing_single_cell_inputs_prominently_flag_incomplete_assessment(tmp_p
     html_out = out_dir / "incomplete.html"
     txt_out = out_dir / "incomplete.txt"
     run_cli([
-        "--input-epitopes", str(saved_native),
+        "--external-input", str(saved_native),
         "--require-tumor-single-cell",
         "--tumor-single-cell-expected-visits", "T1,T2,T3",
         "--no-processing-aware-annotation",

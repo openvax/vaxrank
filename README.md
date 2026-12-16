@@ -93,7 +93,7 @@ the [WLOS_0001 TP53 example](https://github.com/openvax/vaxrank/tree/main/exampl
 ## Command line
 
 `vaxrank` is the main command. Running a design takes flags only
-(`vaxrank --vcf … --bam …`, `vaxrank --input-lens …`). `vaxrank --help` is a
+(`vaxrank --vcf … --bam …`, `vaxrank --external-input …`, `vaxrank --fusions …`). `vaxrank --help` is a
 one-screen summary; `vaxrank help TOPIC` prints one group of options
 (`variants`, `isovar`, `cta`, `predict`, `design`, `peptide`, `mrna`,
 `annotation`, `output`, `advanced`) and `vaxrank help all` prints every option.
@@ -106,7 +106,7 @@ Besides VCF + BAM input, it designs directly from a LENS or pVACseq report when
 MHC prediction has happened upstream:
 
 ```sh
-vaxrank --input-lens patient.lens.tsv \
+vaxrank --external-input patient.lens.tsv \
         --vaccine-type mrna --output-dir mrna_out/ \
         --ensembl-release 102
 ```

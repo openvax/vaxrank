@@ -58,7 +58,7 @@ MISTAKES = {
         tmp, "--config-value", "nosuchkey=1", "--output-csv", str(tmp / "out.csv")),
     "no_output_flag": lambda tmp: _pipeline_args(tmp),
     "missing_lens_report": lambda tmp: [
-        "--input-lens", str(tmp / "nope.tsv"),
+        "--external-input", str(tmp / "nope.tsv"),
         "--output-csv", str(tmp / "out.csv"),
         "--log-path", str(tmp / "python.log")],
 }
@@ -176,7 +176,7 @@ def test_empty_ranked_table_writes_a_schema(tmp_path):
 def test_argparse_errors_name_the_problem_without_the_usage_dump(capsys):
     """vaxrank's usage is over 150 lines; the one line that matters must not hide in it."""
     for argv in (["--bam", "x.bam", "--mhc-predictor", "notapredictor"],
-                 ["--input-pvacseq", "x.tsv", "--mhc-predictor", "notapredictor"]):
+                 ["--external-input", "x.tsv", "--mhc-predictor", "notapredictor"]):
         with pytest.raises(SystemExit) as exit_info:
             entry_point.main(argv)
         assert exit_info.value.code == 2
@@ -246,7 +246,7 @@ def test_cta_admission_default_is_derived_before_destination_validation(tmp_path
     out_dir = tmp_path / "out"
     with pytest.raises(ValueError, match="stop-after-validation"):
         entry_point.run_cli([
-            "--input-cta-expression", str(cta_csv),
+            "--gene-expression", str(cta_csv),
             "--mhc-predictor", "random",
             "--mhc-alleles", "HLA-A*02:01",
             "--output-dir", str(out_dir),
@@ -598,19 +598,19 @@ def test_undeclared_antigen_scope_says_where_to_declare_it():
 def test_predictor_with_an_input_that_reuses_predictions_explains_the_choice(tmp_path, capsys):
     lens = Path(__file__).parent / "data" / "epitope_fixtures" / "lens_example.tsv"
     with pytest.raises(SystemExit) as exit_info:
-        entry_point.main(["--input-lens", str(lens), "--mhc-predictor", "random",
+        entry_point.main(["--external-input", str(lens), "--mhc-predictor", "random",
                           "--mhc-alleles", "HLA-A*02:01", "--output-csv", str(tmp_path / "o.csv"),
                           "--log-path", str(tmp_path / "python.log")])
     assert exit_info.value.code == 1
     err = capsys.readouterr().err
     assert "reuses the predictions already in its tables" in err
-    assert "--external-predictions fresh or additive" in err and "drop --mhc-predictor" in err
+    assert "--external-policy rescore or augment" in err and "drop --mhc-predictor" in err
 
 
 def test_bare_vaxrank_prints_examples_and_exits_cleanly(capsys):
     assert entry_point.main([]) is None
     out = capsys.readouterr().out
-    assert "Examples:" in out and "--input-pvacseq" in out
+    assert "Examples:" in out and "--external-input" in out
 
 
 def test_mistyped_flag_gets_a_suggestion(capsys):
@@ -623,7 +623,7 @@ def test_mistyped_flag_gets_a_suggestion(capsys):
 
 
 def test_help_carries_worked_examples(capsys):
-    for args in (["--vcf", "a.vcf", "--help"], ["--input-lens", "a.tsv", "--help"],
+    for args in (["--vcf", "a.vcf", "--help"], ["--external-input", "a.tsv", "--help"],
                  ["--input-json-file", "r.json", "--help"]):
         with pytest.raises(SystemExit) as exit_info:
             entry_point.main(args)

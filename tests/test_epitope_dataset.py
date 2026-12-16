@@ -95,11 +95,11 @@ def test_simple_table_and_native_cli_reload(tmp_path, monkeypatch):
     evidence().to_tsv(source)
     native = tmp_path / 'native.tsv'
     first_report = tmp_path / 'first.csv'
-    run_cli(['--input-topiary', str(source), '--output-epitopes', str(native),
+    run_cli(['--external-input', str(source), '--output-epitopes', str(native),
              '--output-neoepitope-report', str(first_report),
              '--config-value', 'epitopes.score_expr=new_feature / affinity.value'])
     second_report = tmp_path / 'second.csv'
-    run_cli(['--input-epitopes', str(native), '--output-neoepitope-report', str(second_report)])
+    run_cli(['--external-input', str(native), '--output-neoepitope-report', str(second_report)])
     first, second = pd.read_csv(first_report), pd.read_csv(second_report)
     assert first.vaxrank_score.tolist() == second.vaxrank_score.tolist() == [0.2, 0.02]
     assert first['Construction limitation'].str.contains('missing antigen').all()
@@ -112,7 +112,7 @@ def test_legacy_native_payload_uses_shared_cli(tmp_path):
     source = tmp_path / 'legacy.tsv'
     save_predictions(candidates, source)
     output = tmp_path / 'report.csv'
-    run_cli(['--input-epitopes', str(source), '--output-neoepitope-report', str(output),
+    run_cli(['--external-input', str(source), '--output-neoepitope-report', str(output),
              '--no-processing-aware-annotation'])
     assert len(pd.read_csv(output)) == 2
 
@@ -136,13 +136,13 @@ def test_native_candidates_without_predictions_survive_reload(
     else:
         save_predictions(candidates, source)
     native = tmp_path / 'output.tsv'
-    run_cli(['--input-epitopes', str(source), '--output-epitopes', str(native)])
+    run_cli(['--external-input', str(source), '--output-epitopes', str(native)])
     loaded = EpitopeDataset.load(native)
     assert len(loaded.epitopes) == len(candidates)
     assert replace(loaded.epitopes[0], input_provenance=None) == unpredicted
     assert len(loaded.result.df) == (2 if with_predictions else 0)
     again = tmp_path / 'again.tsv'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(again)])
+    run_cli(['--external-input', str(native), '--output-epitopes', str(again)])
     assert load_predictions(again) == list(loaded.epitopes)
 
 
@@ -189,7 +189,7 @@ def test_explicit_antigens_survive_file_reload_and_build(kind, tmp_path):
     assert assembled[0] == assembled[1]
     ascii_report = tmp_path / 'report.txt'
     html_report = tmp_path / 'report.html'
-    run_cli(['--input-epitopes', str(native), '--output-ascii-report', str(ascii_report),
+    run_cli(['--external-input', str(native), '--output-ascii-report', str(ascii_report),
              '--output-html-report', str(html_report), '--report-candidate-details'])
     for report_path in (ascii_report, html_report):
         text = report_path.read_text()
@@ -307,7 +307,7 @@ def test_repeated_discoveries_select_once_without_summing_support(tmp_path):
         optimize_linkers=False), host_taxon_id=9606)
     native = tmp_path / 'native.tsv'
     frame.attrs['epitope_dataset'].save(native)
-    again = load_external_ranked(SimpleNamespace(input_epitopes=str(native)))
+    again = load_external_ranked(SimpleNamespace(external_input=[str(native)]))
     assert len(again[0]) == 1
     assert again[0][0][1][0].target_epitope_score == ranked[0][1][0].target_epitope_score
 

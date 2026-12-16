@@ -425,7 +425,7 @@ def test_generic_isovar_cli_retains_pairs_and_replays_without_inputs(cases, tmp_
     pairs.unlink()
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay.html'
-    run_cli(['--input-epitopes', str(native), '--output-html-report', str(replay),
+    run_cli(['--external-input', str(native), '--output-html-report', str(replay),
              '--report-candidate-details', '--no-processing-aware-annotation'])
     assert 'Patient background (focal)' in replay.read_text()
     assert 'ENST00000331010' in replay.read_text()

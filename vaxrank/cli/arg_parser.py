@@ -131,7 +131,7 @@ def make_vaxrank_arg_parser():
         parents=[parent_parser],
     )
     arg_parser.add_argument('--version', action='version', version='Vaxrank %s' % (__version__,))
-    # Allow DNA-only runs (--allow-dna-only-fallback / --proxy-expression-cancer-type)
+    # Allow DNA-only runs (--reference-fallback always / --cancer-type / --gene-expression)
     # without requiring a dummy --bam file (openvax/vaxrank#907). Missing --bam
     # without DNA-only opt-in is validated cleanly in check_args().
     for action in arg_parser._actions:
@@ -140,7 +140,7 @@ def make_vaxrank_arg_parser():
             action.default = None
             action.help = (
                 "BAM file containing tumor RNAseq reads. Optional when "
-                "--allow-dna-only-fallback or --proxy-expression-cancer-type is set."
+                "--reference-fallback always, --cancer-type, or --gene-expression is set."
             )
             break
     # None distinguishes omission from explicitly passing even the upstream
@@ -191,21 +191,6 @@ def make_vaxrank_arg_parser():
         default=False,
         help="Print debug-level log messages to the console (by default only "
              "INFO and above are printed; DEBUG is always written to the log file).")
-
-    arg_parser.add_argument(
-        "--input-pvacseq",
-        default=None,
-        help="Path to a pVACseq TSV file (all_epitopes.tsv or "
-             "all_epitopes.aggregated.tsv). "
-             "When provided without --vcf/--bam, vaxrank scores and ranks the "
-             "pVACseq predictions and writes the requested output reports.")
-
-    arg_parser.add_argument(
-        "--input-lens",
-        default=None,
-        help="Path to a LENS report TSV file. "
-             "When provided without --vcf/--bam, vaxrank scores and ranks the "
-             "LENS predictions and writes the requested output reports.")
 
     add_external_rescoring_args(arg_parser)
     add_mhc_args(arg_parser)
@@ -309,48 +294,38 @@ def add_prediction_cache_arg(arg_parser):
 def add_advanced_args(arg_parser):
     advanced_group = arg_parser.add_argument_group("Advanced options")
     advanced_group.add_argument(
-        "--allow-dna-only-fallback",
-        action="store_true",
-        default=False,
-        help="When a variant has no RNA support (or when --bam is omitted), "
-             "construct vaccine peptides from DNA annotation alone using "
-             "varcode's MutantTranscript. These peptides have zero supporting "
-             "patient RNA reads.")
+        "--reference-fallback",
+        default=None,
+        choices=("never", "rna_alt", "always"),
+        help="Policy when Isovar RNA assembly fails (or when --bam is omitted): "
+             "'never' (default with --bam), 'rna_alt' (fall back to DNA annotation "
+             "only when measured alt RNA reads >= --min-rna-alt-reads, preserving "
+             "measured read counts), or 'always' (always fall back to DNA annotation "
+             "using varcode's MutantTranscript, preserving measured alt counts when "
+             "present or 0 reads otherwise).")
     advanced_group.add_argument(
-        "--proxy-expression-cancer-type",
+        "--min-rna-alt-reads",
+        default=None,
+        type=int,
+        help="Minimum measured alt RNA reads/fragments required for "
+             "--reference-fallback rna_alt (default: 1).")
+    advanced_group.add_argument(
+        "--min-flank-aa",
+        default=None,
+        type=int,
+        help="Extend verified matching flanks of truncated Isovar RNA fragments "
+             "from predicted_effect up to this many amino acids per side "
+             "(requires --bam, e.g. 14).")
+    advanced_group.add_argument(
+        "--cancer-type",
         default=None,
         metavar="CANCER_TYPE",
         help="Human OncoRef cancer type code or name (e.g. SKCM, melanoma, BRCA, "
              "LUAD, SARC_OS) whose whole-gene cohort median expression (clean TPM) "
              "is used as a cohort expression proxy for DNA-only runs without --bam. "
-             "Implies --allow-dna-only-fallback, defaults combined_score_expr to "
+             "Implies --reference-fallback always, defaults combined_score_expr to "
              "'sqrt(proxy_expression_tpm) * target_epitope_score' unless overridden, "
              "and stays explicitly labeled as cohort proxy expression (never patient RNA).")
-    advanced_group.add_argument(
-        "--gene-expression-table",
-        default=None,
-        metavar="PATH",
-        help="Patient bulk-RNA gene-level expression table (TSV/CSV, e.g. Salmon, "
-             "Kallisto, STAR, or Cufflinks TPM) used to score 0-read DNA-only variants "
-             "across any species. Without --bam, implies --allow-dna-only-fallback and "
-             "defaults combined_score_expr to 'sqrt(proxy_expression_tpm) * target_epitope_score'. "
-             "With --bam and --allow-dna-only-fallback, defaults combined_score_expr to "
-             "'sqrt(effective_expression) * target_epitope_score' so RNA-backed variants "
-             "rank by n_rna_alt while 0-read DNA-only loci rank by patient bulk-RNA TPM "
-             "(n_alt_reads remains 0).")
-    advanced_group.add_argument(
-        "--gene-expression-id-column",
-        default=None,
-        metavar="COL",
-        help="Optional gene ID or symbol column name in --gene-expression-table "
-             "(auto-detected by default).")
-    advanced_group.add_argument(
-        "--gene-expression-value-column",
-        default=None,
-        metavar="COL",
-        help="Optional linear TPM column name in --gene-expression-table "
-             "(auto-detected by default, e.g. tpm, ntpm, tpm_unstranded; "
-             "non-TPM columns such as counts, FPKM, RPKM, CPM, or log-TPM are rejected).")
     add_prediction_cache_arg(advanced_group)
     advanced_group.add_argument(
         "--tumor-sample-name",
@@ -586,7 +561,7 @@ def add_output_args(arg_parser):
         "--output-epitopes",
         default="",
         help="Path to save native prediction evidence and design state as TSV/CSV "
-             "(format inferred from extension). Replay with --input-epitopes.")
+             "(format inferred from extension). Replay with --external-input.")
     native_output_group.add_argument(
         '--no-output-epitopes', action='store_true',
         help='Do not write the default candidate_predictions.tsv under --output-dir. '
@@ -1131,10 +1106,6 @@ def check_args(args):
     a LENS / pVACseq import) and end up with nothing on disk — exactly
     the surprise we want to prevent.
     """
-    from ..cta_input import validate_cta_args
-    from ..antigen_input import validate_antigen_args
-    validate_cta_args(args)
-    validate_antigen_args(args)
     if not any(getattr(args, attr, '') for _, attr, _ in _PRIMARY_OUTPUT_FLAGS):
         flag_lines = "\n".join(
             "  %-32s %s" % (flag, purpose)
@@ -1157,69 +1128,89 @@ def check_args(args):
     if policy_dir and os.path.isfile(policy_dir):
         raise ValueError('--output-policy-dir must be a directory, not an existing file')
 
+    from ..cta_input import validate_cta_args
+    from ..antigen_input import validate_antigen_args
+    validate_cta_args(args)
+    validate_antigen_args(args)
+
     if getattr(args, 'input_json_file', None) and getattr(args, 'hitlist_local_evidence', False):
         raise ValueError('--hitlist-local-evidence requires candidate predictions; '
-                         'legacy ranked JSON cannot be rescored. Use --input-epitopes.')
+                         'legacy ranked JSON cannot be rescored. Use --external-input.')
     if getattr(args, 'input_json_file', None) and getattr(args, 'output_epitopes', None):
         raise ValueError('Legacy ranked JSON has no complete native prediction dataset. '
-                         'Use --input-epitopes for replayable native evidence export.')
+                         'Use --external-input for replayable native evidence export.')
+
+    from ..external_rescoring import cta_gene_expression_path
 
     has_direct_variants = any(
-        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
+        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf')
     )
-    proxy_cancer = getattr(args, 'proxy_expression_cancer_type', None)
-    gene_expr_table = getattr(args, 'gene_expression_table', None)
+    has_sv_vcf = bool(getattr(args, 'sv_vcf', None))
+    if has_sv_vcf and not getattr(args, 'bam', None):
+        raise ValueError(
+            "--sv-vcf requires --bam for RNA-backed SV reconstruction; pass structural "
+            "variants via --vcf with --reference-fallback always for DNA-only translation."
+        )
+    proxy_cancer = getattr(args, 'cancer_type', None)
+    is_cta_expr = bool(cta_gene_expression_path(args))
+    gene_expr_table = None if is_cta_expr else getattr(args, 'gene_expression', None)
+    ref_fallback = getattr(args, 'reference_fallback', None)
+    min_rna_alt_reads = getattr(args, 'min_rna_alt_reads', None)
+    min_flank_aa = getattr(args, 'min_flank_aa', None)
+    if min_rna_alt_reads is not None and min_rna_alt_reads < 1:
+        raise ValueError(f"--min-rna-alt-reads must be a positive integer; got {min_rna_alt_reads!r}.")
+    if min_flank_aa is not None:
+        if min_flank_aa < 1:
+            raise ValueError(f"--min-flank-aa must be a positive integer; got {min_flank_aa!r}.")
+        if not getattr(args, 'bam', None):
+            raise ValueError("--min-flank-aa requires --bam.")
     if (
         getattr(args, 'gene_expression_id_column', None)
         or getattr(args, 'gene_expression_value_column', None)
     ) and not gene_expr_table:
         raise ValueError(
             "--gene-expression-id-column and --gene-expression-value-column require "
-            "--gene-expression-table."
+            "--gene-expression."
         )
     if proxy_cancer and gene_expr_table:
         raise ValueError(
-            "Pass --gene-expression-table or --proxy-expression-cancer-type, not both."
+            "Pass --gene-expression or --cancer-type, not both."
         )
     if proxy_cancer:
         if getattr(args, 'bam', None):
             raise ValueError(
-                "--proxy-expression-cancer-type cannot be combined with --bam. "
+                "--cancer-type cannot be combined with --bam. "
                 "Omit --bam when using whole-gene cohort proxy expression for DNA-only runs, "
-                "or pass --gene-expression-table with --allow-dna-only-fallback for patient "
+                "or pass --gene-expression with --reference-fallback always for patient "
                 "bulk-RNA fallback on 0-read loci."
             )
         if not has_direct_variants:
             raise ValueError(
-                "--proxy-expression-cancer-type requires direct somatic variant input "
+                "--cancer-type requires direct somatic variant input "
                 "(--vcf, --maf, --variant, or --json-variants)."
             )
-        # Explicit cohort proxy expression opts into DNA-only translation.
-        args.allow_dna_only_fallback = True
-    if gene_expr_table:
-        if not has_direct_variants:
-            raise ValueError(
-                "--gene-expression-table requires direct somatic variant input "
-                "(--vcf, --maf, --variant, or --json-variants)."
-            )
+        if ref_fallback in (None, 'never'):
+            args.reference_fallback = 'always'
+            ref_fallback = 'always'
+    if gene_expr_table and has_direct_variants:
         if getattr(args, 'bam', None):
-            if not getattr(args, 'allow_dna_only_fallback', False):
+            if ref_fallback not in ('rna_alt', 'always'):
                 raise ValueError(
-                    "--gene-expression-table with --bam requires --allow-dna-only-fallback "
-                    "so 0-read DNA-only loci are explicitly opted into bulk-RNA fallback."
+                    "--gene-expression with --bam requires --reference-fallback always "
+                    "(or rna_alt) so 0-read DNA-only loci are explicitly opted into bulk-RNA fallback."
                 )
-        else:
-            args.allow_dna_only_fallback = True
+        elif ref_fallback in (None, 'never'):
+            args.reference_fallback = 'always'
+            ref_fallback = 'always'
     if (
         has_direct_variants
         and not getattr(args, 'bam', None)
-        and not getattr(args, 'allow_dna_only_fallback', False)
+        and ref_fallback != 'always'
     ):
         raise ValueError(
             "No --bam file supplied. Pass --bam for tumor RNA-seq support, or pass "
-            "--allow-dna-only-fallback (optionally with --gene-expression-table or "
-            "--proxy-expression-cancer-type) to translate somatic variants from DNA "
-            "annotation alone."
+            "--reference-fallback always (optionally with --gene-expression or "
+            "--cancer-type) to translate somatic variants from DNA annotation alone."
         )
 
     # ``--output-dir`` is contractually a directory; the file-path
@@ -1308,7 +1299,8 @@ def require_annotations_for_template_reports(args, ranked):
                  and not peptides[0].mutant_protein_fragment.supporting_reference_transcripts]
     if not mutations:
         return
-    lens_path = getattr(args, 'input_lens', None)
+    from ..external_rescoring import external_inputs
+    lens_path = next((path for fmt, path in external_inputs(args) if fmt == 'lens'), None)
     # Try to infer the build from the LENS file so the hint can name
     # a plausible release. pVACseq aggregates don't carry a build
     # marker we can read here. Be honest about uncertainty:
@@ -1389,19 +1381,47 @@ def add_external_rescoring_args(arg_parser):
                                  'Defaults to the known host species; does not change its reference.')
     arg_parser.add_argument('--input-antigens', metavar='JSON',
                             help='Experimental: predict and design from a unified antigen dataset with explicit admission evidence.')
-    arg_parser.add_argument('--input-isovar', metavar='JSON',
-                            help='Predict from an Isovar result or vaxrank.isovar_input.v1 request. '
+    arg_parser.add_argument('--input-isovar', action='append', default=None, metavar='JSON',
+                            help='Predict from an Isovar result or vaxrank.isovar_input.v1 request (repeatable). '
                                  'Controls: --set isovar.sources.FAMILY.admission.allow_partial=true, '
                                  'or source-specific reconstruction controls in the input file.')
+    arg_parser.add_argument('--fusions', action='append', default=None, metavar='PATH',
+                            help='RNA fusion caller table (Arriba, STAR-Fusion, generic/pVACfuse/INTEGRATE TSV) '
+                                 'or Isovar fusion JSON (format auto-detected; repeatable; no --bam required).')
+    arg_parser.add_argument('--min-fusion-reads', type=int, default=None, metavar='N',
+                            help='Minimum supporting junction/spanning read count required to retain a fusion from --fusions.')
+    arg_parser.add_argument('--fusion-padding', type=int, default=None, metavar='AA',
+                            help='Optional amino-acid flank padding around the fusion junction for --fusions.')
     arg_parser.add_argument('--nc-orf-catalog', default='bundled', metavar='CATALOG',
                             help='ORFdata ncORF/uORF catalog passed to isovar.run_isovar '
                                  '("bundled" default for GRCh38, "none"/"false" to disable, '
                                  'or path to an ORFdata catalog JSON/JSON.gz).')
     arg_parser.add_argument('--output-antigens', metavar='JSON',
                             help='Experimental: export resolved source antigens and admission evidence, without predictions.')
+    arg_parser.add_argument(
+        '--gene-expression',
+        default=None,
+        metavar='PATH',
+        help='Patient bulk-RNA gene-level expression table (TSV/CSV, e.g. Salmon, Kallisto, '
+             'STAR, or Cufflinks TPM). With direct variants (--vcf/--maf/--variant), supplies '
+             'expression for 0-read DNA-only fallback loci; with --fusions, attaches whole-gene '
+             'expression; standalone with --cta-* options, runs patient CTA expression targeting.',
+    )
+    arg_parser.add_argument(
+        '--gene-expression-id-column',
+        default=None,
+        metavar='COL',
+        help='Optional gene ID or symbol column name in --gene-expression (auto-detected by default).',
+    )
+    arg_parser.add_argument(
+        '--gene-expression-value-column',
+        default=None,
+        metavar='COL',
+        help='Optional linear TPM column name in --gene-expression (auto-detected by default, '
+             'e.g. tpm, ntpm, tpm_unstranded; non-TPM columns such as counts, FPKM, RPKM, CPM, '
+             'or log-TPM are rejected).',
+    )
     cta = arg_parser.add_argument_group('Patient CTA expression input')
-    cta.add_argument('--input-cta-expression', metavar='CSV_OR_TSV',
-                     help='Experimental: design from patient CTA expression. Use a manifest to combine expression sources.')
     cta.add_argument('--cta-expression-level', choices=('gene', 'transcript'))
     for name, help_text in (
         ('id-column', 'Identifier column: human Ensembl IDs, or NCBI Gene/versioned RefSeq IDs for a mapped species reference.'),
@@ -1425,39 +1445,36 @@ def add_external_rescoring_args(arg_parser):
                      help='Verified portable Hitlist CTA-expression evidence bundle; overrides automatic local MS evidence.')
     cta.add_argument('--output-cta-admission', metavar='JSON',
                      help='Save admission decisions for one CTA input. With multiple CTA inputs, --output-dir writes separate files.')
-    arg_parser.add_argument("--input-epitopes", default=None, metavar="FILE",
-                            help="Reload native epitope predictions and saved scoring evidence.")
     arg_parser.add_argument(
         "--index-native-references", action="store_true", default=False,
         help="Prepare verified bundled annotation indexes for native input reports. "
              "Uses local resources only; unnecessary for scoring or construct replay.")
-    arg_parser.add_argument("--input-topiary", default=None, metavar="FILE",
-                            help="Load a normalized Topiary CSV/TSV using its original predictions.")
     arg_parser.add_argument(
         "--input-manifest", default=None, metavar="PATH",
         help="YAML/JSON manifest listing inputs and their shared patient, "
              "reference_assembly and mhc_alleles, with sample/library details per input. "
-             "Experimental antigens and cta_expression entries can mix new sequences and expression with saved evidence. "
+             "Experimental antigens, fusions and cta_expression entries can mix new sequences "
+             "and expression with saved evidence. "
              "Required when combined reports do not declare their own scope. "
              "Required with direct variants plus other sources; shared declarations also apply to "
              "direct inputs, with optional direct sample/library scope. "
              "Not needed for VCF + BAM alone or a single report.")
     arg_parser.add_argument(
-        "--external-input", action="append", default=None, metavar="FORMAT=PATH",
-        help="Candidate input: lens=PATH, pvacseq=PATH, topiary=PATH, epitopes=PATH, exacto=PATH, "
-             "experimental antigens=PATH, or bare/auto=PATH (auto-detects LENS, pVACseq, or Exacto). "
-             "Repeat to rank reports together; use --input-manifest when their patient, "
-             "reference assembly or genotype is not declared in the files.")
+        "--external-input", action="append", default=None, metavar="PATH",
+        help="External epitope report or saved native evidence file (LENS, pVACseq, Exacto, "
+             "Topiary TSV/CSV, Vaxrank native epitopes, or fusion table; format auto-detected "
+             "from headers, or explicit FORMAT=PATH). Repeat to rank inputs together; use "
+             "--input-manifest when their patient, reference assembly or genotype is not declared.")
     arg_parser.add_argument(
-        "--external-predictions",
-        choices=("input", "fresh", "additive", "keep", "rescore", "augment"),
-        default="input",
-        help="Reuse the input tables' original prediction values (input/keep, default), "
-             "add named model features while retaining original measurements (additive/augment), or "
-             "replace legacy report predictions with fresh exact-window predictions (fresh/rescore).")
+        "--external-policy",
+        choices=("keep", "augment", "rescore"),
+        default="keep",
+        help="Scoring policy for --external-input: 'keep' original prediction values (default), "
+             "'augment' with additional predictor features while retaining original measurements, "
+             "or 'rescore' legacy report predictions with fresh exact-window predictions.")
     arg_parser.add_argument(
         '--external-prediction-prefix', default=None,
-        help='Required unique feature namespace for --external-predictions additive. '
+        help='Required unique feature namespace for --external-policy augment. '
              'Select added features through the existing epitope DSL configuration.')
     arg_parser.add_argument(
         '--external-peptide-only', action='store_true', default=False,
@@ -1474,12 +1491,12 @@ def add_external_rescoring_args(arg_parser):
 
 
 def external_input_arg_parser():
-    """Parser for --input-pvacseq / --input-lens mode (no BAM/VCF required)."""
+    """Parser for --external-input / --fusions / --input-isovar / --gene-expression mode (no BAM/VCF required)."""
     arg_parser = _ConciseErrorParser(
         prog="vaxrank",
         description=(
-            "Score and rank pre-computed epitope predictions from "
-            "pVACseq or LENS."),
+            "Score and rank pre-computed epitope predictions, RNA fusions, "
+            "Isovar reconstructions, or CTA expression tables."),
         epilog=EXAMPLES,
         formatter_class=ExamplesHelpFormatter,
     )
@@ -1487,8 +1504,6 @@ def external_input_arg_parser():
         '--version',
         action='version',
         version='Vaxrank %s' % (__version__,))
-    arg_parser.add_argument("--input-pvacseq", default=None)
-    arg_parser.add_argument("--input-lens", default=None)
     add_external_rescoring_args(arg_parser)
     add_mhc_args(arg_parser, predictor_required=False)
     add_prediction_cache_arg(arg_parser)
@@ -1558,11 +1573,10 @@ def add_config_override_args(arg_parser):
     )
 
 
-_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--bam")
+_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--sv-vcf", "--bam")
 
 _IMPORT_FLAGS = (
-    "--input-pvacseq", "--input-lens", "--external-input", "--input-manifest",
-    "--input-epitopes", "--input-topiary", "--input-cta-expression",
+    "--external-input", "--fusions", "--input-manifest", "--gene-expression",
     "--input-antigens", "--input-isovar")
 
 _MODE_DESCRIPTIONS = {

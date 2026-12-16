@@ -87,7 +87,7 @@ def test_wlos0001_serialized_custom_genome_accepts_declared_context(tmp_path, mo
         raise AssertionError('Native replay must not acquire predictions')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay.txt'
-    run_cli(['--input-epitopes', str(native), '--output-ascii-report', str(replay),
+    run_cli(['--external-input', str(native), '--output-ascii-report', str(replay),
              '--no-processing-aware-annotation'])
     assert 'TP53' in replay.read_text() and 'DLA-88*034:01' in replay.read_text()
 
@@ -98,5 +98,5 @@ def test_wlos0001_serialized_custom_genome_accepts_declared_context(tmp_path, mo
     inconsistent = tmp_path / 'inconsistent.tsv'
     saved.save(inconsistent)
     with pytest.raises(ValueError, match='annotation'):
-        run_cli(['--input-epitopes', str(inconsistent), '--output-csv', str(tmp_path / 'no.csv')])
+        run_cli(['--external-input', str(inconsistent), '--output-csv', str(tmp_path / 'no.csv')])
     assert not (tmp_path / 'no.csv').exists()

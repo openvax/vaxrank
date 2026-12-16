@@ -38,7 +38,7 @@ def forbidden(*args, **kwargs):
     raise AssertionError('Native replay must not construct or call a predictor')
 
 
-@pytest.mark.parametrize('mode', ['fresh', 'additive'])
+@pytest.mark.parametrize('mode', ['rescore', 'augment'])
 def test_cli_contextual_cache_preserves_occurrences_and_native_replay(
         tmp_path, monkeypatch, mode):
     middle = replace(
@@ -53,7 +53,7 @@ def test_cli_contextual_cache_preserves_occurrences_and_native_replay(
     assert [e.occurrence_flanks for e in originals] == [
         ('AA', 'KK'), ('CC', 'KK'), ('AA', 'KK')]
     source = tmp_path / 'source.tsv'
-    if mode == 'fresh':
+    if mode == 'rescore':
         from vaxrank.epitope_io import read_lens_report
         frame = pd.read_csv(DATA / 'lens_example.tsv', sep='\t').iloc[:3].copy()
         frame['peptide'] = 'SIINFEKLA'
@@ -77,7 +77,7 @@ def test_cli_contextual_cache_preserves_occurrences_and_native_replay(
     monkeypatch.setattr('mhctools.cli.predictors_from_args', lambda args: [fallback])
     output = tmp_path / 'predictions.tsv'
     run_cli([
-        '--input-manifest', manifest, '--external-predictions', mode,
+        '--input-manifest', manifest, '--external-policy', mode,
         '--mhc-predictor', 'random', '--mhc-alleles', ','.join(ALLELES),
         '--prediction-cache', str(cache), '--output-epitopes', str(output),
         '--no-processing-aware-annotation', *options,
@@ -95,7 +95,7 @@ def test_cli_contextual_cache_preserves_occurrences_and_native_replay(
     assert all(set(epitope.patient_alleles) == set(ALLELES) for epitope in result.epitopes)
     assert source.read_bytes() == before
     assert cache.read_bytes() == cache_bytes
-    if mode == 'fresh':
+    if mode == 'rescore':
         values = [epitope.predictions_flat()[0].value for epitope in result.epitopes]
         assert values[0] == values[2] != values[1]
     else:
@@ -103,7 +103,7 @@ def test_cli_contextual_cache_preserves_occurrences_and_native_replay(
             epitope.predictions for epitope in originals]
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay.tsv'
-    run_cli(['--input-epitopes', str(output), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(output), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(replay)
     assert restored.epitopes == result.epitopes

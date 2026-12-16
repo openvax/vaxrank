@@ -70,7 +70,7 @@ def run_standard_sid_report(
     native_out = out / "sid_standard_predictions.tsv"
 
     argv = [
-        "--input-epitopes", str(input_epitopes),
+        "--external-input", str(input_epitopes),
         "--tumor-single-cell-evidence", str(sc_json),
         "--require-tumor-single-cell",
         "--tumor-single-cell-expected-visits", "T1,T2,T3",

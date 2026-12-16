@@ -185,7 +185,7 @@ def test_cli_predicts_with_snapshot_and_replays_after_relocation(inputs, depende
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('pyensembl.Genome.transcripts', forbidden)
     replay = moved / 'replayed.tsv'
-    run_cli(['--input-epitopes', str(moved / 'native.tsv'), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(moved / 'native.tsv'), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(replay)
     assert restored.host_reference.identity == host.identity
@@ -330,7 +330,7 @@ def test_product_design_with_snapshot_replays_offline(
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('pyensembl.Genome.transcripts', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(saved), '--output-dir', str(replay),
+    run_cli(['--external-input', str(saved), '--output-dir', str(replay),
              '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint'])
     assert (replay / 'manifest.json').read_bytes() == (original / 'manifest.json').read_bytes()
     for fasta in original.glob('*.fasta'):

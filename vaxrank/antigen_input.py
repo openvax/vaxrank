@@ -432,19 +432,21 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
 
 
 def validate_antigen_args(args):
-    from .external_rescoring import external_input_specs
+    from .external_rescoring import external_input_specs, normalize_external_prediction_mode
     specs = external_input_specs(args)
-    if not any(fmt in ('antigens', 'isovar') for fmt, _, _ in specs):
+    if not any(fmt in ('antigens', 'isovar', 'fusions') for fmt, _, _ in specs):
         return
-    if any(getattr(args, name, None) for name in ('vcf', 'bam')) and not getattr(args, 'input_manifest', None):
-        raise ValueError('Combine direct VCF/BAM and antigen inputs in --input-manifest '
+    if any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf', 'bam')) and not getattr(args, 'input_manifest', None):
+        raise ValueError('Combine direct VCF/BAM and antigen/fusion inputs in --input-manifest '
                          'to declare their shared patient, reference and genotype')
     if not getattr(args, 'mhc_predictor', None):
-        raise ValueError('--input-antigens requires --mhc-predictor for new predictions')
-    from .external_rescoring import normalize_external_prediction_mode
-    if (normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input')) != 'input'
+        raise ValueError('Sequence/fusion inputs (--input-antigens, --input-isovar, --fusions) require --mhc-predictor for new predictions')
+    raw_policy = getattr(args, 'external_policy', None)
+    if raw_policy is None:
+        raw_policy = getattr(args, 'external_predictions', 'keep')
+    if (normalize_external_prediction_mode(raw_policy) != 'input'
             or getattr(args, 'external_peptide_only', False)):
-        raise ValueError('--input-antigens predicts native sequences; external prediction modes do not apply')
+        raise ValueError('Sequence/fusion inputs predict native sequences; --external-policy modes do not apply')
 
 
 def antigen_report(inputs, predictor, *, genome, provenance, config=None, host_reference=None,

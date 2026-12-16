@@ -726,7 +726,7 @@ def validate_dsl_against_predictions(cfg, epitopes, *, topiary_df=None):
     references, but when a ``Field``'s (kind, method, version) isn't
     present in the data topiary can silently evaluate to NaN for that
     sub-expression. This function catches that up front and points the
-    user at ``default_methods`` / ``--input-lens`` when appropriate.
+    user at ``default_methods`` / ``--external-input`` when appropriate.
 
     Pass ``topiary_df`` to reuse an already-built frame rather than
     rebuilding it from ``epitopes``.

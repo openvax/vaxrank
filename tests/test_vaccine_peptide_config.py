@@ -399,7 +399,7 @@ def test_antigen_source_cli_adds_and_removes_from_policy():
     from vaxrank.cli.vaccine_config_args import vaccine_config_from_args
 
     args = external_input_arg_parser().parse_args([
-        "--input-lens", "x.tsv",
+        "--external-input", "x.tsv",
         "--include-antigen-source", "SPLICE",
         "--exclude-antigen-source", "FUSION",
     ])
@@ -659,10 +659,10 @@ def test_lens_source_flags_and_older_spellings_agree():
 
     parser = external_input_arg_parser()
     new = parser.parse_args([
-        "--input-lens", "x.tsv", "--include-lens-source", "SPLICE",
+        "--external-input", "x.tsv", "--include-lens-source", "SPLICE",
         "--exclude-lens-source", "FUSION"])
     old = parser.parse_args([
-        "--input-lens", "x.tsv", "--include-antigen-source", "SPLICE",
+        "--external-input", "x.tsv", "--include-antigen-source", "SPLICE",
         "--exclude-antigen-source", "FUSION"])
 
     assert (vaccine_config_from_args(new).included_lens_sources
@@ -713,7 +713,7 @@ def test_antigen_type_flags_apply_to_any_input():
 
     parser = external_input_arg_parser()
     args = parser.parse_args([
-        "--input-lens", "x.tsv", "--exclude-antigen-type", "SV",
+        "--external-input", "x.tsv", "--exclude-antigen-type", "SV",
         "--exclude-antigen-type", "viral"])
     caps = vaccine_config_from_args(args).antigen_allocation["max_per_kind"]
     assert caps == {"SV": 0, "viral": 0}
@@ -721,12 +721,12 @@ def test_antigen_type_flags_apply_to_any_input():
     # Exclusion wins over an inclusion of the same type; an inclusion lifts
     # a zero cap and nothing else.
     args = parser.parse_args([
-        "--input-lens", "x.tsv", "--max-sv-antigens", "0",
+        "--external-input", "x.tsv", "--max-sv-antigens", "0",
         "--include-antigen-type", "SV", "--exclude-antigen-type", "viral",
         "--include-antigen-type", "viral"])
     caps = vaccine_config_from_args(args).antigen_allocation["max_per_kind"]
     assert caps == {"SV": 0, "viral": 0}
-    args = parser.parse_args(["--input-lens", "x.tsv",
+    args = parser.parse_args(["--external-input", "x.tsv",
                               "--include-antigen-type", "SV"])
     assert "SV" not in vaccine_config_from_args(
         args).antigen_allocation["max_per_kind"]

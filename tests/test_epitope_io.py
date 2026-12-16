@@ -2609,12 +2609,12 @@ def test_scoring_mode_percentile_rank_none():
 # ── CLI integration test ─────────────────────────────────────────────────────
 
 def test_pvacseq_cli_csv_output(tmp_path):
-    """Test the --input-pvacseq flag produces CSV output."""
+    """Test the --external-input flag produces CSV output."""
     from vaxrank.cli.entry_point import main
     pvacseq_path = os.path.join(DATA_DIR, "pvacseq_example.tsv")
     csv_path = str(tmp_path / "output.csv")
     main([
-        "--input-pvacseq", pvacseq_path,
+        "--external-input", pvacseq_path,
         "--output-neoepitope-report", csv_path,
     ])
     assert os.path.exists(csv_path)
@@ -2625,12 +2625,12 @@ def test_pvacseq_cli_csv_output(tmp_path):
 
 
 def test_lens_cli_csv_output(tmp_path):
-    """Test the --input-lens flag produces CSV output."""
+    """Test the --external-input flag produces CSV output."""
     from vaxrank.cli.entry_point import main
     lens_path = os.path.join(DATA_DIR, "lens_example.tsv")
     csv_path = str(tmp_path / "output.csv")
     main([
-        "--input-lens", lens_path,
+        "--external-input", lens_path,
         "--output-csv", csv_path,
     ])
     assert os.path.exists(csv_path)
@@ -2646,7 +2646,7 @@ def test_external_arg_parser_accepts_ensembl_release():
     transcript IDs)."""
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--output-csv', '/dev/null',
         '--ensembl-release', '75',
     ])
@@ -2662,7 +2662,7 @@ def test_external_path_resolves_genome_from_ensembl_release():
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     from vaxrank.cli.entry_point import resolve_ensembl_release
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--output-csv', '/dev/null',
         '--ensembl-release', '75',
     ])
@@ -2683,7 +2683,7 @@ def test_lens_cli_writes_ascii_report():
     with tempfile.TemporaryDirectory() as td:
         out = os.path.join(td, "report.txt")
         main([
-            "--input-lens", lens_path,
+            "--external-input", lens_path,
             "--output-ascii-report", out,
             # This fixture includes mutation candidates whose report
             # annotation needs a configured Ensembl release.
@@ -2709,7 +2709,7 @@ def test_lens_cli_errors_when_template_report_missing_ensembl_release(capsys):
     # (openvax/vaxrank#457); the message is what still matters.
     with pytest.raises(SystemExit) as exit_info:
         main([
-            "--input-lens", lens_path, "--report-candidate-details",
+            "--external-input", lens_path, "--report-candidate-details",
             "--output-ascii-report", "/tmp/should-not-be-written.txt",
         ])
     assert exit_info.value.code == 1
@@ -2717,7 +2717,7 @@ def test_lens_cli_errors_when_template_report_missing_ensembl_release(capsys):
 
 
 def test_lens_cli_errors_when_no_output_flag_set(capsys):
-    """Running ``vaxrank --input-lens FILE`` with no --output-* flag
+    """Running ``vaxrank --external-input FILE`` with no --output-* flag
     must fail fast — every output is opt-in via its own flag and the
     earlier behavior (run to completion, write nothing, log a quiet
     "wrote=['(none)']") is exactly the surprise the guard prevents."""
@@ -2725,7 +2725,7 @@ def test_lens_cli_errors_when_no_output_flag_set(capsys):
     from vaxrank.cli.entry_point import main
     lens_path = os.path.join(DATA_DIR, "lens_example.tsv")
     with pytest.raises(SystemExit) as exit_info:
-        main(["--input-lens", lens_path])
+        main(["--external-input", lens_path])
     assert exit_info.value.code == 1
     assert "No output path specified" in capsys.readouterr().err
 

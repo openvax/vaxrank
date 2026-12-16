@@ -45,13 +45,13 @@ def source(tmp_path):
 
 
 def design(source, directory, native, *options):
-    run_cli(['--input-topiary', str(source), '--output-dir', str(directory),
+    run_cli(['--external-input', str(source), '--output-dir', str(directory),
              '--output-epitopes', str(native), '--no-processing-aware-annotation',
              '--config-text', 'epitopes.score_expr=1.0', *options])
 
 
 def replay(native, directory, *options):
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(directory),
+    run_cli(['--external-input', str(native), '--output-dir', str(directory),
              '--no-processing-aware-annotation', *options])
 
 

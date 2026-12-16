@@ -23,7 +23,7 @@ def test_consecutive_captured_cli_runs_do_not_leak_closed_streams(tmp_path):
         with redirect_stdout(captured_out), redirect_stderr(captured_err):
             with pytest.raises(SystemExit) as exc_info:
                 entry_point.main([
-                    "--input-lens", str(missing_lens),
+                    "--external-input", str(missing_lens),
                     "--output-dir", str(out_dir),
                     "--log-path", str(log_path),
                 ])
@@ -53,9 +53,9 @@ def test_direct_run_cli_restores_logging_and_closes_file_handlers(tmp_path):
         out_dir = tmp_path / f"out_{idx}"
         captured_out = io.StringIO()
         with redirect_stdout(captured_out):
-            with pytest.raises(ValueError, match="--input-lens"):
+            with pytest.raises(ValueError, match="--external-input"):
                 entry_point.run_cli([
-                    "--input-lens", str(missing_lens),
+                    "--external-input", str(missing_lens),
                     "--output-dir", str(out_dir),
                     "--log-path", str(log_path),
                 ])
@@ -92,7 +92,7 @@ def test_existing_logger_handlers_preserved_across_cli_invocation(tmp_path):
         log_path = tmp_path / "caller.log"
         with pytest.raises(SystemExit):
             entry_point.main([
-                "--input-lens", str(tmp_path / "missing.tsv"),
+                "--external-input", str(tmp_path / "missing.tsv"),
                 "--output-dir", str(tmp_path / "out"),
                 "--log-path", str(log_path),
             ])

@@ -345,7 +345,7 @@ def test_current_cta_cli_reports_unsafe_regions_and_replays_without_reference(bu
     assert 'Do not target: Unsafe containment' in (output / 'report.html').read_text()
     monkeypatch.setattr('vaxrank.cta_targeting.load_bundle', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
-    run_cli(['--input-epitopes', str(saved), '--output-html-report', str(output / 'replay.html'),
+    run_cli(['--external-input', str(saved), '--output-html-report', str(output / 'replay.html'),
              '--no-processing-aware-annotation'])
     assert 'Do not target: Unsafe containment' in (output / 'replay.html').read_text()
 

@@ -51,6 +51,7 @@ _SOURCE_TYPE_TO_ANTIGEN_KIND = {
     'variant:ncorf_rna_assembled': 'mutation',
     'variant:sv_rna_assembled': 'SV',
     'sv:fusion_rna_assembled': 'fusion',
+    'fusion': 'fusion',
     'viral:rna_assembled': 'viral',
     'cta:isoform_rna_assembled': 'isoform',
 }

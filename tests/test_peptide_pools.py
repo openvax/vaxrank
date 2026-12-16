@@ -335,7 +335,7 @@ def test_cli_end_to_end_and_offline_replay_preserves_pools(tmp_path):
     out1 = tmp_path / "run1"
     native = tmp_path / "native.tsv"
     run_cli([
-        "--input-topiary", str(source),
+        "--external-input", str(source),
         "--vaccine-type", "peptide",
         "--peptide-num-pools", "2",
         "--output-dir", str(out1),
@@ -351,7 +351,7 @@ def test_cli_end_to_end_and_offline_replay_preserves_pools(tmp_path):
     # Replay preserves exact pool assignments byte-for-byte
     out2 = tmp_path / "replay"
     run_cli([
-        "--input-epitopes", str(native),
+        "--external-input", str(native),
         "--output-dir", str(out2),
         "--pdf-backend", "weasyprint",
         "--no-processing-aware-annotation",
@@ -362,7 +362,7 @@ def test_cli_end_to_end_and_offline_replay_preserves_pools(tmp_path):
     # Overriding --peptide-num-pools 1 on replay drops the pool partition cleanly
     out3 = tmp_path / "replay_single"
     run_cli([
-        "--input-epitopes", str(native),
+        "--external-input", str(native),
         "--peptide-num-pools", "1",
         "--output-dir", str(out3),
         "--pdf-backend", "weasyprint",

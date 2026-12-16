@@ -414,7 +414,7 @@ def test_shared_cli_native_export_report_and_offline_replay(name, tmp_path, depe
         raise AssertionError('Native report replay must not predict or reconstruct')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.isovar_input.reconstruct_isovar_antigens', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-antigens', str(replay),
+    run_cli(['--external-input', str(native), '--output-antigens', str(replay),
              '--output-html-report', str(html), '--report-candidate-details', '--no-processing-aware-annotation'])
     assert AntigenDataset.load(replay).source_evidence == dataset.source_evidence
     if name == 'ncorf':

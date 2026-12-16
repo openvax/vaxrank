@@ -204,7 +204,7 @@ def test_dna_only_without_bam_requires_opt_in(tmp_path, capsys):
     assert exc.value.code == 1
     err = capsys.readouterr().err
     assert "No --bam file supplied" in err
-    assert "--allow-dna-only-fallback" in err
+    assert "--reference-fallback always" in err
 
 
 def test_proxy_expression_rejects_bam_combination(tmp_path, capsys):
@@ -216,7 +216,7 @@ def test_proxy_expression_rejects_bam_combination(tmp_path, capsys):
         entry_point.main([
             "--vcf", str(vcf),
             "--bam", str(bam),
-            "--proxy-expression-cancer-type", "SKCM",
+            "--cancer-type", "SKCM",
             "--mhc-predictor", "random",
             "--mhc-alleles", "HLA-A*02:01",
             "--output-csv", str(tmp_path / "out.csv"),
@@ -230,7 +230,7 @@ def test_dna_only_cli_default_combined_score_expr_resolution():
     # Pure DNA-only without proxy -> target_epitope_score
     args_dna = parse_vaxrank_args([
         "--vcf", "somatic.vcf",
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--mhc-predictor", "random",
         "--mhc-alleles", "HLA-A*02:01",
         "--output-csv", "out.csv",
@@ -241,7 +241,7 @@ def test_dna_only_cli_default_combined_score_expr_resolution():
     # DNA-only with OncoRef proxy -> sqrt(proxy_expression_tpm) * target_epitope_score
     args_proxy = parse_vaxrank_args([
         "--vcf", "somatic.vcf",
-        "--proxy-expression-cancer-type", "melanoma",
+        "--cancer-type", "melanoma",
         "--mhc-predictor", "random",
         "--mhc-alleles", "HLA-A*02:01",
         "--output-csv", "out.csv",
@@ -251,7 +251,7 @@ def test_dna_only_cli_default_combined_score_expr_resolution():
     # Explicit user override still wins
     args_override = parse_vaxrank_args([
         "--vcf", "somatic.vcf",
-        "--proxy-expression-cancer-type", "melanoma",
+        "--cancer-type", "melanoma",
         "--set", "vaccine_peptides.combined_score_expr=log1p(proxy_expression_tpm) * target_epitope_score",
         "--mhc-predictor", "random",
         "--mhc-alleles", "HLA-A*02:01",
@@ -276,7 +276,7 @@ def test_dna_only_cli_runs_without_bam_and_scores_nonzero(tmp_path):
         "--vcf", str(vcf),
         "--genome", "GRCh37",
         "--ensembl-release", "75",
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--mhc-predictor", "random",
         "--mhc-alleles", "HLA-A*02:01,HLA-A*01:01,HLA-B*07:02,HLA-B*08:01",
         "--mhc-peptide-lengths", "8,9",
@@ -988,33 +988,33 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
     )
 
     dummy_csv = str(tmp_path / "dummy.csv")
-    # Validation: cannot combine --gene-expression-table and --proxy-expression-cancer-type
+    # Validation: cannot combine --gene-expression and --cancer-type
     with pytest.raises(ValueError, match="not both"):
         check_args(parse_vaxrank_args([
             "--vcf", b16_vcf,
             "--mhc-predictor", "random",
             "--mhc-alleles", "H2-Kb",
-            "--gene-expression-table", str(bulk_tsv),
-            "--proxy-expression-cancer-type", "SKCM",
+            "--gene-expression", str(bulk_tsv),
+            "--cancer-type", "SKCM",
             "--output-csv", dummy_csv,
         ]))
 
-    # Validation: --gene-expression-table + --bam requires explicit --allow-dna-only-fallback
-    with pytest.raises(ValueError, match="--allow-dna-only-fallback"):
+    # Validation: --gene-expression + --bam requires explicit --reference-fallback
+    with pytest.raises(ValueError, match="--reference-fallback"):
         check_args(parse_vaxrank_args([
             "--vcf", b16_vcf,
             "--bam", b16_bam,
             "--mhc-predictor", "random",
             "--mhc-alleles", "H2-Kb",
-            "--gene-expression-table", str(bulk_tsv),
+            "--gene-expression", str(bulk_tsv),
             "--output-csv", dummy_csv,
         ]))
 
-    # Validation: column override requires --gene-expression-table
-    with pytest.raises(ValueError, match="require --gene-expression-table"):
+    # Validation: column override requires --gene-expression
+    with pytest.raises(ValueError, match="require --gene-expression"):
         check_args(parse_vaxrank_args([
             "--vcf", b16_vcf,
-            "--allow-dna-only-fallback",
+            "--reference-fallback", "always",
             "--mhc-predictor", "random",
             "--mhc-alleles", "H2-Kb",
             "--gene-expression-value-column", "tpm",
@@ -1031,7 +1031,7 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         "--mhc-alleles", "H2-Kb,H2-Db",
         "--mhc-peptide-lengths", "9",
         "--min-epitope-score", "1e-100",
-        "--gene-expression-table", str(bulk_tsv),
+        "--gene-expression", str(bulk_tsv),
         "--output-ascii-report", str(out_txt),
         "--output-tumor-board-dossier", str(out_dossier),
         "--no-output-epitopes",
@@ -1054,18 +1054,18 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         for f in c["review_flags"]
     )
 
-    # End-to-end mixed RNA (--bam) + --allow-dna-only-fallback + --gene-expression-table
+    # End-to-end mixed RNA (--bam) + --allow-dna-only-fallback + --gene-expression
     out_mixed = tmp_path / "b16_mixed.json"
     main([
         "--vcf", b16_vcf,
         "--bam", b16_bam,
         "--genome", "GRCm38",
-        "--allow-dna-only-fallback",
+        "--reference-fallback", "always",
         "--mhc-predictor", "random",
         "--mhc-alleles", "H2-Kb,H2-Db",
         "--mhc-peptide-lengths", "9",
         "--min-epitope-score", "1e-100",
-        "--gene-expression-table", str(bulk_tsv),
+        "--gene-expression", str(bulk_tsv),
         "--output-tumor-board-dossier", str(out_mixed),
         "--no-output-epitopes",
     ])

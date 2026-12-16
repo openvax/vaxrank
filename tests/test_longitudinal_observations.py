@@ -122,12 +122,12 @@ def test_cli_native_replay_and_tsv_metadata(tmp_path):
     mixed_source_table(source)
     obs.write_text("target_id\ttarget_resolution\tassay\ttimepoint\tregion_id\tvalue\treceipt_version\n"
                    "synthetic_CTA\tgene\tRNA\tbaseline\tleft\t0.4\tv2\n")
-    run_cli(["--input-topiary", str(source), "--longitudinal-observations", str(obs),
+    run_cli(["--external-input", str(source), "--longitudinal-observations", str(obs),
              "--output-epitopes", str(native), "--no-processing-aware-annotation",
              "--config-text", "epitopes.score_expr=1 / affinity.value"])
     assayed = EpitopeDataset.load(native).selection["longitudinal_observations"]
     assert assayed["observations"][0]["metadata"] == {"receipt_version": "v2"}
-    run_cli(["--input-epitopes", str(native), "--output-epitopes", str(replay),
+    run_cli(["--external-input", str(native), "--output-epitopes", str(replay),
              "--no-processing-aware-annotation", "--output-ascii-report", str(tmp_path / "report.txt")])
     assert EpitopeDataset.load(replay).selection["longitudinal_observations"] == assayed
     assert "Detected in latest" in (tmp_path / "report.txt").read_text()

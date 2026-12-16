@@ -18,13 +18,13 @@ from .input_scope import (
 
 
 def has_direct_input(args):
-    return any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'bam'))
+    return any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf', 'bam'))
 
 
 def direct_input_paths(args):
     """File-backed variant and RNA evidence; inline alleles are hashed separately."""
     paths = []
-    for name in ('vcf', 'maf', 'json_variants', 'germline_vcf', 'bam'):
+    for name in ('vcf', 'maf', 'json_variants', 'sv_vcf', 'germline_vcf', 'bam'):
         value = getattr(args, name, None)
         paths.extend([value] if isinstance(value, str) else value or ())
     return list(dict.fromkeys(paths))
@@ -63,7 +63,14 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
         raise ValueError('Direct variant/RNA predictions require explicit MHC alleles')
     if scope.mhc_alleles is None and not manifest:
         scope = combine_scopes(scope, scope_from_mapping({'mhc_alleles': alleles}, 'Direct alleles'), 'Direct alleles')
-    variants = variant_collection_from_args(args)
+    has_small_variants = any(
+        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
+    )
+    if has_small_variants:
+        variants = variant_collection_from_args(args)
+    else:
+        from varcode import VariantCollection
+        variants = VariantCollection([])
     if getattr(args, 'combine_cis_snvs', False):
         from .cli.entry_point import filter_unannotatable_variants, maybe_combine_cis_snvs
         variants = maybe_combine_cis_snvs(filter_unannotatable_variants(variants), args)

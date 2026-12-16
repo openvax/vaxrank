@@ -465,7 +465,7 @@ def test_lens_cli_auto_ingests_inline_hla_loh_and_apm_and_allows_user_override(t
     out_txt = tmp_path / "report.txt"
     out_dossier = tmp_path / "dossier.json"
     main([
-        "--input-lens", str(lens_path),
+        "--external-input", str(lens_path),
         "--output-ascii-report", str(out_txt),
         "--output-tumor-board-dossier", str(out_dossier),
         "--no-output-epitopes",
@@ -495,7 +495,7 @@ def test_lens_cli_auto_ingests_inline_hla_loh_and_apm_and_allows_user_override(t
     )
     out_dossier_ov = tmp_path / "dossier_override.json"
     main([
-        "--input-lens", str(lens_path),
+        "--external-input", str(lens_path),
         "--mhc-allele-status", str(override_path),
         "--output-tumor-board-dossier", str(out_dossier_ov),
         "--no-output-epitopes",

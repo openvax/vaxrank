@@ -46,7 +46,7 @@ def test_explicit_junction_endpoint_is_reported_and_replayed_without_inference(t
     monkeypatch.setattr('vaxrank.cli.entry_point.mhc_binding_predictor_from_args', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(directory / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(directory / 'candidate_predictions.tsv'),
              '--output-dir', str(replay), '--pdf-backend', 'weasyprint',
              '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(replay / 'candidate_predictions.tsv')
@@ -85,7 +85,7 @@ def test_processing_occurrence_evidence_is_retained_without_reinference(tmp_path
     monkeypatch.setattr('vaxrank.cli.entry_point.annotate_predictions_with_processing', forbidden)
     output = tmp_path / 'replay.tsv'
     html_path = tmp_path / 'replay.html'
-    run_cli(['--input-epitopes', str(source), '--output-epitopes', str(output),
+    run_cli(['--external-input', str(source), '--output-epitopes', str(output),
              '--output-html-report', str(html_path)])
     replay = EpitopeDataset.load(output)
     assert retained_processing([replay]) == annotations
