@@ -218,22 +218,14 @@ def _cached_antigens_catalog():
     )
 
 
-def _cached_target_selection():
-    return _cached_antigens_catalog()
-
-
-def _cached_cta_selection():
-    return _cached_antigens_catalog()
-
-
 def load_cta_selection():
     """Load OncoRef's current versioned antigen selection catalog via ``oncoref.antigens``."""
-    return _cached_cta_selection()
+    return _cached_antigens_catalog()
 
 
 def load_target_selection():
     """Load OncoRef's versioned target selection catalog via ``oncoref.antigens``."""
-    return _cached_target_selection()
+    return _cached_antigens_catalog()
 
 
 def load_selection_index(policy='cta_selection'):
@@ -298,6 +290,56 @@ def _record_sequence_sha256(record):
 def load_bundle(path):
     from oncoref import sequence_bundle
     return sequence_bundle.load(None if path == 'current' else path)
+
+
+def self_proteome_from_bundle(
+    bundle=None,
+    *,
+    peptide_lengths=(8, 9, 10, 11),
+    include='all',
+    expected_id=None,
+    require_current=False,
+):
+    """Build a Topiary :class:`~topiary.SelfProteome` from a verified OncoRef bundle."""
+    from topiary import SelfProteome
+
+    resolved = None if bundle == 'current' else bundle
+    return SelfProteome.from_oncoref_bundle(
+        resolved,
+        peptide_lengths=peptide_lengths,
+        include=include,
+        expected_id=expected_id,
+        require_current=require_current,
+    )
+
+
+def cta_fragments_from_bundle(
+    bundle=None,
+    *,
+    expected_id=None,
+    require_current=False,
+    target_policy='direct_cta',
+    include_roles=('allow',),
+    expression=None,
+    min_expression=None,
+    allow_cohort_proxy=False,
+    sample_name=None,
+):
+    """Build Topiary CTA :class:`~topiary.ProteinFragment` records from an OncoRef bundle."""
+    from topiary import fragments_from_oncoref_bundle
+
+    resolved = None if bundle == 'current' else bundle
+    return fragments_from_oncoref_bundle(
+        resolved,
+        expected_id=expected_id,
+        require_current=require_current,
+        target_policy=target_policy,
+        include_roles=include_roles,
+        expression=expression,
+        min_expression=min_expression,
+        allow_cohort_proxy=allow_cohort_proxy,
+        sample_name=sample_name,
+    )
 
 
 def bundle_scope(bundle):

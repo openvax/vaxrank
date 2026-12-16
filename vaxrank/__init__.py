@@ -90,6 +90,10 @@ if TYPE_CHECKING:
         build_cta_vaccine_antigen as build_cta_vaccine_antigen,
         resolve_cta_reference_evidence as resolve_cta_reference_evidence,
     )
+    from .cta_targeting import (
+        cta_fragments_from_bundle as cta_fragments_from_bundle,
+        self_proteome_from_bundle as self_proteome_from_bundle,
+    )
     from .epitope_config import EpitopeConfig as EpitopeConfig
     from .epitope_logic import (
         EpitopePredictionRequest as EpitopePredictionRequest,
@@ -226,6 +230,8 @@ _LAZY_EXPORTS = {
     "normalize_mhc_allele": (".identifiers", "normalize_mhc_allele"),
     "finite_prediction_value": (".prediction_input", "finite_prediction_value"),
     "prediction_integer": (".prediction_input", "prediction_integer"),
+    "cta_fragments_from_bundle": (".cta_targeting", "cta_fragments_from_bundle"),
+    "self_proteome_from_bundle": (".cta_targeting", "self_proteome_from_bundle"),
     "EpitopeConfig": (".epitope_config", "EpitopeConfig"),
     "EpitopePredictionRequest": (".epitope_logic", "EpitopePredictionRequest"),
     "predict_epitopes": (".epitope_logic", "predict_epitopes"),

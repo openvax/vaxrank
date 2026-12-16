@@ -431,29 +431,44 @@ def nc_orf_antigens_from_isovar_results(
     :func:`antigens_from_isovar`, retaining read/fragment support, cis-phasing
     provenance, and explicit admission evidence.
     """
+    from topiary import nc_orf_fragments_from_isovar_result
     from .antigen_input import AntigenDataset
+    from .isovar_antigens import antigens_from_fragments
 
     resolved_scope = scope or InputScope()
     combined = AntigenDataset({}, scope=resolved_scope)
     for isovar_result in isovar_results:
         nc_orf_result = getattr(isovar_result, 'nc_orf_result', None)
-        if not isinstance(nc_orf_result, dict):
-            continue
-        inner = nc_orf_result.get('result')
-        if not isinstance(inner, dict):
-            continue
-        dataset = antigens_from_isovar(
-            inner,
-            scope=resolved_scope,
-            species=species,
-            somatic=somatic,
-            options=options,
-            tumor_specificity=tumor_specificity,
-            candidate_attestations=candidate_attestations,
-            normal_observations=normal_observations,
-            candidate_normal_observations=candidate_normal_observations,
-            normal_conflict_policy=normal_conflict_policy,
-        )
+        inner = nc_orf_result.get('result') if isinstance(nc_orf_result, dict) else None
+        if isinstance(inner, dict):
+            dataset = antigens_from_isovar(
+                inner,
+                scope=resolved_scope,
+                species=species,
+                somatic=somatic,
+                options=options,
+                tumor_specificity=tumor_specificity,
+                candidate_attestations=candidate_attestations,
+                normal_observations=normal_observations,
+                candidate_normal_observations=candidate_normal_observations,
+                normal_conflict_policy=normal_conflict_policy,
+            )
+        else:
+            fragments = nc_orf_fragments_from_isovar_result(isovar_result)
+            if not fragments:
+                continue
+            dataset = antigens_from_fragments(
+                fragments,
+                scope=resolved_scope,
+                species=species,
+                somatic=somatic,
+                options=options,
+                tumor_specificity=tumor_specificity,
+                candidate_attestations=candidate_attestations,
+                normal_observations=normal_observations,
+                candidate_normal_observations=candidate_normal_observations,
+                normal_conflict_policy=normal_conflict_policy,
+            )
         for name, antigen in dataset.antigens.items():
             if name in combined.antigens and combined.antigens[name] != antigen:
                 raise ValueError('Isovar ncORF results produced conflicting candidate identities')

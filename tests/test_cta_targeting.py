@@ -556,3 +556,19 @@ def test_target_policy_config_validation_and_replay_consistency():
     with pytest.raises(ValueError, match='Saved CTA targeting retains its target policy'):
         report_config([report], EpitopeConfig(
             cta_sequence_bundle='current', cta_target_policy='target_selection_cancer_antigens'))
+
+
+def test_topiary_oncoref_bundle_bridges(bundle):
+    from topiary import ProteinFragment, SelfProteome
+    from vaxrank import cta_fragments_from_bundle, self_proteome_from_bundle
+
+    self_proteome = self_proteome_from_bundle(bundle, peptide_lengths=(8, 9), include='all')
+    assert isinstance(self_proteome, SelfProteome)
+    assert self_proteome.bundle_metadata['bundle_id'] == 'oncoref:fixture'
+    assert self_proteome.n_reference_peptides > 0
+
+    fragments = cta_fragments_from_bundle(bundle, sample_name='tumor')
+    assert len(fragments) == 1
+    assert isinstance(fragments[0], ProteinFragment)
+    assert fragments[0].sequence == 'SIINFEKLGILGFVFTL'
+    assert fragments[0].gene == 'PRAME'

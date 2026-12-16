@@ -56,7 +56,10 @@ def test_exact_junction_masks_including_split_codons_and_insert_only_peptides(cu
         (start, start + length) for length in range(1, 12)
         for start in range(len(antigen.amino_acids) - length + 1)
         if antigen.interval_is_targetable(start, start + length)}
-    assert json.loads(dict(antigen.source_metadata)["isovar_fusion_result"]) == json.loads(json.dumps(result))
+    meta = dict(antigen.source_metadata)
+    assert meta["topiary_fragment_id"]
+    assert meta["topiary_source_type"] == "sv:fusion_rna_assembled"
+    assert json.loads(meta["isovar_fusion_result"]) == json.loads(json.dumps(result))
     assert IsovarFusionAntigens.from_json(adapted.to_json()) == adapted
     result["provenance"]["source"] = "changed after adaptation"
     assert adapted.reconstruction["provenance"]["source"] == "synthetic"
@@ -119,11 +122,11 @@ def test_original_sid_rna_preserves_coding_uncertainty_and_provenance(name, chec
 
 
 @pytest.mark.parametrize("damage,match", [
-    (lambda r: r.update(schema="isovar.fusion_rna.v2"), "schema"),
+    (lambda r: r.update(schema="isovar.fusion_rna.v2"), "Unsupported Isovar"),
     (lambda r: r["paths"][0].update(sequence_sha256="wrong"), "checksum"),
     (lambda r: r.update(reasons=["unresolved"]), "unambiguous"),
     (lambda r: r["paths"][0]["translations"][0].update(cds_start=None), "CDS start"),
-    (lambda r: r["paths"][0]["translations"][0].update(amino_acids="WRONG"), "protein disagrees"),
+    (lambda r: r["paths"][0]["translations"][0].update(amino_acids="WRONG"), "disagree"),
     (lambda r: r["paths"][0]["translations"][0].update(junction_in_translated_cds=[1, 1]), "junction"),
 ])
 def test_inconsistent_result_cannot_be_admitted(damage, match):
