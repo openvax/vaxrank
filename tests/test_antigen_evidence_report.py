@@ -75,9 +75,14 @@ def test_historical_candidate_does_not_invent_ambiguity_or_zero_support():
 
 
 def test_sv_occurrence_does_not_borrow_union_counts():
-    data = antigens_from_isovar(result('sv_occurrences'), tumor_specificity=attestation(),
+    data = antigens_from_isovar(result('sv'), tumor_specificity=attestation(),
         options={'admission': {'allow_ambiguous': True, 'allow_partial': True}})
-    for antigen in data.antigens.values():
+    occurrences = [
+        antigen for key, antigen in data.antigens.items()
+        if ':occurrence:' in key
+    ]
+    assert occurrences
+    for antigen in occurrences:
         candidate = json.loads(dict(antigen.source_metadata)['isovar_candidate'])
         displayed = rows(antigen_evidence_sections(antigen, data.source_evidence))
         assert displayed['ORF candidate union support — fragments'] == candidate['rna_support']['fragments']

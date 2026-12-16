@@ -135,101 +135,27 @@ def test_sv_annotated_and_exploratory_frames_keep_junction_masks():
     assert antigen.kind == 'SV' and antigen.transcript_ids == ('D-201',)
 
 
-def test_exported_sv_occurrences_do_not_borrow_union_support():
-    producer = result('sv_occurrences')
-    assert producer['candidates'][0]['rna_support']['fragments'] == 1
-    assert all(o['witnesses'] for o in producer['candidates'][0]['occurrences'])
-    dataset = antigens_from_isovar(producer, tumor_specificity=attestation(),
-        options={'admission': {'allow_ambiguous': True, 'min_fragments': 1}})
-    assert len(dataset.antigens) == 2
-    assert all('rna_fragment_support_unavailable' in a.tumor_specificity.rationale_code
-               for a in dataset.antigens.values())
-
-
-def measured_occurrences(second=True):
-    from isovar.rna_evidence import evidence_set
-
-    producer = result('sv_occurrences')
-    candidate, = producer['candidates']
-    identities = [('rg', 'fragment-A', 64), ('rg', 'fragment-B', 64)]
-    scope = [producer['sample_id'], producer['source']]
-    candidate['rna_support'].update(evidence_set(scope, identities))
-    for occurrence, keys in zip(candidate['occurrences'], [identities, identities[:1] if second else []]):
-        witness = occurrence['witnesses'][0]
-        occurrence['witnesses'] = [dict(witness, observation=key[1]) for key in keys]
-        occurrence['rna_support'] = dict(evidence_set(scope, keys),
-                                         scope='full_interval_junction_linked_witnesses_for_occurrence')
-    return producer
-
-
-def test_measured_sv_placements_use_their_own_support_and_keep_admission_gates():
-    producer = measured_occurrences()
-    dataset = antigens_from_isovar(producer, tumor_specificity=attestation(),
-        options={'admission': {'allow_ambiguous': True, 'allow_partial': True, 'min_fragments': 2}})
-    supports = []
-    admitted = []
-    for antigen in dataset.antigens.values():
-        support = json.loads(dict(antigen.source_metadata)['isovar_candidate'])['occurrence_rna_support']
-        supports.append(support['fragments'])
-        admitted.append(antigen.tumor_specificity.admits_construct)
-    assert supports == [2, 1] and admitted == [True, False]
-    assert not any(a.tumor_specificity.admits_construct
-                   for a in antigens_from_isovar(producer).antigens.values())
-    for occurrence in producer['candidates'][0]['occurrences']:
-        occurrence['frame_status'] = 'no_gene_anchor'
-    assert not any(a.tumor_specificity.admits_construct for a in
-                   antigens_from_isovar(producer, tumor_specificity=attestation()).antigens.values())
-    assert next(iter(dataset.source_evidence.values()))['isovar_result']['candidates'][0]['rna_support']['fragments'] == 2
-
-
-def test_measured_empty_sv_support_is_zero_and_not_unknown():
-    from topiary import fragments_from_isovar
-
-    fragments = fragments_from_isovar(measured_occurrences(second=False))
-    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in fragments] == [2, 0]
-
-
-def test_partially_measured_export_preserves_unmeasured_alternative():
-    from topiary import fragments_from_isovar
-
-    producer = measured_occurrences()
-    del producer['candidates'][0]['occurrences'][1]['rna_support']
-    fragments = fragments_from_isovar(producer)
-    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in fragments] == [2, None]
-    producer['candidates'][0]['occurrences'][1]['rna_support'] = None
-    # Upstream openvax/isovar#820 raises AttributeError on null rna_support; ValueError once fixed.
-    with pytest.raises((AttributeError, TypeError, ValueError)):
-        antigens_from_isovar(producer)
-
-
-@pytest.mark.parametrize('field,value', [
-    ('scope', 'union_of_full_interval_junction_linked_witnesses_within_input'),
-    ('evidence_scope', ['another-patient', 'another-library']),
-    ('reads', True), ('fragments', 99), ('evidence_set_id', 'different'),
-    ('read_ids', ['duplicate', 'duplicate']),
-])
-def test_inconsistent_measured_support_fails_without_union_fallback(field, value):
-    producer = measured_occurrences()
-    producer['candidates'][0]['occurrences'][0]['rna_support'][field] = value
-    with pytest.raises(ValueError, match='RNA'):
-        antigens_from_isovar(producer)
-
-
-def test_fresh_raw_and_offline_sv_exports_have_the_same_placement_support():
-    from isovar import export_sv_rna_orfs
+def test_sv_native_exploratory_occurrences_keep_per_occurrence_support():
     from topiary import fragments_from_isovar
 
     raw = result('sv')
-    export = export_sv_rna_orfs(raw)
-    offline = fragments_from_isovar(export)
     raw_occurrences = [
         f for f in fragments_from_isovar(raw)
         if ':occurrence:' in f.annotations.get('isovar_candidate_id', '')
     ]
-    assert [f.n_rna_alt_fragments_supporting_protein_sequence for f in offline] == [
-        f.n_rna_alt_fragments_supporting_protein_sequence for f in raw_occurrences
-    ]
-    assert all(f.n_rna_alt_fragments_supporting_protein_sequence is not None for f in offline)
+    assert raw_occurrences
+    assert all(f.n_rna_alt_fragments_supporting_protein_sequence is not None for f in raw_occurrences)
+
+
+def test_retired_isovar_v1_and_v4_schemas_are_rejected():
+    v1_like = deepcopy(result('ncorf'))
+    v1_like['schema'] = 'isovar.variant_rna_orfs.v1'
+    with pytest.raises(ValueError, match='Unsupported Isovar result schema'):
+        antigens_from_isovar(v1_like)
+
+    v4_like = {'schema': 'isovar.sv_rna_orfs.v4', 'candidates': []}
+    with pytest.raises(ValueError, match='Unsupported Isovar result schema'):
+        antigens_from_isovar(v4_like)
 
 
 def test_isoform_reference_only_never_becomes_observed_protein():
