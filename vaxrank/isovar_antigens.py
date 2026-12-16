@@ -199,22 +199,6 @@ def _raw_candidate_enrichment(raw_result: Mapping[str, Any] | None, family: str)
                     extra[key] = row[key]
             enrichment[row['candidate_id']] = extra
     elif family == 'sv':
-        for row in raw_result.get('candidates', ()):
-            for idx, occ in enumerate(row.get('occurrences', ())):
-                cid = f"{row['candidate_id']}:occurrence:{idx}"
-                occ_support = occ.get('rna_support')
-                if occ_support is None and not occ.get('witnesses'):
-                    occ_support = {'fragments': 0}
-                elif occ_support is None and len(row.get('occurrences', ())) == 1:
-                    occ_support = row.get('rna_support')
-                enrichment[cid] = {
-                    'candidate_id': row['candidate_id'],
-                    'rna_support': row.get('rna_support'),
-                    'occurrence_rna_support': occ_support,
-                    'uncertainty_flags': row.get('uncertainty_flags', []),
-                    'translation_observed': row.get('translation_observed'),
-                    'initiation_observed': row.get('initiation_observed'),
-                }
         for path in raw_result.get('paths', ()):
             for idx, row in enumerate(path.get('translations', ())):
                 cid = f"{path['path_id']}:translation:{idx}"

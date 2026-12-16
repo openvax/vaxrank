@@ -46,7 +46,7 @@ def validate_cta_args(args):
     specs = external_input_specs(args)
     if not any(fmt == 'cta_expression' for fmt, _, _ in specs):
         return
-    if any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf', 'bam')) and not getattr(args, 'input_manifest', None):
+    if any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'bam')) and not getattr(args, 'input_manifest', None):
         raise ValueError('Combine direct VCF/BAM and CTA expression in --input-manifest '
                          'to declare their shared patient, reference and genotype')
     if not getattr(args, 'mhc_predictor', None):

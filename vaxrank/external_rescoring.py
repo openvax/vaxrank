@@ -250,7 +250,7 @@ def cta_gene_expression_path(args):
         return None
     has_direct = any(
         getattr(args, name, None)
-        for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf', 'bam')
+        for name in ('vcf', 'maf', 'variant', 'json_variants', 'bam')
     )
     has_other_seq = bool(getattr(args, 'fusions', None))
     if _has_cta_cli_options(args):

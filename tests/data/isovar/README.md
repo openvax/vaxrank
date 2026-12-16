@@ -22,11 +22,14 @@ test identities. No MHC measurements are included in this fixture.
   from `tests/test_variant_rna_orfs.py`, plus-strand fixture and its `assess`
   helper. They cover a changed residue, synonymous context, tiled RNA without
   an end-to-end witness, and no alternate reads. All sequence is synthetic.
-- `sv`: `tests/test_sv_rna.py`'s synthetic `Scenario`/`reads`/`run` result.
-  `sv_orfs` is the public `export_sv_rna_orfs` output from that same result.
-- `sv_occurrences`: the synthetic two-path export from
-  `tests/test_sv_rna_orf_export.py`'s union-witness regression. It records one
-  fragment across two placements without the observation identity ledger.
+- `sv`: `tests/test_sv_rna.py`'s synthetic `Scenario`/`reads`/`run` result
+  (`isovar.sv_rna_candidates.v5`, which carries both annotated-frame
+  translations and exploratory ORFs; standalone `isovar.sv_rna_orfs.v4` exports
+  were retired in Isovar 2.0).
+- `ncorf`, `synonymous`, `tiled`, `unresolved`, `colo829_dynll2`: migrated to
+  `isovar.variant_rna_orfs.v2` (explicit per-candidate `translation_table` and
+  `translation_table_source` matching each model's declared `translation_table`)
+  for Isovar 2.2+ compatibility.
 - `isoforms`, `isoforms_partial`: `tests/test_antigen_isoforms.py`'s synthetic
   target models with two reads of the first complete transcript or its first
   120 bases. The unobserved competing reference transcript remains present.

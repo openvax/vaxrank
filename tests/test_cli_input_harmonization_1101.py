@@ -14,7 +14,7 @@ from vaxrank import (
     load_fusion_input,
     self_proteome_from_bundle,
 )
-from vaxrank.cli.arg_parser import check_args, infer_mode, parse_vaxrank_args
+from vaxrank.cli.arg_parser import infer_mode, parse_vaxrank_args
 from vaxrank.cli import entry_point
 from vaxrank.core_logic import build_protein_fragment_for_variant
 from vaxrank.prediction_policy import DEFAULT_CLASS1_PEPTIDE_LENGTHS
@@ -71,6 +71,7 @@ def test_retired_flags_are_rejected_as_unrecognized():
         "--proxy-expression-cancer-type",
         "--gene-expression-table",
         "--input-cta-expression",
+        "--sv-vcf",
     ):
         with pytest.raises(SystemExit) as exc:
             parse_vaxrank_args([flag, "value"])
@@ -79,7 +80,6 @@ def test_retired_flags_are_rejected_as_unrecognized():
 
 def test_harmonized_mode_inference():
     assert infer_mode(["--vcf", "somatic.vcf", "--bam", "rna.bam"]) == ("run", "--vcf")
-    assert infer_mode(["--sv-vcf", "manta.vcf", "--bam", "rna.bam"]) == ("run", "--sv-vcf")
     assert infer_mode(["--vcf", "somatic.vcf", "--gene-expression", "tpm.tsv"]) == ("run", "--vcf")
     assert infer_mode(["--fusions", "arriba.tsv"]) == ("import", "--fusions")
     assert infer_mode(["--external-input", "report.tsv"]) == ("import", "--external-input")
@@ -171,16 +171,16 @@ def test_fusions_cli_end_to_end_repeatable_and_manifest(tmp_path):
     assert "EIF3K--CYP39A1" in (manifest_out / "ranked_candidates.csv").read_text()
 
 
-def test_sv_routing_from_mixed_vcf_and_sv_vcf_into_run_isovar(tmp_path, monkeypatch):
-    """Verify both StructuralVariants in --vcf and --sv-vcf reach isovar.run_isovar."""
+def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
+    """Verify StructuralVariants parsed from --vcf are partitioned and routed to isovar.run_isovar."""
     snv = Variant(contig="17", start=7674220, ref="C", alt="T", genome=ensembl_grch38)
     sv = StructuralVariant(contig="17", start=7674220, end=7675000, sv_type="DEL", genome=ensembl_grch38)
     mixed_collection = VariantCollection([snv, sv])
 
     bam_path = tmp_path / "tumor.bam"
     bam_path.write_bytes(b"BAM")
-    sv_vcf = tmp_path / "manta.vcf"
-    sv_vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    mixed_vcf = tmp_path / "mixed.vcf"
+    mixed_vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
 
     captured = {}
 
@@ -198,9 +198,7 @@ def test_sv_routing_from_mixed_vcf_and_sv_vcf_into_run_isovar(tmp_path, monkeypa
     monkeypatch.setattr(entry_point, "variant_collection_from_args", lambda args: mixed_collection)
 
     args = parse_vaxrank_args([
-        "--vcf", str(sv_vcf),
-        "--sv-vcf", str(sv_vcf),
-        "--sv-source-profile", "colo829_paulin_paz_v2",
+        "--vcf", str(mixed_vcf),
         "--include-sv-exploratory-orfs",
         "--bam", str(bam_path),
         "--genome", "GRCh38",
@@ -212,26 +210,9 @@ def test_sv_routing_from_mixed_vcf_and_sv_vcf_into_run_isovar(tmp_path, monkeypa
 
     assert len(captured["variants"]) == 1
     assert captured["variants"][0] == snv
-    assert len(captured["sv_variants"]) == 2
-    assert captured["sv_variants"][0] == sv
-    assert captured["sv_variants"][1] == str(sv_vcf)
-    assert captured["sv_source_profile"] == "colo829_paulin_paz_v2"
+    assert list(captured["sv_variants"]) == [sv]
     assert captured["sv_options"] == {"include_exploratory_orfs": True}
     assert captured["sv_genome"] is not None
-
-
-def test_sv_vcf_without_bam_fails_loudly(tmp_path):
-    sv_vcf = tmp_path / "manta.vcf"
-    sv_vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
-    args = parse_vaxrank_args([
-        "--sv-vcf", str(sv_vcf),
-        "--genome", "GRCh38",
-        "--mhc-predictor", "random",
-        "--mhc-alleles", "HLA-A*02:01",
-        "--output-csv", str(tmp_path / "out.csv"),
-    ])
-    with pytest.raises(ValueError, match="--sv-vcf requires --bam"):
-        check_args(args)
 
 
 def test_reference_fallback_rna_alt_and_min_flank_aa():

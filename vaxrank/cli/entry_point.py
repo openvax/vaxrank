@@ -510,7 +510,7 @@ _MISSING_SENTINEL = object()
 
 _ARG_GROUPS = (
     ("Inputs", (
-        'vcf', 'sv_vcf', 'bam', 'fusions', 'min_fusion_reads', 'fusion_padding',
+        'vcf', 'bam', 'fusions', 'min_fusion_reads', 'fusion_padding',
         'external_input', 'input_manifest', 'input_isovar', 'input_antigens',
         'external_policy', 'external_prediction_prefix', 'external_peptide_only',
         'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_flank_aa',
@@ -1306,7 +1306,7 @@ def processing_annotation_available():
 # ``--prediction-cache`` accepts either a single file or a partitioned Parquet
 # dataset directory supported by topiary (#783).
 _INPUT_FILE_FLAGS = (
-    'vcf', 'maf', 'bam', 'json_variants', 'sv_vcf', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
+    'vcf', 'maf', 'bam', 'json_variants', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
     'mhc_allele_status', 'selection_overrides', 'clonality_input', 'cn_segments',
     'fusions', 'gene_expression', 'input_antigens',
     'input_isovar', 'input_manifest',
@@ -1853,7 +1853,7 @@ def _load_ranked_input_data(args):
 def _run_parsed_cli(args, args_list):
     if getattr(args, 'reference_context', None):
         from ..external_rescoring import cta_gene_expression_path
-        direct = any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf'))
+        direct = any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants'))
         external = any(getattr(args, name, None) for name in (
             'fusions', 'input_antigens', 'input_isovar', 'external_input', 'input_manifest'
         )) or bool(cta_gene_expression_path(args))
@@ -1929,7 +1929,7 @@ def _run_parsed_cli(args, args_list):
     # Direct variant/RNA runs validate alleles up front; external-input runs
     # accept unparseable allele strings from legacy third-party tables.
     if getattr(args, 'bam', None) or any(
-        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf')
+        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     ):
         _lazy("validate_allele_arguments")(args)
     # Decide now, not after the pipeline, so an explicit request for a missing
@@ -2728,15 +2728,18 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                                                  patient_background=prepared_background)
     germline_variants = _lazy("germline_variants_from_args")(args, variants)
     if getattr(args, 'bam', None):
-        sv_vcf_paths = list(getattr(args, 'sv_vcf', None) or ())
-        sv_inputs = list(sv_variants_from_vcf) + sv_vcf_paths
+        sv_inputs = list(sv_variants_from_vcf)
         sv_run_kwargs = {}
         if sv_inputs:
-            from isovar.cli.validation import sv_genome_from_args
-
-            sv_genome = sv_genome_from_args(args, filtered_variants)
+            sv_genome = (
+                getattr(filtered_variants, "genome", None)
+                if len(filtered_variants) > 0
+                else None
+            )
             if sv_genome is None and references:
                 sv_genome = references[0]
+            if sv_genome is None:
+                sv_genome = getattr(args, "genome", None)
             if sv_genome is None:
                 raise ValueError(
                     "SV RNA reconstruction requires a reference genome "
@@ -2749,7 +2752,6 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             )
             sv_run_kwargs = dict(
                 sv_variants=sv_inputs,
-                sv_source_profile=getattr(args, "sv_source_profile", "standard"),
                 sv_genome=sv_genome,
                 sv_options=sv_options,
             )

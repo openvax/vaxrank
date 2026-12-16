@@ -1143,14 +1143,8 @@ def check_args(args):
     from ..external_rescoring import cta_gene_expression_path
 
     has_direct_variants = any(
-        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants', 'sv_vcf')
+        getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     )
-    has_sv_vcf = bool(getattr(args, 'sv_vcf', None))
-    if has_sv_vcf and not getattr(args, 'bam', None):
-        raise ValueError(
-            "--sv-vcf requires --bam for RNA-backed SV reconstruction; pass structural "
-            "variants via --vcf with --reference-fallback always for DNA-only translation."
-        )
     proxy_cancer = getattr(args, 'cancer_type', None)
     is_cta_expr = bool(cta_gene_expression_path(args))
     gene_expr_table = None if is_cta_expr else getattr(args, 'gene_expression', None)
@@ -1573,7 +1567,7 @@ def add_config_override_args(arg_parser):
     )
 
 
-_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--sv-vcf", "--bam")
+_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--bam")
 
 _IMPORT_FLAGS = (
     "--external-input", "--fusions", "--input-manifest", "--gene-expression",

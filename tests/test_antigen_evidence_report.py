@@ -9,7 +9,7 @@ from vaxrank import antigens_from_isovar
 from vaxrank.antigen_report import antigen_evidence_sections
 from vaxrank.vaccine_antigen import TumorSpecificityEvidence
 
-from .test_isovar_inputs import attestation, result
+from .test_isovar_inputs import attestation, measured_occurrences, result
 from .test_isovar_inputs import dependencies  # noqa: F401 -- shared deterministic predictor fixture
 from .test_product_reports import render, template
 from .test_report_clarity import ranked_pair
@@ -75,14 +75,17 @@ def test_historical_candidate_does_not_invent_ambiguity_or_zero_support():
 
 
 def test_sv_occurrence_does_not_borrow_union_counts():
-    data = antigens_from_isovar(result('sv_occurrences'), tumor_specificity=attestation(),
+    data = antigens_from_isovar(measured_occurrences(), tumor_specificity=attestation(),
         options={'admission': {'allow_ambiguous': True, 'allow_partial': True}})
+    supports = []
     for antigen in data.antigens.values():
         candidate = json.loads(dict(antigen.source_metadata)['isovar_candidate'])
         displayed = rows(antigen_evidence_sections(antigen, data.source_evidence))
         assert displayed['ORF candidate union support — fragments'] == candidate['rna_support']['fragments']
         support = candidate['occurrence_rna_support'] or {}
         assert displayed['ORF occurrence support — fragments'] == support.get('fragments', 'Not recorded')
+        supports.append(displayed['ORF occurrence support — fragments'])
+    assert supports == [2, 1]
 
 
 def test_each_attestation_record_keeps_scope_units_and_provenance():
