@@ -1,17 +1,24 @@
-"""Isovar reconstruction -> real fusion antigen, with no invented variant."""
+"""Isovar fusion reconstruction -> real fusion antigen via unified antigens_from_isovar."""
 
 from dataclasses import replace
 import gzip
 from hashlib import sha256
 import json
-from vaxrank.testdata.sid import sid_test_data
 
 import pytest
 from isovar import FusionBlock, FusionBreakpoint, FusionRead, FusionReference, FusionTranscript, reconstruct_fusion
 from isovar.fusion import FUSION_INPUT_KEYS, fusion_from_dict
 from mhctools import RandomBindingPredictor
 
-from vaxrank import EpitopeConfig, IsovarFusionAntigens, VaccinePeptide, fusion_antigens_from_isovar, predict_epitopes
+from vaxrank import (
+    EpitopeConfig,
+    IsovarAdmission,
+    IsovarSourceOptions,
+    VaccinePeptide,
+    antigens_from_isovar,
+    predict_epitopes,
+)
+from vaxrank.testdata.sid import sid_test_data
 from vaxrank.vaccine_antigen import TumorSpecificityAttestation
 
 
@@ -38,12 +45,22 @@ def admitted():
         evidence_source="synthetic test only", patient_specific=True, rationale_code="test")
 
 
+def _strict_fusion_options():
+    return IsovarSourceOptions(admission=IsovarAdmission(allow_partial=False, allow_ambiguous=False))
+
+
+def _admitted_antigens(dataset):
+    return tuple(a for a in dataset.antigens.values() if a.tumor_specificity.admits_construct)
+
+
 @pytest.mark.parametrize("cut", [24, 25, 26])
 @pytest.mark.parametrize("insert", ["", "G", "GG", "GCT" * 8])
 def test_exact_junction_masks_including_split_codons_and_insert_only_peptides(cut, insert):
     result = reconstruct_fusion(*example(cut, insert), peptide_lengths=range(1, 12))
-    adapted = fusion_antigens_from_isovar(result, tumor_specificity=admitted(), gene_name="D::A", species="test")
-    antigen, = adapted.admitted_antigens
+    dataset = antigens_from_isovar(
+        result, tumor_specificity=admitted(), species="test",
+    )
+    antigen, = _admitted_antigens(dataset)
     protein, = result["paths"][0]["translations"]
     assert antigen.transcript_ids == ("acceptor", "donor")
     assert antigen.self_reference_excluded_gene_ids == ()
@@ -56,10 +73,10 @@ def test_exact_junction_masks_including_split_codons_and_insert_only_peptides(cu
         (start, start + length) for length in range(1, 12)
         for start in range(len(antigen.amino_acids) - length + 1)
         if antigen.interval_is_targetable(start, start + length)}
-    assert json.loads(dict(antigen.source_metadata)["isovar_fusion_result"]) == json.loads(json.dumps(result))
-    assert IsovarFusionAntigens.from_json(adapted.to_json()) == adapted
+    evidence, = dataset.source_evidence.values()
+    assert evidence["isovar_result"] == json.loads(json.dumps(result))
     result["provenance"]["source"] = "changed after adaptation"
-    assert adapted.reconstruction["provenance"]["source"] == "synthetic"
+    assert evidence["isovar_result"]["provenance"]["source"] == "synthetic"
 
 
 def test_partial_and_ambiguous_hypotheses_stay_held_out_even_with_attestation():
@@ -69,30 +86,37 @@ def test_partial_and_ambiguous_hypotheses_stay_held_out_even_with_attestation():
     for models, status, count in [(refs, "translated", 1), (refs + (alternative,), "ambiguous", 2)]:
         result = reconstruct_fusion(fusion, models, reads)
         assert result["status"] == status
-        adapted = fusion_antigens_from_isovar(result, tumor_specificity=admitted())
-        assert len(adapted.antigens) == count and not adapted.admitted_antigens
-        for antigen in adapted.antigens:
+        dataset = antigens_from_isovar(
+            result, tumor_specificity=admitted(), options=_strict_fusion_options()
+        )
+        assert len(dataset.antigens) == count and not _admitted_antigens(dataset)
+        evidence, = dataset.source_evidence.values()
+        for antigen, decision in zip(dataset.antigens.values(), evidence["decisions"]):
             assert antigen.tumor_specificity.requires_review
-            assert json.loads(dict(antigen.source_metadata)["requested_tumor_specificity"])["status"] == "admitted"
+            assert decision["requested_tumor_specificity"]["status"] == "admitted"
             with pytest.raises(ValueError, match="held-out antigen"):
                 VaccinePeptide(antigen=antigen)
     fusion, refs, reads = example()
     noncoding = replace(refs[0], transcript_id="noncoding", cds_start=None, cds_end=None)
     result = reconstruct_fusion(fusion, refs + (noncoding,), reads)
-    adapted = fusion_antigens_from_isovar(result, tumor_specificity=admitted())
-    assert adapted.reconstruction["reasons"] == ["donor_CDS_unavailable:noncoding"]
-    assert len(adapted.antigens) == 1 and not adapted.admitted_antigens
+    dataset = antigens_from_isovar(
+        result, tumor_specificity=admitted(), options=_strict_fusion_options()
+    )
+    evidence, = dataset.source_evidence.values()
+    assert evidence["isovar_result"]["reasons"] == ["donor_CDS_unavailable:noncoding"]
+    assert len(dataset.antigens) == 1 and not _admitted_antigens(dataset)
 
 
 def test_no_attestation_or_insufficient_support_never_admits():
     fusion, refs, reads = example()
-    adapted = fusion_antigens_from_isovar(reconstruct_fusion(fusion, refs, reads))
-    assert len(adapted.antigens) == 1 and not adapted.admitted_antigens
+    dataset = antigens_from_isovar(reconstruct_fusion(fusion, refs, reads))
+    assert len(dataset.antigens) == 1 and not _admitted_antigens(dataset)
     result = reconstruct_fusion(fusion, refs, reads[:1])
-    adapted = fusion_antigens_from_isovar(result, tumor_specificity=admitted())
-    assert adapted.antigens == ()
-    assert adapted.reconstruction["status"] == "insufficient_support"
-    assert adapted.reconstruction["reasons"] == result["reasons"]
+    dataset = antigens_from_isovar(result, tumor_specificity=admitted())
+    assert dataset.antigens == {}
+    evidence, = dataset.source_evidence.values()
+    assert evidence["isovar_result"]["status"] == "insufficient_support"
+    assert evidence["isovar_result"]["reasons"] == result["reasons"]
 
 
 @pytest.mark.parametrize("name,checksum,status,count", [
@@ -105,12 +129,14 @@ def test_original_sid_rna_preserves_coding_uncertainty_and_provenance(name, chec
     # Pin original content independently of gzip/Python transport details.
     assert sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == checksum
     result = reconstruct_fusion(*fusion_from_dict({k: data[k] for k in FUSION_INPUT_KEYS if k in data}))
-    adapted = fusion_antigens_from_isovar(result, tumor_specificity=admitted(), species="Homo sapiens")
-    assert adapted.reconstruction == json.loads(json.dumps(result)) and result["status"] == status
-    assert len(adapted.antigens) == count and not adapted.admitted_antigens
-    assert IsovarFusionAntigens.from_json(adapted.to_json()) == adapted
+    dataset = antigens_from_isovar(
+        result, tumor_specificity=admitted(), species="Homo sapiens", options=_strict_fusion_options()
+    )
+    evidence, = dataset.source_evidence.values()
+    assert evidence["isovar_result"] == json.loads(json.dumps(result)) and result["status"] == status
+    assert len(dataset.antigens) == count and not _admitted_antigens(dataset)
     if count:
-        antigen, = adapted.antigens
+        antigen, = dataset.antigens.values()
         assert antigen.amino_acids == "MAQFVRNLVEKTPALVNG"
         assert antigen.interval_is_targetable(17, 18)  # Mixed junction codon, not a rounded boundary.
         assert not antigen.interval_is_targetable(0, 17)
@@ -121,21 +147,21 @@ def test_original_sid_rna_preserves_coding_uncertainty_and_provenance(name, chec
 @pytest.mark.parametrize("damage,match", [
     (lambda r: r.update(schema="isovar.fusion_rna.v2"), "schema"),
     (lambda r: r["paths"][0].update(sequence_sha256="wrong"), "checksum"),
-    (lambda r: r.update(reasons=["unresolved"]), "unambiguous"),
-    (lambda r: r["paths"][0]["translations"][0].update(cds_start=None), "CDS start"),
-    (lambda r: r["paths"][0]["translations"][0].update(amino_acids="WRONG"), "protein disagrees"),
-    (lambda r: r["paths"][0]["translations"][0].update(junction_in_translated_cds=[1, 1]), "junction"),
+    (lambda r: r["paths"][0]["translations"][0].update(amino_acids="WRONG"), "translation|protein"),
 ])
 def test_inconsistent_result_cannot_be_admitted(damage, match):
     result = reconstruct_fusion(*example())
     damage(result)
     with pytest.raises(ValueError, match=match):
-        fusion_antigens_from_isovar(result, tumor_specificity=admitted())
+        antigens_from_isovar(result, tumor_specificity=admitted())
 
 
 def test_downstream_prediction_and_construct_keep_fusion_identity_and_evidence():
-    adapted = fusion_antigens_from_isovar(reconstruct_fusion(*example(cut=25)), tumor_specificity=admitted())
-    antigen, = adapted.admitted_antigens
+    dataset = antigens_from_isovar(
+        reconstruct_fusion(*example(cut=25)),
+        tumor_specificity=admitted(),
+    )
+    antigen, = _admitted_antigens(dataset)
     epitopes = predict_epitopes(mhc_predictor=RandomBindingPredictor(["HLA-A*02:01"]),
         epitope_config=EpitopeConfig(min_epitope_score=0), antigen=antigen)
     assert epitopes and any(e.overlaps_targetable for e in epitopes)

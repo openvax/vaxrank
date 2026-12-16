@@ -140,8 +140,6 @@ def _source_record(source, name, antigen, peptide, source_evidence):
     metadata = dict(antigen.source_metadata)
     evidence_id = metadata.get('isovar_evidence_id')
     result = source_evidence.get(evidence_id, {}).get('isovar_result', {})
-    if not result and metadata.get('isovar_fusion_result'):
-        result = json.loads(metadata['isovar_fusion_result'])
     event = None
     if antigen.origin is not None and antigen.origin.variants:
         from dataclasses import asdict

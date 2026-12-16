@@ -21,9 +21,8 @@ from .antigen_input import AntigenDataset, _typed_record
 from .antigen_origin import (
     AntigenOrigin,
     CodingReference,
-    GenomicEndpoint,
-    JunctionOrigin,
     VariantOrigin,
+    junction_origins,
     origin_from_isovar,
 )
 from .coding_context import reference_context
@@ -252,26 +251,6 @@ def _raw_candidate_enrichment(raw_result: Mapping[str, Any] | None, family: str)
                     'isovar_rank': row.get('isovar_rank'),
                     'filters': event.get('filters'),
                 }
-    elif family == 'fusion':
-        paths = raw_result.get('paths', ())
-        if paths:
-            path = paths[0]
-            fusion_id = raw_result.get('fusion', {}).get('fusion_id', '')
-            for idx, row in enumerate(path.get('translations', ())):
-                support = path['junctions'][0]['direct_support'] if path.get('junctions') else None
-                for key in (
-                    f"{fusion_id}:translation:{idx}" if fusion_id else '',
-                    f"{path.get('path_id', '')}:translation:{idx}",
-                    f"fusion:translation:{idx}",
-                ):
-                    if key:
-                        enrichment[key] = {
-                            'translation_index': idx,
-                            'junctions': path.get('junctions', []),
-                            'coding_start': row.get('translation_start'),
-                            'rna_support': support,
-                            'translation_observed': row.get('translation_observed'),
-                        }
     return enrichment
 
 
@@ -292,6 +271,8 @@ def _candidate_metadata_from_fragment(
     payload['partial_coding_candidate'] = bool(annotations.get('isovar_partial', False))
     payload['ambiguous_coding_candidate'] = bool(annotations.get('isovar_ambiguous', False))
     payload['translation_table'] = int(annotations.get('isovar_translation_table', 1))
+    if annotations.get('isovar_kind') == 'fusion':
+        payload.setdefault('translation_observed', False)
     if fragment.germline_sequence is not None:
         payload.setdefault('reference_allele_counterfactual_protein', fragment.germline_sequence)
     if fragment.reference_sequence is not None:
@@ -348,25 +329,11 @@ def _origin_from_fragment(
                 event_id=str(origin.get('event_id') or ''),
             ),
         )
-    junctions: list[JunctionOrigin] = []
-    coding_start = origin.get('coding_start') if isinstance(origin, Mapping) else None
-    for junction in (origin.get('junctions') or ()) if isinstance(origin, Mapping) else ():
-        if junction.get('annotated') or junction.get('termination_only'):
-            continue
-        intervals = tuple(
-            sorted({
-                ((boundary - coding_start) // 3, (boundary - coding_start + 2) // 3)
-                for boundary in junction.get('query_interval', ())
-                if coding_start is not None and boundary >= coding_start
-            })
-        )
-        junctions.append(
-            JunctionOrigin(
-                GenomicEndpoint.from_record(junction.get('left')),
-                GenomicEndpoint.from_record(junction.get('right')),
-                intervals,
-            )
-        )
+    junctions = (
+        junction_origins(origin.get('junctions'), origin.get('coding_start'))
+        if isinstance(origin, Mapping)
+        else []
+    )
     coding_ref = candidate_meta.get('coding_reference')
     coding_refs = (
         (CodingReference(**coding_ref),) if isinstance(coding_ref, Mapping) else ()

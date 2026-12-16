@@ -5,9 +5,11 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **1.61.0+**, ORFdata **0.39.1+**, and their compatible dependencies.
-Results are interpreted by their exact schema, not by guessing from columns.
-Unknown schemas and contradictory sequences, coordinates or declarations fail.
+Requires Isovar **1.120.0+**, Topiary **6.9.0+**, ORFdata **0.52.0+**, and their compatible dependencies.
+All six Isovar target families and unified `isovar.RNACandidateSet` payloads
+flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
+into `vaxrank.antigens_from_isovar`.
+Unknown payloads and contradictory sequences, coordinates or declarations fail.
 The existing `--vcf`/`--bam` workflow remains available; it does not automatically
 search ncORF catalogues or reconstruct structural events.
 

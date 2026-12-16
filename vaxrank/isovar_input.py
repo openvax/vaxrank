@@ -426,7 +426,7 @@ def nc_orf_antigens_from_isovar_results(
 
     In Isovar >= 1.106.0, ``run_isovar(..., nc_orf_catalog="bundled")`` screens
     overlapping GRCh38 ORFdata ncORF/uORF models by default and attaches
-    ``result.nc_orf_result["result"]`` in the ``isovar.variant_orfs.v1`` schema.
+    ``result.nc_orf_result["result"]``.
     This adapter validates and combines every assessed ncORF result through
     :func:`antigens_from_isovar`, retaining read/fragment support, cis-phasing
     provenance, and explicit admission evidence.

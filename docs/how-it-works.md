@@ -70,13 +70,15 @@ They do not override the LENS label gate above.
 `VaccineAntigen.from_fusion_sequence(...)` takes a translated sequence and exact
 amino-acid junction. Targetable peptides must span both partners.
 
-For results from `isovar.reconstruct_fusion(...)`, use:
+For results from `isovar.reconstruct_fusion(...)` (or any unified `isovar.RNACandidateSet`), use:
 
 ```python
-from vaxrank import fusion_antigens_from_isovar, predict_epitopes, VaccinePeptide
+from vaxrank import antigens_from_isovar, predict_epitopes, VaccinePeptide
 
-adapted = fusion_antigens_from_isovar(result, tumor_specificity=attestation)
-for antigen in adapted.admitted_antigens:
+dataset = antigens_from_isovar(result, tumor_specificity=attestation)
+for antigen in dataset.antigens.values():
+    if not antigen.tumor_specificity.admits_construct:
+        continue
     epitopes = predict_epitopes(mhc_predictor=predictor, antigen=antigen, genome=genome)
     candidate = VaccinePeptide(
         antigen=antigen, epitopes=epitopes,
@@ -85,12 +87,14 @@ for antigen in adapted.admitted_antigens:
     )
 ```
 
-The adapter retains all coding hypotheses in `.antigens` and the full Isovar
-result in `.reconstruction`. A separate tumor-specificity attestation is
-required for admission. Ambiguous, unsupported and partial-CDS hypotheses stay
-held out. Mixed junction codons are targetable; peptides wholly inside an
-inserted sequence are not junction-spanning. This API consumes Isovar results;
-fusion discovery from BAM files remains upstream.
+The unified adapter routes through `isovar.candidates_from_result` and
+`topiary.fragments_from_isovar`, retaining all coding hypotheses in `.antigens`
+and the full Isovar result in `.source_evidence`. A separate tumor-specificity
+attestation is required for admission. Ambiguous and unsupported hypotheses
+stay held out (partial-CDS admission is configurable via `IsovarAdmission`).
+Mixed junction codons are targetable; peptides wholly inside an inserted
+sequence are not junction-spanning. This API consumes Isovar results; fusion
+discovery from BAM files remains upstream.
 
 ## Mutant transcript assembly (Isovar)
 

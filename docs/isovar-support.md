@@ -1,13 +1,14 @@
 # Isovar support compatibility
 
-Vaxrank requires Isovar 1.90.9 or later, below 2.0, with ORFdata 0.52.0 or
-later and Osteosarc 0.15.6 or later in the 0.15 series (the pins in
-`requirements.txt`). Native
+Vaxrank requires Isovar 1.120.0 or later, below 2.0, with Topiary 6.9.0 or
+later, ORFdata 0.52.0 or later, and Osteosarc 0.15.6 or later in the 0.15
+series (the pins in `requirements.txt`). Native
 [Isovar inputs](isovar-inputs.md) cover variant/ncORFs, SV ORFs, fusion,
-viral coding, targeted isoforms and ordinary protein-hypothesis exports.
-That guide documents exact supported schemas, reconstruction/admission controls,
-source-specific evidence boundaries and replay. The historical fusion API
-continues to accept `isovar.fusion_rna.v3`.
+viral coding, targeted isoforms, ordinary protein-hypothesis exports, and
+unified `isovar.RNACandidateSet` payloads through Topiary's
+`fragments_from_isovar` pipeline.
+That guide documents reconstruction/admission controls, source-specific
+evidence boundaries and replay.
 
 ## Counts and candidate scores
 
