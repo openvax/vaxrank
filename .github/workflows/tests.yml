@@ -187,15 +187,15 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Collect coverage only on Python 3.14 (PEP 669 sys.monitoring) and run
-          # it serially: 2 xdist workers + coverage instrumentation push past the
-          # ~16 GB RAM ceiling of ubuntu-latest runners (causing OOM/SIGTERM kills).
-          # Python 3.11-3.13 run with 2 xdist workers without tracer overhead.
+          # Run pytest serially on CI runners (ubuntu-latest has ~16 GB RAM, so
+          # xdist workers holding PyEnsembl + OncoRef + MHCflurry caches can
+          # trigger runner OOM cancellations). Collect coverage only on Python
+          # 3.14 (PEP 669 sys.monitoring).
           export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
             COVERAGE_CORE=sysmon pytest --cov=vaxrank/ --cov-report=term-missing tests
           else
-            pytest -n 2 --max-worker-restart=0 tests
+            pytest tests
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'
