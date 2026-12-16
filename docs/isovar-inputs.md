@@ -5,13 +5,13 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **1.120.0+**, Topiary **6.9.0+**, ORFdata **0.52.0+**, and their compatible dependencies.
+Requires Isovar **2.2.0+**, Topiary **6.12.1+**, ORFdata **0.63.4+**, and their compatible dependencies.
 All six Isovar target families and unified `isovar.RNACandidateSet` payloads
 flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
 into `vaxrank.antigens_from_isovar`.
 Unknown payloads and contradictory sequences, coordinates or declarations fail.
-The existing `--vcf`/`--bam` workflow remains available; it does not automatically
-search ncORF catalogues or reconstruct structural events.
+The existing `--vcf`/`--bam` workflow remains available (and automatically
+routes structural variants from `--vcf` and bundled ncORFs through Isovar).
 
 For annotation, `--genome GRCh38:93` pins release 93. If `--ensembl-release`
 is also supplied, it must agree with that pin; conflicting values fail before
@@ -31,9 +31,8 @@ germline background, nucleotide/transcript alternatives and phase uncertainty.
 
 | Family | Producer / accepted result | Candidate interpretation |
 | --- | --- | --- |
-| `variant_orfs` | `reconstruct_variant_orfs`; `isovar.variant_rna_orfs.v2` (also reads v1) | Every supplied ordinary CDS/ncORF model and RNA alternative. Kind `mutation`; targetable amino-acid change comes from `mutation_interval`. |
+| `variant_orfs` | `reconstruct_variant_orfs`; `isovar.variant_rna_orfs.v2` | Every supplied ordinary CDS/ncORF model and RNA alternative. Kind `mutation`; targetable amino-acid change comes from `mutation_interval`. |
 | `sv` | `reconstruct_sv_rna`; `isovar.sv_rna_candidates.v5` | Both annotated-frame translations and exploratory ATG ORFs, kept separately. Kind `SV`; targetable masks cross observed altered junction boundaries. |
-| `sv` | `export_sv_rna_orfs`; `isovar.sv_rna_orfs.v4` | Every exported nucleotide candidate and placement. A placement without independently resolvable support stays held out. |
 | `fusion` | `reconstruct_fusion`; `isovar.fusion_rna.v3` | All fusion coding hypotheses, with split-codon/junction masks. Kind `fusion`. |
 | `viral` | `reconstruct_viral_sequences`; `isovar.viral_sequences.v1` | Observed, reference-anchored coding predictions. Kind `viral`; source species and protein IDs remain separate from the host reference. |
 | `isoforms` | `reconstruct_antigen_isoforms`; `isovar.antigen_isoforms.v1` | All annotated competitors and observed alternatives. Kind `isoform`; a reference model with unobserved coding bases cannot be admitted. |
@@ -44,8 +43,8 @@ separately from the source model's possibly undeclared code. Vaxrank uses
 Isovar's public `variant_orf_translation_table` reader for validation and frame
 grouping, retains `translation_table_source`, and preserves the original model
 record. A missing v2 code or a conflict with its explicit source declaration
-is rejected. Historical v1 exports retain their original nullable-code
-convention during replay; their interpretation is not retroactively changed.
+is rejected. Legacy `isovar.variant_rna_orfs.v1` and `isovar.sv_rna_orfs.v4`
+exports were retired in Isovar 2.0.0 and are rejected.
 
 Code selection does not establish read origin. A nuclear NuMT-like carrier
 uses its nuclear context; mitochondrial sequence similarity alone does not
@@ -178,22 +177,18 @@ Support retains its original units and scope:
 - Annotated SV products: the minimum direct fragment count across their altered
   junctions; this is not a whole-protein spanning-read count.
 - Exploratory SV products: full-interval, junction-linked witnesses for the
-  particular occurrence, using the measured occurrence field exported by
-  Isovar 1.62.2 or the raw observation ledger.
+  particular occurrence from the native `isovar.sv_rna_candidates.v5`
+  observation ledger.
 - Viral/isoform products: sequence-supporting fragments, with coding-base
   coverage and whole-CDS segments retained separately.
 - Ordinary protein exports: raw assembly support. Optional fractional catalog
   support and abundance estimates are retained without replacing raw counts.
 
-New v4 exports carry `occurrences[].rna_support` separately from the candidate
-union. Vaxrank validates its scope, identities and counts and uses only that
-placement's fragments. A measured empty set is zero. Overlapping sets are not
-independent evidence, and an unsupported alternative cannot borrow the union.
-
-Historical v4 files without this field still retain multiple unmeasured placements
-with `rna_fragment_support_unavailable`; a single occurrence can use its candidate
-union. Use the raw v5 reconstruction or re-export with Isovar 1.62.2 to recover
-placement support. Explicit inconsistent fields fail instead of falling back.
+Each SV occurrence carries its own measured support separately from the
+candidate union. Vaxrank validates its scope, identities and counts and uses
+only that placement's fragments. A measured empty set is zero. Overlapping sets
+are not independent evidence, and an unsupported alternative cannot borrow the
+union. Explicit inconsistent fields fail instead of falling back.
 All ambiguity, partial-sequence and tumor-specificity gates still apply.
 Admission opt-ins do not bypass evidence validation: contradictory source scopes
 or measured counts are input errors even when ambiguous products are allowed.

@@ -114,13 +114,16 @@ def test_cta_comparison_excludes_only_for_a_human_host(mouse_genome, human):
         supporting_reference_transcripts=[wdr13_transcript],
     )
 
+    predictor = RandomBindingPredictor(["HLA-A*02:01" if human else "H-2-Kb"])
+    expected_min_kmer = min(predictor.default_peptide_lengths)
+    expected_max_kmer = max(predictor.default_peptide_lengths)
     with (patch("vaxrank.epitope_logic.ReferenceProteome") as reference_cls,
           patch("vaxrank.epitope_logic.self_reference_matches", side_effect=lambda peptides, antigen, genome: {
               p: SelfReferenceMatch(p, True, antigen.kind) for p in peptides})):
         reference_cls.return_value.contains.return_value = True
         reference_cls.from_genome.return_value.contains.return_value = False
         epitopes = predict_epitopes(
-            mhc_predictor=RandomBindingPredictor(["HLA-A*02:01" if human else "H-2-Kb"]),
+            mhc_predictor=predictor,
             protein_fragment=protein_fragment,
             epitope_config=EpitopeConfig(min_epitope_score=0),
             genome=genome,
@@ -131,12 +134,16 @@ def test_cta_comparison_excludes_only_for_a_human_host(mouse_genome, human):
     assert all(epitope.occurs_in_non_CTA_reference == (not human) for epitope in epitopes)
     reference_cls.assert_called_once_with(
         genome,
-        min_kmer_length=9,
-        max_kmer_length=9,
+        min_kmer_length=expected_min_kmer,
+        max_kmer_length=expected_max_kmer,
     )
     if human:
         reference_cls.from_genome.assert_called_once_with(
-            genome, exclude_cta_genes=True, min_kmer_length=9, max_kmer_length=9)
+            genome,
+            exclude_cta_genes=True,
+            min_kmer_length=expected_min_kmer,
+            max_kmer_length=expected_max_kmer,
+        )
     else:
         reference_cls.from_genome.assert_not_called()
 
