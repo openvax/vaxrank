@@ -30,8 +30,6 @@ def with_context(index, kind, orf_type):
 @pytest.mark.parametrize('kind,orf_type,label', [
     ('extra_orf', 'dORF', 'noncanonical dORF'),
     ('annotated', None, 'annotated CDS'),
-    (None, None, 'coding context not recorded'),
-    ('future_kind', 'future_type', 'future_kind / future_type'),
 ])
 def test_producer_context_survives_native_antigen_round_trip(tmp_path, kind, orf_type, label):
     producer = result('ncorf')
@@ -46,6 +44,27 @@ def test_producer_context_survives_native_antigen_round_trip(tmp_path, kind, orf
     assert context['kind'] == kind and context['orf_type'] == orf_type
     assert context['orf_id'] == 'noncoding_orf' and context['source'] == 'synthetic'
     assert context['reference_key'] == producer['models'][0]['reference']['reference_key']
+
+
+@pytest.mark.parametrize('kind,orf_type,label', [
+    (None, None, 'coding context not recorded'),
+    ('future_kind', 'future_type', 'future_kind / future_type'),
+])
+def test_saved_unknown_or_future_coding_context_renders_cleanly_while_producer_rejects(
+    tmp_path, kind, orf_type, label,
+):
+    producer = result('ncorf')
+    producer['models'][0]['reference'].update(kind=kind, orf_type=orf_type)
+    with pytest.raises(ValueError, match='Unknown ORF model kind'):
+        antigens_from_isovar(producer, tumor_specificity=attestation())
+
+    antigen, _ = with_context(0, kind, orf_type)
+    path = tmp_path / 'saved_context.json'
+    AntigenDataset({'cand-0': antigen}).save(path)
+    loaded, = AntigenDataset.load(path).antigens.values()
+    assert antigen_source_label(loaded) == 'mutation / ' + label
+    context, = coding_contexts(loaded)
+    assert context['kind'] == kind and context['orf_type'] == orf_type
 
 
 def test_historical_catalog_recovery_requires_unambiguous_model_pair():

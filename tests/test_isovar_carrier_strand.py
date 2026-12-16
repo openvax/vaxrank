@@ -6,7 +6,6 @@ import json
 import pytest
 
 from vaxrank import AntigenDataset, antigens_from_isovar
-from vaxrank.isovar_antigens import _variant_frame
 from .test_isovar_inputs import attestation, result
 
 
@@ -61,14 +60,22 @@ def test_each_reference_model_requires_its_own_resolved_carrier_strand(tmp_path,
     ({}, None, None),
 ])
 def test_carrier_is_authoritative_and_legacy_fallback_requires_an_absent_field(resolved, model, expected):
-    row = dict(nucleotide_sequence='ATGAAATAA', coding_interval=[0, 9], variant_cdna_interval=[4, 5])
-    reference = dict(resolved_transcript=resolved, model=model, translation_table=1)
-    assert _variant_frame(row, reference, 'isovar.variant_rna_orfs.v1') == (expected, 1, 1)
+    producer = result('ncorf')
+    ref = producer['models'][0]['reference']
+    ref['resolved_transcript'] = {**{k: v for k, v in ref['resolved_transcript'].items() if k != 'strand'}, **resolved}
+    ref['model'] = model
+    dataset = antigens_from_isovar(producer, tumor_specificity=attestation())
+    antigen, = dataset.antigens.values()
+    candidate = json.loads(dict(antigen.source_metadata)['isovar_candidate'])
+    assert candidate['reference_strand'] == expected
+    assert antigen.tumor_specificity.admits_construct == (expected is not None)
 
 
 @pytest.mark.parametrize('invalid', ['', 'forward', 1, True, [], {}])
 def test_invalid_carrier_strand_is_not_hidden_by_a_valid_source_model(invalid):
-    row = dict(nucleotide_sequence='ATGAAATAA', coding_interval=[0, 9], variant_cdna_interval=[4, 5])
-    reference = dict(resolved_transcript={'strand': invalid}, model={'strand': '+'}, translation_table=1)
+    producer = result('ncorf')
+    ref = producer['models'][0]['reference']
+    ref['resolved_transcript']['strand'] = invalid
+    ref['model'] = {'strand': '+'}
     with pytest.raises(ValueError, match='strand must be'):
-        _variant_frame(row, reference, 'isovar.variant_rna_orfs.v1')
+        antigens_from_isovar(producer)

@@ -101,7 +101,10 @@ if TYPE_CHECKING:
         normalize_ensembl_gene_id as normalize_ensembl_gene_id,
         normalize_mhc_allele as normalize_mhc_allele,
     )
-    from .isovar_antigens import antigens_from_isovar as antigens_from_isovar
+    from .isovar_antigens import (
+        antigens_from_fragments as antigens_from_fragments,
+        antigens_from_isovar as antigens_from_isovar,
+    )
     from .isovar_fusion import (
         IsovarFusionAntigens as IsovarFusionAntigens,
         fusion_antigens_from_isovar as fusion_antigens_from_isovar,
@@ -252,6 +255,7 @@ _LAZY_EXPORTS = {
     "HostReference": (".host_reference", "HostReference"),
     "IsovarFusionAntigens": (".isovar_fusion", "IsovarFusionAntigens"),
     "fusion_antigens_from_isovar": (".isovar_fusion", "fusion_antigens_from_isovar"),
+    "antigens_from_fragments": (".isovar_antigens", "antigens_from_fragments"),
     "antigens_from_isovar": (".isovar_antigens", "antigens_from_isovar"),
     "load_isovar_input": (".isovar_input", "load_isovar_input"),
     "nc_orf_antigens_from_isovar_results": (".isovar_input", "nc_orf_antigens_from_isovar_results"),

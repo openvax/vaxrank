@@ -584,3 +584,38 @@ class VaccineAntigen(DataclassSerializable):
             source_provenance_complete=False,
             genome_release=genome_release,
         )
+
+    def to_protein_fragment(
+        self,
+        fragment_id: str | None = None,
+        *,
+        sample_name: str | None = None,
+    ) -> Any:
+        """Project this antigen onto a Topiary :class:`~topiary.ProteinFragment`."""
+        from topiary import ProteinFragment
+
+        metadata = dict(self.source_metadata)
+        source_type = metadata.get("topiary_source_type") or {
+            ANTIGEN_KIND_MUTATION: "variant:rna_assembled",
+            ANTIGEN_KIND_SV: "variant:sv_rna_assembled",
+            ANTIGEN_KIND_FUSION: "sv:fusion_rna_assembled",
+            ANTIGEN_KIND_VIRAL: "viral:rna_assembled",
+            ANTIGEN_KIND_ISOFORM: "cta:isoform_rna_assembled",
+            ANTIGEN_KIND_CTA: "cta:reference",
+            ANTIGEN_KIND_SPLICE: "splice:rna_assembled",
+            ANTIGEN_KIND_ERV: "erv:reference",
+        }.get(self.kind, f"custom:{self.kind}")
+        resolved_id = str(fragment_id or self.source_identifier or self.amino_acids)
+        return ProteinFragment(
+            fragment_id=resolved_id,
+            source_type=source_type,
+            sequence=self.amino_acids,
+            target_intervals=[
+                (interval.start, interval.end)
+                for interval in self.targetable_mask.intervals
+            ],
+            gene=self.gene_name or None,
+            gene_id=self.gene_id or None,
+            transcript_id=self.transcript_ids[0] if self.transcript_ids else None,
+            sample_name=sample_name or None,
+        )

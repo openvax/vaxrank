@@ -466,8 +466,11 @@ def test_matched_normal_observations_conflict_dependent_pipelines_and_replay(tmp
 
     isovar_doc = {
         "schema": "isovar.protein_hypotheses.v2",
+        "interval_convention": "zero_based_half_open",
         "sample_id": "T0-tumor",
         "source": "tumor.bam",
+        "evidence_scope": ["T0-tumor", "tumor.bam"],
+        "evidence_sets": {},
         "events": [
             {
                 "event_id": "ev-1",
