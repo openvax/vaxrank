@@ -377,7 +377,7 @@ def attach_antigen_backgrounds(dataset, predictor, sources, source_evidence):
         if cache_key not in contexts:
             context = None
             source = (source_evidence or {}).get(evidence_id, {}).get('isovar_result', {})
-            if source.get('schema') in ('isovar.protein_hypotheses.v1', 'isovar.protein_hypotheses.v2'):
+            if source.get('schema') == 'isovar.protein_hypotheses.v2':
                 compatible = [s for s in sources if s.export['evidence_scope'] == source['evidence_scope']]
                 if compatible:
                     event_id = json.loads(metadata['isovar_candidate'])['event_id']

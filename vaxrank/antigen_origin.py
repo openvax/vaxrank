@@ -146,6 +146,25 @@ class AntigenOrigin(DataclassSerializable):
             object.__setattr__(self, name, values)
 
 
+def junction_origins(junctions, coding_start):
+    """Build typed JunctionOrigin records for novel, non-termination junctions."""
+    records = []
+    for junction in junctions or ():
+        if junction.get('annotated') or junction.get('termination_only'):
+            continue
+        intervals = tuple(sorted({
+            ((boundary - coding_start) // 3, (boundary - coding_start + 2) // 3)
+            for boundary in junction.get('query_interval', ())
+            if coding_start is not None and boundary >= coding_start
+        }))
+        records.append(JunctionOrigin(
+            GenomicEndpoint.from_record(junction.get('left')),
+            GenomicEndpoint.from_record(junction.get('right')),
+            intervals,
+        ))
+    return records
+
+
 def origin_from_isovar(result, family, candidate):
     """Extract available facts from a producer result or partial saved evidence.
 
@@ -165,15 +184,7 @@ def origin_from_isovar(result, family, candidate):
         variants = (VariantOrigin('SV', sv_type=str(result.get('event_type') or
             event.get('sv_type') or event.get('SVTYPE') or ''),
             reference_assembly=result.get('reference_name') or '', event_id=result.get('event_id') or ''),)
-    junctions = []
-    for junction in candidate.get('junctions', ()):
-        if junction.get('annotated') or junction.get('termination_only'):
-            continue
-        start = candidate.get('coding_start')
-        intervals = tuple(sorted({((boundary - start) // 3, (boundary - start + 2) // 3)
-            for boundary in junction.get('query_interval', ()) if start is not None and boundary >= start}))
-        junctions.append(JunctionOrigin(GenomicEndpoint.from_record(junction.get('left')),
-            GenomicEndpoint.from_record(junction.get('right')), intervals))
+    junctions = junction_origins(candidate.get('junctions', ()), candidate.get('coding_start'))
     if not junctions and (result.get('donor') or result.get('acceptor')):
         junctions.append(JunctionOrigin(GenomicEndpoint.from_record(result.get('donor')),
             GenomicEndpoint.from_record(result.get('acceptor'))))
@@ -228,11 +239,9 @@ def biology_origin(antigen, *, result=None, candidates=(), peptides=()):
     """Return recorded origin, or reconstruct display-only origin for legacy inputs."""
     if antigen.origin is not None:
         return antigen.origin
-    import json
     from varcode import Variant
     metadata = dict(antigen.source_metadata)
-    result = result or (json.loads(metadata['isovar_fusion_result'])
-                        if metadata.get('isovar_fusion_result') else {})
+    result = result or {}
     family = metadata.get('isovar_family', '')
     if not family:
         event = result.get('event_provenance') or {}

@@ -105,10 +105,6 @@ if TYPE_CHECKING:
         antigens_from_fragments as antigens_from_fragments,
         antigens_from_isovar as antigens_from_isovar,
     )
-    from .isovar_fusion import (
-        IsovarFusionAntigens as IsovarFusionAntigens,
-        fusion_antigens_from_isovar as fusion_antigens_from_isovar,
-    )
     from .isovar_input import (
         load_isovar_input as load_isovar_input,
         nc_orf_antigens_from_isovar_results as nc_orf_antigens_from_isovar_results,
@@ -253,8 +249,6 @@ _LAZY_EXPORTS = {
     "AntigenDataset": (".antigen_input", "AntigenDataset"),
     "predict_antigens": (".antigen_input", "predict_antigens"),
     "HostReference": (".host_reference", "HostReference"),
-    "IsovarFusionAntigens": (".isovar_fusion", "IsovarFusionAntigens"),
-    "fusion_antigens_from_isovar": (".isovar_fusion", "fusion_antigens_from_isovar"),
     "antigens_from_fragments": (".isovar_antigens", "antigens_from_fragments"),
     "antigens_from_isovar": (".isovar_antigens", "antigens_from_isovar"),
     "load_isovar_input": (".isovar_input", "load_isovar_input"),

@@ -218,22 +218,14 @@ def _cached_antigens_catalog():
     )
 
 
-def _cached_target_selection():
-    return _cached_antigens_catalog()
-
-
-def _cached_cta_selection():
-    return _cached_antigens_catalog()
-
-
 def load_cta_selection():
     """Load OncoRef's current versioned antigen selection catalog via ``oncoref.antigens``."""
-    return _cached_cta_selection()
+    return _cached_antigens_catalog()
 
 
 def load_target_selection():
     """Load OncoRef's versioned target selection catalog via ``oncoref.antigens``."""
-    return _cached_target_selection()
+    return _cached_antigens_catalog()
 
 
 def load_selection_index(policy='cta_selection'):
