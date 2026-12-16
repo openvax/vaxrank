@@ -75,7 +75,7 @@ class VaccineConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     min_peptide_length : int
         Minimum acceptable vaccine peptide length in amino acids.
-        Default: 25
+        Default: 15
 
     max_peptide_length : int
         Maximum acceptable vaccine peptide length in amino acids.

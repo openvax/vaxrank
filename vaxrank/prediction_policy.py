@@ -6,9 +6,44 @@ from typing import Any
 
 import pandas as pd
 
+from .config.defaults import DEFAULT_CLASS1_PEPTIDE_LENGTHS
 from .processing_prediction import ProcessingPrediction
 
 logger = logging.getLogger(__name__)
+
+
+def apply_default_class1_peptide_lengths(
+    models,
+    *,
+    peptide_lengths=DEFAULT_CLASS1_PEPTIDE_LENGTHS,
+):
+    """Expand narrow 9-mer-only Class I MHC defaults to cover 8-12mers.
+
+    ``mhctools`` intentionally leaves Class I predictors at ``(9,)`` when
+    ``--mhc-peptide-lengths`` is omitted. When Vaxrank runs live Class I
+    prediction without an explicit length list, expand those single-length
+    Class I defaults to ``peptide_lengths`` intersected with each model's
+    supported ``[min_peptide_length, max_peptide_length]`` range so 8-11mers
+    and MS-validated 12-mers are scored automatically. Class II models and
+    non-MHC predictors are left untouched.
+    """
+    target_lengths = tuple(int(length) for length in peptide_lengths)
+    for model in models:
+        if getattr(model, 'mhc_class', None) != 'I':
+            continue
+        current = getattr(model, 'default_peptide_lengths', None)
+        if tuple(current or ()) != (9,):
+            continue
+        min_len = getattr(model, 'min_peptide_length', None)
+        max_len = getattr(model, 'max_peptide_length', None)
+        supported = [
+            length for length in target_lengths
+            if (min_len is None or length >= min_len)
+            and (max_len is None or length <= max_len)
+        ]
+        if supported:
+            model.default_peptide_lengths = supported
+    return models
 
 
 def configured_prediction_models(args, alleles):
@@ -34,6 +69,12 @@ def configured_prediction_models(args, alleles):
     from mhctools.cli import predictors_from_args
     models = predictors_from_args(args)
     cache_path = getattr(args, 'prediction_cache', None)
+    explicit_lengths = (
+        getattr(args, 'mhc_peptide_lengths', None)
+        or getattr(args, 'mhc_epitope_lengths', None)
+    )
+    if not explicit_lengths and not cache_path:
+        apply_default_class1_peptide_lengths(models)
     if cache_path:
         from topiary import CachedPredictor
         if len(models) != 1:

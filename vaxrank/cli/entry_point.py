@@ -2778,9 +2778,13 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
     run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config)
     if epitope_dataset is not None:
         from ..input_coverage import record_direct_coverage
-        record_direct_coverage(epitope_dataset, vaxrank_results, loaded_variants,
-                               window_selection_performed=capture_native,
-                               filter_thresholds=_lazy("filter_threshold_dict_from_args")(args))
+        record_direct_coverage(
+            epitope_dataset, vaxrank_results, loaded_variants,
+            window_selection_performed=capture_native,
+            filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
+            min_peptide_length=vaccine_config.min_peptide_length,
+            preferred_peptide_length=vaccine_config.preferred_peptide_length,
+        )
     if capture_native and epitope_dataset is not None:
         from ..construct_replay import initialize_construct_replay, capture_direct_sources
         from ..epitope_dataset import EpitopeDataset

@@ -11,7 +11,63 @@ from varcode import StructuralVariant, Variant
 
 from .antigen_report import metadata_values
 from .coding_context import coding_context_label, coding_contexts
+from .config.defaults import (
+    DEFAULT_MIN_FLANK_WARNING_AA,
+    DEFAULT_MIN_PEPTIDE_LENGTH,
+    DEFAULT_PREFERRED_PEPTIDE_LENGTH,
+)
 from .native_serialization import to_native_json
+
+
+def fragment_truncation_warnings(
+    amino_acids,
+    target_start,
+    target_end,
+    *,
+    min_peptide_length=DEFAULT_MIN_PEPTIDE_LENGTH,
+    preferred_peptide_length=DEFAULT_PREFERRED_PEPTIDE_LENGTH,
+    min_flank_aa=DEFAULT_MIN_FLANK_WARNING_AA,
+    is_frameshift=False,
+    ends_with_stop_codon=False,
+):
+    """Return diagnostics when an assembled fragment is short or flank-truncated.
+
+    Flags fragments shorter than ``min_peptide_length`` as well as RNA-assembled
+    coding fragments whose upstream or downstream flank around the mutation is
+    shorter than ``min_flank_aa`` (excluding genuine biological stop codons).
+    """
+    if not amino_acids or target_start is None or target_end is None:
+        return []
+    length = len(amino_acids)
+    start = max(0, min(int(target_start), length))
+    end = max(start, min(int(target_end), length))
+    upstream = start
+    downstream = length - end
+    warnings = []
+    if min_peptide_length is not None and length < min_peptide_length:
+        warnings.append(
+            f"Assembled fragment ({length} aa) is shorter than minimum window length "
+            f"({min_peptide_length} aa)"
+        )
+    if is_frameshift:
+        if upstream < min_flank_aa or (
+            not ends_with_stop_codon
+            and preferred_peptide_length is not None
+            and length < preferred_peptide_length
+        ):
+            warnings.append(
+                f"Short frameshift fragment ({upstream} aa upstream, {end - start} aa mutant tail; "
+                f"{length} aa total): possible RNA assembly truncation"
+            )
+    else:
+        short_upstream = upstream < min_flank_aa
+        short_downstream = (not ends_with_stop_codon) and (downstream < min_flank_aa)
+        if short_upstream or short_downstream:
+            warnings.append(
+                f"Short mutation flank ({upstream} aa upstream, {downstream} aa downstream; "
+                f"{length} aa total): possible RNA assembly truncation"
+            )
+    return warnings
 
 
 FAMILIES = {
@@ -43,7 +99,15 @@ def _source_row(source):
                     if not source.tumor_specificity.admits_construct else [])
 
 
-def ranking_coverage(dataset, reports, outcomes, ranked):
+def ranking_coverage(
+    dataset,
+    reports,
+    outcomes,
+    ranked,
+    *,
+    min_peptide_length=DEFAULT_MIN_PEPTIDE_LENGTH,
+    preferred_peptide_length=DEFAULT_PREFERRED_PEPTIDE_LENGTH,
+):
     """Describe recorded sources and current ranking without re-running a filter.
 
     Catalogs include held-out/no-prediction antigens; ranker entries include
@@ -104,7 +168,30 @@ def ranking_coverage(dataset, reports, outcomes, ranked):
                     if group in native.antigens:
                         row['admitted'] = native.antigens[group].tumor_specificity.admits_construct
                     if group in native.mutation_fragments:
-                        row['gene'] = native.mutation_fragments[group].gene_name
+                        fragment = native.mutation_fragments[group]
+                        row['gene'] = fragment.gene_name
+                        if not getattr(fragment, 'is_dna_only_fallback', False):
+                            effect = getattr(fragment, 'annotated_effect', None)
+                            is_fs = (
+                                (effect is not None and 'frameshift' in type(effect).__name__.lower())
+                                or (
+                                    fragment.mutant_amino_acid_end_offset == len(fragment.amino_acids)
+                                    and (fragment.mutant_amino_acid_end_offset - fragment.mutant_amino_acid_start_offset) > 1
+                                )
+                            )
+                            mut_warnings = fragment_truncation_warnings(
+                                fragment.amino_acids,
+                                fragment.mutant_amino_acid_start_offset,
+                                fragment.mutant_amino_acid_end_offset,
+                                min_peptide_length=min_peptide_length,
+                                preferred_peptide_length=preferred_peptide_length,
+                                is_frameshift=is_fs,
+                            )
+                            if mut_warnings:
+                                existing = row.setdefault('truncation_warnings', [])
+                                for msg in mut_warnings:
+                                    if msg not in existing:
+                                        existing.append(msg)
                     retained[key] += 1
                     target_overlap[key] += bool(epitope.is_targetable)
                 elif not native.construction_reports:
@@ -140,6 +227,9 @@ def ranking_coverage(dataset, reports, outcomes, ranked):
         else:
             row['stage'] = 'Candidate windows'
             row['reasons'] = ['No ranked window under the effective configuration']
+            for msg in row.get('truncation_warnings', ()):
+                if msg not in row['reasons']:
+                    row['reasons'].append(msg)
             if key in retained and retained[key] == 0:
                 row['reasons'].append('No retained epitope predictions')
             elif key in retained and not target_overlap[key]:
@@ -317,7 +407,8 @@ def coverage_view(coverage, source_evidence, ranked_candidates, products):
 
 
 def record_direct_coverage(dataset, results, loaded_variants, *, window_selection_performed=True,
-                           filter_thresholds=None):
+                           filter_thresholds=None, min_peptide_length=DEFAULT_MIN_PEPTIDE_LENGTH,
+                           preferred_peptide_length=DEFAULT_PREFERRED_PEPTIDE_LENGTH):
     """Retain direct VCF/BAM denominators and outcomes before native export.
 
     These are variant-record counts at the original pipeline stages, not
@@ -330,6 +421,23 @@ def record_direct_coverage(dataset, results, loaded_variants, *, window_selectio
     for row, result in zip(properties, results.isovar_results):
         row['isovar_filter_results'] = {name: bool(passed) for name, passed in
                                       getattr(result, 'filter_values', {}).items()}
+        protein = getattr(result, 'top_protein_sequence', None)
+        if protein is not None and getattr(protein, 'amino_acids', None):
+            aa = str(protein.amino_acids)
+            start = getattr(protein, 'mutation_start_idx', None)
+            end = getattr(protein, 'mutation_end_idx', None)
+            warnings = fragment_truncation_warnings(
+                aa,
+                start,
+                end,
+                min_peptide_length=min_peptide_length,
+                preferred_peptide_length=preferred_peptide_length,
+                is_frameshift=bool(getattr(protein, 'frameshift', False)),
+                ends_with_stop_codon=bool(getattr(protein, 'ends_with_stop_codon', False)),
+            )
+            if warnings:
+                row['protein_length'] = len(aa)
+                row['truncation_warnings'] = warnings
     if not window_selection_performed:
         properties = [dict(row, has_vaccine_peptide=None) for row in properties]
     processed = {result.variant for result in results.isovar_results}

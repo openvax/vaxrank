@@ -313,6 +313,7 @@ def test_global_antigen_cli_and_source_evidence_replay(
     source, native, replay = (tmp_path / name for name in ('antigens.json', 'native.tsv', 'replay.tsv'))
     AntigenDataset(records, antigen_inputs.scope).save(source)
     run_cli(['--input-antigens', str(source), '--mhc-predictor', 'random',
+             '--mhc-peptide-lengths', '9',
              '--ensembl-release', '93', '--output-epitopes', str(native),
              '--hitlist-local-evidence', '--config-text', 'epitopes.score_expr=1.0',
              '--config-text', 'epitopes.filter_expr=hitlist_ms_monoallelic > 0'])
