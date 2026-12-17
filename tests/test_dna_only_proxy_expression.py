@@ -85,8 +85,8 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
         assert eff is not None
         assert eff.short_description == "p.V600E"
 
-    # Splice outcomes under default varcode.dna AND explicit transcript_model
-    # both use Varcode 13.8 paired candidate_provenance with compact signed
+    # Splice outcomes under default varcode.dna AND direct predict_transcript_model_effect
+    # both use Varcode paired candidate_provenance with compact signed
     # coordinate runs (genomic_position_runs) rather than per-base arrays (#1006).
     splice_variant = varcode.Variant("7", 117171168, "G", "T", human_genome_grch37)
     splice_fragment = MutantProteinFragment.from_variant_dna(
@@ -106,12 +106,12 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
     assert len(splice_native) < 600_000
     assert from_native_json(splice_native, MutantProteinFragment).predicted_effect() is not None
 
-    with varcode.use_annotator("transcript_model"):
-        tm_fragment = MutantProteinFragment.from_variant_dna(
-            variant,
-            protein_sequence_length=35,
-            effects=[variant.effects().top_priority_effect()],
-        )
+    braf_tx = variant.effects().top_priority_effect().transcript
+    tm_fragment = MutantProteinFragment.from_variant_dna(
+        variant,
+        protein_sequence_length=35,
+        effects=[varcode.predict_transcript_model_effect([variant], braf_tx)],
+    )
     assert tm_fragment is not None
     tm_path = tm_fragment.dna_effect_selection["candidate_path"]
     assert tm_path and "outcomes" in tm_path[-1]
@@ -125,7 +125,7 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
     assert '"genomic_positions"' not in tm_native
     assert '"genomic_position_runs"' in tm_native
 
-    # Long transcript (TTN, >100 kb cDNA) stays compact under transcript_model
+    # Long transcript (TTN, >100 kb cDNA) stays compact under predict_transcript_model_effect
     # without per-base genomic_positions bloat (#908, #1006).
     ttn_tx = human_genome_grch37.transcript_by_id("ENST00000589042")
     ttn_cds_start = ttn_tx.start_codon_positions[0]
@@ -151,13 +151,12 @@ def test_dna_effect_selection_compacts_genomic_positions(human_genome_grch37):
         if ttn_variant is not None:
             break
     assert ttn_variant is not None, f"Could not construct TTN coding variant near {ttn_cds_start}/{ttn_ref}"
-    with varcode.use_annotator("transcript_model"):
-        ttn_eff = ttn_variant.effect_on_transcript(ttn_tx)
-        ttn_fragment = MutantProteinFragment.from_variant_dna(
-            ttn_variant,
-            protein_sequence_length=35,
-            effects=[ttn_eff],
-        )
+    ttn_eff = varcode.predict_transcript_model_effect([ttn_variant], ttn_tx)
+    ttn_fragment = MutantProteinFragment.from_variant_dna(
+        ttn_variant,
+        protein_sequence_length=35,
+        effects=[ttn_eff],
+    )
     assert ttn_fragment is not None
     ttn_keys = {k for k, _ in _walk_keys(ttn_fragment.dna_effect_selection)}
     assert "genomic_positions" not in ttn_keys

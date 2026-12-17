@@ -557,7 +557,7 @@ def test_top_collapsed_effect_fails_closed_on_unresolved_cis_haplotype(grch38):
 
 
 def test_rna_germline_refinement_preserves_unphased_het_ambiguity_and_resolves_cis(grch38):
-    """_refine_germline_effect_for_rna_result uses effect.refine() without unwrapping ambiguous candidates."""
+    """_refine_germline_effect_for_rna_result preserves ambiguous candidates and resolves cis phase."""
     somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
     het_germline = varcode.Variant("15", 90970444, "T", "C", genome=grch38)
     gc = varcode.GermlineContext.from_variants([het_germline])
@@ -582,7 +582,7 @@ def test_rna_germline_refinement_preserves_unphased_het_ambiguity_and_resolves_c
     cands = getattr(refined_unphased, "candidates", ()) or ()
     assert len(cands) == 2
 
-    # 2. When RNA proves the het germline SNP is in cis, effect.refine() resolves to the single cis outcome.
+    # 2. When RNA proves the het germline SNP is in cis, germline re-annotation resolves to the single cis outcome.
     cis_res = _fake_rna_isovar_result(
         somatic,
         gene_name="PRC1",

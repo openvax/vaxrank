@@ -177,21 +177,16 @@ def _refine_germline_effect_for_rna_result(isovar_result, germline_context):
     predicted_effect = getattr(isovar_result, "predicted_effect", None)
     predicted_tx = getattr(predicted_effect, "reference_transcript", None)
     predicted_tx_id = getattr(predicted_tx, "id", None)
-    if predicted_effect is not None and predicted_tx is not None and (
+    if predicted_tx_id and (
         not transcript_ids or predicted_tx_id in transcript_ids
     ):
-        try:
-            return predicted_effect.refine(
-                phase_resolver=resolver,
-                germline=germline_context,
-            )
-        except Exception as exc:
-            logger.debug("Germline effect.refine() failed for %s: %s", variant, exc)
-            return None
+        allowed_transcript_ids = {predicted_tx_id}
+    else:
+        allowed_transcript_ids = transcript_ids
 
     transcript_filter = (
-        (lambda t, allowed=transcript_ids: t.id in allowed)
-        if transcript_ids
+        (lambda t, allowed=allowed_transcript_ids: t.id in allowed)
+        if allowed_transcript_ids
         else None
     )
     try:
