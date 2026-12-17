@@ -314,6 +314,66 @@ def test_normalize_observation_gates_hitlist_perturbed_and_excluded_elutions():
     assert flat_none['exclusion_reasons'] == []
 
 
+def test_normalize_observation_gates_hitlist_2150_mixed_unprofiled_and_exposed_arms():
+    """Hitlist 2.150+ (#1294) separates mixed, unprofiled, and exposed arms from
+    unperturbed controls; Vaxrank must not award baseline MS boosts to them."""
+    from vaxrank.ms_lookup import normalize_observation
+
+    base = dict(
+        peptide='SIINFEKL',
+        has_ptm=False,
+        is_non_peptide_ligand=False,
+        is_potential_contaminant=False,
+        mhc_species='Homo sapiens',
+        mhc_class='I',
+        mhc_restriction=A,
+        restriction_evidence='monoallelic',
+        is_monoallelic=True,
+        pmid=33633747,
+        provenance_id='obs-2150',
+        source='iedb',
+    )
+
+    # Pooled/mixed treated+control arm is excluded even when flagged as control.
+    mixed = normalize_observation(dict(base, condition_status='mixed', is_control_arm=True))
+    assert mixed['eligible'] is False
+    assert 'mixed_condition_status' in mixed['exclusion_reasons']
+    assert 'perturbed_condition' in mixed['exclusion_reasons']
+    assert mixed['source_context']['condition_status'] == 'mixed'
+
+    # Explicitly unprofiled arm (boolean False or tri-state string 'false') is excluded;
+    # tri-state 'true' or '' remains eligible.
+    for raw_profiled in (False, 'false', 'False'):
+        unprofiled = normalize_observation(dict(base, profiled=raw_profiled))
+        assert unprofiled['eligible'] is False
+        assert 'unprofiled_arm' in unprofiled['exclusion_reasons']
+        assert unprofiled['source_context']['profiled'] == 'false'
+    assert normalize_observation(dict(base, profiled='true'))['eligible'] is True
+    assert normalize_observation(dict(base, profiled=''))['eligible'] is True
+
+    # New Hitlist 2.150+ intervention_type classes gate active exposures/mixed arms,
+    # while unperturbed_control and unresolved stay eligible.
+    for itype in ('stimulation', 'transfection', 'antigen_exposure', 'knockout', 'mixed'):
+        res = normalize_observation(dict(base, intervention_type=itype))
+        assert res['eligible'] is False, itype
+        assert 'perturbed_condition' in res['exclusion_reasons']
+        assert res['source_context']['intervention_type'] == itype
+    for benign in ('unperturbed_control', 'unresolved'):
+        assert normalize_observation(dict(base, intervention_type=benign))['eligible'] is True
+
+    # Structured exposure columns from perturbation_schema gate exposed arms, while 'none' passes.
+    exposed = normalize_observation(dict(base, antigen_exposure='OVA peptide', stimulation='LPS'))
+    assert exposed['eligible'] is False
+    assert 'perturbed_condition' in exposed['exclusion_reasons']
+    assert normalize_observation(dict(base, antigen_exposure='none', stimulation='none'))['eligible'] is True
+
+    # APM target gene paired with knockout intervention_type triggers apm_perturbed.
+    ko_apm = normalize_observation(dict(base, intervention_type='knockout', target_gene='ERAP1'))
+    assert ko_apm['eligible'] is False
+    assert 'apm_perturbed' in ko_apm['exclusion_reasons']
+    assert 'perturbed_condition' in ko_apm['exclusion_reasons']
+
+
 class _FakeEvidenceStore:
     """Minimal verified EvidenceStore test double exercising the v2 typed contract."""
 
