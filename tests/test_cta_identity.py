@@ -174,7 +174,7 @@ def test_native_identity_replay_never_queries_current_references(tmp_path, monke
         raise AssertionError("Replay queried current identity evidence")
     monkeypatch.setattr(oncoref, "resolve_gene_identity", forbidden)
     monkeypatch.setattr(oncoref, "cta_annotation_gene_identities", forbidden)
-    monkeypatch.setattr(oncoref.cta, "cta_unfiltered_gene_ids", forbidden)
+    monkeypatch.setattr("oncoref.antigens.table", forbidden)
     monkeypatch.setattr(genome, "gene_by_id", forbidden)
     monkeypatch.setattr(genome, "transcripts", forbidden)
     assert CTAExpressionResult.load(path) == result

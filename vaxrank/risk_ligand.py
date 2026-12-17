@@ -132,7 +132,7 @@ class RiskProteinSequenceSet(DataclassSerializable):
     species: str
     tissue_risk_policy_sha256: str
     hpa_source_sha256: str
-    cta_unfiltered_gene_ids_sha256: str
+    cta_source_gene_ids_sha256: str
     proteins: tuple[ResolvedRiskProtein, ...]
     coverage: ProteinResolutionCoverage
 
@@ -142,7 +142,7 @@ class RiskProteinSequenceSet(DataclassSerializable):
         for digest in (
             self.tissue_risk_policy_sha256,
             self.hpa_source_sha256,
-            self.cta_unfiltered_gene_ids_sha256,
+            self.cta_source_gene_ids_sha256,
         ):
             if not is_sha256_digest(digest):
                 raise ValueError("Risk protein provenance requires SHA-256 digests")
@@ -388,7 +388,7 @@ class RiskLigandIndexProvenance(DataclassSerializable):
     protein_resolution_policy: str
     tissue_risk_policy_sha256: str
     hpa_source_sha256: str
-    cta_unfiltered_gene_ids_sha256: str
+    cta_source_gene_ids_sha256: str
     predictor_identities: tuple[str, ...]
     cache_identity_sha256: str
 
@@ -399,7 +399,7 @@ class RiskLigandIndexProvenance(DataclassSerializable):
         for digest in (
             self.tissue_risk_policy_sha256,
             self.hpa_source_sha256,
-            self.cta_unfiltered_gene_ids_sha256,
+            self.cta_source_gene_ids_sha256,
             self.cache_identity_sha256,
         ):
             if not is_sha256_digest(digest):
@@ -527,7 +527,7 @@ def resolve_tissue_risk_protein_sequences(
 
     policy_payload = {
         "policy": asdict(tissue_risk.policy),
-        "cta_count": tissue_risk.cta_unfiltered_gene_count,
+        "cta_count": tissue_risk.cta_source_gene_count,
     }
     policy_sha256 = hashlib.sha256(json.dumps(
         policy_payload, sort_keys=True, separators=(",", ":")
@@ -539,8 +539,8 @@ def resolve_tissue_risk_protein_sequences(
         species=species,
         tissue_risk_policy_sha256=policy_sha256,
         hpa_source_sha256=tissue_risk.hpa_provenance.source_sha256,
-        cta_unfiltered_gene_ids_sha256=(
-            tissue_risk.cta_unfiltered_gene_ids_sha256
+        cta_source_gene_ids_sha256=(
+            tissue_risk.cta_source_gene_ids_sha256
         ),
         proteins=tuple(proteins),
         coverage=ProteinResolutionCoverage(
@@ -731,7 +731,7 @@ def risk_ligand_index_from_prediction_frame(
             "species": protein_sequences.species,
             "tissue_policy": protein_sequences.tissue_risk_policy_sha256,
             "hpa": protein_sequences.hpa_source_sha256,
-            "cta": protein_sequences.cta_unfiltered_gene_ids_sha256,
+            "cta": protein_sequences.cta_source_gene_ids_sha256,
             "proteins": [
                 {
                     "gene_id": protein.gene_id,
@@ -758,8 +758,8 @@ def risk_ligand_index_from_prediction_frame(
         protein_resolution_policy=protein_sequences.resolution_policy,
         tissue_risk_policy_sha256=protein_sequences.tissue_risk_policy_sha256,
         hpa_source_sha256=protein_sequences.hpa_source_sha256,
-        cta_unfiltered_gene_ids_sha256=(
-            protein_sequences.cta_unfiltered_gene_ids_sha256
+        cta_source_gene_ids_sha256=(
+            protein_sequences.cta_source_gene_ids_sha256
         ),
         predictor_identities=tuple(predictor_identities),
         cache_identity_sha256=cache_identity_sha256,

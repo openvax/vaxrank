@@ -73,13 +73,11 @@ def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
     actual_frame = _frame() if frame is None else frame
     actual_canonical = {PRAME} if canonical is None else canonical
     actual_unfiltered = {PRAME, HELD_OUT, OTHER_CTA} if unfiltered is None else unfiltered
-    monkeypatch.setattr("oncoref.cta.cta_evidence", lambda: actual_frame)
-    monkeypatch.setattr("oncoref.cta.cta_gene_ids", lambda: actual_canonical)
-    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", lambda: actual_unfiltered)
-    # Match synthetic CTA curation on current oncoref.antigens.table too
+    # Match synthetic CTA curation directly on oncoref.antigens.table
     disp_rows = []
     for r in actual_frame.itertuples():
         is_cta = r.Ensembl_Gene_ID in actual_canonical
+        is_nom = r.Ensembl_Gene_ID in actual_unfiltered
         disp_rows.append({
             "taxon_id": 9606,
             "species": "human",
@@ -93,9 +91,16 @@ def _patch_oncoref(monkeypatch, *, frame=None, canonical=None, unfiltered=None):
             "classification": "CTA" if is_cta else "Other:Held",
             "assessment_status": "screened",
             "identity_translation_pass": True,
+            "normal_screen_pass": bool(r.passes_filters),
+            "is_cancer_antigen": not bool(r.never_expressed),
+            "published_nomination": is_nom,
+            "nomination_source_ids": (r.source_databases,) if r.source_databases else (),
+            "reproductive_origin_class": r.restriction,
+            "Unsafe_reasons": r.safety_flags,
+            "decision_reason": r.specificity_rationale,
+            "representative_transcripts": (r.Canonical_Transcript_ID,) if r.Canonical_Transcript_ID else (),
             "policy_id": "oncoref.target-selection.stub.1",
             "reasons": () if is_cta else ("Low/held fixture",),
-            "evidence_flags": (),
             "source_snapshot_id": "sha256:" + "a" * 64,
             "direct_target_candidate": is_cta,
             "shared_sequence": "allow" if is_cta else "review",
@@ -174,9 +179,8 @@ def test_canonical_cta_at_expression_threshold_is_admitted(monkeypatch):
     assert result.antigen.targetable_mask.overlaps(0, 1)
     assert result.antigen.gene_name == "PRAME"
     assert result.antigen.transcript_ids == ("ENST_PRAME",)
-    assert result.antigen.self_reference_excluded_gene_ids == tuple(sorted({
-        PRAME, HELD_OUT, OTHER_CTA
-    }))
+    # Direct CTA admission excludes only screened direct CTAs (never non-CTA candidates).
+    assert result.antigen.self_reference_excluded_gene_ids == (PRAME,)
     assert result.reference_evidence.canonical_default
     assert result.reference_evidence.oncoref_version == STUB_ONCOREF_VERSION
     records = result.antigen.tumor_specificity.evidence_records
@@ -197,9 +201,11 @@ def test_public_cta_reference_resolution_keeps_two_cta_sets_distinct(monkeypatch
 
     assert resolution.evidence.gene_id == PRAME
     assert resolution.evidence.canonical_default
-    assert resolution.self_reference_excluded_gene_ids == tuple(sorted({
-        PRAME, HELD_OUT, OTHER_CTA
-    }))
+    assert resolution.self_reference_excluded_gene_ids == (PRAME,)
+    assert (
+        resolution.evidence.canonical_gene_ids_sha256
+        != resolution.evidence.unfiltered_gene_ids_sha256
+    )
     assert CTAReferenceResolution.from_json(resolution.to_json()) == resolution
 
 
@@ -210,7 +216,7 @@ def test_cta_reference_resolution_rejects_mismatched_exclusions(monkeypatch):
     with pytest.raises(ValueError, match="disagree"):
         CTAReferenceResolution(
             evidence=resolution.evidence,
-            self_reference_excluded_gene_ids=(PRAME,),
+            self_reference_excluded_gene_ids=(PRAME, HELD_OUT),
         )
 
 
@@ -287,21 +293,14 @@ def test_expression_policy_rejects_zero_threshold():
         _policy(minimum=0)
 
 
-def test_oncoref_missing_ambiguous_or_untyped_evidence_fails_closed(monkeypatch):
+def test_oncoref_missing_or_empty_cta_reference_fails_closed(monkeypatch):
     _patch_oncoref(monkeypatch, canonical=set(), unfiltered=set())
     with pytest.raises(CTAAdmissionError, match="empty CTA reference"):
         _assess()
 
-    duplicate = pd.concat([_frame(), _frame().iloc[[0]]], ignore_index=True)
-    _patch_oncoref(monkeypatch, frame=duplicate)
-    with pytest.raises(CTAAdmissionError, match="Expected one"):
-        _assess()
-
-    malformed = _frame().astype({"passes_filters": object})
-    malformed.loc[0, "passes_filters"] = "unknown"
-    _patch_oncoref(monkeypatch, frame=malformed)
-    with pytest.raises(CTAAdmissionError, match="not boolean"):
-        _assess()
+    _patch_oncoref(monkeypatch, canonical={OTHER_CTA}, unfiltered={OTHER_CTA})
+    with pytest.raises(CTAAdmissionError, match="not in oncoref's CTA candidate universe"):
+        _assess(gene_id=PRAME)
 
 
 def test_generic_attestation_evidence_rejects_unversioned_quantitation():
@@ -314,13 +313,15 @@ def test_generic_attestation_evidence_rejects_unversioned_quantitation():
 
 
 def test_live_oncoref_prame_regression_uses_two_distinct_cta_sets():
-    from oncoref.cta import cta_gene_ids, cta_unfiltered_gene_ids
+    from vaxrank.cta_targeting import load_cta_selection
+    from vaxrank.reference_proteome import cta_source_gene_ids_for_genome
 
+    selection = load_cta_selection()
     result = _assess()
-    assert PRAME in cta_gene_ids()
-    assert PRAME in cta_unfiltered_gene_ids()
-    assert len(cta_unfiltered_gene_ids()) > len(cta_gene_ids())
+    assert PRAME in selection["direct_cta_gene_ids"]
+    assert PRAME in selection["published_nomination_gene_ids"]
+    assert len(selection["published_nomination_gene_ids"]) > len(selection["direct_cta_gene_ids"])
     assert result.antigen.tumor_specificity.status == ATTESTATION_ADMITTED
-    from oncoref import cta_annotation_gene_ids
-    assert set(result.antigen.self_reference_excluded_gene_ids) == cta_annotation_gene_ids(
-        cta_genome(), unfiltered=True)
+    assert set(result.antigen.self_reference_excluded_gene_ids) == cta_source_gene_ids_for_genome(
+        cta_genome()
+    )

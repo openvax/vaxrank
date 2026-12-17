@@ -11,7 +11,6 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Optional
 
-import pandas as pd
 from serializable import DataclassSerializable
 
 from .file_digest import is_sha256_digest
@@ -243,39 +242,51 @@ class CTAAdmissionAssessment(DataclassSerializable):
 def resolve_cta_reference_evidence(
         gene_id: str, *, genome,
         annotation_reference: Optional[CTAAnnotationReference] = None) -> CTAReferenceResolution:
-    """Resolve one CTA against canonical and unfiltered oncoref facts.
+    """Resolve one CTA against OncoRef's current ``oncoref.antigens`` catalog.
 
-    ``cta_gene_ids()`` determines default target admission, while the broader
-    ``cta_unfiltered_gene_ids()`` universe determines which CTA source genes
-    are omitted from the negative self reference. Both sets and the selected
-    evidence row are fingerprinted in the returned immutable result.
+    Current direct CTA targets (``direct_cta_gene_ids``) determine default
+    admission, while published nominations remain auditable as held-out
+    candidates requiring explicit versioned override. When no explicit
+    ``annotation_reference`` is supplied, self-reference exclusions are scoped
+    to current direct CTAs (plus the evaluated candidate itself), avoiding
+    blanket exclusions of Unsafe legacy nominations.
     """
     import oncoref
-    from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
     from oncoref.version import DATA_VERSION, SOURCE_MATRIX_VERSION
+    from .cta_targeting import load_cta_selection
 
     identity = oncoref.resolve_gene_identity(gene_id, genome=genome)
     if not identity.verified or identity.canonical_gene_id is None:
         raise CTAAdmissionError(f"Unverified annotation identity for {gene_id}: {identity.status}")
     gene_id = identity.canonical_gene_id
-    annotation_reference = annotation_reference or snapshot_cta_annotation(genome, legacy=True)
+    selection = load_cta_selection()
+    canonical_ids = frozenset(
+        normalize_ensembl_gene_id(value)
+        for value in selection["direct_cta_gene_ids"]
+    )
+    published_ids = frozenset(
+        normalize_ensembl_gene_id(value)
+        for value in selection.get("published_nomination_gene_ids", ())
+    )
+    candidate_ids = canonical_ids | published_ids
+    if not canonical_ids or not candidate_ids:
+        raise CTAAdmissionError("oncoref returned an empty CTA reference set")
+    entry = selection["by_gene"].get(gene_id)
+    if entry is None or gene_id not in candidate_ids:
+        raise CTAAdmissionError(
+            f"Gene {gene_id} is not in oncoref's CTA candidate universe"
+        )
+    if annotation_reference is None:
+        annotation_reference = snapshot_cta_annotation(
+            genome, candidate_gene_ids=(canonical_ids | {gene_id})
+        )
+        unfiltered_for_digest = candidate_ids
+    else:
+        unfiltered_for_digest = frozenset(annotation_reference.canonical_candidate_gene_ids)
     if (annotation_reference.annotation_assembly != identity.annotation_assembly
             or annotation_reference.annotation_release != identity.annotation_release
             or annotation_reference.annotation_species != identity.annotation_species):
         raise CTAAdmissionError("CTA reference uses a different annotation")
-    canonical_ids = frozenset(
-        normalize_ensembl_gene_id(value) for value in cta_gene_ids()
-    )
-    unfiltered_ids = frozenset(
-        normalize_ensembl_gene_id(value)
-        for value in cta_unfiltered_gene_ids()
-    )
-    if not canonical_ids or not unfiltered_ids:
-        raise CTAAdmissionError("oncoref returned an empty CTA reference set")
-    if gene_id not in unfiltered_ids:
-        raise CTAAdmissionError(
-            f"Gene {gene_id} is not in oncoref's CTA candidate universe"
-        )
     recorded = next((r for r in annotation_reference.identities
                      if r["source_gene_id"] == identity.source_gene_id), None)
     facts = identity.as_dict()
@@ -283,58 +294,44 @@ def resolve_cta_reference_evidence(
     current_facts = {k: v for k, v in facts.items() if k != "input_gene_id"}
     if identity_digest(recorded_facts) != identity_digest(current_facts):
         raise CTAAdmissionError("CTA mapping changed since the annotation snapshot")
-    if identity_digest(sorted(unfiltered_ids)) != annotation_reference.canonical_candidate_gene_ids_sha256:
+    if gene_id not in annotation_reference.canonical_candidate_gene_ids:
         raise CTAAdmissionError("CTA canonical membership changed during admission")
-    frame = cta_evidence()
-    required = {
-        "Ensembl_Gene_ID",
-        "Symbol",
-        "passes_filters",
-        "never_expressed",
-        "specificity_status",
-        "specificity_action",
-        "specificity_source_anchor",
-        "specificity_rationale",
-        "restriction",
-        "restriction_confidence",
-        "safety_flags",
-        "source_databases",
-        "Canonical_Transcript_ID",
-    }
-    missing = required - set(frame.columns)
-    if missing:
-        raise CTAAdmissionError(
-            f"oncoref CTA evidence is missing columns: {sorted(missing)}"
-        )
-    normalized_ids = frame["Ensembl_Gene_ID"].map(normalize_ensembl_gene_id)
-    rows = frame.loc[normalized_ids == gene_id]
-    if len(rows) != 1:
-        raise CTAAdmissionError(
-            f"Expected one oncoref CTA evidence row for {gene_id}; found {len(rows)}"
-        )
-    row = rows.iloc[0]
+
+    canonical_default = gene_id in canonical_ids
+    rep_tids = sorted({
+        str(tid).split(".", 1)[0]
+        for tid in (entry.get("representative_transcripts") or ())
+        if str(tid).strip()
+    })
+    canonical_transcript_id = rep_tids[0] if rep_tids else ""
+    passes_filters = bool(entry.get("normal_screen_pass", entry.get("category") != "Unsafe"))
+    never_expressed = not bool(
+        entry.get("is_cancer_antigen", entry.get("category") in {"CTA", "Cancer Antigen only"})
+    )
+    restriction = (
+        entry.get("reproductive_origin_class")
+        or entry.get("home_tissue")
+        or entry.get("category")
+        or ""
+    )
     row_payload = {
-        column: "" if pd.isna(row[column]) else str(row[column])
-        for column in sorted(required)
+        "Ensembl_Gene_ID": gene_id,
+        "Symbol": entry.get("protein_group_label") or "",
+        "passes_filters": str(passes_filters),
+        "never_expressed": str(never_expressed),
+        "specificity_status": entry.get("classification") or entry.get("category") or "",
+        "specificity_action": "include_default" if canonical_default else "exclude_default",
+        "specificity_source_anchor": entry.get("policy_id") or selection.get("policy_id") or "",
+        "specificity_rationale": entry.get("decision_reason") or "",
+        "restriction": restriction,
+        "restriction_confidence": entry.get("assessment_status") or "",
+        "safety_flags": entry.get("unsafe_reasons") or "",
+        "source_databases": ";".join(entry.get("nomination_source_ids") or ()),
+        "Canonical_Transcript_ID": canonical_transcript_id,
     }
-    boolean_values = {}
-    for column in ("passes_filters", "never_expressed"):
-        value = row[column]
-        if isinstance(value, bool):
-            boolean_values[column] = value
-        elif value in (0, 1):
-            boolean_values[column] = bool(value)
-        elif row_payload[column].strip().casefold() in {"true", "false"}:
-            boolean_values[column] = (
-                row_payload[column].strip().casefold() == "true"
-            )
-        else:
-            raise CTAAdmissionError(
-                f"oncoref CTA {column} is not boolean"
-            )
     fingerprint_payloads = {
         "canonical": sorted(canonical_ids),
-        "unfiltered": sorted(unfiltered_ids),
+        "unfiltered": sorted(unfiltered_for_digest),
         "source_row": row_payload,
     }
     fingerprints = {
@@ -348,10 +345,10 @@ def resolve_cta_reference_evidence(
     evidence = CTAReferenceEvidence(
         gene_id=gene_id,
         gene_name=row_payload["Symbol"],
-        canonical_default=gene_id in canonical_ids,
+        canonical_default=canonical_default,
         unfiltered_candidate=True,
-        passes_filters=boolean_values["passes_filters"],
-        never_expressed=boolean_values["never_expressed"],
+        passes_filters=passes_filters,
+        never_expressed=never_expressed,
         specificity_status=row_payload["specificity_status"],
         specificity_action=row_payload["specificity_action"],
         specificity_source_anchor=row_payload["specificity_source_anchor"],
@@ -441,7 +438,7 @@ def assess_cta_antigen(
 
     reference_record = TumorSpecificityEvidence(
         evidence_kind="oncoref_cta_membership",
-        evidence_source="oncoref.cta",
+        evidence_source="oncoref.antigens",
         evidence_version=reference.oncoref_version,
         subject_id=gene_id,
         passed=reference.canonical_default,
@@ -501,7 +498,7 @@ def assess_cta_antigen(
         tumor_specificity=TumorSpecificityAttestation(
             status=status,
             evidence_kind="oncoref_cta_and_patient_tumor_expression",
-            evidence_source="oncoref.cta plus patient tumor expression",
+            evidence_source="oncoref.antigens plus patient tumor expression",
             evidence_version=reference.oncoref_version,
             patient_specific=True,
             rationale_code=rationale_code,

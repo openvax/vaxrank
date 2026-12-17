@@ -623,7 +623,7 @@ class AntigenSafetyAssessment(DataclassSerializable):
                     self.risk_index_provenance.hpa_source_sha256
                 ),
                 "risk_index_cta_gene_set_sha256": (
-                    self.risk_index_provenance.cta_unfiltered_gene_ids_sha256
+                    self.risk_index_provenance.cta_source_gene_ids_sha256
                 ),
             }
             if not assessment.nearest_hits:

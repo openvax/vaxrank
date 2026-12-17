@@ -75,12 +75,27 @@ def _clean_text(raw):
     return '' if text.lower() == 'nan' else text
 
 
-@lru_cache(maxsize=1)
-def _cached_antigens_catalog():
+def _clean_bool(raw, default=False):
+    if raw is None or (isinstance(raw, float) and math.isnan(raw)):
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and raw in (0, 1):
+        return bool(raw)
+    text = str(raw).strip().lower()
+    if text in ('true', '1', 'yes'):
+        return True
+    if text in ('false', '0', 'no', '', 'nan'):
+        return False
+    return default
+
+
+@lru_cache(maxsize=8)
+def _cached_antigens_catalog(species='human'):
     from importlib.metadata import version
     from oncoref import antigens, target_selection
 
-    frame = antigens.table('all', species='human')
+    frame = antigens.table('all', species=species)
     defn = target_selection.definition() if hasattr(target_selection, 'definition') else {}
     meta = target_selection.metadata() if hasattr(target_selection, 'metadata') else {}
     default_policy_id = _clean_text(
@@ -104,6 +119,7 @@ def _cached_antigens_catalog():
     reference_ids = set()
     snapshot_ids = set()
     by_gene = {}
+    published_nomination_gene_ids = set()
     for row in frame.to_dict(orient='records'):
         category = _clean_text(row.get('category')) or 'Unassessed'
         subtype = _clean_text(row.get('subtype'))
@@ -170,6 +186,14 @@ def _cached_antigens_catalog():
             g.split('.')[0]
             for g in _parse_str_list(row.get('member_gene_ids') or row.get('gene_ids'))
         )
+        published_nomination = _clean_bool(row.get('published_nomination'), default=False)
+        normal_screen_pass = _clean_bool(
+            row.get('normal_screen_pass'), default=(category != 'Unsafe')
+        )
+        is_cancer_antigen = _clean_bool(
+            row.get('is_cancer_antigen'),
+            default=(category in {'CTA', 'Cancer Antigen only'}),
+        )
         entry = dict(
             entity_id=_clean_text(row.get('entity_id')),
             protein_group_label=_clean_text(row.get('protein_group_label') or row.get('label')),
@@ -180,7 +204,6 @@ def _cached_antigens_catalog():
             assessment_status=assessment_status,
             decision_reason=decision_reason,
             reasons=reasons,
-            evidence_flags=_parse_str_list(row.get('evidence_flags')),
             cta_tier=_clean_text(row.get('cta_tier')),
             direct_target_candidate=direct_target,
             shared_sequence=shared_sequence,
@@ -188,6 +211,13 @@ def _cached_antigens_catalog():
             role_policy_id=role_policy_id,
             reference_id=reference_id,
             source_snapshot_id=snapshot_id,
+            published_nomination=published_nomination,
+            nomination_source_ids=_parse_str_list(row.get('nomination_source_ids')),
+            normal_screen_pass=normal_screen_pass,
+            is_cancer_antigen=is_cancer_antigen,
+            unsafe_reasons=_clean_text(row.get('Unsafe_reasons') or row.get('unsafe_reasons')),
+            reproductive_origin_class=_clean_text(row.get('reproductive_origin_class')),
+            home_tissue=_clean_text(row.get('home_tissue')),
             representative_sequence_sha256s=frozenset(
                 _parse_str_list(row.get('representative_sequence_sha256s'))
             ),
@@ -196,6 +226,8 @@ def _cached_antigens_catalog():
             ),
         )
         for canonical in gene_ids:
+            if published_nomination:
+                published_nomination_gene_ids.add(canonical)
             prior = by_gene.get(canonical)
             if prior is None or _CATEGORY_PRIORITY.get(category, 3) > _CATEGORY_PRIORITY.get(prior['category'], 3):
                 by_gene[canonical] = entry
@@ -207,6 +239,7 @@ def _cached_antigens_catalog():
         and entry['shared_sequence'] == 'allow'
     )
     return dict(
+        species=species,
         selection_policy='cta_selection',
         policy_id=sorted(policy_ids)[0] if len(policy_ids) == 1 else ';'.join(sorted(policy_ids)),
         role_policy_id=sorted(role_policy_ids)[0] if len(role_policy_ids) == 1 else ';'.join(sorted(role_policy_ids)),
@@ -215,25 +248,26 @@ def _cached_antigens_catalog():
         oncoref_version=version('oncoref'),
         by_gene=by_gene,
         direct_cta_gene_ids=direct_cta_gene_ids,
+        published_nomination_gene_ids=frozenset(published_nomination_gene_ids),
     )
 
 
-def load_cta_selection():
+def load_cta_selection(species='human'):
     """Load OncoRef's current versioned antigen selection catalog via ``oncoref.antigens``."""
-    return _cached_antigens_catalog()
+    return _cached_antigens_catalog(species=species)
 
 
-def load_target_selection():
+def load_target_selection(species='human'):
     """Load OncoRef's versioned target selection catalog via ``oncoref.antigens``."""
-    return _cached_antigens_catalog()
+    return _cached_antigens_catalog(species=species)
 
 
-def load_selection_index(policy='cta_selection'):
+def load_selection_index(policy='cta_selection', *, species='human'):
     """Return the versioned OncoRef selection catalog for a named current policy."""
     if policy == 'cta_selection':
-        return load_cta_selection()
+        return load_cta_selection(species=species)
     if policy in TARGET_SELECTION_POLICIES:
-        ts = load_target_selection()
+        ts = load_target_selection(species=species)
         allowed = _allowed_target_selection_categories(policy)
         direct_ids = frozenset(
             gene_id for gene_id, entry in ts['by_gene'].items()
@@ -501,11 +535,23 @@ def admit_expression(path, contract, policy, bundle, scope, *, target_policy=Non
             transcripts = tuple(sorted({o['transcript_id'] for _, o in origins}))
             proteins = tuple(sorted({r['record_id'] for r, _ in origins}))
             sequence = record['sequence']
-            # Qualified full representatives must be contiguous AA20 records.
+            # Qualified full representatives must span one contiguous valid
+            # segment (no X/* interruptions). OncoRef>=1.67 AA21 bundles keep
+            # selenocysteine (U) inside valid_segments; hold out non-AA20
+            # representatives cleanly so AA20-only MHC predictors never fail.
             complete = (len(record['valid_segments']) == 1 and record['valid_segments'][0]['start'] == 0
                         and record['valid_segments'][0]['end'] == len(sequence))
             if not complete:
                 raise ValueError('OncoRef allowed a representative with interrupted sequence')
+            from .amino_acids import has_only_standard_amino_acids
+            if not has_only_standard_amino_acids(sequence):
+                decisions.append(CTAExpressionDecision(
+                    identifier, float(value) if measured else None,
+                    gene_id=gene_id, gene_name=occurrence.get('gene_name') or '',
+                    transcript_id=';'.join(transcripts),
+                    status='noncanonical_protein_sequence',
+                ))
+                continue
             admitted = measured and value >= policy.min_tumor_expression
             ts_entry = ts['by_gene'].get(gene_id.split('.')[0]) if ts is not None else None
             source_metadata = (('oncoref_sequence_bundle', bundle.identity),)

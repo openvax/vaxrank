@@ -88,8 +88,8 @@ def test_default_policy_is_resolved_from_oncoref_not_copied():
 
 def test_medium_high_reliability_rule_and_uncertainty_counts(monkeypatch):
     monkeypatch.setattr(
-        "oncoref.cta.cta_unfiltered_gene_ids",
-        lambda: {PRAME_GENE_ID, "ENSG_OTHER_CTA"},
+        "vaxrank.reference_proteome.oncoref_cta_source_gene_ids",
+        lambda: frozenset({PRAME_GENE_ID, "ENSG_OTHER_CTA"}),
     )
     result = derive_tissue_risk_proteins(
         hpa_frame=_frame(),
@@ -104,7 +104,7 @@ def test_medium_high_reliability_rule_and_uncertainty_counts(monkeypatch):
         "heart", "lung"
     }
     assert result.excluded_cta_source_gene_ids == (PRAME_GENE_ID,)
-    assert result.cta_unfiltered_gene_count == 2
+    assert result.cta_source_gene_count == 2
     assert result.coverage.total_rows == 10
     assert result.coverage.selected_tissue_rows == 9
     assert result.coverage.missing_gene_id_rows == 1
@@ -122,15 +122,40 @@ def test_medium_high_reliability_rule_and_uncertainty_counts(monkeypatch):
     }
 
 
-def test_prame_is_in_pinned_oncoref_unfiltered_cta_universe():
-    from oncoref.cta import cta_unfiltered_gene_ids
+def test_real_oncoref_excludes_prame_but_retains_legacy_unsafe_candidates_in_ihc_risk():
+    """#1104 safety regression: tissue_risk must exclude only screened direct
+    CTAs (e.g. PRAME), never legacy-unfiltered Unsafe genes like MAGEA3,
+    IGF2BP1, BIRC5, or HORMAD1."""
+    from vaxrank.reference_proteome import oncoref_cta_source_gene_ids
 
-    assert PRAME_GENE_ID in cta_unfiltered_gene_ids()
+    direct_ctas = oncoref_cta_source_gene_ids()
+    assert PRAME_GENE_ID in direct_ctas
+    legacy_unsafe = {
+        "ENSG00000221867": "MAGEA3",
+        "ENSG00000159217": "IGF2BP1",
+        "ENSG00000089685": "BIRC5",
+        "ENSG00000143452": "HORMAD1",
+    }
+    assert not (set(legacy_unsafe) & direct_ctas)
+
+    rows = [[PRAME_GENE_ID, "PRAME", "lung", "pneumocytes", "High", "Enhanced"]]
+    for gid, sym in legacy_unsafe.items():
+        rows.append([gid, sym, "heart muscle", "cardiomyocytes", "High", "Enhanced"])
+    frame = pd.DataFrame(
+        rows,
+        columns=["Gene", "Gene name", "Tissue", "Cell type", "Level", "Reliability"],
+    )
+    result = derive_tissue_risk_proteins(hpa_frame=frame, provenance=_provenance())
+    retained_ids = {protein.gene_id for protein in result.proteins}
+    assert PRAME_GENE_ID not in retained_ids
+    assert result.excluded_cta_source_gene_ids == (PRAME_GENE_ID,)
+    assert retained_ids == set(legacy_unsafe)
 
 
 def test_custom_group_names_still_resolve_through_oncoref(monkeypatch):
     monkeypatch.setattr(
-        "oncoref.cta.cta_unfiltered_gene_ids", lambda: {"ENSG_CTA"}
+        "vaxrank.reference_proteome.oncoref_cta_source_gene_ids",
+        lambda: frozenset({"ENSG_CTA"}),
     )
     result = derive_tissue_risk_proteins(
         hpa_frame=_frame(),
@@ -145,7 +170,8 @@ def test_custom_group_names_still_resolve_through_oncoref(monkeypatch):
 
 def test_hpa_schema_and_conflicting_gene_symbols_fail_closed(monkeypatch):
     monkeypatch.setattr(
-        "oncoref.cta.cta_unfiltered_gene_ids", lambda: {"ENSG_CTA"}
+        "vaxrank.reference_proteome.oncoref_cta_source_gene_ids",
+        lambda: frozenset({"ENSG_CTA"}),
     )
     with pytest.raises(TissueRiskDerivationError, match="missing columns"):
         derive_tissue_risk_proteins(
@@ -224,7 +250,10 @@ def test_build_hpa_provenance_never_calls_unverified_data_verified(
 
 
 def test_empty_cta_universe_is_rejected_as_unsafe_dependency_state(monkeypatch):
-    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", lambda: set())
+    monkeypatch.setattr(
+        "vaxrank.reference_proteome.oncoref_cta_source_gene_ids",
+        lambda: frozenset(),
+    )
     with pytest.raises(ValueError, match="cannot be empty"):
         derive_tissue_risk_proteins(
             hpa_frame=_frame(),

@@ -233,8 +233,7 @@ def test_replay_keeps_policies_decisions_and_sources_without_upstream_reads(tmp_
     (tmp_path / "expression.tsv").unlink()
     def forbidden(*args, **kwargs):
         raise AssertionError("Saved admission must not query upstream")
-    monkeypatch.setattr("oncoref.cta.cta_evidence", forbidden)
-    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", forbidden)
+    monkeypatch.setattr("oncoref.antigens.table", forbidden)
     genome.transcript_by_id = forbidden
     reloaded = CTAExpressionResult.load(saved)
     assert reloaded == result
