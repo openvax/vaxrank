@@ -42,9 +42,15 @@ def reconstruct_selection(inputs, variant_id, length=25, flags=(), variant=None)
     config = VaccineConfig(preferred_peptide_length=length,
                            min_peptide_length=length, max_peptide_length=length)
     bam_path = DATA / "isovar" / case["bam"]
+    # Pin pre-1.122 flank base quality (0) unless overridden so the frozen
+    # offline NetMHCpan-4.2 cache (fallback=None) matches its recorded contexts
+    # exactly under isovar>=1.122.0 (see openvax/isovar#834).
+    effective_flags = list(flags)
+    if "--min-flank-base-quality" not in effective_flags:
+        effective_flags = ["--min-flank-base-quality", "0", *effective_flags]
     args = make_vaxrank_arg_parser().parse_args([
         "--vcf", "unused", "--bam", str(bam_path), "--mhc-predictor", "random",
-        "--mhc-alleles", "HLA-B*27:05", *flags])
+        "--mhc-alleles", "HLA-B*27:05", *effective_flags])
     resolve_isovar_args(args, config, {})
     with pysam.AlignmentFile(str(bam_path)) as bam:
         result, = run_isovar(

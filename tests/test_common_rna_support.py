@@ -143,7 +143,7 @@ def test_common_rna_cli_prediction_report_and_offline_replay(tmp_path, monkeypat
         raise AssertionError('Replay must use captured evidence')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', no_prediction)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(replay),
+    run_cli(['--external-input', str(native), '--output-dir', str(replay),
              '--pdf-backend', 'weasyprint', '--no-processing-aware-annotation'])
     assert (output / 'manifest.json').read_bytes() == (replay / 'manifest.json').read_bytes()
 

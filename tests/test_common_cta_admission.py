@@ -325,7 +325,7 @@ def test_common_manifest_native_constructs_and_offline_replay(
     monkeypatch.setattr('oncoref.species_antigens.cta_snapshot', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(output / 'native.tsv'), '--output-dir', str(replay),
+    run_cli(['--external-input', str(output / 'native.tsv'), '--output-dir', str(replay),
              '--pdf-backend', 'weasyprint', '--no-processing-aware-annotation'])
     fastas = list(output.glob('*.fasta'))
     assert fastas

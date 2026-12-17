@@ -134,7 +134,7 @@ def test_viral_source_keeps_human_host_through_design_and_offline_replay(
     monkeypatch.setattr('pyensembl.Genome.download', forbidden)
     monkeypatch.setattr('pyensembl.Genome.transcripts', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(output / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(output / 'candidate_predictions.tsv'),
              '--output-dir', str(replay), '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint'])
     for original in output.glob('*.fasta'):
         assert original.read_bytes() == (replay / original.name).read_bytes()
@@ -458,12 +458,12 @@ def test_legacy_native_species_columns_validate_before_replay(tmp_path, suffix, 
 def test_legacy_native_sparse_numeric_aliases_through_cli(tmp_path, suffix):
     path = write_legacy_species_table(tmp_path, suffix, True, host_species=10090, mhc_species=9606)
     saved = tmp_path / 'cli.tsv'
-    run_cli(['--input-epitopes', str(path), '--output-epitopes', str(saved),
+    run_cli(['--external-input', str(path), '--output-epitopes', str(saved),
              '--no-processing-aware-annotation'])
     scope = EpitopeDataset.load(saved).provenance[0].scope
     assert scope == InputScope(host_taxon_id=10090, mhc_species='human')
     replay = tmp_path / 'replay.tsv'
-    run_cli(['--input-epitopes', str(saved), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(saved), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     assert EpitopeDataset.load(replay).provenance[0].scope == scope
 
@@ -569,7 +569,7 @@ def test_pooled_native_species_cli_export_and_replay(tmp_path):
     run_cli(['--input-manifest', str(manifest), '--output-epitopes', str(saved),
              '--no-processing-aware-annotation'])
     replay = tmp_path / 'replay.tsv'
-    run_cli(['--input-epitopes', str(saved), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(saved), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     original, restored = EpitopeDataset.load(saved), EpitopeDataset.load(replay)
     assert len(original.provenance) == 2

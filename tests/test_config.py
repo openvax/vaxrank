@@ -1545,7 +1545,7 @@ peptide:
         coalesce_config_value, construct_config_for_modality,
     )
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--output-csv', '/dev/null',
         '--config', str(cfg),
     ])
@@ -1562,7 +1562,7 @@ peptide:
 
     # Now run with an explicit CLI override; CLI wins
     args2 = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--output-csv', '/dev/null',
         '--config', str(cfg),
         '--peptide-linker', 'EAAAK',
@@ -1574,7 +1574,7 @@ peptide:
     # Explicit defaults also win, including converted strings and long
     # abbreviations with an attached value.
     args3 = parse_vaxrank_args([
-        '--input-lens', '/dev/null', '--output-csv', '/dev/null',
+        '--external-input', '/dev/null', '--output-csv', '/dev/null',
         '--config', str(cfg), '--peptide-linker', 'G4Sx3',
         '--mrna-poly-a-len=120',
     ])

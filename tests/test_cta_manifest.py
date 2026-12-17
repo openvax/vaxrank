@@ -126,7 +126,7 @@ def test_cta_viral_and_saved_mutation_share_design_and_replay(inputs, tmp_path, 
     monkeypatch.setattr('vaxrank.cta_input.admit_cta_expression', forbidden)
     monkeypatch.setattr('vaxrank.cta_input.load_hitlist_bundle', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(output / 'native.tsv'), '--output-dir', str(replay),
+    run_cli(['--external-input', str(output / 'native.tsv'), '--output-dir', str(replay),
              '--pdf-backend', 'weasyprint', '--no-processing-aware-annotation'])
     for fasta in output.glob('*.fasta'):
         assert fasta.read_bytes() == (replay / fasta.name).read_bytes()

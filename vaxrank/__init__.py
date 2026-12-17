@@ -379,6 +379,9 @@ _LAZY_EXPORTS = {
     "to_proteome": (".proteome", "to_proteome"),
     "RNAFeatureEvidence": (".rna_support", "RNAFeatureEvidence"),
     "rollup_transcript_tpm_to_gene": (".proxy_expression", "rollup_transcript_tpm_to_gene"),
+    "antigens_from_fusions": (".fusion_input", "antigens_from_fusions"),
+    "load_fusion_input": (".fusion_input", "load_fusion_input"),
+    "detect_external_input_format": (".external_rescoring", "detect_external_input_format"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]

@@ -61,7 +61,7 @@ def test_length_exclusions_report_and_replay_offline(tmp_path, monkeypatch):
     source = tmp_path / 'mixed.tsv'
     mixed_source_table(source)
     out = tmp_path / 'design'
-    run_cli(['--input-topiary', str(source), '--output-dir', str(out),
+    run_cli(['--external-input', str(source), '--output-dir', str(out),
         '--output-ascii-report', str(out / 'review.txt'),
         '--output-html-report', str(out / 'review.html'),
         '--no-processing-aware-annotation', '--mrna-no-optimize-linkers',
@@ -79,7 +79,7 @@ def test_length_exclusions_report_and_replay_offline(tmp_path, monkeypatch):
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
     source.unlink()
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(replay),
+    run_cli(['--external-input', str(native), '--output-dir', str(replay),
         '--output-ascii-report', str(replay / 'review.txt'), '--no-processing-aware-annotation'])
     assert 'limit 1 nt' in (replay / 'review.txt').read_text()
     replayed = EpitopeDataset.load(replay / 'candidate_predictions.tsv')

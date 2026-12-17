@@ -78,8 +78,8 @@ READERS = {
     "epitopes": partial(read_epitope_report, source_format="epitopes"),
     "exacto": read_exacto_report,
 }
-INPUT_FORMATS = (*READERS, 'antigens', 'cta_expression', 'isovar')
-SEQUENCE_FORMATS = ('antigens', 'cta_expression', 'isovar')
+INPUT_FORMATS = (*READERS, 'antigens', 'cta_expression', 'isovar', 'fusions')
+SEQUENCE_FORMATS = ('antigens', 'cta_expression', 'isovar', 'fusions')
 
 # Map Topiary's canonical ExternalSource policies (keep / augment / rescore)
 # onto Vaxrank's internal prediction modes (input / additive / fresh) so both
@@ -109,6 +109,105 @@ def normalize_external_prediction_mode(mode):
     return normalized
 
 
+def detect_external_input_format(path):
+    """Auto-detect the input format of *path* across external reports and sequence files.
+
+    Recognizes:
+    - Vaxrank native epitope evidence TSV/CSV (enriched ``vaxrank.epitope_dataset.v1``
+      and legacy flat native tables, ``"epitopes"``)
+    - Vaxrank native antigen JSON (``"antigens"``)
+    - Isovar candidate-set / request JSON (``"isovar"``)
+    - LENS, pVACseq, Exacto, and Topiary prediction tables via
+      :func:`topiary.detect_external_source_format`
+    - Arriba, STAR-Fusion, generic / pVACfuse / INTEGRATE TSVs, and Isovar
+      fusion JSON via :func:`topiary.detect_fusion_format` (``"fusions"``)
+    """
+    import csv
+    import gzip
+    from topiary import detect_external_source_format, detect_fusion_format
+    from .antigen_input import ANTIGEN_DATASET_SCHEMA
+    from .epitope_dataset import DATASET_SCHEMA
+    from .epitope_io import NATIVE_EPITOPE_COLUMN
+    from .isovar_antigens import is_isovar_result_document
+    from .isovar_input import ISOVAR_INPUT_SCHEMA
+
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise ValueError(f"Input file not found: {path}")
+
+    with file_path.open('rb') as raw_fh:
+        magic = raw_fh.read(2)
+    is_gz = magic == b'\x1f\x8b'
+    opener = gzip.open if is_gz else open
+
+    header_line = ''
+    with opener(file_path, 'rt', encoding='utf-8', errors='replace') as fh:
+        first_line = fh.readline()
+        stripped_first = first_line.lstrip()
+        if stripped_first.startswith(('{', '[')):
+            full_text = first_line + fh.read()
+            try:
+                doc = json.loads(full_text)
+            except json.JSONDecodeError:
+                doc = None
+            if isinstance(doc, dict):
+                schema = doc.get('schema')
+                if schema == ANTIGEN_DATASET_SCHEMA:
+                    return 'antigens'
+                if schema == ISOVAR_INPUT_SCHEMA or is_isovar_result_document(doc):
+                    return 'isovar'
+            try:
+                detect_fusion_format(file_path)
+                return 'fusions'
+            except ValueError:
+                pass
+            raise ValueError(
+                f"Could not detect JSON input format for {path}; expected "
+                f"{ANTIGEN_DATASET_SCHEMA}, {ISOVAR_INPUT_SCHEMA}, Isovar result, or fusion JSON."
+            )
+
+        line = first_line
+        while line:
+            if line.startswith('#'):
+                if DATASET_SCHEMA in line:
+                    return 'epitopes'
+                line = fh.readline()
+                continue
+            header_line = line.strip()
+            break
+
+    header_cols: set[str] = set()
+    if header_line:
+        sep = '\t' if '\t' in header_line else ','
+        header_cols = {col.strip() for col in next(csv.reader([header_line], delimiter=sep))}
+        if NATIVE_EPITOPE_COLUMN in header_cols:
+            return 'epitopes'
+        if (
+            'allele' in header_cols
+            and 'peptide_sequence' in header_cols
+            and bool(header_cols & {
+                'overlaps_mutation', 'overlaps_targetable', 'occurs_in_reference',
+                'source_class', 'prediction_kind', 'ic50',
+            })
+        ):
+            return 'epitopes'
+
+    try:
+        return detect_external_source_format(file_path)
+    except ValueError as ext_error:
+        # Never misclassify MHC prediction tables as generic fusion tables.
+        lower_cols = {c.lower() for c in header_cols}
+        if not (lower_cols & {'allele', 'prediction_id', 'ic50', 'percentile_rank'}):
+            try:
+                detect_fusion_format(file_path)
+                return 'fusions'
+            except ValueError:
+                pass
+        raise ValueError(
+            f"Could not detect input format for {path}: {ext_error}"
+        ) from ext_error
+
+
 def read_external_report(
     path,
     *,
@@ -120,12 +219,10 @@ def read_external_report(
     """Load a LENS, pVACseq, Exacto, Topiary, or Vaxrank report via one entry point.
 
     When ``source_format`` is omitted, format auto-detection delegates to
-    :func:`topiary.detect_external_source_format` (handling LENS, pVACseq,
-    and Exacto TSVs uniformly).
+    :func:`detect_external_input_format` (handling Vaxrank native epitopes,
+    LENS, pVACseq, Exacto, and Topiary tables uniformly).
     """
-    from topiary import detect_external_source_format
-
-    fmt = source_format or detect_external_source_format(path)
+    fmt = source_format or detect_external_input_format(path)
     if fmt not in READERS:
         raise ValueError(f"Unsupported external report format: {fmt!r}")
     kwargs = {'score_epitopes': score_epitopes}
@@ -136,31 +233,70 @@ def read_external_report(
     return READERS[fmt](path, **kwargs)
 
 
+def _has_cta_cli_options(args):
+    cta_attrs = (
+        'cta_expression_level', 'cta_id_column', 'cta_value_column',
+        'cta_expression_unit', 'cta_sample_id', 'cta_expression_source',
+        'cta_expression_version', 'cta_expression_assay', 'cta_min_expression',
+        'hitlist_evidence_bundle', 'output_cta_admission',
+    )
+    return any(getattr(args, name, None) is not None for name in cta_attrs)
+
+
+def cta_gene_expression_path(args):
+    """Return the standalone CTA expression table path if ``--gene-expression`` targets CTAs."""
+    gene_expr = getattr(args, 'gene_expression', None)
+    if not gene_expr:
+        return None
+    has_direct = any(
+        getattr(args, name, None)
+        for name in ('vcf', 'maf', 'variant', 'json_variants', 'bam')
+    )
+    has_other_seq = bool(getattr(args, 'fusions', None))
+    if _has_cta_cli_options(args):
+        return gene_expr
+    if not has_direct and not has_other_seq:
+        return gene_expr
+    return None
+
+
 def external_inputs(args):
     """Return ordered, validated (format, path) pairs from CLI arguments."""
     return [(fmt, path) for fmt, path, _ in external_input_specs(args)]
 
 
 def external_input_specs(args):
-    """Resolve a manifest or the existing single-report flags."""
+    """Resolve a manifest or the harmonized external/sequence input flags."""
     from .input_scope import species_scope_from_args, with_species_declarations
     species_scope = species_scope_from_args(args)
-    inputs = [(fmt, getattr(args, 'input_' + fmt)) for fmt in INPUT_FORMATS
-              if getattr(args, 'input_' + fmt, None)]
+    inputs = []
+    if getattr(args, 'input_antigens', None):
+        raw_antigens = args.input_antigens
+        for p in ([raw_antigens] if isinstance(raw_antigens, str) else raw_antigens):
+            inputs.append(('antigens', p))
+    if getattr(args, 'input_isovar', None):
+        raw_isovar = args.input_isovar
+        for p in ([raw_isovar] if isinstance(raw_isovar, str) else raw_isovar):
+            inputs.append(('isovar', p))
+    if getattr(args, 'fusions', None):
+        raw_fusions = args.fusions
+        for p in ([raw_fusions] if isinstance(raw_fusions, str) else raw_fusions):
+            inputs.append(('fusions', p))
+    cta_expr_path = cta_gene_expression_path(args)
+    if cta_expr_path:
+        inputs.append(('cta_expression', cta_expr_path))
     for value in getattr(args, 'external_input', None) or ():
         fmt, sep, path = value.partition('=')
         if not sep:
-            # Bare path (or auto=PATH): detect LENS / pVACseq / Exacto via Topiary.
-            from topiary import detect_external_source_format
+            # Bare path: auto-detect LENS, pVACseq, Exacto, Topiary, native epitopes, fusions, etc.
             candidate = Path(value)
             if not candidate.is_file():
-                raise ValueError("--external-input requires " + ", ".join(fmt + "=PATH" for fmt in INPUT_FORMATS))
-            fmt, path = detect_external_source_format(candidate), value
+                raise ValueError("--external-input requires a valid file path or " + ", ".join(fmt + "=PATH" for fmt in INPUT_FORMATS))
+            fmt, path = detect_external_input_format(candidate), value
         elif fmt == 'auto' and path:
-            from topiary import detect_external_source_format
-            fmt = detect_external_source_format(path)
+            fmt = detect_external_input_format(path)
         elif fmt == 'cta_expression':
-            raise ValueError('CTA expression contracts require --input-manifest or --input-cta-expression')
+            raise ValueError('CTA expression contracts require --input-manifest or --gene-expression with --cta-* options')
         elif fmt not in INPUT_FORMATS or not path:
             raise ValueError("--external-input requires " + ", ".join(fmt + "=PATH" for fmt in INPUT_FORMATS))
         inputs.append((fmt, path))
@@ -187,6 +323,19 @@ def external_input_specs(args):
                 patient_id=getattr(args, 'output_patient_id', None) or getattr(args, 'cta_sample_id', None),
                 sample_id=getattr(args, 'cta_sample_id', None),
                 cta_expression=cta_options_from_args(args))
+        elif fmt == 'fusions':
+            fusion_opts = {}
+            if getattr(args, 'min_fusion_reads', None) is not None:
+                fusion_opts['min_supporting_reads'] = int(args.min_fusion_reads)
+            if getattr(args, 'fusion_padding', None) is not None:
+                fusion_opts['padding_around_junction'] = int(args.fusion_padding)
+            stem = Path(path).stem
+            patient_id = getattr(args, 'output_patient_id', None) or 'patient'
+            declarations = dict(
+                patient_id=patient_id,
+                sample_id=stem,
+                **({'fusions': fusion_opts} if fusion_opts else {}),
+            )
         specs.append((fmt, path, with_species_declarations(declarations, species_scope, path)))
     if getattr(args, 'host_reference', None) is not None:
         for _, _, scope in specs:
@@ -513,7 +662,8 @@ def _observed_alleles(report):
 def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, alleles=(),
                  antigen_predictor_factory=None, antigen_alleles=(), epitope_config=None,
                  prepared_reports=(), cta_admission_writer=None, host_reference=None,
-                 isovar_sources=None, patient_backgrounds=None, validation_provenance=()):
+                 isovar_sources=None, patient_backgrounds=None, validation_provenance=(),
+                 fusion_gene_expression=None):
     """Validate every input before predicting new sequences or scoring evidence.
 
     Experimental ``antigens`` and admitted ``cta_expression`` inputs need an ``antigen_predictor_factory``
@@ -568,9 +718,9 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
     if host_reference is not None:
         resolved = []
         for (fmt, path), declarations in zip(inputs, scopes):
-            if fmt not in ('antigens', 'cta_expression', 'epitopes', 'isovar'):
+            if fmt not in ('antigens', 'cta_expression', 'epitopes', 'isovar', 'fusions'):
                 raise ValueError(f'{path}: host_reference currently requires native antigens or epitopes')
-            options = {k: v for k, v in declarations.items() if k in ('exacto', 'cta_expression', 'isovar')}
+            options = {k: v for k, v in declarations.items() if k in ('exacto', 'cta_expression', 'isovar', 'fusions')}
             scope = scope_from_mapping({k: v for k, v in declarations.items()
                                         if k not in (*options, 'host_reference')}, str(path))
             resolved.append({**scope_dict(host_reference.validate(scope, genome=genome, location=str(path))),
@@ -590,7 +740,7 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
         if fmt not in INPUT_FORMATS:
             raise ValueError("Unsupported external format: %s" % fmt)
         claims = [scope_from_mapping({k: v for k, v in declarations.items()
-                                      if k not in ('exacto', 'cta_expression', 'isovar', 'host_reference')}, str(path))]
+                                      if k not in ('exacto', 'cta_expression', 'isovar', 'fusions', 'host_reference')}, str(path))]
         if fmt == 'antigens':
             sequences[index] = AntigenDataset.load(path)
             claims.append(sequences[index].scope)
@@ -598,6 +748,16 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
             from .isovar_input import load_isovar_input
             sequences[index] = load_isovar_input(path, scope=claims[0], genome=genome,
                 options=declarations.get('isovar'), configured_sources=isovar_sources)
+            claims.append(sequences[index].scope)
+        elif fmt == 'fusions':
+            from .fusion_input import load_fusion_input
+            sequences[index] = load_fusion_input(
+                path,
+                scope=claims[0],
+                genome=genome,
+                options=declarations.get('fusions'),
+                gene_expression=fusion_gene_expression,
+            )
             claims.append(sequences[index].scope)
         elif fmt not in SEQUENCE_FORMATS:
             if index not in preloaded:
@@ -631,7 +791,7 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
         seen.add(content_id)
         if fmt in SEQUENCE_FORMATS:
             declared = scope_from_mapping({k: v for k, v in declarations.items()
-                                           if k not in ('cta_expression', 'isovar')}, str(path))
+                                           if k not in ('cta_expression', 'isovar', 'fusions')}, str(path))
             if antigen_alleles:
                 declared = combine_scopes(declared, InputScope(
                     mhc_alleles=normalize_alleles(antigen_alleles, 'Antigen prediction')), str(path))
@@ -651,8 +811,8 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
                 provenance = source.prediction_provenance(
                     genome=genome, path=path, manifest_path=manifest_path,
                     manifest_declarations=declarations, host_reference=host_reference)
-                if fmt == 'isovar':
-                    provenance = replace(provenance, source_format='isovar')
+                if fmt in ('isovar', 'fusions'):
+                    provenance = replace(provenance, source_format=fmt)
             pending.append((len(reports), source, provenance))
             reports.append(None)
             continue
@@ -1098,16 +1258,30 @@ def load_unified_external(args, epitope_config, options, genome):
     from .ranking import rank_constructs
     from .epitope_dataset import dataset_ranking_result
     genome = resolve_input_genome(genome)
-    mode = normalize_external_prediction_mode(getattr(args, 'external_predictions', 'input'))
+    raw_policy = getattr(args, 'external_policy', None)
+    if raw_policy is None:
+        raw_policy = getattr(args, 'external_predictions', 'keep')
+    mode = normalize_external_prediction_mode(raw_policy)
+    args.external_policy = _MODE_TO_TOPIARY_POLICY[mode]
     args.external_predictions = mode
     if mode == 'input' and getattr(args, 'external_peptide_only', False):
-        raise ValueError('--external-peptide-only requires fresh or additive prediction mode')
+        raise ValueError('--external-peptide-only requires --external-policy rescore or augment')
     model_factory, alleles = None, []
     from .direct_input import has_direct_input
     direct = has_direct_input(args)
     specs = external_input_specs(args)
     cta = any(fmt == 'cta_expression' for fmt, _, _ in specs)
-    antigens = any(fmt in ('antigens', 'isovar') for fmt, _, _ in specs)
+    antigens = any(fmt in ('antigens', 'isovar', 'fusions') for fmt, _, _ in specs)
+    has_fusions = any(fmt == 'fusions' for fmt, _, _ in specs)
+    fusion_gene_expression = None
+    if has_fusions and not cta and getattr(args, 'gene_expression', None):
+        from .proxy_expression import PatientBulkExpressionLookup
+        fusion_gene_expression = PatientBulkExpressionLookup(
+            args.gene_expression,
+            id_column=getattr(args, 'gene_expression_id_column', None),
+            value_column=getattr(args, 'gene_expression_value_column', None),
+            genome=genome,
+        )
     if not direct:
         if getattr(args, 'rna_sample_id', None) or getattr(args, 'rna_source', None):
             raise ValueError('--rna-sample-id and --rna-source require direct variant/RNA inputs')
@@ -1132,11 +1306,11 @@ def load_unified_external(args, epitope_config, options, genome):
             from .prediction_policy import configured_prediction_models
             return TopiaryPredictor(models=configured_prediction_models(args, scope.mhc_alleles))
     if direct and mode == 'fresh':
-        raise ValueError('Direct/table composition requires --external-predictions input or additive')
+        raise ValueError('Direct/table composition requires --external-policy keep or augment')
     if mode in ('fresh', 'additive'):
         from mhctools.cli import mhc_alleles_from_args
         if not getattr(args, 'mhc_predictor', None):
-            raise ValueError("Fresh/additive external predictions require --mhc-predictor")
+            raise ValueError("Rescore/augment external predictions require --mhc-predictor")
         alleles = sorted({normalize_hla_allele(a) for a in mhc_alleles_from_args(args)})
         def model_factory():
             args._candidate_prediction_mode = mode
@@ -1145,13 +1319,13 @@ def load_unified_external(args, epitope_config, options, genome):
     elif not direct and not cta and not antigens and getattr(args, 'mhc_predictor', None):
         raise ValueError(
             "--mhc-predictor was given, but this input reuses the predictions already in its tables. "
-            "Add --external-predictions fresh or additive to run it, or drop --mhc-predictor.")
+            "Add --external-policy rescore or augment to run it, or drop --mhc-predictor.")
     elif not direct and not cta and not antigens and (getattr(args, 'mhc_alleles', None)
                          or getattr(args, 'mhc_alleles_file', None)):
         raise ValueError(
-            "Input prediction mode uses the alleles recorded in each report. "
+            "Keep prediction policy uses the alleles recorded in each report. "
             "Remove --mhc-alleles/--mhc-alleles-file, or use "
-            "--external-predictions fresh with --mhc-predictor to predict "
+            "--external-policy rescore with --mhc-predictor to predict "
             "for an explicit HLA set.")
     from .cta_input import write_cta_admissions
     from .config.loader import load_vaxrank_config
@@ -1170,7 +1344,8 @@ def load_unified_external(args, epitope_config, options, genome):
         validation_provenance=validation_provenance,
         patient_backgrounds=getattr(args, 'patient_background_pairs', None) if antigens else None,
         isovar_sources=load_vaxrank_config(args).get('isovar', {}).get('sources', {}),
-        cta_admission_writer=lambda sources: write_cta_admissions(args, sources))
+        cta_admission_writer=lambda sources: write_cta_admissions(args, sources),
+        fusion_gene_expression=fusion_gene_expression)
     if getattr(args, 'index_native_references', False):
         native = [report.dataset for report in loaded_reports
                   if report.source_format == 'epitopes' and report.dataset is not None]
@@ -1267,7 +1442,7 @@ def load_unified_external(args, epitope_config, options, genome):
                'topiary': dataset_ranking_result, 'epitopes': dataset_ranking_result,
                'vcf_bam': dataset_ranking_result, 'exacto': dataset_ranking_result,
                'cta_expression': dataset_ranking_result, 'antigens': dataset_ranking_result,
-               'isovar': dataset_ranking_result}
+               'isovar': dataset_ranking_result, 'fusions': dataset_ranking_result}
     outcomes = []
     for report in reports:
         if (

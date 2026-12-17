@@ -382,8 +382,8 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
     if missing_proxy:
         raise ValueError(
             "Unavailable proxy/fallback expression binding(s) %s. Supply "
-            "--proxy-expression-cancer-type (e.g. SKCM, melanoma, BRCA) or "
-            "--gene-expression-table PATH to attach whole-gene expression." % sorted(missing_proxy)
+            "--cancer-type (e.g. SKCM, melanoma, BRCA) or "
+            "--gene-expression PATH to attach whole-gene expression." % sorted(missing_proxy)
         )
     namespace = dict(_FUNCTIONS)
     namespace.update(bindings)

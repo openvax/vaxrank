@@ -193,7 +193,7 @@ def test_real_direct_pipeline_and_native_replay_keep_original_coverage(tmp_path,
     def forbidden(*args, **kwargs):
         raise AssertionError('Coverage replay cannot acquire predictions')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
-    run_cli(['--input-epitopes', str(native), '--no-processing-aware-annotation',
+    run_cli(['--external-input', str(native), '--no-processing-aware-annotation',
         '--output-epitopes', str(tmp_path / 'replay.tsv'),
         '--output-ascii-report', str(tmp_path / 'replay.txt')])
     assert EpitopeDataset.load(tmp_path / 'replay.tsv').selection['source_evidence'] == dataset.selection['source_evidence']

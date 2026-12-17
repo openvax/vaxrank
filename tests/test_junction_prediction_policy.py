@@ -144,7 +144,7 @@ def test_explicit_optimization_without_model_fails_through_cli(tmp_path, monkeyp
 
 
 def external_args(*extra):
-    return parse_vaxrank_args(['--input-lens', INPUTS[0][1], *extra])
+    return parse_vaxrank_args(['--external-input', INPUTS[0][1], *extra])
 
 
 @pytest.mark.parametrize('input_flag', ['--input-antigens', '--input-isovar'])
@@ -155,7 +155,7 @@ def test_native_sequence_inputs_require_explicit_junction_model(input_flag, junc
     assert not junction_factory
 
 
-@pytest.mark.parametrize('input_flag', ['--input-lens', '--input-json-file'])
+@pytest.mark.parametrize('input_flag', ['--external-input', '--input-json-file'])
 def test_report_coverage_does_not_supply_junction_genotype(input_flag, junction_factory):
     args = parse_vaxrank_args([input_flag, 'saved-input',
                                '--mrna-junction-predictor', 'junction-test'])
@@ -176,7 +176,7 @@ def test_bad_junction_alleles_fail_before_model_load(query, junction_factory):
 
 
 def test_junction_subset_and_model_paths_are_independent(junction_factory):
-    args = external_args('--external-predictions', 'fresh',
+    args = external_args('--external-policy', 'rescore',
                          '--mhc-predictor', 'random', '--mhc-alleles', 'B0702',
                          '--mhc-predictor-path', '/candidate/tool',
                          '--mhc-predictor-models-path', '/candidate/models',
@@ -351,7 +351,7 @@ def test_osteosarc_vcf_bam_with_multiple_models_emits_default_reports(tmp_path, 
         'prediction': None, 'policy': 'none'}
 
 
-@pytest.mark.parametrize('input_flag', ['--input-lens', '--input-json-file'])
+@pytest.mark.parametrize('input_flag', ['--external-input', '--input-json-file'])
 def test_explicit_junction_model_uses_public_mhctools_factory(input_flag):
     args = parse_vaxrank_args([input_flag, 'saved-input',
                                '--mrna-junction-predictor', 'random',

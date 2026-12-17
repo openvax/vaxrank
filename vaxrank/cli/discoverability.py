@@ -30,9 +30,14 @@ Examples:
         --mhc-predictor netmhcpan --mhc-alleles HLA-A*02:01,HLA-B*07:02 \\
         --output-dir vaccine_out/
 
-  Import a pVACseq or LENS report (no BAM needed):
-    vaxrank --input-pvacseq patient.all_epitopes.tsv --output-dir vaccine_out/
-    vaxrank --input-lens patient.lens.tsv --output-dir vaccine_out/
+  Import a pVACseq, LENS, Topiary, or native evidence file (format auto-detected, no BAM needed):
+    vaxrank --external-input patient.all_epitopes.tsv --output-dir vaccine_out/
+    vaxrank --external-input patient.lens.tsv --output-dir vaccine_out/
+
+  Rank RNA fusion calls (Arriba, STAR-Fusion, generic TSV, or Isovar JSON; format auto-detected):
+    vaxrank --fusions fusions.tsv --genome GRCh38 \\
+        --mhc-predictor netmhcpan --mhc-alleles HLA-A*02:01 \\
+        --output-dir vaccine_out/
 
   Replay a run saved earlier with --output-json-file:
     vaxrank replay ranked.json --output-dir replay_out/
@@ -244,7 +249,7 @@ def resolve_command_line(args_list):
             if not rest or rest[0].startswith("-"):
                 _command_error("replay needs the saved run first: vaxrank replay FILE [flags]")
             flag = ("--input-json-file" if rest[0].lower().endswith(".json")
-                    else "--input-epitopes")
+                    else "--external-input")
             return False, [flag, rest[0]] + rest[1:]
         _command_error(
             "unknown command %r; the commands are %s (a run takes flags, "

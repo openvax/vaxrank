@@ -510,8 +510,10 @@ _MISSING_SENTINEL = object()
 
 _ARG_GROUPS = (
     ("Inputs", (
-        'vcf', 'bam', 'input_lens', 'input_pvacseq', 'external_input', 'input_manifest',
-        'external_predictions', 'external_prediction_prefix', 'external_peptide_only',
+        'vcf', 'bam', 'fusions', 'min_fusion_reads', 'fusion_padding',
+        'external_input', 'input_manifest', 'input_isovar', 'input_antigens',
+        'external_policy', 'external_prediction_prefix', 'external_peptide_only',
+        'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_flank_aa',
         'ensembl_release', 'genome', 'tumor_sample_name',
         'input_json_file', 'selection_overrides',
     )),
@@ -737,9 +739,10 @@ def _linker_prediction_configuration(args, config_kwargs=None):
     query = cfg('junction_alleles')
     model_path = cfg('junction_predictor_path')
     models_path = cfg('junction_predictor_models_path')
+    from ..external_rescoring import cta_gene_expression_path
     external = any(getattr(args, name, None) for name in (
-        'input_manifest', 'input_lens', 'input_pvacseq', 'external_input',
-        'input_topiary', 'input_epitopes', 'input_cta_expression', 'input_antigens', 'input_isovar'))
+        'input_manifest', 'external_input', 'fusions', 'input_antigens', 'input_isovar',
+    )) or bool(cta_gene_expression_path(args))
     if not model and (external or not getattr(args, 'mhc_predictor', None)):
         if cfg('optimize_linkers') is True or query or model_path or models_path:
             raise ValueError(
@@ -1060,10 +1063,13 @@ def emit_outputs(args, ranked, source):
 
     if source == 'external':
         from ..direct_input import has_direct_input
+        from ..external_rescoring import external_inputs
+        ext_fmts = {fmt for fmt, _ in external_inputs(args)}
         source_label = (
             'direct variant evidence' if has_direct_input(args)
-            else 'LENS import' if getattr(args, 'input_lens', None)
-            else 'pVACseq import' if getattr(args, 'input_pvacseq', None)
+            else 'fusion import' if ext_fmts == {'fusions'}
+            else 'LENS import' if ext_fmts == {'lens'}
+            else 'pVACseq import' if ext_fmts == {'pvacseq'}
             else 'external import')
     else:
         source_label = 'full pipeline'
@@ -1302,8 +1308,8 @@ def processing_annotation_available():
 _INPUT_FILE_FLAGS = (
     'vcf', 'maf', 'bam', 'json_variants', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
     'mhc_allele_status', 'selection_overrides', 'clonality_input', 'cn_segments',
-    'input_epitopes', 'input_pvacseq', 'input_lens', 'input_antigens',
-    'input_isovar', 'input_manifest', 'input_cta_expression', 'input_topiary',
+    'fusions', 'gene_expression', 'input_antigens',
+    'input_isovar', 'input_manifest',
     'input_json_file', 'patient_background_pairs')
 _INPUT_DIRECTORY_FLAGS = ('hitlist_evidence_bundle',)
 _INPUT_FILE_OR_DIRECTORY_FLAGS = ('prediction_cache',)
@@ -1338,6 +1344,17 @@ def validate_input_paths(args):
                     raise ValueError("%s: %r is a %s, expected a %s" % (
                         flag, path, 'directory' if os.path.isdir(path) else 'file',
                         'directory' if want_directory else 'file'))
+    for value in getattr(args, 'external_input', None) or ():
+        if not isinstance(value, str):
+            continue
+        _, sep, maybe_path = value.partition('=')
+        path = maybe_path if sep else value
+        if not path or '://' in path:
+            continue
+        if not os.path.exists(path):
+            raise ValueError("--external-input: no such file: %r" % (path,))
+        if os.path.isdir(path):
+            raise ValueError("--external-input: %r is a directory, expected a file" % (path,))
 
 
 def write_run_summary(args, patient_info, source, products=None):
@@ -1363,16 +1380,20 @@ def write_run_summary(args, patient_info, source, products=None):
         if not getattr(patient_info, 'inputs', None):
             from ..external_rescoring import external_inputs
             labels = {'lens': 'LENS', 'pvacseq': 'pVACseq', 'exacto': 'Exacto',
-                      'topiary': 'Topiary', 'epitopes': 'native epitopes'}
-            input_labels = [(labels[fmt] + ' report', path) for fmt, path in external_inputs(args)]
+                      'topiary': 'Topiary', 'epitopes': 'native epitopes',
+                      'fusions': 'RNA fusions', 'isovar': 'Isovar',
+                      'antigens': 'native antigens', 'cta_expression': 'CTA expression'}
+            input_labels = [(labels.get(fmt, fmt) + ' report', path) for fmt, path in external_inputs(args)]
         else:
             input_labels = patient_info.inputs
         for label, path in input_labels:
             lines.append("Input: %s — %s" % (label, path))
         from ..direct_input import has_direct_input
-        from ..external_rescoring import normalize_external_prediction_mode
-        prediction_mode = normalize_external_prediction_mode(
-            getattr(args, 'external_predictions', 'input'))
+        from ..external_rescoring import cta_gene_expression_path, normalize_external_prediction_mode
+        raw_policy = getattr(args, 'external_policy', None)
+        if raw_policy is None:
+            raw_policy = getattr(args, 'external_predictions', 'keep')
+        prediction_mode = normalize_external_prediction_mode(raw_policy)
         if has_direct_input(args):
             lines.append("Prediction evidence: direct variant predictions")
             if any(p.source_format != 'vcf_bam' for p in provenance):
@@ -1384,12 +1405,13 @@ def write_run_summary(args, patient_info, source, products=None):
             lines.append("Added prediction namespace: %s" % prefix)
         if getattr(args, 'external_peptide_only', False):
             lines.append("New prediction context: peptide only (flanks excluded)")
-        if getattr(args, 'gene_expression_table', None):
+        is_cta_expr = bool(cta_gene_expression_path(args))
+        if getattr(args, 'gene_expression', None) and not is_cta_expr:
             proxy_summary = getattr(args, '_proxy_expression_summary', None)
             label = (
                 proxy_summary['source_label']
                 if proxy_summary
-                else args.gene_expression_table
+                else args.gene_expression
             )
             if getattr(args, 'bam', None):
                 lines.append(
@@ -1401,7 +1423,7 @@ def write_run_summary(args, patient_info, source, products=None):
                     "Expression source: %s (DNA-only translation; n_alt_reads stays 0)"
                     % label
                 )
-        elif getattr(args, 'proxy_expression_cancer_type', None):
+        elif getattr(args, 'cancer_type', None):
             proxy_summary = getattr(args, '_proxy_expression_summary', None)
             if proxy_summary:
                 lines.append(
@@ -1411,7 +1433,7 @@ def write_run_summary(args, patient_info, source, products=None):
             else:
                 lines.append(
                     "Expression proxy: OncoRef whole-gene cohort median TPM — %s (not patient RNA)"
-                    % args.proxy_expression_cancer_type
+                    % args.cancer_type
                 )
         elif has_direct_input(args) and not getattr(args, 'bam', None):
             lines.append("Expression source: DNA-only translation (no patient RNA-seq BAM supplied)")
@@ -1439,8 +1461,10 @@ def write_run_summary(args, patient_info, source, products=None):
         inferred = getattr(args, '_inferred_mhc_alleles_from_lens', None)
         declared = any(p.scope.mhc_alleles is not None for p in provenance)
         from ..external_rescoring import normalize_external_prediction_mode
-        mode_for_note = normalize_external_prediction_mode(
-            getattr(args, 'external_predictions', 'input'))
+        raw_policy_for_note = getattr(args, 'external_policy', None)
+        if raw_policy_for_note is None:
+            raw_policy_for_note = getattr(args, 'external_predictions', 'keep')
+        mode_for_note = normalize_external_prediction_mode(raw_policy_for_note)
         if source == 'external' and mode_for_note == 'fresh':
             note = " (fresh prediction targets)"
         elif source == 'external' and mode_for_note == 'additive':
@@ -1828,10 +1852,11 @@ def _load_ranked_input_data(args):
 
 def _run_parsed_cli(args, args_list):
     if getattr(args, 'reference_context', None):
+        from ..external_rescoring import cta_gene_expression_path
         direct = any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants'))
         external = any(getattr(args, name, None) for name in (
-            'input_pvacseq', 'input_lens', 'input_epitopes', 'input_topiary',
-            'input_cta_expression', 'input_antigens', 'input_isovar', 'external_input', 'input_manifest'))
+            'fusions', 'input_antigens', 'input_isovar', 'external_input', 'input_manifest'
+        )) or bool(cta_gene_expression_path(args))
         if not direct or (external and not getattr(args, 'input_manifest', None)):
             raise ValueError('--reference-context requires direct variants; pooled inputs also require --input-manifest')
     # Fail fast on unsupported direct DNA clonality flag combinations (#991)
@@ -1860,7 +1885,7 @@ def _run_parsed_cli(args, args_list):
         and getattr(args, 'cn_segments', None) is None
         and not any(
             getattr(args, name, None)
-            for name in ('input_epitopes', 'input_antigens', 'input_json_file', 'external_input', 'input_manifest')
+            for name in ('input_antigens', 'input_json_file', 'external_input', 'input_manifest')
         )
     ):
         raise ValueError(
@@ -1886,7 +1911,8 @@ def _run_parsed_cli(args, args_list):
     # JSON dump) without listing every flag. Explicit
     # ``--output-csv`` / ``--output-json-file`` paths win.
     populate_default_output_paths(args)
-    if (getattr(args, 'input_cta_expression', None)
+    from ..external_rescoring import cta_gene_expression_path
+    if (cta_gene_expression_path(args)
             and getattr(args, 'output_dir', None)
             and not getattr(args, 'output_cta_admission', None)):
         args.output_cta_admission = os.path.join(args.output_dir, 'cta_admission.json')
@@ -2196,12 +2222,14 @@ def _run_parsed_cli(args, args_list):
             for v in (getattr(args, 'tumor_single_cell_expected_visits', 'T1,T2,T3') or '').split(',')
             if v.strip()
         ) or ('T1', 'T2', 'T3')
+        from ..external_rescoring import external_inputs
+        is_native_replay = any(fmt == 'epitopes' for fmt, _ in external_inputs(args))
         sc_report = build_incomplete_single_cell_report(
             patient_id=getattr(patient_info, 'patient_id', '') or '',
             expected_visits=expected_visits,
             archived_scope_note=(
                 "Historical native-evidence replay without supplied tumor single-cell evidence."
-                if getattr(args, 'input_epitopes', None) else ""
+                if is_native_replay else ""
             ),
         )
     if sc_report is not None:
@@ -2581,14 +2609,32 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
     # Resolve actual VCF references before models or RNA processing. An explicit
     # MHC repertoire permits HLA mice without changing the host reference.
     if loaded_variants is None:
-        loaded_variants = _lazy("variant_collection_from_args")(args)
+        has_variant_args = any(
+            getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
+        )
+        if has_variant_args:
+            loaded_variants = _lazy("variant_collection_from_args")(args)
+        else:
+            loaded_variants = _lazy("VariantCollection")([])
     if variants_already_filtered:
-        variants = loaded_variants
+        filtered_variants = loaded_variants
     else:
-        variants = filter_unannotatable_variants(loaded_variants)
-        variants = maybe_combine_cis_snvs(variants, args)
+        filtered_variants = filter_unannotatable_variants(loaded_variants)
+    variant_collection_cls = _lazy("VariantCollection")
+    if isinstance(variant_collection_cls, type) and isinstance(filtered_variants, variant_collection_cls):
+        small_variants, sv_variants_from_vcf = filtered_variants.partition_structural_variants()
+    else:
+        small_variants = filtered_variants
+        sv_variants_from_vcf = variant_collection_cls([])
+    if not variants_already_filtered:
+        small_variants = maybe_combine_cis_snvs(small_variants, args)
+    variants = (
+        filtered_variants
+        if (len(sv_variants_from_vcf) > 0 and not getattr(args, 'bam', None))
+        else small_variants
+    )
     if getattr(args, 'host_reference', None):
-        raise ValueError('Use --host-reference with native antigen inputs or saved --input-epitopes')
+        raise ValueError('Use --host-reference with native antigen inputs or saved --external-input epitopes')
     from ..input_scope import validate_prediction_species, scope_dict
     references = list({id(v.genome): v.genome for v in loaded_variants}.values())
     if getattr(args, 'genome', None) is not None:
@@ -2596,8 +2642,9 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
     args._input_species_scope = scope_dict(validate_prediction_species(
         args, references, _lazy("mhc_alleles_from_args")(args), 'Direct prediction'))
     proxy_expression_lookup = None
-    proxy_cancer = getattr(args, 'proxy_expression_cancer_type', None)
-    gene_expr_table = getattr(args, 'gene_expression_table', None)
+    proxy_cancer = getattr(args, 'cancer_type', None)
+    from ..external_rescoring import cta_gene_expression_path
+    gene_expr_table = None if cta_gene_expression_path(args) else getattr(args, 'gene_expression', None)
     if gene_expr_table:
         from ..proxy_expression import PatientBulkExpressionLookup
 
@@ -2681,9 +2728,36 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                                                  patient_background=prepared_background)
     germline_variants = _lazy("germline_variants_from_args")(args, variants)
     if getattr(args, 'bam', None):
+        sv_inputs = list(sv_variants_from_vcf)
+        sv_run_kwargs = {}
+        if sv_inputs:
+            sv_genome = (
+                getattr(filtered_variants, "genome", None)
+                if len(filtered_variants) > 0
+                else None
+            )
+            if sv_genome is None and references:
+                sv_genome = references[0]
+            if sv_genome is None:
+                sv_genome = getattr(args, "genome", None)
+            if sv_genome is None:
+                raise ValueError(
+                    "SV RNA reconstruction requires a reference genome "
+                    "(pass --genome or supply variants with a resolved reference)."
+                )
+            sv_options = (
+                {"include_exploratory_orfs": True}
+                if getattr(args, "include_sv_exploratory_orfs", False)
+                else None
+            )
+            sv_run_kwargs = dict(
+                sv_variants=sv_inputs,
+                sv_genome=sv_genome,
+                sv_options=sv_options,
+            )
         with timed_step(
                 logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
-                "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants)):
+                "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants) + len(sv_inputs)):
             nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
             if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
                 nc_orf_catalog_arg = None
@@ -2696,6 +2770,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                 filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
                 nc_orf_catalog=nc_orf_catalog_arg,
                 **_lazy("phasing_parameters_from_args")(args, variants),
+                **sv_run_kwargs,
             )
     else:
         with timed_step(
@@ -2755,6 +2830,9 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                                     score_expr='1.0', min_epitope_score=0, ms_evidence=None)
     policy_evaluations = []
     patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
+    ref_fallback_arg = getattr(args, 'reference_fallback', None)
+    min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
+    min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
     vaxrank_results = _lazy("run_vaxrank")(
         isovar_results=isovar_results,
         mhc_predictor=mhc_predictor,
@@ -2764,7 +2842,10 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         epitope_config=prediction_config,
         vaccine_config=vaccine_config,
         manufacturability_config=manufacturability_config,
-        allow_dna_only_fallback=getattr(args, 'allow_dna_only_fallback', False),
+        allow_dna_only_fallback=(ref_fallback_arg == 'always') or getattr(args, 'allow_dna_only_fallback', False),
+        **({'reference_fallback': ref_fallback_arg} if ref_fallback_arg is not None else {}),
+        **({'min_rna_alt_reads': int(min_rna_alt_arg)} if min_rna_alt_arg is not None else {}),
+        **({'min_flank_aa': int(min_flank_aa_arg)} if min_flank_aa_arg is not None else {}),
         proxy_expression_lookup=proxy_expression_lookup,
         **({'epitope_dataset': epitope_dataset} if epitope_dataset is not None else {}),
         **({'defer_window_selection': False} if capture_native else {}),

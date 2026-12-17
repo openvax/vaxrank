@@ -49,7 +49,7 @@ def test_mixed_native_design_and_source_strata(mixed_native, tmp_path, monkeypat
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     output = tmp_path / 'design'
     saved = tmp_path / 'selected.tsv'
-    options = ['--input-epitopes', str(mixed_native), '--output-dir', str(output),
+    options = ['--external-input', str(mixed_native), '--output-dir', str(output),
                '--output-epitopes', str(saved), '--vaccine-type', modality,
                '--output-neoepitope-report', str(output / 'prediction-evidence.csv'),
                '--pdf-backend', 'weasyprint',
@@ -75,7 +75,7 @@ def test_mixed_native_design_and_source_strata(mixed_native, tmp_path, monkeypat
     held = table.loc[table['vaxrank_admission_status'] == 'held_out']
     assert len(held) == 1 and 'held out' in held.iloc[0]['Construction limitation']
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(saved), '--output-dir', str(replay),
+    run_cli(['--external-input', str(saved), '--output-dir', str(replay),
              '--index-native-references', '--pdf-backend', 'weasyprint',
              '--no-processing-aware-annotation'])
     for fasta in output.glob('*.fasta'):

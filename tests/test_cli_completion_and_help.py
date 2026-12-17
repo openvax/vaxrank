@@ -190,7 +190,7 @@ def test_top_level_package_lazy_exports_preserve_public_api():
     [
         ("vaxrank ", set(ACTIVITIES)),
         ("vaxrank da", {"data"}),
-        ("vaxrank --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir", "--vaccine-type", "--input-lens", "--version"}),
+        ("vaxrank --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir", "--vaccine-type", "--external-input", "--version"}),
         ("vaxrank --vaccine-type ", {"peptide", "mrna"}),
         ("vaxrank --scoring-mode ", {"affinity", "percentile_rank"}),
         ("vaxrank run --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir"}),

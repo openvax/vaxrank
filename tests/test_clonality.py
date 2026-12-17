@@ -884,7 +884,7 @@ def test_main_design_cli_direct_dna_ccf_provenance_missing_depth_and_replay(tmp_
     replay_html = tmp_path / "replay.html"
     replay_txt = tmp_path / "replay.txt"
     run_cli([
-        "--input-epitopes", str(out_tsv),
+        "--external-input", str(out_tsv),
         "--no-processing-aware-annotation",
         "--output-html-report", str(replay_html),
         "--output-ascii-report", str(replay_txt),

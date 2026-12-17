@@ -188,10 +188,10 @@ def test_predictions_missing_a_requested_peptide_fail():
 def test_cli_parses_repeated_sources_and_conditional_model_configuration():
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     args = parse_vaxrank_args(['--external-input', 'lens=one.tsv', '--external-input',
-                              'pvacseq=two.tsv', '--external-predictions', 'fresh',
+                              'pvacseq=two.tsv', '--external-policy', 'rescore',
                               '--mhc-predictor', 'random', '--mhc-alleles', ALLELES[0]])
     assert external_inputs(args) == [('lens', 'one.tsv'), ('pvacseq', 'two.tsv')]
-    assert args.external_predictions == 'fresh'
+    assert args.external_policy == 'rescore'
     assert parse_vaxrank_args(['--external-input', 'lens=one.tsv']).mhc_predictor is None
     assert parse_vaxrank_args([
         '--vcf', 'one.vcf', '--bam', 'one.bam', '--mhc-predictor', 'random',
@@ -213,7 +213,7 @@ def test_direct_cli_requires_predictor_selection(capsys):
 def test_single_input_alias_has_the_same_scores_provenance_and_constructs(fmt, path):
     from vaxrank.cli.arg_parser import parse_vaxrank_args
 
-    alias = load_external_ranked(parse_vaxrank_args(['--input-' + fmt, path]))
+    alias = load_external_ranked(parse_vaxrank_args(['--external-input', path]))
     repeated = load_external_ranked(parse_vaxrank_args(['--external-input', fmt + '=' + path]))
     assert alias[0] and repeated[0]
     assert [(str(source), [(v.amino_acids, v.combined_score) for v in peptides])
@@ -227,9 +227,9 @@ def test_single_input_alias_has_the_same_scores_provenance_and_constructs(fmt, p
 
 
 @pytest.mark.parametrize('source', [
-    ['--input-lens', 'missing.tsv'],
-    ['--input-pvacseq', 'missing.tsv'],
     ['--external-input', 'lens=missing.tsv'],
+    ['--external-input', 'pvacseq=missing.tsv'],
+    ['--external-input', 'topiary=missing.tsv'],
 ])
 @pytest.mark.parametrize('extra', [
     ['--mhc-predictor', 'random'],
@@ -244,7 +244,7 @@ def test_input_mode_rejects_ignored_options_before_reading_or_exporting(
     output = tmp_path / 'originals.tsv'
     export_args = ['--output-input-predictions', str(output)] if export_originals else []
     args = parse_vaxrank_args(source + extra + export_args)
-    with pytest.raises(ValueError, match='--external-predictions fresh'):
+    with pytest.raises(ValueError, match='--external-policy rescore'):
         load_external_ranked(args)
     assert not output.exists()
 
@@ -295,7 +295,7 @@ def test_mixed_cli_reranks_with_fresh_values_and_exports_originals(monkeypatch, 
     fresh_native = tmp_path / 'fresh.tsv'
     original_copy = tmp_path / 'original-copy.tsv'
     main(inputs + [
-        '--external-predictions', 'fresh', '--mhc-predictor', 'random',
+        '--external-policy', 'rescore', '--mhc-predictor', 'random',
         '--mhc-alleles', ','.join(ALLELES),
         '--config-text', 'epitopes.filter_expr=affinity[unified].value < 500',
         '--config-text', 'epitopes.score_expr=affinity[unified].score',
@@ -512,9 +512,9 @@ def test_external_input_bare_path_and_topiary_policy_aliases():
     for policy, expected_mode in [('keep', 'input'), ('augment', 'additive'), ('rescore', 'fresh')]:
         parsed = parse_vaxrank_args([
             '--external-input', lens_path,
-            '--external-predictions', policy,
+            '--external-policy', policy,
         ])
-        assert parsed.external_predictions == policy
+        assert parsed.external_policy == policy
         assert normalize_external_prediction_mode(policy) == expected_mode
     with pytest.raises(ValueError, match='input/keep'):
         normalize_external_prediction_mode('bogus')

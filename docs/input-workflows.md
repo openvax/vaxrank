@@ -5,14 +5,11 @@ and CTA expression inputs use the same scoring, selection and construct outputs.
 
 | Input | Entry point | Supplies |
 | --- | --- | --- |
-| Somatic variants + tumor RNA | `--vcf`, `--bam`, `--mhc-predictor`, `--mhc-alleles` | Isovar protein context and new predictions |
-| LENS report | `--input-lens PATH` | Reported peptides, context and evidence |
-| pVACseq report | `--input-pvacseq PATH` | All-epitope or aggregated TSVs; omitted candidates cannot be recovered |
-| Topiary table | `--input-topiary FILE` | Normalized predictions, metadata and features |
-| Native Exacto table | Manifest `format: exacto` | Peptide, ORF and RNA evidence; requires an explicit sample |
-| Saved Vaxrank candidates | `--input-epitopes FILE` | Native candidates; enriched files also retain evidence and policies |
+| Somatic variants + tumor RNA | `--vcf` (SNVs/indels/SVs), `--bam`, `--mhc-predictor`, `--mhc-alleles` | Isovar protein context and new predictions |
+| RNA fusion callers | `--fusions PATH` (repeatable, auto-detected) | Arriba, STAR-Fusion, generic/pVACfuse/INTEGRATE TSV, or Isovar fusion JSON |
+| LENS / pVACseq / Topiary / Exacto / saved Vaxrank evidence | `--external-input PATH` (repeatable, auto-detected) | Reported peptides, context, normalized predictions, or native replay evidence |
 | Resolved antigens (experimental) | `--input-antigens JSON` or manifest `format: antigens` | Sequences, targetable intervals and admission evidence |
-| CTA expression (experimental) | `--input-cta-expression FILE` or manifest `format: cta_expression` | Patient expression with [declared columns, units and threshold](antigen-inputs.md#add-cta-expression) |
+| CTA expression (experimental) | `--gene-expression FILE` (with `--cta-*` options) or manifest `format: cta_expression` | Patient expression with [declared columns, units and threshold](antigen-inputs.md#add-cta-expression) |
 
 Table-only candidates can be ranked. Construction also requires sequence context
 and admission evidence. Unresolved sequence hypotheses stay in upstream tables.
@@ -22,9 +19,10 @@ and admission evidence. Unresolved sequence hypotheses stay in upstream tables.
 | Flag | Purpose |
 |---|---|
 | `--input-manifest PATH` | YAML/JSON input list with shared and per-input scope |
-| `--external-input FORMAT=PATH` | Repeat for `lens`, `pvacseq`, `topiary`, `epitopes` or `antigens` files that already declare compatible scope |
+| `--fusions PATH` | Repeatable auto-detected RNA fusion input (Arriba, STAR-Fusion, generic TSV, or Isovar JSON) |
+| `--external-input PATH` | Repeatable auto-detected report (`lens`, `pvacseq`, `topiary`, `epitopes`, `exacto`, `fusions`, `antigens`, `isovar`; optional `FORMAT=PATH`) |
 | `--duplicate-candidates error\|best\|worst` | Choose a representative among duplicate observations; default requires scores to agree |
-| `--external-predictions input\|fresh\|additive` | Reuse predictions (default), replace LENS/pVACseq predictions, or add named features |
+| `--external-policy keep\|augment\|rescore` | Reuse predictions (`keep`, default), add named features (`augment`), or replace legacy report predictions (`rescore`) |
 | `--output-input-predictions PATH` | Save original predictions separately |
 
 A manifest replaces individual input flags. Direct `--vcf`/`--bam` inputs can
@@ -85,7 +83,7 @@ genotype from report coverage.
 ## Rank using original predictions
 
 ```sh
-vaxrank --input-manifest inputs.yaml --external-predictions input \
+vaxrank --input-manifest inputs.yaml --external-policy keep \
   --output-csv original-ranked.csv --output-input-predictions originals.tsv
 ```
 
@@ -101,7 +99,7 @@ annotation; only those entries receive new predictions.
 Choose ranking signals with the Topiary DSL:
 
 ```sh
-vaxrank --input-lens patient.lens.tsv \
+vaxrank --external-input patient.lens.tsv \
   --config-text 'epitopes.filter_expr=(affinity.value < 500) & (gene_tpm > 1)' \
   --config-text 'epitopes.score_expr=affinity.logistic_normalized(350, 150)' \
   --output-csv expression-ranked.csv
@@ -147,7 +145,7 @@ summed across discoveries or converted from reads to fragments. CSV/Excel
 ## Generate common predictions and re-rank
 
 ```sh
-vaxrank --input-manifest inputs.yaml --external-predictions fresh \
+vaxrank --input-manifest inputs.yaml --external-policy rescore \
   --mhc-predictor mhcflurry --mhc-alleles 'HLA-A*02:01,HLA-B*07:02' \
   --config-text 'epitopes.filter_expr=affinity[mhcflurry].value < 500' \
   --config-text 'epitopes.score_expr=affinity[mhcflurry].logistic_normalized(350, 150)' \
@@ -181,7 +179,7 @@ are checked before prediction.
 Predictor, Isovar, DNA fallback and cache settings apply to direct candidates;
 imported tables retain their measurements unless additive scoring is requested.
 Direct fragments, counts, comparators and reference classifications are saved
-before window selection. Reload `combined.tsv` with `--input-epitopes` to repeat
+before window selection. Reload `combined.tsv` with `--external-input` to repeat
 scoring and construction without VCF/BAM or models. Use the same vaccine
 configuration to reproduce window selection.
 
@@ -211,8 +209,8 @@ prediction evidence with scope columns and `input_provenance_json`. See the
 ## Reload or rank a normalized table
 
 ```sh
-vaxrank --input-topiary candidates.tsv --output-epitopes saved.tsv --output-csv ranked.csv
-vaxrank --input-epitopes saved.tsv --output-csv reloaded.csv
+vaxrank --external-input candidates.tsv --output-epitopes saved.tsv --output-csv ranked.csv
+vaxrank --external-input saved.tsv --output-csv reloaded.csv
 ```
 
 Topiary tables use `peptide`, `allele`, `kind`, `value` and optional prediction
@@ -227,10 +225,10 @@ recover construction evidence they did not save.
 ## Replay a saved vaccine design
 
 ```sh
-vaxrank --input-topiary candidates.tsv --output-dir design \
+vaxrank --external-input candidates.tsv --output-dir design \
   --output-epitopes design/native.tsv --peptide-max-constructs 1 \
   --mrna-poly-a-length 73 --mrna-no-optimize-linkers
-vaxrank --input-epitopes design/native.tsv --output-dir replay
+vaxrank --external-input design/native.tsv --output-dir replay
 ```
 
 A native file saved with construct outputs retains actual products, assembly
@@ -270,8 +268,8 @@ held-out evidence appears in `Construction limitation`.
 Add named prediction features without replacing originals:
 
 ```sh
-vaxrank --input-topiary candidates.tsv \
-  --external-predictions additive --external-prediction-prefix comparison \
+vaxrank --external-input candidates.tsv \
+  --external-policy augment --external-prediction-prefix comparison \
   --mhc-predictor mhcflurry --mhc-alleles 'HLA-A*02:01,HLA-B*07:02' \
   --config-value 'epitopes.score_expr=comparison__mhcflurry__pMHC_affinity__score' \
   --output-epitopes comparison.tsv --output-csv ranked.csv
@@ -386,7 +384,7 @@ Use `--no-output-epitopes` to keep the report/product bundle while disabling its
 default native evidence export:
 
 ```sh
-vaxrank --input-epitopes saved/candidate_predictions.tsv \
+vaxrank --external-input saved/candidate_predictions.tsv \
   --output-dir review --no-output-epitopes \
   --output-html-report review/report.html
 ```

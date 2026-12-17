@@ -2146,10 +2146,17 @@ def load_ranked_inputs(args, epitope_config=None, vaccine_config=None,
     separate copies narrowed to groups retained by the Topiary filter and
     meeting the configured minimum epitope score.
     """
-    from .external_rescoring import external_inputs, load_unified_external
+    from .external_rescoring import cta_gene_expression_path, external_inputs, load_unified_external
 
     from .direct_input import has_direct_input
-    if not has_direct_input(args) and not external_inputs(args) and not getattr(args, 'input_cta_expression', None) and not getattr(args, 'input_antigens', None) and not getattr(args, 'input_isovar', None):
+    if (
+        not has_direct_input(args)
+        and not external_inputs(args)
+        and not cta_gene_expression_path(args)
+        and not getattr(args, 'fusions', None)
+        and not getattr(args, 'input_antigens', None)
+        and not getattr(args, 'input_isovar', None)
+    ):
         return None
     options = ExternalConstructOptions.from_configs(
         vaccine_config=vaccine_config,

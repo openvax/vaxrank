@@ -79,7 +79,7 @@ def test_resolve_mhc_propagates_real_predictor_load_failure(monkeypatch):
 
     monkeypatch.setattr(ep, 'mhc_binding_predictor_from_args', fail)
     args = parse_vaxrank_args([
-        '--input-lens', 'report.tsv', '--mrna-junction-predictor', 'mhcflurry',
+        '--external-input', 'report.tsv', '--mrna-junction-predictor', 'mhcflurry',
         '--mrna-junction-alleles', 'HLA-A*02:01'])
     with pytest.raises(ModelLoadFailure):
         ep.resolve_mhc_for_linker_optimizer(args)
@@ -377,7 +377,7 @@ def test_write_run_summary(tmp_path):
     from vaxrank.cli.entry_point import write_run_summary
     args = SimpleNamespace(
         output_dir=str(tmp_path),
-        input_lens='patient.lens.tsv', input_pvacseq=None, vcf=None, bam=None,
+        external_input=['lens=patient.lens.tsv'], vcf=None, bam=None,
         _inferred_mhc_alleles_from_lens=['HLA-A*02:01', 'HLA-B*07:02'],
         mhc_alleles=None, mhc_alleles_file=None,
         output_csv=str(tmp_path / 'neoepitope_predictions.csv'),
@@ -575,7 +575,7 @@ def test_isovar_csv_creates_its_parent_directory(tmp_path, monkeypatch):
 def test_native_export_can_be_explicitly_disabled_without_disabling_reports():
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     from vaxrank.cli.entry_point import populate_default_output_paths
-    args = parse_vaxrank_args(['--input-epitopes', 'saved.tsv', '--output-dir', '/tmp/reports',
+    args = parse_vaxrank_args(['--external-input', 'saved.tsv', '--output-dir', '/tmp/reports',
                               '--no-output-epitopes'])
     populate_default_output_paths(args)
     assert not args.output_epitopes

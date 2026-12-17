@@ -611,7 +611,7 @@ def test_real_lens_fixture_runs_end_to_end_via_cli(fixture_path, tmp_path):
     csv_path = tmp_path / "out.csv"
     xlsx_path = tmp_path / "out.xlsx"
     main([
-        "--input-lens", fixture_path,
+        "--external-input", fixture_path,
         "--output-csv", str(csv_path),
         "--output-neoepitope-report", str(xlsx_path),
     ])
@@ -646,7 +646,7 @@ def test_cli_applies_external_score_config_before_ranking(
 
     monkeypatch.setattr(entry_point, "emit_outputs", capture_ranked)
     entry_point.main([
-        "--input-lens", str(lens_path),
+        "--external-input", str(lens_path),
         "--config", str(config_path),
         "--output-csv", str(csv_path),
         "--no-processing-aware-annotation",
@@ -676,8 +676,7 @@ def test_external_ranking_applies_default_minimum_epitope_score(tmp_path):
         "SIINFEKL\tHLA-A02:01\tAASIINFEKLLL\t\t0.8\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -714,8 +713,7 @@ def test_external_filter_prunes_ranked_groups_but_preserves_patient_genotype(
         "SIINFEKL\tHLA-B07:02\tAASIINFEKLLL\t500\t0.7\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -763,8 +761,7 @@ def test_external_minimum_score_prunes_all_ranking_state_for_rejected_allele(
         "SIINFEKL\tHLA-B07:02\tAASIINFEKLLL\t\t0.2\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -818,8 +815,7 @@ def test_external_filter_excluding_every_group_produces_no_ranked_vaccine(
         "SIINFEKL\tHLA-A02:01\tAASIINFEKLLL\t50\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\tENST1\t10\t3\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -857,8 +853,7 @@ def test_external_filter_does_not_cross_lens_source_contexts(tmp_path):
         "SIINFEKL\tHLA-A02:01\tGGSIINFEKLTT\t500\tSNV\t"
         "chr1:2000\tG\t[C]\tGENE2\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -895,8 +890,7 @@ def test_external_filter_does_not_cross_identical_lens_contexts(tmp_path):
         "SIINFEKL\tHLA-A02:01\tAASIINFEKLLL\t500\tSNV\t"
         "chr1:2000\tG\t[C]\tGENE2\tENSG2\tENST2\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -931,8 +925,7 @@ def test_lens_representative_uses_configured_dsl_score(tmp_path):
         "LATEKSRWS\tHLA-A02:01\tGGLATEKSRWSTT\t500\t0.9\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\tENST1\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -979,8 +972,7 @@ def test_lens_input_summary_reduces_all_rows_before_construct_checks(
         "LATEKSRWS\tHLA-A02:01\tGGLATEKSRWSTT\t500\tSNV\t"
         "chr1:1000\tA\t[T]\tGENE1\tENST1\t10\t3\n")
     args = SimpleNamespace(
-        input_lens=str(lens_path),
-        input_pvacseq=None,
+        external_input=[str(lens_path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -1006,8 +998,7 @@ def test_pvacseq_filter_excluding_every_group_produces_no_ranked_vaccine():
 
     path = os.path.join(DATA_DIR, "pvacseq_example.tsv")
     args = SimpleNamespace(
-        input_lens=None,
-        input_pvacseq=path,
+        external_input=[path],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -1060,8 +1051,7 @@ def test_pvacseq_representative_uses_configured_dsl_score(tmp_path):
     path = write_multi_peptide_pvacseq_fixture(
         tmp_path / "multi-peptide-pvacseq.tsv")
     args = SimpleNamespace(
-        input_lens=None,
-        input_pvacseq=str(path),
+        external_input=[str(path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -1098,8 +1088,7 @@ def test_pvacseq_input_summary_reduces_all_rows_before_selection(
     path = write_multi_peptide_pvacseq_fixture(
         tmp_path / "multi-row-summary-pvacseq.tsv")
     args = SimpleNamespace(
-        input_lens=None,
-        input_pvacseq=str(path),
+        external_input=[str(path)],
         output_patient_id="",
         vaccine_peptide_length=25,
         genome=None,
@@ -1647,7 +1636,7 @@ def test_emit_outputs_logs_active_and_fired_dispatch(caplog, tmp_path):
 
     out_dir = str(tmp_path / "out")
     args = _mrna_args(out_dir)
-    args.input_lens = path  # source-specific label derives from this
+    args.external_input = ["lens=" + path]  # source-specific label derives from this
     with caplog.at_level(logging.INFO):
         emit_outputs(args, ranked, source='external')
     dispatch = [r.message for r in caplog.records
@@ -1707,7 +1696,7 @@ def test_vaccine_target_dir_layout(tmp_path):
 
 
 def test_lens_with_vaccine_type_mrna_writes_three_fastas(tmp_path):
-    """End-to-end: --input-lens + --vaccine-type=mrna +
+    """End-to-end: --external-input + --vaccine-type=mrna +
     --output-dir=DIR writes three FASTAs + manifest + mrna-sequence-parts.csv
     directly into DIR (single-mode flat layout)."""
     from vaxrank.cli.entry_point import emit_outputs
@@ -2027,7 +2016,7 @@ def test_vaccine_config_reaches_external_construct_assembly(tmp_path):
 
     def run(length, keep):
         args = SimpleNamespace(
-            input_lens=str(path), input_pvacseq=None,
+            external_input=[str(path)],
             output_patient_id="", genome=None)
         ranked, *_ = load_external_ranked(
             args,
@@ -2052,7 +2041,7 @@ def test_external_input_parser_accepts_vaccine_peptide_flags():
     from vaxrank.cli.arg_parser import external_input_arg_parser
 
     args = external_input_arg_parser().parse_args([
-        "--input-lens", "x.tsv",
+        "--external-input", "x.tsv",
         "--vaccine-peptide-length", "31",
         "--num-epitopes-per-vaccine-peptide", "2",
         "--include-antigen-source", "SPLICE",
@@ -2468,7 +2457,7 @@ def test_pvacseq_rejects_explicit_num_target_epitopes_to_keep(tmp_path):
     # to the numeric default (1000).
     for value in ("2", "1000"):
         cli_args = parse_vaxrank_args([
-            "--input-pvacseq", pvac_path,
+            "--external-input", pvac_path,
             "--num-epitopes-per-vaccine-peptide", value,
         ])
         with pytest.raises(ValueError, match="--num-epitopes-per-vaccine-peptide"):

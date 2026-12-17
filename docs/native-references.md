@@ -40,7 +40,7 @@ Availability is inspectable through `dataset.native_references.availability`.
 To prepare bundled local annotation indexes for full reports:
 
 ```bash
-vaxrank --input-epitopes result.tsv --index-native-references --output-dir reports
+vaxrank --external-input result.tsv --index-native-references --output-dir reports
 ```
 
 The equivalent Python call is `dataset.index_native_references()`. Indexing

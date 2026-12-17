@@ -367,7 +367,7 @@ def test_cli_flags_for_tumor_board_dossier_and_overrides():
     assert args_direct.selection_overrides == "overrides.json"
 
     args_ext = parse_vaxrank_args([
-        "--input-epitopes", "candidate_predictions.tsv",
+        "--external-input", "candidate_predictions.tsv",
         "--selection-overrides", "overrides.json",
         "--output-dir", "out/",
     ])

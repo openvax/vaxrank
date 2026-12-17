@@ -146,7 +146,7 @@ fill missing scope but cannot override conflicting evidence. Duplicate files
 and loading an antigen input alongside its native prediction export are rejected.
 
 When each file already declares its scope, repeat `--external-input
-antigens=PATH` or combine `--input-antigens` with `--input-epitopes` instead.
+antigens=PATH` or combine `--input-antigens` with `--external-input` instead.
 The Python `vaxrank.external_rescoring.prepare_reports` API accepts the same
 `("antigens", path)` inputs and an `antigen_predictor_factory(scope)` returning
 a Topiary predictor. The factory runs once after validation.
@@ -464,7 +464,7 @@ Reports distinguish resolved, admitted and held-out records by source kind.
 products for replay:
 
 ```sh
-vaxrank --input-epitopes design/candidate_predictions.tsv --output-dir replay
+vaxrank --external-input design/candidate_predictions.tsv --output-dir replay
 ```
 
 `--output-antigens` exports resolved native antigen records in the input JSON

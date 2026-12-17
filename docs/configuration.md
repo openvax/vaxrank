@@ -8,7 +8,7 @@ single-key override, or a dedicated CLI flag.
 Store the parameters you repeat on every run in a YAML file:
 
 ```sh
-vaxrank --config my_config.yaml --input-epitopes candidates.tsv
+vaxrank --config my_config.yaml --external-input candidates.tsv
 ```
 
 Example `my_config.yaml`:

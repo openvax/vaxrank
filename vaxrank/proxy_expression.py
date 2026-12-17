@@ -114,7 +114,7 @@ class OncoRefProxyExpressionLookup(CohortProxyExpressionLookup):
 
     def __init__(self, cancer_type: str):
         if not isinstance(cancer_type, str) or not cancer_type.strip():
-            raise ValueError("--proxy-expression-cancer-type must be a non-empty cancer code or name")
+            raise ValueError("--cancer-type must be a non-empty cancer code or name")
         super().__init__(cancer_type)
 
     def lookup(

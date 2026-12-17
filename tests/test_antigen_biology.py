@@ -82,7 +82,7 @@ def test_ncorf_switch_is_independent_of_ordinary_mutations():
 def test_cli_can_select_only_vanilla_mutations_or_add_ncorfs():
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     from vaxrank.cli.vaccine_config_args import antigen_allocation_from_args
-    args = parse_vaxrank_args(['--input-epitopes', 'saved.tsv', '--antigen-types', 'mutation', 'ncorf'])
+    args = parse_vaxrank_args(['--external-input', 'saved.tsv', '--antigen-types', 'mutation', 'ncorf'])
     limits = antigen_allocation_from_args(args)['max_per_kind']
     assert limits['CTA'] == limits['SV'] == limits['fusion'] == 0
     assert 'mutation' not in limits and 'ncORF' not in limits

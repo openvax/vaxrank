@@ -132,7 +132,7 @@ def test_local_evidence_cli_and_portable_replay(
     monkeypatch.setattr('vaxrank.cta_input.capture_local_hitlist_evidence', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay, restored_path = tmp_path / 'replay', tmp_path / 'restored.tsv'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(restored_path),
+    run_cli(['--external-input', str(native), '--output-epitopes', str(restored_path),
              '--output-dir', str(replay), '--vaccine-type', 'peptide', '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(restored_path)
     assert restored.selection['hitlist_local_evidence'] == saved.selection['hitlist_local_evidence']
@@ -151,7 +151,7 @@ def test_global_topiary_cli_preserves_occurrences_and_offline_replay(
             for identity, sequence in [('one', peptide), ('two', peptide), ('absent', 'VVVVVVVVV')]
             for allele in ALLELES]
     TopiaryResult(pd.DataFrame(rows)).to_tsv(source)
-    run_cli(['--input-topiary', str(source), '--output-epitopes', str(native),
+    run_cli(['--external-input', str(source), '--output-epitopes', str(native),
              '--hitlist-local-evidence', '--config-text', 'epitopes.score_expr=1.0',
              '--config-text', 'epitopes.filter_expr=hitlist_ms_monoallelic > 0'])
     saved = EpitopeDataset.load(native)
@@ -169,7 +169,7 @@ def test_global_topiary_cli_preserves_occurrences_and_offline_replay(
     shutil.rmtree(installed_data)
     source.unlink()
     monkeypatch.setattr('vaxrank.hitlist_evidence.capture_local_hitlist_evidence', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(native), '--output-epitopes', str(replay),
              '--hitlist-local-evidence'])
     again = EpitopeDataset.load(replay)
     assert again.selection['source_evidence'] == captures
@@ -327,7 +327,7 @@ def test_global_antigen_cli_and_source_evidence_replay(
     shutil.rmtree(installed_data)
     monkeypatch.setattr('vaxrank.hitlist_evidence.capture_local_hitlist_evidence', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(native), '--output-epitopes', str(replay),
              '--hitlist-local-evidence'])
     again = EpitopeDataset.load(replay)
     assert again.antigens == saved.antigens
@@ -377,7 +377,7 @@ def test_ms_scaling_cli_keeps_components_and_replays_without_data(
     assert 'hitlist_ms_records_json' in original.result.df
     shutil.rmtree(installed_data)
     monkeypatch.setattr('vaxrank.hitlist_evidence.capture_local_hitlist_evidence', forbidden)
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(second),
+    run_cli(['--external-input', str(native), '--output-dir', str(second),
              '--vaccine-type', 'peptide', '--no-processing-aware-annotation'])
     replayed = EpitopeDataset.load(second / 'candidate_predictions.tsv')
     assert [e.ms_scoring for e in replayed.epitopes] == [e.ms_scoring for e in original.epitopes]

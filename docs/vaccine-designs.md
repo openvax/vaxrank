@@ -175,14 +175,14 @@ SLP (the default): mutation-spanning long peptide, one antigen per construct,
 as in the PGV-001 design.
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type peptide --output-dir vaccine_out/
+vaxrank --external-input candidates.tsv --vaccine-type peptide --output-dir vaccine_out/
 # → vaccine_out/{vaccine.fasta, manifest.json, order_form.csv}
 ```
 
 Concatenate five antigens with an `AAY` spacer:
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type peptide \
+vaxrank --external-input candidates.tsv --vaccine-type peptide \
         --output-dir vaccine_out/ \
         --peptide-antigens-per-construct 5 --peptide-linker AAY
 ```
@@ -190,7 +190,7 @@ vaxrank --input-epitopes candidates.tsv --vaccine-type peptide \
 Select a single short MHC ligand per construct:
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type peptide \
+vaxrank --external-input candidates.tsv --vaccine-type peptide \
         --output-dir vaccine_out/ \
         --antigen-content minimal_epitope
 ```
@@ -202,7 +202,7 @@ emitted as CDS, no-polyA and full (with polyA) FASTAs plus a structured
 manifest.
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type mrna --output-dir mrna_out/
+vaxrank --external-input candidates.tsv --vaccine-type mrna --output-dir mrna_out/
 # → mrna_out/{cds.fasta, no_polyA.fasta, full.fasta, manifest.json, mrna-sequence-parts.csv}
 ```
 
@@ -210,7 +210,7 @@ String-of-beads mRNA: short MHC ligands linked together rather than
 mutation-spanning windows.
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type mrna --output-dir out/ \
+vaxrank --external-input candidates.tsv --vaccine-type mrna --output-dir out/ \
         --mrna-antigen-content minimal_epitope --mrna-antigens-per-construct 8 \
         --mrna-linker AAY
 ```
@@ -219,7 +219,7 @@ Top-N ligands per variant in a string of beads: pack several top MHC ligands
 from each ranked vaccine peptide as separate antigens.
 
 ```sh
-vaxrank --input-epitopes candidates.tsv --vaccine-type mrna --output-dir out/ \
+vaxrank --external-input candidates.tsv --vaccine-type mrna --output-dir out/ \
         --mrna-antigen-content minimal_epitope \
         --mrna-epitopes-per-antigen 2 --mrna-antigens-per-construct 16
 ```
@@ -233,13 +233,13 @@ own `--output-*` flags and can be requested without writing construct files.
 
 ```sh
 # Both at once (per-modality subdirs in mixed_out/)
-vaxrank --input-epitopes candidates.tsv --vaccine-type peptide mrna --output-dir mixed_out/
+vaxrank --external-input candidates.tsv --vaccine-type peptide mrna --output-dir mixed_out/
 
 # Reports only (no vaccine constructs)
-vaxrank --input-epitopes candidates.tsv --output-pdf-report report.pdf
+vaxrank --external-input candidates.tsv --output-pdf-report report.pdf
 
 # Drive vaccine design from a pre-computed LENS report
-vaxrank --input-lens patient.lens.tsv --vaccine-type mrna \
+vaxrank --external-input patient.lens.tsv --vaccine-type mrna \
         --output-dir mrna_out/ --ensembl-release 102
 ```
 

@@ -39,6 +39,7 @@ from .epitope_logic import (
 )
 from .mutant_protein_fragment import (
     MutantProteinFragment,
+    RNA_EVIDENCE_METHOD_ALIGNMENT,
     effect_needs_germline_reannotation,
     resolve_germline_context,
 )
@@ -50,6 +51,25 @@ from .vaxrank_results import VaxrankResults
 
 logger = logging.getLogger(__name__)
 
+REFERENCE_FALLBACK_MODES = ("never", "rna_alt", "always")
+
+
+def resolve_reference_fallback(
+    reference_fallback: Optional[str] = None,
+    allow_dna_only_fallback: bool = False,
+) -> str:
+    """Resolve effective DNA reference-fallback policy (``never``, ``rna_alt``, or ``always``)."""
+    if reference_fallback is None:
+        return "always" if allow_dna_only_fallback else "never"
+    if not isinstance(reference_fallback, str) or reference_fallback not in REFERENCE_FALLBACK_MODES:
+        raise ValueError(
+            f"reference_fallback must be one of {REFERENCE_FALLBACK_MODES}; got {reference_fallback!r}."
+        )
+    if allow_dna_only_fallback and reference_fallback == "never":
+        return "always"
+    return reference_fallback
+
+
 def run_vaxrank(
     isovar_results: list[IsovarResult],
     mhc_predictor: Union[BasePredictor, TopiaryPredictor],
@@ -60,6 +80,9 @@ def run_vaxrank(
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,
     policy_evaluations=None,
@@ -147,6 +170,9 @@ def run_vaxrank(
         vaccine_config=vaccine_config,
         manufacturability_config=manufacturability_config,
         allow_dna_only_fallback=allow_dna_only_fallback,
+        reference_fallback=reference_fallback,
+        min_rna_alt_reads=min_rna_alt_reads,
+        min_flank_aa=min_flank_aa,
         proxy_expression_lookup=proxy_expression_lookup,
         epitope_dataset=epitope_dataset,
         policy_evaluations=policy_evaluations,
@@ -178,6 +204,9 @@ def create_vaccine_peptides_dict(
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,
     policy_evaluations=None,
@@ -222,11 +251,14 @@ def create_vaccine_peptides_dict(
     ``retained_protein_fragments`` may collect the exact candidate windows
     before MHC or vaccine selection, independently of this dictionary.
     """
+    effective_fallback = resolve_reference_fallback(
+        reference_fallback, allow_dna_only_fallback
+    )
     germline_context = resolve_germline_context(germline_variants)
     germline_overlay = GermlineProteomeOverlay.from_variants(germline_context)
     reconciled = reconcile_cis_somatic_isovar_results(
         isovar_results,
-        allow_dna_only_fallback=allow_dna_only_fallback,
+        allow_dna_only_fallback=(effective_fallback != "never"),
         germline_context=germline_context,
         phase_resolver=phase_resolver,
     )
@@ -256,6 +288,9 @@ def create_vaccine_peptides_dict(
                     vaccine_config=vaccine_config,
                     manufacturability_config=manufacturability_config,
                     allow_dna_only_fallback=allow_dna_only_fallback,
+                    reference_fallback=reference_fallback,
+                    min_rna_alt_reads=min_rna_alt_reads,
+                    min_flank_aa=min_flank_aa,
                     proxy_expression_lookup=proxy_expression_lookup,
                     epitope_dataset=epitope_dataset,
                     policy_evaluations=policy_evaluations,
@@ -291,6 +326,9 @@ def create_vaccine_peptides_dict(
                     vaccine_peptide_length=vaccine_peptide_length,
                     vaccine_config=vaccine_config,
                     allow_dna_only_fallback=allow_dna_only_fallback,
+                    reference_fallback=reference_fallback,
+                    min_rna_alt_reads=min_rna_alt_reads,
+                    min_flank_aa=min_flank_aa,
                     proxy_expression_lookup=proxy_expression_lookup,
                     germline_variants=germline_context,
                     predicted_effect_override=effect_override,
@@ -357,13 +395,27 @@ def build_protein_fragment_for_variant(
     vaccine_peptide_length: int = 25,
     vaccine_config: Optional[VaccineConfig] = None,
     allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     germline_variants=None,
     predicted_effect_override=None,
     co_somatic_variants=(),
 ) -> Optional[MutantProteinFragment]:
     """Construct and log the ``MutantProteinFragment`` for one variant, or return ``None``."""
+    from topiary import FRAGMENTS
+
     variant = isovar_result.variant
+    effective_fallback = resolve_reference_fallback(
+        reference_fallback, allow_dna_only_fallback
+    )
+    if min_flank_aa is not None and (isinstance(min_flank_aa, bool) or int(min_flank_aa) < 1):
+        raise ValueError(f"min_flank_aa must be a positive integer; got {min_flank_aa!r}.")
+    if isinstance(min_rna_alt_reads, bool) or int(min_rna_alt_reads) < 1:
+        raise ValueError(
+            f"min_rna_alt_reads must be a positive integer; got {min_rna_alt_reads!r}."
+        )
 
     if isovar_result.passes_all_filters:
         from_isovar_kwargs = {}
@@ -380,12 +432,57 @@ def build_protein_fragment_for_variant(
                 variant.short_description,
             )
             return None
-    elif allow_dna_only_fallback:
+        if (
+            min_flank_aa is not None
+            and getattr(isovar_result, "sv_rna_result", None) is None
+        ):
+            from topiary.io_isovar import _extend_rna_sequence_from_predicted_effect
+
+            extended = _extend_rna_sequence_from_predicted_effect(
+                isovar_result,
+                long_protein_fragment.amino_acids,
+                long_protein_fragment.mutant_amino_acid_start_offset,
+                long_protein_fragment.mutant_amino_acid_end_offset,
+                int(min_flank_aa),
+            )
+            if extended is not None:
+                extended_seq, new_start, new_end, _ = extended
+                left_shift = new_start - long_protein_fragment.mutant_amino_acid_start_offset
+                new_protein_start = (
+                    max(0, long_protein_fragment.protein_start_offset - left_shift)
+                    if long_protein_fragment.protein_start_offset is not None
+                    else None
+                )
+                long_protein_fragment = replace(
+                    long_protein_fragment,
+                    amino_acids=extended_seq,
+                    mutant_amino_acid_start_offset=new_start,
+                    mutant_amino_acid_end_offset=new_end,
+                    protein_start_offset=new_protein_start,
+                )
+                logger.info(
+                    "Extended truncated RNA flanks for %s from predicted_effect (min_flank_aa=%d, len=%d)",
+                    variant.short_description,
+                    int(min_flank_aa),
+                    len(extended_seq),
+                )
+    elif effective_fallback in ("rna_alt", "always"):
+        has_alignment_reads = getattr(isovar_result, "read_evidence", None) is not None
+        alt_frags = getattr(isovar_result, "num_alt_fragments", None)
+        alt_reads = getattr(isovar_result, "num_alt_reads", None)
+        observed_alt = alt_frags if alt_frags is not None else alt_reads
+        if effective_fallback == "rna_alt" and (
+            not has_alignment_reads
+            or observed_alt is None
+            or observed_alt < int(min_rna_alt_reads)
+        ):
+            return None
         vc = vaccine_config or VaccineConfig(
             preferred_peptide_length=vaccine_peptide_length
         )
-        protein_sequence_length = (
-            vc.preferred_peptide_length + 2 * vc.padding_around_mutation
+        protein_sequence_length = max(
+            vc.preferred_peptide_length + 2 * vc.padding_around_mutation,
+            2 * int(min_flank_aa or 0) + 1,
         )
         germline_context = resolve_germline_context(germline_variants)
         supplied_effect = (
@@ -412,7 +509,27 @@ def build_protein_fragment_for_variant(
                 variant.short_description,
             )
             return None
-        if proxy_expression_lookup is not None:
+        total_reads = getattr(isovar_result, "num_total_reads", None)
+        if has_alignment_reads and isinstance(total_reads, int) and total_reads > 0:
+            alt_r = getattr(isovar_result, "num_alt_reads", 0)
+            ref_r = getattr(isovar_result, "num_ref_reads", 0)
+            total_f = getattr(isovar_result, "num_total_fragments", None)
+            alt_f = getattr(isovar_result, "num_alt_fragments", None)
+            ref_f = getattr(isovar_result, "num_ref_fragments", None)
+            long_protein_fragment = replace(
+                long_protein_fragment,
+                n_overlapping_reads=int(total_reads),
+                n_alt_reads=int(alt_r) if isinstance(alt_r, int) else 0,
+                n_ref_reads=int(ref_r) if isinstance(ref_r, int) else 0,
+                n_alt_reads_supporting_protein_sequence=0,
+                n_overlapping_fragments=total_f if isinstance(total_f, int) else None,
+                n_alt_fragments=alt_f if isinstance(alt_f, int) else None,
+                n_ref_fragments=ref_f if isinstance(ref_f, int) else None,
+                n_alt_fragments_supporting_protein_sequence=0,
+                rna_evidence_method=RNA_EVIDENCE_METHOD_ALIGNMENT,
+                rna_evidence_subject=FRAGMENTS,
+            )
+        if proxy_expression_lookup is not None and long_protein_fragment.n_alt_reads == 0:
             from .proxy_expression import resolve_proxy_expression_gene
 
             gene_id, proxy_gene_name, is_upstream_complex = resolve_proxy_expression_gene(
@@ -503,6 +620,9 @@ def vaccine_peptides_for_variant(
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,
     policy_evaluations=None,
@@ -551,6 +671,9 @@ def vaccine_peptides_for_variant(
         vaccine_peptide_length=vaccine_peptide_length,
         vaccine_config=vaccine_config,
         allow_dna_only_fallback=allow_dna_only_fallback,
+        reference_fallback=reference_fallback,
+        min_rna_alt_reads=min_rna_alt_reads,
+        min_flank_aa=min_flank_aa,
         proxy_expression_lookup=proxy_expression_lookup,
         germline_variants=germline_variants,
         predicted_effect_override=predicted_effect_override,

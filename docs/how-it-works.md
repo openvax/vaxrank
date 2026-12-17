@@ -39,10 +39,10 @@ required metadata.
 LENS `FUSION` rows can enter constructs using their supplied `pep_context`.
 `SPLICE`, `CTA/SELF` and `ERV` rows remain in reports but need an opt-in for
 construct selection. A LENS label says where a peptide came from, not that it
-is a safe tumor-specific target, so this gate applies only to `--input-lens`:
+is a safe tumor-specific target, so this gate applies only to `--external-input`:
 
 ```sh
-vaxrank --input-lens patient.lens.tsv \
+vaxrank --external-input patient.lens.tsv \
   --include-lens-source SPLICE \
   --include-lens-source CTA/SELF \
   --include-lens-source ERV

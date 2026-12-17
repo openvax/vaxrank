@@ -42,7 +42,7 @@ def native_antigens(tmp_path):
 
 def input_args(route, path, tmp_path, reference_assembly='GRCh38'):
     if route == 'single':
-        return ['--input-epitopes', str(path)]
+        return ['--external-input', str(path)]
     if route == 'external':
         return ['--external-input', 'epitopes=' + str(path)]
     return ['--input-manifest', write_input_manifest(
@@ -150,7 +150,7 @@ def test_missing_native_annotation_is_a_clear_cli_error(mutation_native, tmp_pat
     monkeypatch.setattr('pyensembl.download_cache.DownloadCache._fetch', forbidden)
     report = tmp_path / 'missing.txt'
     with pytest.raises(SystemExit) as error:
-        main(['--input-epitopes', str(path), '--output-ascii-report', str(report),
+        main(['--external-input', str(path), '--output-ascii-report', str(report),
               '--vaccine-peptide-length', '10', '--no-processing-aware-annotation', '--report-candidate-details'])
     assert error.value.code == 1
     message = capsys.readouterr().err

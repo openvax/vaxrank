@@ -111,12 +111,12 @@ def test_mixed_cli_and_native_reload_keep_original_values_and_direct_context(dir
         dataset.result.df.input_format == 'vcf_bam', 'sequence_source_version']) == {''}
     assert fragment.variant == direct[2].variant
     assert next(p for p in dataset.provenance if p.source_format == 'vcf_bam').scope.annotation == 'ensembl:110'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(reloaded)] + config)
+    run_cli(['--external-input', str(native), '--output-epitopes', str(reloaded)] + config)
     again = EpitopeDataset.load(reloaded)
     assert [e.per_allele_scores for e in again.epitopes] == [e.per_allele_scores for e in dataset.epitopes]
     assert sorted(again.result.df.value) == [25., 50., 500.]
     assert len(direct[3]) == 1
-    args = parse_vaxrank_args(['--input-epitopes', str(reloaded)])
+    args = parse_vaxrank_args(['--external-input', str(reloaded)])
     vc = VaccineConfig(preferred_peptide_length=12, min_peptide_length=8)
     ranked, _, _, _, _ = load_external_ranked(args, vaccine_config=vc)
     assert len(ranked) == 1
@@ -139,8 +139,8 @@ def test_scope_conflicts_precede_direct_prediction(direct, tmp_path, scope, mess
 
 
 def test_direct_prediction_flags_do_not_rescore_tables(direct, tmp_path):
-    with pytest.raises(ValueError, match='external-predictions input'):
-        run_cli(inputs(tmp_path, direct) + ['--external-predictions', 'fresh',
+    with pytest.raises(ValueError, match='--external-policy keep or augment'):
+        run_cli(inputs(tmp_path, direct) + ['--external-policy', 'rescore',
                                           '--output-epitopes', str(tmp_path / 'no.tsv')])
     assert direct[3] == []
 
@@ -164,7 +164,7 @@ def test_direct_reports_native_and_exacto_additive_replay_retains_support(direct
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', lambda args: [model])
     saved = tmp_path / 'mixed.tsv'
     output = tmp_path / 'output'
-    run_cli(argv + ['--external-predictions', 'additive', '--external-peptide-only',
+    run_cli(argv + ['--external-policy', 'augment', '--external-peptide-only',
                    '--external-prediction-prefix', 'comparison',
                    '--output-epitopes', str(saved), '--output-dir', str(output),
                    '--no-processing-aware-annotation'])
@@ -183,7 +183,7 @@ def test_direct_reports_native_and_exacto_additive_replay_retains_support(direct
 
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     again = tmp_path / 'again.tsv'
-    run_cli(['--input-epitopes', str(saved), '--output-epitopes', str(again),
+    run_cli(['--external-input', str(saved), '--output-epitopes', str(again),
              '--no-processing-aware-annotation'])
     replay = EpitopeDataset.load(again)
     assert len(direct[3]) == 1
@@ -203,7 +203,7 @@ def test_report_constructs_survive_common_native_export(tmp_path, fmt):
     options = VaccineConfig(combined_score_expr='target_epitope_score')
     before = load_external_ranked(parse_vaxrank_args(['--external-input', f'{fmt}={source}']),
                                   vaccine_config=options)
-    after = load_external_ranked(parse_vaxrank_args(['--input-epitopes', str(native)]),
+    after = load_external_ranked(parse_vaxrank_args(['--external-input', str(native)]),
                                  vaccine_config=options)
     assert [(str(v), p[0].amino_acids, p[0].combined_score) for v, p in before[0]] == [
         (str(v), p[0].amino_acids, p[0].combined_score) for v, p in after[0]]
@@ -240,7 +240,7 @@ def test_shared_dsl_changes_duplicate_selection_and_constructs(direct, tmp_path)
             vaccine_config=options)
         native = tmp_path / f'policy-{index}.tsv'
         frame.attrs['epitope_dataset'].save(native)
-        reloaded = load_external_ranked(parse_vaxrank_args(['--input-epitopes', str(native)]),
+        reloaded = load_external_ranked(parse_vaxrank_args(['--external-input', str(native)]),
                                        vaccine_config=options)
         assert len(ranked) == len(reloaded[0]) == 2
         assert patient.num_somatic_variants == reloaded[3].num_somatic_variants
@@ -278,7 +278,7 @@ def test_direct_and_both_report_adapters_keep_scope_and_counts(direct, tmp_path)
     assert len(dataset.direct_sources) == 1
     assert next(iter(dataset.mutation_fragments.values())).n_rna_alt == 8
     _, audit, _, _, _ = load_external_ranked(
-        parse_vaxrank_args(['--input-epitopes', str(native)]))
+        parse_vaxrank_args(['--external-input', str(native)]))
     legacy = audit.loc[audit.input_format.isin(['lens', 'pvacseq'])]
     assert not legacy.empty
     assert legacy['Selected observation'].isna().all()
@@ -328,7 +328,7 @@ def test_b16_mixed_cli_assembly_and_reload(tmp_path, mouse_genome, monkeypatch):
     import mhctools.cli
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     reloaded = tmp_path / 'again.tsv'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(reloaded)] + common)
+    run_cli(['--external-input', str(native), '--output-epitopes', str(reloaded)] + common)
     before, after = EpitopeDataset.load(native), EpitopeDataset.load(reloaded)
     assert len(before.epitopes) > 2
     assert len(before.direct_sources) == 5
@@ -345,7 +345,7 @@ def test_b16_mixed_cli_assembly_and_reload(tmp_path, mouse_genome, monkeypatch):
     sequences = []
     for path in (native, reloaded):
         ranked, _, _, patient, _ = load_external_ranked(
-            parse_vaxrank_args(['--input-epitopes', str(path)]), vaccine_config=options)
+            parse_vaxrank_args(['--external-input', str(path)]), vaccine_config=options)
         assert patient.num_somatic_variants == 5
         peptide = assemble_peptide_constructs(ranked, options=PeptideConstructConfig())
         mrna = assemble_mrna_constructs(ranked, options=RNAConstructConfig(optimize_linkers=False))
@@ -374,7 +374,7 @@ def test_direct_configured_alternative_windows_survive_reload(direct, tmp_path, 
     native = tmp_path / 'alternatives.tsv'
     frame.attrs['epitope_dataset'].save(native)
     again, _, _, _, _ = load_external_ranked(
-        parse_vaxrank_args(['--input-epitopes', str(native)]), vaccine_config=options)
+        parse_vaxrank_args(['--external-input', str(native)]), vaccine_config=options)
     assert [p.amino_acids for p in ranked[0][1]] == [p.amino_acids for p in again[0][1]]
 
 
@@ -396,7 +396,7 @@ def test_native_direct_replay_writes_passing_csv_after_type_exclusion(tmp_path, 
     run_cli(common + ['--exclude-antigen-type', 'mutation',
         '--output-passing-variants-csv', str(direct_csv), '--output-csv', str(tmp_path / 'direct-ranked.csv')])
     passing = tmp_path / 'replay-passing.csv'
-    run_cli(['--input-epitopes', str(saved), '--exclude-antigen-type', 'mutation',
+    run_cli(['--external-input', str(saved), '--exclude-antigen-type', 'mutation',
         '--output-passing-variants-csv', str(passing), '--output-csv', str(tmp_path / 'ranked.csv'),
         '--no-processing-aware-annotation'])
     rows = pd.read_csv(passing)
@@ -452,7 +452,7 @@ def test_single_direct_selection_matches_replay(direct, tmp_path, options, expec
     rows = pd.read_csv(original)
     assert bool(rows.has_vaccine_peptide.iloc[0]) is expected
     assert rows.rna_support.iloc[0] and len(rows) == 1
-    run_cli(['--input-epitopes', str(saved), '--output-passing-variants-csv', str(replay),
+    run_cli(['--external-input', str(saved), '--output-passing-variants-csv', str(replay),
              '--no-processing-aware-annotation'])
     assert original.read_bytes() == replay.read_bytes()
     assert len(direct[3]) == 1
@@ -529,7 +529,7 @@ def test_direct_without_predictions_retains_outcomes_for_replay(direct, tmp_path
     dataset = EpitopeDataset.load(saved)
     assert not dataset.epitopes and len(dataset.direct_sources) == 1
     assert dataset.selection['source_evidence']
-    ranked, _, _, patient, _ = load_ranked_inputs(parse_vaxrank_args(['--input-epitopes', str(saved)]))
+    ranked, _, _, patient, _ = load_ranked_inputs(parse_vaxrank_args(['--external-input', str(saved)]))
     assert not ranked and patient.num_somatic_variants == 1
     assert patient.num_variants_with_vaccine_peptides == 0
     assert len(patient.input_coverage['sources']) == 1

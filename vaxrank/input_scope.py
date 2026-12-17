@@ -303,7 +303,7 @@ def read_input_manifest(path, *, include_direct=False):
         location = f"{path}, input {index}"
         if not isinstance(item, dict):
             raise ValueError(f"{location}: expected an input object")
-        unknown = set(item) - {"format", "path", "exacto", "cta_expression", "isovar", *DECLARATION_FIELDS}
+        unknown = set(item) - {"format", "path", "exacto", "cta_expression", "isovar", "fusions", *DECLARATION_FIELDS}
         if unknown:
             raise ValueError(f"{location}: unknown input fields: {sorted(unknown)}")
         from .external_rescoring import INPUT_FORMATS
@@ -318,6 +318,18 @@ def read_input_manifest(path, *, include_direct=False):
         combine_scopes(shared_scope, local_scope, location, SHARED_FIELDS)
         declarations = {**shared, **{k: v for k, v in local.items()
                                    if v is not None or k not in shared}}
+        if 'fusions' in item:
+            if item['format'] != 'fusions' or not isinstance(item['fusions'], dict):
+                raise ValueError(f'{location}: fusions options require a fusions input object')
+            allowed_fusions = {
+                'min_supporting_reads', 'padding_around_junction',
+                'min_confidence', 'include_frameshifts',
+            }
+            if set(item['fusions']) - allowed_fusions:
+                raise ValueError(
+                    f'{location}: unknown fusions options: {sorted(set(item["fusions"]) - allowed_fusions)}'
+                )
+            declarations['fusions'] = dict(item['fusions'])
         if 'isovar' in item:
             from .isovar_options import source_options
             if item['format'] != 'isovar':

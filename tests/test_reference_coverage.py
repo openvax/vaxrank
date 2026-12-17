@@ -250,7 +250,7 @@ def test_cli_reports_native_coverage_and_replays_offline(inputs, tmp_path, monke
     monkeypatch.setattr('orfdata.catalog_status', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(replay),
+    run_cli(['--external-input', str(native), '--output-dir', str(replay),
              '--pdf-backend', 'weasyprint', '--no-processing-aware-annotation'])
     assert EpitopeDataset.load(replay / native.name).host_reference.coverage == host.coverage
     for directory in (output, replay):

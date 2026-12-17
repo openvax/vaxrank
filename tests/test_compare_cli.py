@@ -577,7 +577,7 @@ def test_compare_uses_cli_recorded_source_ranking(tmp_path):
     mixed_source_table(source)
     ranked = tmp_path / "ranked.csv"
     native = tmp_path / "predictions.tsv"
-    run_cli(["--input-topiary", str(source), "--output-csv", str(ranked),
+    run_cli(["--external-input", str(source), "--output-csv", str(ranked),
              "--output-epitopes", str(native), "--no-processing-aware-annotation",
              "--config-text", "epitopes.score_expr=1 / affinity.value"])
     result = compare_runs(ranked, native)

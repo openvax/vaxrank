@@ -79,13 +79,13 @@ experimental bundles apply the published gates, then order survivors by affinity
 For a report, select its corresponding bundle and save native evidence:
 
 ```sh
-vaxrank --input-lens report.tsv --no-processing-aware-annotation --config builtin:lens-v1 \
+vaxrank --external-input report.tsv --no-processing-aware-annotation --config builtin:lens-v1 \
   --output-epitopes evidence.tsv --output-neoepitope-report lens-comparison.csv
-vaxrank --input-pvacseq aggregate.tsv --no-processing-aware-annotation --config builtin:pvacseq-aggregate-v1 \
+vaxrank --external-input aggregate.tsv --no-processing-aware-annotation --config builtin:pvacseq-aggregate-v1 \
   --output-epitopes evidence.tsv --output-neoepitope-report pvacseq-comparison.csv
-vaxrank --input-topiary measured.tsv --config builtin:tesla-recognition-v1 \
+vaxrank --external-input measured.tsv --config builtin:tesla-recognition-v1 \
   --output-epitopes evidence.tsv --output-neoepitope-report tesla-comparison.csv
-vaxrank --input-epitopes evidence.tsv --output-neoepitope-report replay.csv
+vaxrank --external-input evidence.tsv --output-neoepitope-report replay.csv
 ```
 
 Native evidence retains the effective policy, all source measurements and

@@ -97,7 +97,7 @@ def test_manifest_mixes_new_sequences_and_saved_evidence(inputs, dependencies, t
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(output / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(output / 'candidate_predictions.tsv'),
              '--output-dir', str(replay), '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint'])
     for path in output.glob('*.fasta'):
         assert path.read_bytes() == (replay / path.name).read_bytes()
@@ -179,10 +179,10 @@ def test_library_predicts_multiple_sources_with_one_factory(inputs, dependencies
 
 
 @pytest.mark.parametrize('extra,match', [
-    ([], 'requires --mhc-predictor'),
+    ([], 'require --mhc-predictor'),
     (['--mhc-predictor', 'random'], 'host annotation'),
-    (['--mhc-predictor', 'random', '--ensembl-release', '93', '--external-predictions', 'additive'],
-     'external prediction modes do not apply'),
+    (['--mhc-predictor', 'random', '--ensembl-release', '93', '--external-policy', 'augment'],
+     '--external-policy modes do not apply'),
 ])
 def test_manifest_requires_prediction_contract(inputs, tmp_path, monkeypatch, extra, match):
     inputs.save(tmp_path / 'new.json')

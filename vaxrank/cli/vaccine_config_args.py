@@ -148,7 +148,7 @@ def add_vaccine_peptide_args(arg_parser : argparse.ArgumentParser) -> None:
         ))
     lens_group = arg_parser.add_argument_group(
         "LENS source labels",
-        "Apply only to --input-lens. LENS labels say where a peptide came "
+        "Apply only to LENS reports (--external-input). LENS labels say where a peptide came "
         "from, not that it is a safe tumor-specific target, so SPLICE, "
         "CTA/SELF and ERV rows stay in the report but out of constructs "
         "until opted in.")
@@ -246,15 +246,19 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
         )
 
     if "combined_score_expr" not in vaccine_config_kwargs:
-        if getattr(args, "proxy_expression_cancer_type", None):
+        from ..external_rescoring import cta_gene_expression_path
+        is_cta_expr = bool(cta_gene_expression_path(args))
+        gene_expr = None if is_cta_expr else getattr(args, "gene_expression", None)
+        ref_fallback = getattr(args, "reference_fallback", None)
+        if getattr(args, "cancer_type", None):
             vaccine_config_kwargs["combined_score_expr"] = PROXY_EXPRESSION_COMBINED_SCORE_EXPR
-        elif getattr(args, "gene_expression_table", None):
+        elif gene_expr:
             if getattr(args, "bam", None):
                 vaccine_config_kwargs["combined_score_expr"] = MIXED_EXPRESSION_COMBINED_SCORE_EXPR
             else:
                 vaccine_config_kwargs["combined_score_expr"] = PROXY_EXPRESSION_COMBINED_SCORE_EXPR
         elif (
-            getattr(args, "allow_dna_only_fallback", False)
+            (ref_fallback == "always" or getattr(args, "allow_dna_only_fallback", False))
             and not getattr(args, "bam", None)
             and any(getattr(args, name, None) for name in ("vcf", "maf", "variant", "json_variants"))
         ):

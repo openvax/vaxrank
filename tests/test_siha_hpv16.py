@@ -226,7 +226,7 @@ def test_siha_hpv16_e7_end_to_end_cli_report_and_native_replay(tmp_path, monkeyp
     replay_txt = tmp_path / "siha_replay.txt"
     replay_html = tmp_path / "siha_replay.html"
     run_cli([
-        "--input-epitopes", str(native_tsv),
+        "--external-input", str(native_tsv),
         "--no-processing-aware-annotation",
         "--output-ascii-report", str(replay_txt),
         "--output-html-report", str(replay_html),

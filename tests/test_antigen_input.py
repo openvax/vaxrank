@@ -133,7 +133,7 @@ def test_all_sources_use_shared_design_and_offline_replay(inputs, dependencies, 
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--input-epitopes', str(native), '--output-dir', str(replay),
+    run_cli(['--external-input', str(native), '--output-dir', str(replay),
              '--pdf-backend', 'weasyprint', '--no-processing-aware-annotation'])
     for fasta in output.glob('*.fasta'):
         assert fasta.read_bytes() == (replay / fasta.name).read_bytes()
@@ -178,7 +178,7 @@ def test_contextual_cache_hits_misses_genotype_and_native_replay(
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches', forbidden)
     replay = tmp_path / 'replay.tsv'
-    run_cli(['--input-epitopes', str(native), '--output-epitopes', str(replay),
+    run_cli(['--external-input', str(native), '--output-epitopes', str(replay),
              '--no-processing-aware-annotation'])
     restored = EpitopeDataset.load(replay)
     assert restored.epitopes == saved.epitopes

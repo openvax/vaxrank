@@ -72,7 +72,7 @@ def build_completion_parser(environ=None):
 
     Inspects ``COMP_LINE`` / ``COMP_POINT`` so that:
     - Flag-first invocations (``vaxrank --...``, ``vaxrank --vcf a.vcf --...``,
-      ``vaxrank --input-lens x.tsv --...``) complete against the mode-appropriate
+      ``vaxrank --external-input x.tsv --...``) complete against the mode-appropriate
       vaxrank argument parser directly.
     - Activity invocations (``vaxrank <TAB>``, ``vaxrank data ...``,
       ``vaxrank compare ...``, ``vaxrank mhc-status ...``, ``vaxrank help ...``,

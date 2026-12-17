@@ -1,9 +1,9 @@
 {
   "files": {
     "colo829_dynll2": {
-      "bytes": 1054625,
+      "bytes": 1135692,
       "origin": "reports/hcc1395_colo829/ncorf_rna_audit/results.json.gz; complete smallest DYNLL2 result",
-      "sha256": "e0ff2776bfeb464d95e74f61ba4f5f2a2d29142d788377a21e1ed184693b6151"
+      "sha256": "7a12e091fab036af03eb7b46735677a3c85b6bc4a596773ffdb22a36d326823e"
     },
     "isoforms": {
       "bytes": 11221,
@@ -16,39 +16,29 @@
       "sha256": "7eb0d10b880c64a6c858c81c506532e00effb5d025e8a65365b0391b1236a67f"
     },
     "ncorf": {
-      "bytes": 6465,
+      "bytes": 6998,
       "origin": "tests/test_variant_rna_orfs.py:noncoding_rna/assess",
-      "sha256": "abd089b0fb6bdd2c719b1e086bce84e173c7b86ba4622beb91e48edf0a928097"
+      "sha256": "c2452537d6a74de32c9d5e9641a56a1a5d9745876b75e324db6725477044ee38"
     },
     "sv": {
       "bytes": 259922,
       "origin": "tests/test_sv_rna.py:Scenario/reads/run",
       "sha256": "f6bf91f7128c639cde3cc89eb8ae4db24b189f6dcacd796419587ddfebea8983"
     },
-    "sv_occurrences": {
-      "bytes": 5028,
-      "origin": "tests/test_sv_rna_orf_export.py:test_export_unions_witnesses_across_paths_and_does_not_mutate_input (two paths)",
-      "sha256": "48076bcb7e10bed48b07f17648555029c545824d772b244ed7d61f25fe18c357"
-    },
-    "sv_orfs": {
-      "bytes": 22502,
-      "origin": "export_sv_rna_orfs(sv)",
-      "sha256": "2d90b964463f1941de66d6031dea4e6253ade3f8330386ae531fc9d006112c09"
-    },
     "synonymous": {
-      "bytes": 6466,
+      "bytes": 6999,
       "origin": "tests/test_variant_rna_orfs.py:noncoding_rna/assess",
-      "sha256": "85a6e8822dcc71713679621c4720a8ff950ac46c3b8d551d46d1c73c588eb1f4"
+      "sha256": "19127e2997e834e123b1804bddf493924adf7c3d1120fe23883f270168735073"
     },
     "tiled": {
-      "bytes": 11079,
+      "bytes": 12077,
       "origin": "tests/test_variant_rna_orfs.py:noncoding_rna/assess",
-      "sha256": "43865b049b82ab0838d55ed9df345f2d36a3b0fe64125e870f600e01a4a19e8c"
+      "sha256": "fd20fea4af3f40b2abee886fa069576099689ddbc717fbc7f5ada6f0dd3da4bc"
     },
     "unresolved": {
-      "bytes": 4222,
+      "bytes": 4521,
       "origin": "tests/test_variant_rna_orfs.py:no_alt_reads",
-      "sha256": "c6a8b8c08deb30cef9aea6f292b762dde8c9c0b02ff28fefa8afa626a465be71"
+      "sha256": "73e7b25bbf6e97945351aaa80daeef372f0ffd9092d4164e0ddbff3e20d7d978"
     },
     "viral": {
       "bytes": 15546,
@@ -61,6 +51,7 @@
       "sha256": "5e8ed9f0961ab87f5c261e32d1bda3e17d17996106ae46f62740024cca2211f8"
     }
   },
+  "isovar_schema_compat": "2.2.0",
   "isovar_version": "1.61.0",
   "upstream_commit": "7bc88001704e5e8ff7c7bf2a0cd49cf1ea376b9e"
 }

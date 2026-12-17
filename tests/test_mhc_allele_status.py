@@ -333,7 +333,7 @@ def test_cli_flags_for_mhc_allele_status():
     assert args_direct.mhc_loh_alleles == "HLA-A*02:01"
 
     args_ext = parse_vaxrank_args([
-        "--input-pvacseq", "p.tsv",
+        "--external-input", "p.tsv",
         "--mhc-loh-alleles", "DLA-88*034:01",
     ])
     assert args_ext.mhc_loh_alleles == "DLA-88*034:01"

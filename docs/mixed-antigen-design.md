@@ -51,7 +51,7 @@ represented. These are explicit representation preferences, not an optimal
 biological ratio. For example:
 
 ```sh
-vaxrank --input-epitopes mixed/native.tsv \
+vaxrank --external-input mixed/native.tsv \
   --max-windows-per-antigen-source 3 \
   --min-mutation-antigens 5 --max-cta-antigens 8 \
   --max-viral-antigens 4 --output-dir mixed-limits
@@ -68,7 +68,7 @@ for all per-type flags and a worked example.
 For separate panels instead, filter the saved pool and cap each panel:
 
 ```sh
-vaxrank --input-epitopes mixed/native.tsv \
+vaxrank --external-input mixed/native.tsv \
   --config-text 'epitopes.filter_expr=vaxrank_antigen_kind == "CTA"' \
   --vaccine-type peptide --peptide-antigens-per-construct 1 \
   --peptide-max-constructs 2 --output-dir cta-stratum \

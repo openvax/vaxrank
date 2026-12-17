@@ -450,7 +450,7 @@ def test_manufacturability_default_on_for_peptide_only(monkeypatch):
     ]
     for vaccine_type, expected in cases:
         args = parse_vaxrank_args([
-            '--input-lens', '/dev/null',
+            '--external-input', '/dev/null',
             '--output-csv', '/dev/null',
             '--vaccine-type', *vaccine_type,
         ])
@@ -471,7 +471,7 @@ def test_manufacturability_explicit_flag_overrides_default():
     default in either direction."""
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null', '--output-csv', '/dev/null',
+        '--external-input', '/dev/null', '--output-csv', '/dev/null',
         '--vaccine-type', 'mrna',
         '--include-manufacturability-in-report',
     ])
@@ -479,7 +479,7 @@ def test_manufacturability_explicit_flag_overrides_default():
     assert args.manufacturability is True
 
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null', '--output-csv', '/dev/null',
+        '--external-input', '/dev/null', '--output-csv', '/dev/null',
         '--vaccine-type', 'peptide',
         '--no-manufacturability-in-report',
     ])
@@ -491,14 +491,14 @@ def test_processing_aware_annotation_default_on():
     """On by default — pepsickle runs in an isolated subprocess so the
     macOS libomp clash with pandas/numpy doesn't crash the parent."""
     from vaxrank.cli.arg_parser import parse_vaxrank_args
-    args = parse_vaxrank_args(['--input-lens', '/dev/null'])
+    args = parse_vaxrank_args(['--external-input', '/dev/null'])
     assert args.processing_aware_annotation is True
 
 
 def test_processing_aware_annotation_opt_out():
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--no-processing-aware-annotation',
     ])
     assert args.processing_aware_annotation is False
@@ -509,7 +509,7 @@ def test_pepsickle_cli_param_passthrough():
     threaded through to the predictor constructor."""
     from vaxrank.cli.arg_parser import parse_vaxrank_args
     args = parse_vaxrank_args([
-        '--input-lens', '/dev/null',
+        '--external-input', '/dev/null',
         '--pepsickle-human-only',
         '--pepsickle-threshold', '0.7',
     ])
