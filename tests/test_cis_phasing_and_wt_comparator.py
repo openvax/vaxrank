@@ -369,9 +369,10 @@ def test_dna_only_phased_same_codon_snv_and_indel_succeeds_and_distant_fs_not_fl
     frag = res_phased.retained_protein_fragments[0]
     assert {frag.variant, *frag.co_somatic_variants} == {snv, del1}
 
-    # Distant frameshift + SNV 5 codons apart in the same transcript must both survive
+    # Distant frameshift + SNV 6 codons apart in the same exon/transcript (PTBP3-207 p.P43fs + p.T37I)
+    # must both survive without being falsely flagged as same-codon unphased.
     fs = varcode.Variant("9", 112297849, "G", "", genome=grch38)
-    distant_snv = varcode.Variant("9", 112297834, "T", "C", genome=grch38)
+    distant_snv = varcode.Variant("9", 112297867, "G", "A", genome=grch38)
     res_distant = run_vaxrank(
         isovar_results=_dna_only_isovar_results([fs, distant_snv]),
         mhc_predictor=predictor,
