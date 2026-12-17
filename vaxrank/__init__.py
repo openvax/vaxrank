@@ -141,6 +141,12 @@ if TYPE_CHECKING:
         prediction_integer as prediction_integer,
     )
     from .proteome import to_proteome as to_proteome
+    from .purity_evidence import (
+        PURITY_EVIDENCE_SCHEMA as PURITY_EVIDENCE_SCHEMA,
+        ResolvedPurityEvidence as ResolvedPurityEvidence,
+        load_purity_evidence_file as load_purity_evidence_file,
+        resolve_purity_evidence as resolve_purity_evidence,
+    )
     from .reference_proteome import (
         clear_reference_proteome_caches as clear_reference_proteome_caches,
         ensembl_dataset_cache_identity as ensembl_dataset_cache_identity,
@@ -377,6 +383,10 @@ _LAZY_EXPORTS = {
     ),
     "self_reference_matches": (".reference_proteome", "self_reference_matches"),
     "to_proteome": (".proteome", "to_proteome"),
+    "PURITY_EVIDENCE_SCHEMA": (".purity_evidence", "PURITY_EVIDENCE_SCHEMA"),
+    "ResolvedPurityEvidence": (".purity_evidence", "ResolvedPurityEvidence"),
+    "load_purity_evidence_file": (".purity_evidence", "load_purity_evidence_file"),
+    "resolve_purity_evidence": (".purity_evidence", "resolve_purity_evidence"),
     "RNAFeatureEvidence": (".rna_support", "RNAFeatureEvidence"),
     "rollup_transcript_tpm_to_gene": (".proxy_expression", "rollup_transcript_tpm_to_gene"),
     "antigens_from_fusions": (".fusion_input", "antigens_from_fusions"),

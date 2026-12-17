@@ -520,7 +520,9 @@ _ARG_GROUPS = (
     ("MHC", (
         'mhc_predictor', 'mhc_alleles', 'mhc_alleles_file',
         'mhc_epitope_lengths', 'mhc_allele_status', 'mhc_loh_alleles',
-        'clonality_input', 'cn_segments', 'tumor_purity', 'clonality_mode',
+        'clonality_input', 'cn_segments', 'tumor_purity',
+        'purity_evidence', 'purity_aliquot_id', 'allow_rna_purity_proxy',
+        'clonality_mode',
         'detect_apm_variants',
     )),
     ("Reference comparisons", (
@@ -1308,7 +1310,7 @@ def processing_annotation_available():
 _INPUT_FILE_FLAGS = (
     'vcf', 'maf', 'bam', 'json_variants', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
     'mhc_allele_status', 'selection_overrides', 'clonality_input', 'cn_segments',
-    'fusions', 'gene_expression', 'input_antigens',
+    'purity_evidence', 'fusions', 'gene_expression', 'input_antigens',
     'input_isovar', 'input_manifest',
     'input_json_file', 'patient_background_pairs')
 _INPUT_DIRECTORY_FLAGS = ('hitlist_evidence_bundle',)
@@ -1862,7 +1864,17 @@ def _run_parsed_cli(args, args_list):
     # Fail fast on unsupported direct DNA clonality flag combinations (#991)
     if getattr(args, 'tumor_purity', None) is not None and not (0.0 < float(args.tumor_purity) <= 1.0):
         raise ValueError(f"--tumor-purity must be in (0.0, 1.0], got {args.tumor_purity!r}")
-    if getattr(args, 'cn_segments', None) is not None and getattr(args, 'tumor_purity', None) is None:
+    if getattr(args, 'tumor_purity', None) is not None and getattr(args, 'purity_evidence', None) is not None:
+        raise ValueError("--tumor-purity and --purity-evidence are mutually exclusive.")
+    if getattr(args, 'purity_aliquot_id', None) is not None and getattr(args, 'purity_evidence', None) is None:
+        raise ValueError("--purity-aliquot-id requires --purity-evidence.")
+    if getattr(args, 'allow_rna_purity_proxy', False) and getattr(args, 'purity_evidence', None) is None:
+        raise ValueError("--allow-rna-purity-proxy requires --purity-evidence.")
+    if (
+        getattr(args, 'cn_segments', None) is not None
+        and getattr(args, 'tumor_purity', None) is None
+        and getattr(args, 'purity_evidence', None) is None
+    ):
         from pathlib import Path
         from ..clonality import load_sequenza_segments
         seg_p = Path(args.cn_segments)
@@ -1875,13 +1887,14 @@ def _run_parsed_cli(args, args_list):
             _, seq_purity, _ = load_sequenza_segments(seg_p, confints_path=confints_cand)
         if seq_purity is None or not (0.0 < float(seq_purity) <= 1.0):
             raise ValueError(
-                "--cn-segments requires --tumor-purity (unless cellularity is "
-                "provided in a companion Sequenza *_confints_CP.txt)."
+                "--cn-segments requires --tumor-purity or --purity-evidence "
+                "(unless cellularity is provided in a companion Sequenza *_confints_CP.txt)."
             )
     if (
         getattr(args, 'clonality_mode', None) is not None
         and not (getattr(args, 'clonality_input', None) or [])
         and getattr(args, 'tumor_purity', None) is None
+        and getattr(args, 'purity_evidence', None) is None
         and getattr(args, 'cn_segments', None) is None
         and not any(
             getattr(args, name, None)
@@ -1889,8 +1902,8 @@ def _run_parsed_cli(args, args_list):
         )
     ):
         raise ValueError(
-            "--clonality-mode requires --clonality-input, --tumor-purity "
-            "(with optional --cn-segments), or saved native clonality evidence."
+            "--clonality-mode requires --clonality-input, --tumor-purity, "
+            "--purity-evidence (with optional --cn-segments), or saved native clonality evidence."
         )
     configure_logging(args)
     resolve_ensembl_release(args)
@@ -1926,6 +1939,16 @@ def _run_parsed_cli(args, args_list):
     # the VCF/BAM pipeline path and the external-input path.
     _lazy("check_args")(args)
     validate_input_paths(args)
+    resolved_purity_evidence = None
+    if getattr(args, 'purity_evidence', None) is not None:
+        from ..purity_evidence import resolve_purity_evidence
+        resolved_purity_evidence = resolve_purity_evidence(
+            args.purity_evidence,
+            target_aliquot_id=getattr(args, 'purity_aliquot_id', None),
+            allow_rna_purity_proxy=bool(getattr(args, 'allow_rna_purity_proxy', False)),
+        )
+        for warning_msg in resolved_purity_evidence.warnings:
+            logger.warning("Purity evidence: %s", warning_msg)
     # Direct variant/RNA runs validate alleles up front; external-input runs
     # accept unparseable allele strings from legacy third-party tables.
     if getattr(args, 'bam', None) or any(
@@ -2078,12 +2101,17 @@ def _run_parsed_cli(args, args_list):
     clonality_inputs = getattr(args, 'clonality_input', None) or []
     cn_segments_path = getattr(args, 'cn_segments', None)
     tumor_purity_arg = getattr(args, 'tumor_purity', None)
+    purity_evidence_path = getattr(args, 'purity_evidence', None)
     clonality_mode_override = getattr(args, 'clonality_mode', None)
     saved_clonality_dict = (
         dataset.selection.get('clonality')
         if dataset is not None else None
     )
-    direct_dna_requested = (cn_segments_path is not None or tumor_purity_arg is not None)
+    direct_dna_requested = (
+        cn_segments_path is not None
+        or tumor_purity_arg is not None
+        or purity_evidence_path is not None
+    )
     if clonality_inputs or direct_dna_requested or clonality_mode_override or saved_clonality_dict:
         from pathlib import Path
         from ..clonality import (
@@ -2097,8 +2125,8 @@ def _run_parsed_cli(args, args_list):
         )
         if not (clonality_inputs or direct_dna_requested or saved_clonality_dict):
             raise ValueError(
-                "--clonality-mode requires --clonality-input, --tumor-purity "
-                "(with optional --cn-segments), or saved native clonality evidence."
+                "--clonality-mode requires --clonality-input, --tumor-purity, "
+                "--purity-evidence (with optional --cn-segments), or saved native clonality evidence."
             )
         if tumor_purity_arg is not None and not (0.0 < float(tumor_purity_arg) <= 1.0):
             raise ValueError(
@@ -2125,6 +2153,15 @@ def _run_parsed_cli(args, args_list):
             cn_segments = None
             seq_purity = None
             purity_source = "cli:--tumor-purity"
+            purity_modality = "dna"
+            purity_ci = None
+            allow_rna_proxy = False
+            aliquot_id = ""
+            resolved_specimen_id = str(
+                getattr(args, 'tumor_sample_name', None)
+                or getattr(args, 'output_patient_id', None)
+                or ""
+            )
             if cn_segments_path is not None:
                 seg_p = Path(cn_segments_path)
                 confints_candidate = None
@@ -2135,16 +2172,25 @@ def _run_parsed_cli(args, args_list):
                 cn_segments, seq_purity, _ploidy = load_sequenza_segments(
                     seg_p, confints_path=confints_candidate,
                 )
-            resolved_purity = tumor_purity_arg
-            if resolved_purity is None:
-                if seq_purity is not None and 0.0 < float(seq_purity) <= 1.0:
-                    resolved_purity = float(seq_purity)
-                    purity_source = f"sequenza_confints:{confints_candidate}"
-                else:
-                    raise ValueError(
-                        "--cn-segments requires --tumor-purity (unless cellularity is "
-                        "provided in a companion Sequenza *_confints_CP.txt)."
-                    )
+            if resolved_purity_evidence is not None:
+                resolved_purity = resolved_purity_evidence.tumor_purity
+                purity_source = resolved_purity_evidence.purity_source
+                purity_modality = resolved_purity_evidence.purity_modality
+                purity_ci = resolved_purity_evidence.purity_ci
+                allow_rna_proxy = resolved_purity_evidence.allow_rna_purity_proxy
+                aliquot_id = resolved_purity_evidence.aliquot_id
+                resolved_specimen_id = resolved_purity_evidence.specimen_id or resolved_specimen_id
+            else:
+                resolved_purity = tumor_purity_arg
+                if resolved_purity is None:
+                    if seq_purity is not None and 0.0 < float(seq_purity) <= 1.0:
+                        resolved_purity = float(seq_purity)
+                        purity_source = f"sequenza_confints:{confints_candidate}"
+                    else:
+                        raise ValueError(
+                            "--cn-segments requires --tumor-purity or --purity-evidence "
+                            "(unless cellularity is provided in a companion Sequenza *_confints_CP.txt)."
+                        )
             dna_depths = getattr(args, '_dna_allele_depths_by_variant', None) or {}
             direct_records, direct_summary = build_direct_dna_clonality_records(
                 ranked_variants_with_vaccine_peptides,
@@ -2153,13 +2199,31 @@ def _run_parsed_cli(args, args_list):
                 cn_segments=cn_segments,
                 cn_segments_path=str(cn_segments_path or ""),
                 purity_source=purity_source,
-                specimen_id=str(
-                    getattr(args, 'tumor_sample_name', None)
-                    or getattr(args, 'output_patient_id', None)
-                    or ""
-                ),
+                purity_modality=purity_modality,
+                purity_ci=purity_ci,
+                allow_rna_purity_proxy=allow_rna_proxy,
+                specimen_id=resolved_specimen_id,
+                aliquot_id=aliquot_id,
                 policy=clonality_policy,
             )
+            if resolved_purity_evidence is not None:
+                direct_summary['purity'].update({
+                    'schema': resolved_purity_evidence.to_dict()['schema'],
+                    'status': resolved_purity_evidence.status,
+                    'estimate_id': resolved_purity_evidence.estimate_id,
+                    'assay': resolved_purity_evidence.assay,
+                    'quantity': resolved_purity_evidence.quantity,
+                    'units': resolved_purity_evidence.units,
+                    'interval_type': resolved_purity_evidence.interval_type,
+                    'is_calibrated_ci': resolved_purity_evidence.is_calibrated_ci,
+                    'allow_rna_purity_proxy': resolved_purity_evidence.allow_rna_purity_proxy,
+                    'qc_status': resolved_purity_evidence.qc_status,
+                    'qc_flags': list(resolved_purity_evidence.qc_flags),
+                    'qc_caveats': list(resolved_purity_evidence.qc_caveats),
+                    'conflicts': list(resolved_purity_evidence.conflicts),
+                    'warnings': list(resolved_purity_evidence.warnings),
+                    'evidence_path': resolved_purity_evidence.source_path,
+                })
             loaded_maps.append(direct_records)
 
         if saved_clonality_dict and not (clonality_inputs or direct_dna_requested or clonality_mode_override):
