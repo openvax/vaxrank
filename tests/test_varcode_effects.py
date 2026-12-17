@@ -1,6 +1,5 @@
 import pytest
 
-from varcode import MultiOutcomeEffect
 from varcode.effect_candidates import EffectCandidate
 from varcode.effects.effect_classes import MutationEffect
 
@@ -43,9 +42,9 @@ class _PriorityEffect(MutationEffect):
         return "ENST-PRIORITY"
 
 
-class _FakeOutcomeSet(MultiOutcomeEffect):
+class _FakeOutcomeSet(MutationEffect):
     def __init__(self, likely_effect, priority_effect):
-        MultiOutcomeEffect.__init__(self, variant=None)
+        MutationEffect.__init__(self, variant=None)
         self._likely_effect = likely_effect
         self._priority_effect = priority_effect
         self._candidates = (
@@ -259,10 +258,10 @@ def test_shared_candidate_paths_preserve_nested_provenance_and_unknown_cycles():
         EffectCandidate(outer, source="cycle"),
     )
     paths = list(iter_candidate_paths(outer))
-    assert [effect for effect, _path in paths] == [likely, priority, None]
+    assert [effect for effect, _path in paths] == [outer, inner, likely, priority, None]
     assert [[c.source for c in path] for _effect, path in paths] == [
-        ["outer", "first"], ["outer", "second"], ["outer", "cycle"]]
-    assert varcode_candidate_provenance(paths[0][1][0]) == dict(
+        [], ["outer"], ["outer", "first"], ["outer", "second"], ["outer", "cycle"]]
+    assert varcode_candidate_provenance(paths[1][1][0]) == dict(
         source="outer",
         mechanisms=[],
         phase=[],

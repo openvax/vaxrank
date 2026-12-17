@@ -121,7 +121,7 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
     and splice outcomes must supply their own translation; applying the point
     variant to one transcript would substitute a different biological outcome.
     """
-    from varcode.effects import StructuralVariantEffect, SpliceMechanismEffect
+    from varcode.effects import StructuralVariantEffect
     from varcode.mutant_transcript import apply_variant_to_transcript
 
     germline_context = resolve_germline_context(germline)
@@ -167,7 +167,6 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
             if (
                 protein is None
                 and not structural
-                and not isinstance(effect, SpliceMechanismEffect)
                 and not has_enumerated_outcome
             ):
                 model = apply_variant_to_transcript(variant, transcript)
