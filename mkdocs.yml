@@ -7,13 +7,19 @@ strict: true
 
 theme:
   name: material
+  font: false
   palette:
-    primary: indigo
+    primary: white
+    accent: blue
   features:
+    - navigation.tabs
     - navigation.sections
+    - navigation.top
+    - search.suggest
     - content.code.copy
 
 extra_css:
+  - stylesheets/docs.css
   - stylesheets/technical-report.css
 
 extra_javascript:
@@ -49,12 +55,16 @@ nav:
     - Evidence and provenance: unified_evidence.md
     - Local Hitlist evidence: hitlist-evidence.md
     - MS-supported scoring: ms-evidence.md
-  - Development: development.md
+  - Development:
+    - Contributing and tests: development.md
+    - Documentation style: documentation-style.md
 
 validation:
   nav:
     omitted_files: info
   links:
+    absolute_links: warn
+    unrecognized_links: warn
     anchors: warn
 
 markdown_extensions:

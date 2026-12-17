@@ -60,7 +60,10 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
         alleles=["HLA-A*03:01", "HLA-B*45:01"],
         default_peptide_lengths=[9],
     )
-    ep_cfg = EpitopeConfig(min_epitope_score=1e-100)
+    # RandomBindingPredictor emits uniform IC50 in [0, 10000); raise the
+    # affinity cutoff above 10000 so single-kmer edge mutations (e.g. SH3BP4 at
+    # offset 0) never flake to score 0.0.
+    ep_cfg = EpitopeConfig(min_epitope_score=1e-100, binding_affinity_cutoff=10001.0)
 
     # 1) ONT cDNA (SRR23456710): PRDX5 translates; OSTC has 2 alt reads and no translation
     cdna_isovar = run_isovar(
@@ -175,7 +178,10 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
         alleles=["HLA-A*01:01", "HLA-B*08:01"],
         default_peptide_lengths=[9],
     )
-    ep_cfg = EpitopeConfig(min_epitope_score=1e-100)
+    # RandomBindingPredictor emits uniform IC50 in [0, 10000); raise the
+    # affinity cutoff above 10000 so single-kmer edge mutations (e.g. SH3BP4 at
+    # offset 0) never flake to score 0.0.
+    ep_cfg = EpitopeConfig(min_epitope_score=1e-100, binding_affinity_cutoff=10001.0)
 
     # Run focused pair (NAXD translated + SH3BP4 untranslated) for fast, sharp assertions
     pair_vc = VariantCollection([naxd_var, sh3bp4_var])
@@ -298,7 +304,10 @@ def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, 
         alleles=["HLA-A*03:01", "HLA-B*45:01"],
         default_peptide_lengths=[9],
     )
-    ep_cfg = EpitopeConfig(min_epitope_score=1e-100)
+    # RandomBindingPredictor emits uniform IC50 in [0, 10000); raise the
+    # affinity cutoff above 10000 so single-kmer edge mutations (e.g. SH3BP4 at
+    # offset 0) never flake to score 0.0.
+    ep_cfg = EpitopeConfig(min_epitope_score=1e-100, binding_affinity_cutoff=10001.0)
 
     # Default Illumina-calibrated alt:other ratio (3.0) admits OSTC while explicitly
     # gating PRDX5 and the C8orf76 indel due to ONT direct-RNA error-rate 'other' reads

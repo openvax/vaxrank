@@ -9,6 +9,7 @@ A few other guidelines:
 
  * Vaxrank supports Python 3.11+ on Linux and OS X. We don't guarantee support for Windows.
  * All functions should be documented using [numpy-style docstrings](https://numpydoc.readthedocs.io/en/latest/format.html) and associated with unit tests.
+ * Follow [docs/documentation-style.md](docs/documentation-style.md) for README and MkDocs documentation updates, and verify changes with `python scripts/prepare_docs.py` and `mkdocs build --strict`.
  * Bugfixes should be accompanied with a test that illustrates the bug when feasible.
  * Contributions are licensed under Apache 2.0
  * Please adhere to our [code of conduct](https://github.com/openvax/vaxrank/blob/main/code-of-conduct.md).

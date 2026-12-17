@@ -30,7 +30,9 @@ python scripts/prepare_docs.py
 mkdocs build --strict
 ```
 
-See [CONTRIBUTING.md](https://github.com/openvax/vaxrank/blob/main/CONTRIBUTING.md)
+Follow [Documentation style](documentation-style.md) when adding or revising
+pages, and review rendered first-run and reference pages at desktop and narrow
+widths. See [CONTRIBUTING.md](https://github.com/openvax/vaxrank/blob/main/CONTRIBUTING.md)
 for pull-request expectations and
 [RELEASING.md](https://github.com/openvax/vaxrank/blob/main/RELEASING.md) for
 the release procedure.
