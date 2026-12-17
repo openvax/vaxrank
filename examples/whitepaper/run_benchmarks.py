@@ -21,7 +21,7 @@ spanning seven antigen categories and three species (human, dog, mouse):
 6. Mouse B16-F10 (GRCm38 / Ensembl 93): classic murine melanoma (H2-K*b, H2-D*b) with
    SNVs, Klf6 frameshift, unexpressed control, self-proteome filtering, and construct design.
 7. Shared Self / CTA Admission & Self-Proteome Enforcement (oncoref + Ensembl 93):
-   PRAME, CTAG1B, MAGEA4 (admitted), PRAME low-TPM & BIRC5 / CTAG2 (held out), and
+   PRAME, CTAG1B, MAGEA4 (admitted), PRAME low-TPM & BIRC5 / MAGEA3 (held out), and
    ALB (fail-closed rejection), measuring own-gene exclusion vs off-target paralog screening.
 
 Usage
@@ -642,7 +642,7 @@ def _run_cta_admission_benchmark(genome_human: EnsemblRelease, backend: str) -> 
         ("MAGEA4", 25.0, "High-expression canonical CTA (MAGE family)"),
         ("PRAME", 1.0, "Below-threshold CTA control"),
         ("BIRC5", 25.0, "Non-canonical (normal tissue expression)"),
-        ("CTAG2", 25.0, "Non-canonical (somatic leak review)"),
+        ("MAGEA3", 25.0, "Unsafe legacy CTA (normal tissue risk)"),
         ("ALB", 25.0, "Normal housekeeping/liver protein (fail-closed)"),
     ]
 
