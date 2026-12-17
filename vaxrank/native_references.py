@@ -15,6 +15,7 @@ from .native_serialization import _json_loads
 REFERENCE_FIELD = "__vaxrank_reference__"
 REFERENCE_SCHEMA = "vaxrank.native_reference.v1"
 SHARED_RECORD_FIELD = "__vaxrank_shared__"
+_CLASS_PREDICTION = {"__module__": "mhctools.pred", "__name__": "Prediction"}
 
 
 def is_shared_record_ref(serialized) -> bool:
@@ -108,7 +109,7 @@ class NativeReferences:
         metadata = value["__class__"]
         state = {key: item for key, item in value.items() if key != "__class__"}
         resources = []
-        if metadata["__name__"] == "Genome":
+        if (metadata.get("__module__"), metadata.get("__name__")) == ("pyensembl.genome", "Genome"):
             genome = Genome(**state)
             # Public inspection does not download, copy, index or open a DB.
             files = iter(genome.required_local_files())
@@ -145,13 +146,20 @@ class NativeReferences:
             value[REFERENCE_FIELD] = dict(schema=REFERENCE_SCHEMA, resources=resources)
         return value
 
+    def source_identity_repr(self, parsed):
+        """Identify already-parsed native object graphs by verified content."""
+        return self._walk(parsed, lambda value: self._encode_genome(value, identity=True))
+
     def source_identity(self, payload):
         """Identify native sources by verified content, including absent bundles.
 
         This reads available files or retained checksums; it never downloads,
         indexes or copies annotation resources. Unverified locations stay exact.
         """
-        return self._walk(_json_loads(payload), lambda value: self._encode_genome(value, identity=True))
+        parsed = _json_loads(payload)
+        if isinstance(payload, str) and "pyensembl." not in payload:
+            return parsed
+        return self.source_identity_repr(parsed)
 
     def _decode_genome(self, value):
         manifest = value.pop(REFERENCE_FIELD, None)
@@ -162,7 +170,8 @@ class NativeReferences:
         resources = manifest.get("resources")
         if not isinstance(resources, list) or not resources:
             raise ValueError("Native reference manifest requires resources")
-        custom = value["__class__"]["__name__"] == "Genome"
+        metadata = value["__class__"]
+        custom = (metadata.get("__module__"), metadata.get("__name__")) == ("pyensembl.genome", "Genome")
         seen = set()
         for resource in resources:
             if not isinstance(resource, dict) or set(resource) != {"field", "index", "path", "sha256", "size"}:
@@ -208,10 +217,13 @@ class NativeReferences:
             return [self._walk(item, operation) for item in value]
         if not isinstance(value, dict):
             return value
-        metadata = value.get("__class__", {})
-        if isinstance(metadata, dict) and (metadata.get("__module__"), metadata.get("__name__")) in {
-                ("pyensembl.genome", "Genome"), ("pyensembl.ensembl_release", "EnsemblRelease")}:
-            value = operation(value)
+        metadata = value.get("__class__")
+        if metadata is not None:
+            if metadata == _CLASS_PREDICTION:
+                return value
+            if isinstance(metadata, dict) and (metadata.get("__module__"), metadata.get("__name__")) in {
+                    ("pyensembl.genome", "Genome"), ("pyensembl.ensembl_release", "EnsemblRelease")}:
+                value = operation(value)
         return {key: self._walk(item, operation) for key, item in value.items()}
 
     def restore_value(self, value):
@@ -223,10 +235,31 @@ class NativeReferences:
         def native(value):
             if value is None:
                 return None
+            # Only pyensembl Genome / EnsemblRelease dicts are transformed by
+            # _walk. Skipping JSON parse+walk+dump for payloads without them
+            # avoids hundreds of thousands of no-op round-trips on large runs.
+            if isinstance(value, str) and "pyensembl." not in value:
+                return value
             parsed = _json_loads(value)
             return json.dumps(self.restore_value(parsed) if decode else self._walk(parsed, self._encode_genome))
         host_reference = payload.get('host_reference')
-        payload = deepcopy({key: value for key, value in payload.items() if key != 'host_reference'})
+        # Shallow-copy only top-level payload and the specific nested sections
+        # mutated below (avoiding deepcopy over millions of representatives /
+        # immutable epitope JSON strings).
+        payload = {key: value for key, value in payload.items() if key != 'host_reference'}
+        if 'direct_sources' in payload:
+            payload['direct_sources'] = [dict(source) for source in payload['direct_sources']]
+        if 'construction_reports' in payload:
+            payload['construction_reports'] = [dict(report) for report in payload['construction_reports']]
+        if 'selection' in payload and isinstance(payload['selection'], dict):
+            selection_copy = dict(payload['selection'])
+            for key in ('construct_assembly', 'cta_assembly'):
+                if key in selection_copy and isinstance(selection_copy[key], dict):
+                    selection_copy[key] = {
+                        mod: dict(saved) if isinstance(saved, dict) else saved
+                        for mod, saved in selection_copy[key].items()
+                    }
+            payload['selection'] = selection_copy
         if host_reference is not None:
             from .host_reference import HostReference
             if decode:

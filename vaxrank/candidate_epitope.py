@@ -198,6 +198,30 @@ def canonical_prediction(prediction):
         prediction, allele=allele, predictor_version=version)
 
 
+def copy_predictions_mapping(predictions: dict) -> dict:
+    """Copy the mutable ``{kind: {predictor: {version: tuple}}}`` spine.
+
+    The leaf ``Prediction`` objects are frozen/immutable; copying only the
+    mutable dict levels (and any non-tuple leaf container) preserves full
+    mutation isolation across sliced instances without deepcopying every
+    ``Prediction`` object.
+    """
+    return {
+        kind: {
+            predictor: {
+                version: (
+                    records if isinstance(records, tuple)
+                    else list(records) if isinstance(records, list)
+                    else copy.deepcopy(records)
+                )
+                for version, records in by_version.items()
+            }
+            for predictor, by_version in by_predictor.items()
+        }
+        for kind, by_predictor in predictions.items()
+    }
+
+
 def _group_predictions(predictions) -> dict:
     """Flat ``Sequence[Prediction]`` → nested
     ``{kind: {predictor: {version: tuple}}}``. Producer-friendly:
@@ -549,13 +573,9 @@ class Peptide(DataclassSerializable):
         """
         if not self._slice_fits(start_offset, end_offset):
             return None
-        # Deep copy of predictions: the nested
-        # ``{kind: {predictor: {version: tuple}}}`` chain is mutable
-        # at every level above the leaf tuple. Sharing it across two
-        # frozen instances would couple their state — a mutation
-        # anywhere in the chain would leak between slices. The
-        # ``Prediction`` leaves themselves are NamedTuple-like and
-        # immutable; deepcopy is fast on the dict spine.
+        # Copy the mutable ``{kind: {predictor: {version: tuple}}}`` dict
+        # spine so mutating one instance never leaks into another slice,
+        # without deepcopying every immutable ``Prediction`` leaf.
         return Peptide(
             sequence=self.sequence,
             n_flank=self.n_flank,
@@ -563,7 +583,7 @@ class Peptide(DataclassSerializable):
             source_sequence=self.source_sequence[start_offset:end_offset],
             source_name=self.source_name,
             offset=self.offset - start_offset,
-            predictions=copy.deepcopy(self.predictions))
+            predictions=copy_predictions_mapping(self.predictions))
 
 
 @dataclass(frozen=True)
@@ -814,7 +834,7 @@ class CandidateEpitope(Peptide):
             source_sequence=self.source_sequence[start_offset:end_offset],
             source_name=self.source_name,
             offset=self.offset - start_offset,
-            predictions=copy.deepcopy(self.predictions),
+            predictions=copy_predictions_mapping(self.predictions),
             comparators=self.comparators,
             source_class=self.source_class,
             overlaps_mutation=self.overlaps_mutation,
@@ -826,9 +846,9 @@ class CandidateEpitope(Peptide):
             patient_alleles=self.patient_alleles,
             prediction_id=self.prediction_id,
             input_provenance=self.input_provenance,
-            input_evidence=copy.deepcopy(self.input_evidence),
+            input_evidence=copy.deepcopy(self.input_evidence) if self.input_evidence else (),
             per_allele_scores=dict(self.per_allele_scores),
-            ms_scoring=copy.deepcopy(self.ms_scoring),
+            ms_scoring=copy.deepcopy(self.ms_scoring) if self.ms_scoring else {},
             allele_attributions=self.allele_attributions)
 
     @classmethod

@@ -5,6 +5,7 @@ they never replace source rows or reconstruct missing biological evidence.
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 from dataclasses import dataclass, field, replace
@@ -71,17 +72,29 @@ def _stage_record_map(records, archive):
 
 
 def _transform_selection_rna(selection, transform_tree, transform_json):
-    result = deepcopy(selection)
+    # Shallow-copy only the sections transformed here so large immutable lists
+    # such as ``selection["representatives"]`` are not deep-copied on save/load.
+    result = dict(selection)
     if "antigen_inputs" in result:
-        result["antigen_inputs"] = transform_tree(result["antigen_inputs"])
+        result["antigen_inputs"] = transform_tree(deepcopy(result["antigen_inputs"]))
     for key in ("construct_assembly", "cta_assembly"):
-        for saved in result.get(key, {}).values():
-            for field_name in ("products", "source_graph"):
-                if saved.get(field_name) is not None:
-                    saved[field_name] = transform_json(saved[field_name])
+        if key in result and isinstance(result[key], dict):
+            updated_group = {}
+            for mod, saved in result[key].items():
+                if isinstance(saved, dict):
+                    saved_copy = dict(saved)
+                    for field_name in ("products", "source_graph"):
+                        if saved_copy.get(field_name) is not None:
+                            saved_copy[field_name] = transform_json(saved_copy[field_name])
+                    updated_group[mod] = saved_copy
+                else:
+                    updated_group[mod] = saved
+            result[key] = updated_group
     audit = result.get("cta_product_audit")
     if isinstance(audit, dict) and audit.get("payload") is not None:
-        audit["payload"] = transform_json(audit["payload"])
+        audit_copy = dict(audit)
+        audit_copy["payload"] = transform_json(audit_copy["payload"])
+        result["cta_product_audit"] = audit_copy
     return result
 
 
@@ -189,6 +202,24 @@ class EpitopeDataset:
     policy_evaluations: list = field(default_factory=list)
     native_references: Any = field(default=None, repr=False, compare=False)
     host_reference: Any = field(default=None, repr=False, compare=False)
+    _mutation_buffer: list[CandidateEpitope] | None = field(
+        init=False, repr=False, compare=False, default=None
+    )
+
+    @contextmanager
+    def batch_mutations(self):
+        """Buffer repeated ``add_mutation`` calls to avoid O(N^2) tuple copies."""
+        if self._mutation_buffer is not None:
+            yield self
+            return
+        buffer: list[CandidateEpitope] = []
+        self._mutation_buffer = buffer
+        try:
+            yield self
+        finally:
+            self._mutation_buffer = None
+            if buffer:
+                self.epitopes = (*self.epitopes, *buffer)
 
     def add_mutation(self, fragment, epitopes):
         """Capture direct predictions before vaccine windows discard context."""
@@ -203,8 +234,19 @@ class EpitopeDataset:
                                       input_provenance=provenance))
             self.mutation_fragments[identity] = fragment
             self.antigens[identity] = antigen
-        self.epitopes += tuple(candidates)
+        if self._mutation_buffer is not None:
+            self._mutation_buffer.extend(candidates)
+        else:
+            self.epitopes = (*self.epitopes, *candidates)
         return candidates
+
+    def add_mutations(self, fragment_epitopes):
+        """Add many ``(fragment, epitopes)`` pairs with a single tuple append."""
+        with self.batch_mutations():
+            return [
+                self.add_mutation(fragment, epitopes)
+                for fragment, epitopes in fragment_epitopes
+            ]
 
     @classmethod
     def from_predictions(cls, epitopes, *, result=None, **kwargs):
@@ -320,6 +362,20 @@ class EpitopeDataset:
             epitopes.append(candidate)
         return cls(result, tuple(epitopes), antigens=antigens)
 
+    def consumer_observation_ids(self) -> dict:
+        """Map ``source_observation_id`` to consumer ``prediction_id`` without rebuilding ``scoring_frame``."""
+        frame = self.result.long_df
+        if "source_observation_id" not in frame:
+            return {}
+        obs = frame["source_observation_id"]
+        pred = obs
+        if "prediction_id" in frame:
+            pred = obs.where(obs.notna(), frame["prediction_id"])
+        if "vaxrank_prediction_id" in frame:
+            vax_pred = frame["vaxrank_prediction_id"]
+            pred = vax_pred.where(vax_pred.notna(), pred)
+        return dict(zip(obs.tolist(), pred.tolist()))
+
     def scoring_frame(self):
         """Make a consumer view without changing original IDs or annotations."""
         frame = self.result.long_df.copy()
@@ -343,17 +399,31 @@ class EpitopeDataset:
         # Consumer-owned fields come from typed construction evidence, never
         # a producer label or peptide sequence match. Original columns remain
         # untouched in result; missing construction evidence stays unknown.
-        frame['vaxrank_antigen_kind'] = frame.prediction_id.map(
-            {key: antigen.kind for key, antigen in self.antigens.items()})
+        # Compute per-antigen derived properties once per unique VaccineAntigen
+        # object rather than once per epitope key.
         from .antigen_origin import variant_labels
+        sorted_rna_names = sorted(RNA_BINDINGS)
+        kind_by_id: dict[int, Any] = {}
+        vtypes_by_id: dict[int, str] = {}
+        status_by_id: dict[int, Any] = {}
+        rna_by_id: dict[int, dict[str, Any]] = {}
+        for antigen in self.antigens.values():
+            antigen_id = id(antigen)
+            if antigen_id not in kind_by_id:
+                kind_by_id[antigen_id] = antigen.kind
+                vtypes_by_id[antigen_id] = ';'.join(variant_labels(antigen.origin))
+                status_by_id[antigen_id] = antigen.tumor_specificity.status
+                rna_by_id[antigen_id] = rna_support_bindings(antigen)
+        antigen_ids_by_key = {key: id(antigen) for key, antigen in self.antigens.items()}
+        frame['vaxrank_antigen_kind'] = frame.prediction_id.map(
+            {key: kind_by_id[aid] for key, aid in antigen_ids_by_key.items()})
         frame['vaxrank_variant_types'] = frame.prediction_id.map(
-            {key: ';'.join(variant_labels(antigen.origin)) for key, antigen in self.antigens.items()})
-
+            {key: vtypes_by_id[aid] for key, aid in antigen_ids_by_key.items()})
         frame['vaxrank_admission_status'] = frame.prediction_id.map(
-            {key: antigen.tumor_specificity.status for key, antigen in self.antigens.items()})
-        rna = {key: rna_support_bindings(antigen) for key, antigen in self.antigens.items()}
-        for name in sorted(RNA_BINDINGS):
-            frame[name] = frame.prediction_id.map({key: values[name] for key, values in rna.items()})
+            {key: status_by_id[aid] for key, aid in antigen_ids_by_key.items()})
+        for name in sorted_rna_names:
+            frame[name] = frame.prediction_id.map(
+                {key: rna_by_id[aid][name] for key, aid in antigen_ids_by_key.items()})
         return frame
 
     def scoring_frames(self):
@@ -369,8 +439,7 @@ class EpitopeDataset:
         from topiary import rank_candidates
         if 'candidate_id' not in self.result.df:
             return None
-        consumer_ids = dict(zip(self.result.long_df.source_observation_id,
-                               self.scoring_frame().prediction_id))
+        consumer_ids = self.consumer_observation_ids()
         if self.config is not None and self.config.selection_policy is not None:
             from topiary import select_policy_representatives
             from .selection_policy import combine_evaluations
@@ -394,21 +463,95 @@ class EpitopeDataset:
         frame = frame.loc[frame.source_observation_id.notna()].copy()
         scores = {(e.prediction_group_source, allele): score
                   for e in self.epitopes for allele, score in e.per_allele_scores.items()}
-        frame['vaxrank_selection_score'] = [scores.get((consumer_ids.get(identity, identity), allele))
-                                          for identity, allele in frame[[
-            'source_observation_id', 'candidate_allele']].itertuples(index=False, name=None)]
+        frame['vaxrank_selection_score'] = [
+            scores.get((consumer_ids.get(identity, identity), allele))
+            for identity, allele in zip(
+                frame['source_observation_id'].tolist(),
+                frame['candidate_allele'].tolist(),
+            )
+        ]
         policy = duplicates or self.selection.get('duplicates', 'error')
-        ranked = rank_candidates(
-            TopiaryResult(frame, metadata=self.result.metadata),
-            'vaxrank_selection_score', duplicates=policy)
+        if policy not in {'error', 'best', 'worst'}:
+            raise ValueError("duplicates must be 'error', 'best', or 'worst'")
+        required_fast_columns = {
+            'source_label',
+            'source_observation_id',
+            'candidate_id',
+            'candidate_allele',
+            'candidate_mhc_class',
+            'peptide',
+            'allele',
+        }
+        if required_fast_columns <= set(frame.columns):
+            # Vectorize unique-(stratum, candidate_id) rows while delegating
+            # duplicated candidates to Topiary's rank_candidates so duplicate
+            # conflict/tie handling remains upstream (openvax/topiary#732).
+            valid = frame.loc[
+                frame['peptide'].map(is_stated).astype(bool)
+                & frame['candidate_id'].notna()
+            ]
+            observation_keys = list(dict.fromkeys([
+                'source_observation_id', 'candidate_id', 'allele',
+                *(['allele_set'] if 'allele_set' in valid.columns else []),
+                'candidate_mhc_class',
+            ]))
+            deduped = valid.drop_duplicates(observation_keys)
+            dup_mask = deduped.duplicated(['candidate_mhc_class', 'candidate_id'], keep=False)
+            parts = []
+            if dup_mask.any():
+                dup_ranked = rank_candidates(
+                    TopiaryResult(deduped.loc[dup_mask].copy(), metadata=self.result.metadata),
+                    'vaxrank_selection_score', duplicates=policy)
+                parts.append(dup_ranked[[
+                    'source_observation_id', 'candidate_id', 'candidate_allele',
+                    'candidate_observations', 'candidate_score',
+                ]])
+            unique = deduped.loc[~dup_mask]
+            if not unique.empty:
+                unique_out = unique[[
+                    'source_observation_id', 'candidate_id', 'candidate_allele',
+                ]].copy()
+                unique_out['candidate_observations'] = [
+                    json.dumps([obs]) for obs in unique['source_observation_id'].tolist()
+                ]
+                unique_out['candidate_score'] = pd.to_numeric(
+                    unique['vaxrank_selection_score'], errors='coerce',
+                ).to_numpy()
+                parts.append(unique_out)
+            if parts:
+                ranked = pd.concat(parts, ignore_index=True)
+                ranked = ranked.sort_values(
+                    'candidate_score', ascending=False, na_position='last', kind='stable',
+                ).reset_index(drop=True)
+            else:
+                ranked = pd.DataFrame(columns=[
+                    'source_observation_id', 'candidate_id', 'candidate_allele',
+                    'candidate_observations', 'candidate_score',
+                ])
+        else:
+            ranked = rank_candidates(
+                TopiaryResult(frame, metadata=self.result.metadata),
+                'vaxrank_selection_score', duplicates=policy)
         self.selection['duplicates'] = policy
-        self.selection['representatives'] = ranked[[
-            'source_observation_id', 'candidate_id', 'candidate_allele',
-            'candidate_observations']].to_dict('records')
-        for row in self.selection['representatives']:
-            row['prediction_id'] = consumer_ids.get(row['source_observation_id'], row['source_observation_id'])
-        return {(consumer_ids.get(row.source_observation_id, row.source_observation_id), row.candidate_allele)
-                for row in ranked.itertuples()}
+        representatives = []
+        selected = set()
+        for obs_id, cand_id, allele, obs_json in zip(
+            ranked['source_observation_id'].tolist(),
+            ranked['candidate_id'].tolist(),
+            ranked['candidate_allele'].tolist(),
+            ranked['candidate_observations'].tolist(),
+        ):
+            pred_id = consumer_ids.get(obs_id, obs_id)
+            representatives.append({
+                'source_observation_id': obs_id,
+                'candidate_id': cand_id,
+                'candidate_allele': allele,
+                'candidate_observations': obs_json,
+                'prediction_id': pred_id,
+            })
+            selected.add((pred_id, allele))
+        self.selection['representatives'] = representatives
+        return selected
 
     def evidence_views(self):
         """Inspect every retained observation through Topiary's relational views.
@@ -606,18 +749,28 @@ class EpitopeDataset:
 
     def report_frame(self):
         """Report each occurrence/allele once; retain full evidence for scoring."""
-        frame = self.scoring_frame()
-        if frame.empty:
-            return frame
-        frame = frame.loc[frame.prediction_id.isin(
-            e.prediction_group_source for e in self.epitopes)].copy()
+        scoring = self.scoring_frame()
+        if scoring.empty:
+            return scoring
         alleles = {e.prediction_group_source: e.patient_alleles or ('',)
                    for e in self.epitopes}
+        frame = scoring.loc[scoring.prediction_id.isin(alleles)].copy()
         # Shared allele-free processing rows are evidence for these candidates,
         # not extra peptide/allele report observations. The full scoring frame
         # and native result keep every measurement kind and predictor row.
-        frame = frame.loc[[row.allele in alleles[row.prediction_id]
-                           for row in frame.itertuples()]]
+        distinct_allele_sets = set(alleles.values())
+        if len(distinct_allele_sets) == 1:
+            (common_alleles,) = distinct_allele_sets
+            frame = frame.loc[frame['allele'].isin(common_alleles)]
+        else:
+            allele_sets = {key: frozenset(vals) for key, vals in alleles.items()}
+            frame = frame.loc[[
+                allele in allele_sets[pid]
+                for pid, allele in zip(
+                    frame['prediction_id'].tolist(),
+                    frame['allele'].tolist(),
+                )
+            ]]
         frame = frame.drop_duplicates(['prediction_id', 'peptide', 'peptide_offset', 'allele'])
         frame["Prediction identity"] = frame.prediction_id
         frame["Peptide offset"] = frame.peptide_offset
@@ -626,9 +779,19 @@ class EpitopeDataset:
         if any(e.comparison_evidence is not None for e in self.epitopes):
             from .epitope_io import neoepitope_comparison_row
             candidates = {e.prediction_group_key: e for e in self.epitopes}
-            comparison_rows = [neoepitope_comparison_row(
-                candidates[(row.prediction_id, row.peptide, row.peptide_offset)], row.allele,
-                row.prediction_method_name, row.predictor_version) for row in frame.itertuples()]
+            comparison_rows = [
+                neoepitope_comparison_row(
+                    candidates[(pid, pep, off)], allele, method, version
+                )
+                for pid, pep, off, allele, method, version in zip(
+                    frame['prediction_id'].tolist(),
+                    frame['peptide'].tolist(),
+                    frame['peptide_offset'].tolist(),
+                    frame['allele'].tolist(),
+                    frame['prediction_method_name'].tolist(),
+                    frame['predictor_version'].tolist(),
+                )
+            ]
             comparisons = pd.DataFrame(comparison_rows, index=frame.index)
             for name in comparisons:
                 frame[name] = comparisons[name]
@@ -639,17 +802,28 @@ class EpitopeDataset:
                 key = from_native_json(r, ExternalRecord).key
                 adapter_ids.add(key.identifier)
                 adapter_ids.add(key.legacy_identifier)
-        def limitation(key):
+        limitation_by_antigen_id: dict[int, str] = {}
+        limitation_map: dict[str, str] = {}
+        for key, antigen in self.antigens.items():
             if key in adapter_ids:
-                return "source adapter evaluates construction evidence"
-            antigen = self.antigens.get(key)
-            if antigen is None:
-                return "missing antigen construction evidence"
-            if not antigen.tumor_specificity.admits_construct:
-                return "antigen held out by tumor-specificity evidence"
-            return ""
-        frame["Construction limitation"] = frame.prediction_id.map(limitation)
-        frame.attrs = {"topiary_df": self.scoring_frame()}
+                limitation_map[key] = "source adapter evaluates construction evidence"
+                continue
+            aid = id(antigen)
+            status = limitation_by_antigen_id.get(aid)
+            if status is None:
+                status = (
+                    "" if antigen.tumor_specificity.admits_construct
+                    else "antigen held out by tumor-specificity evidence"
+                )
+                limitation_by_antigen_id[aid] = status
+            limitation_map[key] = status
+        for key in adapter_ids:
+            limitation_map[key] = "source adapter evaluates construction evidence"
+        frame["Construction limitation"] = [
+            limitation_map.get(pid, "missing antigen construction evidence")
+            for pid in frame.prediction_id.tolist()
+        ]
+        frame.attrs = {"topiary_df": scoring}
         return frame
 
 
@@ -738,7 +912,8 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
         source_genome = genome
         if source_genome is None and saved.get('genome') is not None:
             from pyensembl import Genome, EnsemblRelease
-            source_genome = from_native_json(saved['genome'], (Genome, EnsemblRelease))
+            from varcode.genome import Genome as VarcodeGenome
+            source_genome = from_native_json(saved['genome'], (Genome, EnsemblRelease, VarcodeGenome))
         outcome = ranker(report_source, [e for e in epitopes if e.prediction_group_source in ids],
                          genome=source_genome, options=options)
         for entry in outcome.entries:
@@ -761,9 +936,15 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             json_by_id[obj_id] = to_native_json(obj)
         return json_by_id[obj_id]
 
-    generalized_ids = (set(dataset.scoring_frame().loc[
-        dataset.result.long_df.source_observation_id.notna(), 'prediction_id'].dropna())
-                       if 'source_observation_id' in dataset.result.df else set())
+    if 'source_observation_id' in dataset.result.df:
+        consumer_ids = dataset.consumer_observation_ids()
+        generalized_ids = {
+            consumer_ids[obs_id]
+            for obs_id in dataset.result.long_df['source_observation_id'].dropna().tolist()
+            if pd.notna(consumer_ids.get(obs_id))
+        }
+    else:
+        generalized_ids = set()
     for epitope in epitopes:
         key = epitope.prediction_group_source
         if key in source_ids:

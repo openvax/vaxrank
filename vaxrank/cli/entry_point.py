@@ -2825,10 +2825,24 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
             if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
                 nc_orf_catalog_arg = None
+            alignment_file = _lazy("alignment_file_from_args")(args)
+            if (
+                getattr(alignment_file, "is_cram", False)
+                and getattr(args, "genome_fasta", None)
+                and getattr(alignment_file, "reference_filename", None) is None
+            ):
+                # Forward --genome-fasta for CRAM decoding until isovar#843 ships.
+                alignment_file_cls = type(alignment_file)
+                alignment_file.close()
+                alignment_file = alignment_file_cls(
+                    args.bam,
+                    reference_filename=args.genome_fasta,
+                    threads=getattr(args, "num_rna_decompression_threads", 1),
+                )
             isovar_results = _lazy("run_isovar")(
                 variants=variants,
                 germline_variants=germline_variants,
-                alignment_file=_lazy("alignment_file_from_args")(args),
+                alignment_file=alignment_file,
                 read_collector=_lazy("read_collector_from_args")(args),
                 protein_sequence_creator=protein_sequence_creator,
                 filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),

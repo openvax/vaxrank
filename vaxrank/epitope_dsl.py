@@ -348,8 +348,8 @@ def genotype_map(epitopes):
         for e in epitopes or ()}
 
 
-def genotype_lookup(epitopes, group_columns):
-    """Return a per-peptide genotype callable for topiary's ``alleles=``.
+def genotype_lookup(epitopes, group_columns, *, df=None):
+    """Return an ``alleles=`` declaration for Topiary's ``EvalContext``.
 
     Evidence that describes the peptide rather than a peptide-MHC pair
     carries no allele, so it forms a group keyed on the empty string and
@@ -357,14 +357,19 @@ def genotype_lookup(epitopes, group_columns):
     genotype each peptide should be evaluated against and adding the groups
     itself (openvax/topiary#182, #219).
 
-    The genotype has to be *per peptide*, not per frame. LENS emits one row
-    per (peptide, allele) that passed its own threshold, so each candidate
-    arrives having been reported against only some of the patient's
-    alleles — every LENS fixture in this repo holds between two and eight
-    distinct allele sets. Declaring the union instead would add groups
-    pairing a peptide with alleles it was never scored against, and any
-    expression reading only peptide-level evidence would put a real number
-    in every one of them.
+    When every epitope in ``epitopes`` declares the same non-empty allele
+    tuple and every row in ``df`` belongs to ``epitopes`` (the common case for
+    direct VCF/BAM and DNA-only runs), returns that flat allele tuple directly
+    so Topiary takes its vectorized cross-join fast path rather than building
+    one DataFrame per peptide (openvax/topiary#732).
+
+    Otherwise returns a per-peptide callable. LENS emits one row per
+    (peptide, allele) that passed its own threshold, so each candidate arrives
+    having been reported against only some of the patient's alleles — every
+    LENS fixture in this repo holds between two and eight distinct allele sets.
+    Declaring the union instead would add groups pairing a peptide with alleles
+    it was never scored against, and any expression reading only peptide-level
+    evidence would put a real number in every one of them.
 
     Returns ``None`` when no epitope declares a genotype, which leaves
     topiary to take the groups from the rows alone.
@@ -373,6 +378,19 @@ def genotype_lookup(epitopes, group_columns):
     by_identity = genotype_map(epitopes)
     if not any(by_identity.values()):
         return None
+
+    distinct_genotypes = set(by_identity.values())
+    if df is not None and len(distinct_genotypes) == 1:
+        (uniform_alleles,) = distinct_genotypes
+        if all(
+            key in by_identity
+            for key in zip(
+                df[identity_column].tolist(),
+                df["peptide"].tolist(),
+                df["peptide_offset"].tolist(),
+            )
+        ):
+            return uniform_alleles
 
     def lookup(keys):
         # An identity absent from the map declares nothing rather than
@@ -477,7 +495,7 @@ def score_predictions(epitopes, cfg, *, topiary_df=None,
     resolved = resolve_default_methods(cfg, df)
     resolved_versions = resolve_default_versions(cfg, df)
     group_columns = prediction_group_columns(df)
-    alleles = genotype_lookup(epitopes, group_columns)
+    alleles = genotype_lookup(epitopes, group_columns, df=df)
     kind_support = effective_kind_support(df, kind_support)
 
     if cfg.ms_evidence is not None:

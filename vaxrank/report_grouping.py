@@ -76,14 +76,18 @@ def window_contexts(peptide):
 def prediction_origins(peptides):
     """Retain the occurrence identifiers omitted from shared evidence keys."""
     rows = []
+    seen = set()
     for peptide in peptides:
         for epitope in peptide.epitopes:
             fields = [('Epitope source name', epitope.source_name)]
             fields.extend(('Predictor source name', p.source_sequence_name)
                           for p in epitope.predictions_flat())
             for label, value in fields:
-                if value and (label, value) not in rows:
-                    rows.append((label, value))
+                if value:
+                    pair = (label, value)
+                    if pair not in seen:
+                        seen.add(pair)
+                        rows.append(pair)
     return rows
 
 
@@ -102,6 +106,7 @@ def source_evidence_key(antigen):
 def grouped_candidate_details(variants):
     """Build compact candidate groups and an exact shared-table inventory."""
     groups, tables, by_key, table_keys = [], [], {}, {}
+    table_source_sets: list[set] = []
 
     def intern(kind, value, source_ids, guard=None):
         key = _key([kind, value, guard])
@@ -109,22 +114,31 @@ def grouped_candidate_details(variants):
             table_keys[key] = len(tables)
             tables.append(dict(identifier='E%d' % (len(tables) + 1), kind=kind,
                                value=value, sources=[]))
-        table = tables[table_keys[key]]
-        table['sources'] += [identity for identity in source_ids if identity not in table['sources']]
+            table_source_sets.append(set())
+        idx = table_keys[key]
+        table = tables[idx]
+        seen_sources = table_source_sets[idx]
+        for identity in source_ids:
+            if identity not in seen_sources:
+                seen_sources.add(identity)
+                table['sources'].append(identity)
         return table['identifier']
 
     for variant in variants:
         source_id = variant['source_id']
+        origin_rows = list(variant['prediction_origins'])
+        origin_rows_seen = set(origin_rows)
         origin = dict(identifier=source_id, full_identifier=variant['short_description'],
-                      rank=variant['num'], rows=list(variant['prediction_origins']))
+                      rank=variant['num'], rows=origin_rows)
 
         def split_rows(rows):
             kept = []
             for label, value in rows:
                 if label in ORIGIN_LABELS:
                     pair = (label, value)
-                    if pair not in origin['rows']:
-                        origin['rows'].append(pair)
+                    if pair not in origin_rows_seen:
+                        origin_rows_seen.add(pair)
+                        origin_rows.append(pair)
                 else:
                     kept.append((label, value))
             return kept
@@ -199,14 +213,23 @@ def group_report_evidence(data):
                         if key in identities))
     groups, tables = grouped_candidate_details(data['variants'])
     by_id = {row['identifier']: row for row in directory}
+    entry_groups_seen = {row['identifier']: set(row['groups']) for row in directory}
+    entry_rows_seen = {row['identifier']: set(row['rows']) for row in directory}
     for group in groups:
+        group_id = group['identifier']
         for source in group['sources']:
-            entry = by_id[source['identifier']]
-            if group['identifier'] not in entry['groups']:
-                entry['groups'].append(group['identifier'])
-            entry['rows'] += [row for row in source['rows']
-                             if row[0] != 'Source identifier' and row[1] != entry['full_identifier']
-                             and row not in entry['rows']]
+            src_id = source['identifier']
+            entry = by_id[src_id]
+            seen_groups = entry_groups_seen[src_id]
+            if group_id not in seen_groups:
+                seen_groups.add(group_id)
+                entry['groups'].append(group_id)
+            seen_rows = entry_rows_seen[src_id]
+            full_id = entry['full_identifier']
+            for row in source['rows']:
+                if row[0] != 'Source identifier' and row[1] != full_id and row not in seen_rows:
+                    seen_rows.add(row)
+                    entry['rows'].append(row)
 
     outcomes, by_key = [], {}
     for row in data['input_coverage']['sources']:

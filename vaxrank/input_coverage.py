@@ -152,11 +152,22 @@ def ranking_coverage(
             for input_id, records in native.selection.get('antigen_inputs', {}).items():
                 for value in records.values():
                     origins.setdefault(to_native_json(_antigen_from_dict(value)), set()).add(input_id)
-            fragment_antigens = {to_native_json(native.antigens[k]) for k in native.mutation_fragments
-                                if k in native.antigens}
+            fragment_antigen_ids = set()
+            fragment_antigens = set()
+            for k in native.mutation_fragments:
+                antigen = native.antigens.get(k)
+                if antigen is None:
+                    continue
+                antigen_id = id(antigen)
+                if antigen_id not in fragment_antigen_ids:
+                    fragment_antigen_ids.add(antigen_id)
+                    fragment_antigens.add(to_native_json(antigen))
             for antigen in AntigenDataset.from_epitope_dataset(native).antigens.values():
-                if to_native_json(antigen) not in fragment_antigens:
-                    add(antigen, origins.get(to_native_json(antigen), ()))
+                if id(antigen) in fragment_antigen_ids:
+                    continue
+                antigen_json = to_native_json(antigen)
+                if antigen_json not in fragment_antigens:
+                    add(antigen, origins.get(antigen_json, ()))
                     retained.setdefault(report_source_key(antigen), 0)
             for epitope in native.epitopes:
                 group = epitope.prediction_group_source
