@@ -697,6 +697,26 @@ def add_output_args(arg_parser):
         help="Optional tumor purity in (0, 1] for direct DNA CCF estimation "
              "from somatic variant allele depths (refuses diploid CCF on MT).")
     design_group.add_argument(
+        "--purity-evidence",
+        default=None,
+        metavar="PATH",
+        help="Path to an openvax2.purity_evidence.v1 JSON record providing "
+             "specimen/aliquot-scoped tumor purity evidence for direct DNA CCF "
+             "estimation (mutually exclusive with --tumor-purity).")
+    design_group.add_argument(
+        "--purity-aliquot-id",
+        default=None,
+        metavar="ID",
+        help="Optional target aliquot_id when resolving --purity-evidence across "
+             "multiple aliquots or enrichment fractions.")
+    design_group.add_argument(
+        "--allow-rna-purity-proxy",
+        action="store_true",
+        default=False,
+        help="Explicitly authorize RNA-derived tumor content from --purity-evidence "
+             "as a fallback proxy for direct DNA CCF estimation when no DNA purity "
+             "estimate is available (propagates purity uncertainty into CCF CIs).")
+    design_group.add_argument(
         "--clonality-mode",
         choices=("annotate", "weight", "gate", "tier"),
         default=None,
