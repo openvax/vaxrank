@@ -20,6 +20,7 @@ from hitlist.condition_categories import (
     classify_apm_perturbations as _hitlist_classify_apm_perturbations,
 )
 from hitlist.conditions import asserts_condition as _hitlist_asserts_condition
+from hitlist.perturbation_schema import INTERVENTION_TYPES as _HITLIST_INTERVENTION_TYPES
 
 RECORDS_COLUMN = 'hitlist_ms_records_json'
 
@@ -35,6 +36,18 @@ _PERTURBATION_FACTOR_TYPES = frozenset({
     'cytokine', 'cytokine_exposure', 'stimulus', 'treatment', 'apm_perturbation',
 })
 _INTERVENTION_CONDITION_COLUMNS = tuple(sorted(_HITLIST_INTERVENTION_COLUMNS))
+_ACTIVE_INTERVENTION_TYPES = frozenset(_HITLIST_INTERVENTION_TYPES) - frozenset({
+    'unperturbed_control', 'unresolved',
+})
+_EXPOSURE_COLUMNS = (
+    'stimulation',
+    'transfection',
+    'transduction',
+    'antigen_exposure',
+    'infection',
+    'cytokines',
+    'drugs',
+)
 _EXPLICIT_PERTURBATION_COLUMNS = (
     'perturbation_type',
     'perturbation_agent',
@@ -170,6 +183,21 @@ def normalize_observation(row):
     sample_attribution = text(row.get('sample_attribution'))
     if sample_attribution == 'elution_conditions_excluded':
         reasons.append('excluded_elution_condition')
+    profiled_raw = row.get('profiled')
+    profiled_text = text(profiled_raw).lower() if profiled_raw is not None else ''
+    if profiled_raw is False or profiled_text == 'false':
+        reasons.append('unprofiled_arm')
+    condition_status = text(row.get('condition_status')).lower()
+    intervention_type = text(row.get('intervention_type')).lower()
+    intervention_type_tokens = [
+        tok.strip().lower()
+        for tok in (intervention_type, *text(row.get('intervention_types')).split(';'))
+        if tok.strip()
+    ]
+    is_mixed_condition = (condition_status == 'mixed') or ('mixed' in intervention_type_tokens)
+    active_intervention_types = [
+        tok for tok in intervention_type_tokens if tok in _ACTIVE_INTERVENTION_TYPES
+    ]
     condition_category = text(row.get('condition_category'))
     perturbation = text(row.get('perturbation'))
     gene_perturbation = text(row.get('gene_perturbation'))
@@ -178,27 +206,38 @@ def normalize_observation(row):
     condition_control = text(row.get('condition_control')).lower()
     apm_perturbed_raw = row.get('apm_perturbed')
     apm_perturbed = _is_truthy_flag(apm_perturbed_raw)
-    is_control_arm = _is_truthy_flag(row.get('is_control_arm')) or (
-        condition_control in ('vehicle', 'untreated')
+    is_control_arm = (
+        not is_mixed_condition
+        and not active_intervention_types
+        and (
+            _is_truthy_flag(row.get('is_control_arm'))
+            or condition_control in ('vehicle', 'untreated')
+        )
     )
     perturbation_texts = [
         p for p in (perturbation, gene_perturbation, cytokine_exposure, condition_text)
         if p and p.lower() not in _UNPERTURBED_PERTURBATION_TEXTS
     ]
     intervention_fields = {}
-    for col in _INTERVENTION_CONDITION_COLUMNS + _EXPLICIT_PERTURBATION_COLUMNS:
+    for col in _INTERVENTION_CONDITION_COLUMNS + _EXPOSURE_COLUMNS + _EXPLICIT_PERTURBATION_COLUMNS:
         raw_val = text(row.get(col))
         if not raw_val:
             continue
-        if col in _HITLIST_INTERVENTION_COLUMNS and not _hitlist_asserts_condition(raw_val):
-            continue
+        if col in _HITLIST_INTERVENTION_COLUMNS or col in _EXPOSURE_COLUMNS:
+            if not _hitlist_asserts_condition(raw_val):
+                continue
         tokens = [
             tok.strip() for tok in raw_val.split(';')
             if tok.strip() and tok.strip().lower() not in _UNPERTURBED_PERTURBATION_TEXTS
         ]
         if tokens:
             intervention_fields[col] = '; '.join(tokens)
-    all_perturbation_texts = perturbation_texts + list(intervention_fields.values())
+    target_gene_text = text(row.get('target_gene'))
+    all_perturbation_texts = (
+        perturbation_texts
+        + list(intervention_fields.values())
+        + ([target_gene_text] if target_gene_text and active_intervention_types else [])
+    )
     apm_detected = apm_perturbed or any(
         _hitlist_classify_apm_perturbations(*all_perturbation_texts).values()
     )
@@ -209,7 +248,9 @@ def normalize_observation(row):
         )
         if inferred_cat and inferred_cat != _HITLIST_UNPERTURBED:
             condition_category = inferred_cat
-    if intervention_fields:
+    if is_mixed_condition:
+        reasons.append('mixed_condition_status')
+    if intervention_fields or active_intervention_types or is_mixed_condition:
         if apm_detected:
             reasons.append('apm_perturbed')
         reasons.append('perturbed_condition')
@@ -327,9 +368,12 @@ def normalize_observation(row):
             'arm_id', 'condition_id', 'elution_condition_id',
             'cell_type', 'cell_line_name', 'arm_link_status',
             'monoallelic_host', 'condition_status',
+            'intervention_type', 'intervention_types',
         )
         if text(row.get(key))
     }
+    if profiled_raw is not None and profiled_text in ('true', 'false'):
+        source_context['profiled'] = profiled_text
     origin_flags = [
         col for col in _SOURCE_ORIGIN_FLAG_COLUMNS if _is_truthy_flag(row.get(col))
     ]
