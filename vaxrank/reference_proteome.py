@@ -89,14 +89,15 @@ def cta_source_gene_ids_for_genome(genome, *, selection_policy: str = "cta_selec
         raise ValueError('Human CTA source exclusions require a human reference; '
                          'use mapped species-specific host-reference evidence')
     import oncoref
+    from .cta_targeting import load_cta_selection, load_selection_index
     if selection_policy == "legacy":
-        return frozenset(oncoref.cta_annotation_gene_ids(genome, unfiltered=True))
-    from .cta_targeting import load_selection_index
-    allowed = load_selection_index(selection_policy)["direct_cta_gene_ids"]
+        allowed = load_cta_selection()["published_nomination_gene_ids"]
+    else:
+        allowed = load_selection_index(selection_policy)["direct_cta_gene_ids"]
     if oncoref.cta_annotation_gene_ids is not oncoref.gene_identity.cta_annotation_gene_ids:
         return frozenset(
             normalize_ensembl_gene_id(g)
-            for g in oncoref.cta_annotation_gene_ids(genome, unfiltered=False)
+            for g in oncoref.cta_annotation_gene_ids(genome, unfiltered=(selection_policy == "legacy"))
             if normalize_ensembl_gene_id(g) in allowed
         )
     identities = oncoref.cta_annotation_gene_identities(genome, candidates=allowed)

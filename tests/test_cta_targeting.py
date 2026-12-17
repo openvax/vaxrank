@@ -588,3 +588,120 @@ def test_topiary_oncoref_bundle_bridges(bundle):
     assert frag.sequence == 'SIINFEKLGILGFVFTL'
     assert frag.sample_name == 'tumor-1'
     assert frag.annotations['oncoref_bundle_id'] == 'oncoref:fixture'
+
+
+def test_aa21_selenocysteine_bundle_containment_and_admit_expression_holdout(tmp_path):
+    """#1104 AA21 compatibility: selenocysteine (U) inside OncoRef>=1.67 AA21
+    valid_segments preserves Unsafe AA20 blacklisting on both flanks of U while
+    holding out U-containing CTA representatives cleanly instead of crashing."""
+    context = ReferenceContext.from_genome(EnsemblRelease(115))
+    reference = dict(
+        taxon_id=9606,
+        assembly_accession=context.assembly_accession,
+        annotation_source='Ensembl',
+        annotation_release='115',
+        identifier_namespaces={
+            'gene': 'Ensembl gene',
+            'transcript': 'Ensembl transcript',
+            'protein': 'Ensembl protein',
+        },
+        reference_id='fixture-aa21-reference',
+    )
+    seleno_cta_id = 'ENSG00000186831'  # SELENOV
+    seleno_cta_seq = 'SIINFEKLUGILGFVFTL'
+    seleno_unsafe_seq = 'AASIINFEKLUGILGFVFTLKK'
+    rows = [
+        dict(
+            record_id='seleno_cta',
+            sequence=seleno_cta_seq,
+            shared_sequence='allow',
+            direct_target_candidate=True,
+            valid_segments=[dict(start=0, end=len(seleno_cta_seq))],
+            occurrences=[dict(
+                gene_id=seleno_cta_id,
+                gene_name='SELENOV',
+                transcript_id='ENST00000338274.1',
+                direct_target_candidate=True,
+            )],
+        ),
+        dict(
+            record_id='seleno_unsafe',
+            sequence=seleno_unsafe_seq,
+            shared_sequence='exclude',
+            direct_target_candidate=False,
+            valid_segments=[dict(start=0, end=len(seleno_unsafe_seq))],
+            occurrences=[dict(
+                gene_id='ENSG00000167468',
+                gene_name='GPX4',
+                transcript_id='ENST00000354171.1',
+                direct_target_candidate=False,
+            )],
+        ),
+    ]
+
+    def segments(**kwargs):
+        for row in rows:
+            for interval in row['valid_segments']:
+                yield dict(
+                    **interval,
+                    sequence=row['sequence'][interval['start']:interval['end']],
+                    record_id=row['record_id'],
+                    shared_sequence=row['shared_sequence'],
+                    occurrences=row['occurrences'],
+                )
+
+    aa21_bundle = SimpleNamespace(
+        identity='oncoref:aa21-fixture',
+        manifest={'reference': reference, 'alphabet': 'AA21'},
+        coverage={'fixture': True},
+        records=lambda: iter(rows),
+        segments=segments,
+    )
+
+    # AA20 peptides on both sides of U are still matched and excluded via Unsafe selenoprotein.
+    matches = peptide_containment(['SIINFEKL', 'GILGFVFTL'], aa21_bundle)
+    assert sorted(m['role'] for m in matches['SIINFEKL']) == ['allow', 'exclude']
+    assert sorted(m['role'] for m in matches['GILGFVFTL']) == ['allow', 'exclude']
+
+    # Qualified AA21 representative containing U holds out as noncanonical_protein_sequence
+    # rather than crashing VaccineAntigen or leaking U to AA20 MHC predictors.
+    expr = tmp_path / 'expr.tsv'
+    expr.write_text(f'feature_id\tpatient_tpm\n{seleno_cta_id}\t15.0\n')
+    scope = InputScope(
+        patient_id='patient',
+        sample_id='patient-001',
+        reference_assembly=context.genome_build,
+        annotation='ensembl:115',
+        host_taxon_id=9606,
+    )
+    res = admit_expression(
+        expr,
+        contract(),
+        CTAAdmissionPolicy(2.0, 'TPM'),
+        aa21_bundle,
+        scope,
+    )
+    assert len(res.decisions) == 1
+    assert res.decisions[0].status == 'noncanonical_protein_sequence'
+    assert res.decisions[0].gene_id == seleno_cta_id
+    assert res.admitted_antigens == ()
+
+
+def test_load_cta_selection_supports_multispecies_and_drops_dead_evidence_flags():
+    from vaxrank.cta_targeting import load_cta_selection, load_selection_index
+
+    human = load_cta_selection('human')
+    assert 'ENSG00000185686' in human['direct_cta_gene_ids']
+    assert 'evidence_flags' not in human['by_gene']['ENSG00000185686']
+
+    mouse = load_cta_selection('mouse')
+    assert mouse['species'] == 'mouse'
+    assert len(mouse['direct_cta_gene_ids']) >= 100
+
+    dog = load_cta_selection('dog')
+    assert dog['species'] == 'dog'
+    assert len(dog['direct_cta_gene_ids']) >= 80
+
+    dog_ts = load_selection_index('target_selection', species='dog')
+    assert dog_ts['species'] == 'dog'
+    assert dog_ts['direct_cta_gene_ids'] >= dog['direct_cta_gene_ids']

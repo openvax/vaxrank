@@ -253,37 +253,20 @@ def _expression_rows(path, contract, *, normalize=_feature_id):
     return tuple(zip(identifiers, normalized, loaded[contract.value_column]))
 
 
-def _legacy_cta_label(canonical_gene_id):
-    """Return informational legacy OncoRef CTA metadata without affecting current eligibility."""
-    try:
-        from oncoref.cta import cta_evidence, cta_gene_ids, cta_unfiltered_gene_ids
-        canonical_ids = {str(g).split(".")[0] for g in cta_gene_ids()}
-        unfiltered_ids = {str(g).split(".")[0] for g in cta_unfiltered_gene_ids()}
-        gid = str(canonical_gene_id).split(".")[0]
-        if gid not in unfiltered_ids and gid not in canonical_ids:
-            return None
-        frame = cta_evidence()
-        norm = frame["Ensembl_Gene_ID"].astype(str).str.split(".").str[0]
-        rows = frame.loc[norm == gid]
-        restriction = ""
-        specificity_status = ""
-        canonical_transcript_id = ""
-        if len(rows) == 1:
-            row = rows.iloc[0]
-            restriction = "" if pd.isna(row.get("restriction")) else str(row.get("restriction"))
-            specificity_status = "" if pd.isna(row.get("specificity_status")) else str(row.get("specificity_status"))
-            canonical_transcript_id = (
-                "" if pd.isna(row.get("Canonical_Transcript_ID")) else str(row.get("Canonical_Transcript_ID"))
-            )
-        return dict(
-            legacy_canonical_default=gid in canonical_ids,
-            legacy_unfiltered_candidate=gid in unfiltered_ids,
-            legacy_restriction=restriction,
-            legacy_specificity_status=specificity_status,
-            legacy_canonical_transcript_id=canonical_transcript_id,
-        )
-    except Exception:
+def _nomination_label(entry):
+    """Return informational published-nomination metadata from an OncoRef antigens entry."""
+    if not isinstance(entry, dict):
         return None
+    published = bool(entry.get("published_nomination"))
+    sources = tuple(entry.get("nomination_source_ids") or ())
+    if not published and not sources:
+        return None
+    origin = entry.get("reproductive_origin_class") or entry.get("home_tissue") or ""
+    return dict(
+        published_nomination=published,
+        nomination_source_ids=list(sources),
+        reproductive_origin_class=origin,
+    )
 
 
 def _admit_current_cta_expression(
@@ -357,7 +340,7 @@ def _admit_current_cta_expression(
 
         canonical_id = identity.canonical_gene_id
         entry = selection["by_gene"].get(canonical_id)
-        legacy_label = _legacy_cta_label(canonical_id)
+        legacy_label = _nomination_label(entry)
         gene_name = (
             (entry.get("protein_group_label") if entry else "")
             or (genome.gene_by_id(gene_id).gene_name if gene_id in set(genome.gene_ids()) else "")
@@ -442,8 +425,20 @@ def _admit_current_cta_expression(
         transcript_id = feature_id if transcript else ""
         if transcript is None:
             preferred_tid = ""
-            if legacy_label and gene_id == canonical_id:
-                preferred_tid = legacy_label.get("legacy_canonical_transcript_id") or ""
+            if gene_id == canonical_id and entry is not None:
+                rep_tids = sorted({
+                    str(tid).split(".", 1)[0]
+                    for tid in (entry.get("representative_transcripts") or ())
+                    if str(tid).strip()
+                })
+                matching_rep = [
+                    tid for tid in rep_tids
+                    if tid in transcript_ids and genome.transcript_by_id(tid).gene_id == gene_id
+                ]
+                if matching_rep:
+                    preferred_tid = matching_rep[0]
+                elif len(rep_tids) == 1 and len(entry.get("gene_ids") or ()) <= 1:
+                    preferred_tid = rep_tids[0]
             if preferred_tid:
                 transcript_id = preferred_tid
                 selection_mode = "oncoref_canonical"
@@ -518,9 +513,9 @@ def _admit_current_cta_expression(
         if reasons:
             selection_details.append(("reasons", "; ".join(reasons)))
         if legacy_label is not None:
-            selection_details.append(("legacy_canonical_default", str(legacy_label["legacy_canonical_default"])))
-            if legacy_label.get("legacy_restriction"):
-                selection_details.append(("legacy_restriction", legacy_label["legacy_restriction"]))
+            selection_details.append(("published_nomination", str(legacy_label["published_nomination"])))
+            if legacy_label.get("reproductive_origin_class"):
+                selection_details.append(("reproductive_origin_class", legacy_label["reproductive_origin_class"]))
 
         selection_record = TumorSpecificityEvidence(
             evidence_kind="oncoref_current_cta_selection",
@@ -577,8 +572,12 @@ def _admit_current_cta_expression(
             source_metadata.append(("oncoref_target_selection_reason", "; ".join(reasons)))
         if legacy_label is not None:
             legacy_summary = (
-                f"{'legacy_canonical' if legacy_label['legacy_canonical_default'] else 'legacy_noncanonical'}"
-                + (f" ({legacy_label['legacy_restriction']})" if legacy_label.get("legacy_restriction") else "")
+                "published_nomination"
+                + (
+                    f" ({legacy_label['reproductive_origin_class']})"
+                    if legacy_label.get("reproductive_origin_class")
+                    else ""
+                )
             )
             source_metadata.append(("legacy_cta_label", legacy_summary))
 

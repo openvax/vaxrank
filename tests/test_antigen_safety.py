@@ -196,7 +196,7 @@ def test_public_antigen_safety_composes_complete_window_and_near_self_evidence()
             protein_resolution_policy="all_protein_coding_isoforms",
             tissue_risk_policy_sha256="b" * 64,
             hpa_source_sha256="c" * 64,
-            cta_unfiltered_gene_ids_sha256="d" * 64,
+            cta_source_gene_ids_sha256="d" * 64,
             predictor_identities=("pMHC_affinity|netMHCpan|4.2",),
             cache_identity_sha256="e" * 64,
         ),

@@ -327,7 +327,7 @@ def _make_risk_ligand_index_for_peptide(peptide: str, allele: str = "HLA-B*27:05
             protein_resolution_policy=PROTEIN_RESOLUTION_REPRESENTATIVE,
             tissue_risk_policy_sha256="b" * 64,
             hpa_source_sha256="c" * 64,
-            cta_unfiltered_gene_ids_sha256="d" * 64,
+            cta_source_gene_ids_sha256="d" * 64,
             predictor_identities=("pMHC_affinity|software_fixture|1",),
             cache_identity_sha256="e" * 64,
         ),

@@ -72,8 +72,8 @@ def _tissue_risk():
             source_sha256="a" * 64,
             verification_status="verified",
         ),
-        cta_unfiltered_gene_count=2,
-        cta_unfiltered_gene_ids_sha256="b" * 64,
+        cta_source_gene_count=2,
+        cta_source_gene_ids_sha256="b" * 64,
     )
 
 

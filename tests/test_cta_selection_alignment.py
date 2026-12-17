@@ -156,23 +156,37 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
         ),
     )
 
-    # Legacy table: admits PRAME, YBX2 (legacy SOMATIC/LOW), OR10A4, SYNTH_UNASSESSED,
-    # and omits newly selected WNT8A.
-    legacy_frame = pd.DataFrame([
+    # Published-nomination table via oncoref.antigens.table:
+    # Under explicit selection_policy="legacy", published nominations include PRAME,
+    # YBX2 (current Unsafe), OR10A4 (current Other), SYNTH_UNASSESSED, and omit WNT8A.
+    policy_id = "oncoref.cta-selection.2026-11-08.1"
+    role_policy_id = "oncoref.sequence-roles.2026-11-04.1"
+    snapshot_id = "sha256:" + "b" * 64
+    reference_id = "openvax:reference:v1:sha256:" + "c" * 64
+    legacy_table = pd.DataFrame([
         {
-            "Ensembl_Gene_ID": gid,
-            "Symbol": sym,
-            "passes_filters": True,
-            "never_expressed": False,
-            "specificity_status": "canonical_default",
-            "specificity_action": "include_default",
-            "specificity_source_anchor": "legacy",
-            "specificity_rationale": "legacy fixture",
-            "restriction": restr,
-            "restriction_confidence": "LOW",
-            "safety_flags": "",
-            "source_databases": "CTpedia",
-            "Canonical_Transcript_ID": tid,
+            "taxon_id": 9606,
+            "species": "human",
+            "entity_id": f"PEG:legacy:{gid}",
+            "protein_group_label": sym,
+            "member_gene_ids": (gid,),
+            "reference_id": reference_id,
+            "category": "CTA",
+            "subtype": "",
+            "classification": "CTA",
+            "assessment_status": "screened",
+            "identity_translation_pass": True,
+            "normal_screen_pass": True,
+            "is_cancer_antigen": True,
+            "published_nomination": True,
+            "nomination_source_ids": ("CTpedia",),
+            "reproductive_origin_class": restr,
+            "representative_transcripts": (tid,),
+            "policy_id": policy_id,
+            "source_snapshot_id": snapshot_id,
+            "direct_target_candidate": True,
+            "shared_sequence": "allow",
+            "role_policy_id": role_policy_id,
         }
         for gid, sym, tid, restr in (
             (PRAME, "PRAME", "ENST00000398741", "TESTIS"),
@@ -181,24 +195,24 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
             (SYNTH_UNASSESSED, "UNASSESSED1", "ENST00000299991", "TESTIS"),
         )
     ])
-    monkeypatch.setattr("oncoref.cta.cta_evidence", lambda: legacy_frame)
-    monkeypatch.setattr("oncoref.cta.cta_gene_ids", lambda: {PRAME, YBX2, OR10A4, SYNTH_UNASSESSED})
-    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", lambda: {PRAME, YBX2, OR10A4, SYNTH_UNASSESSED})
+    monkeypatch.setattr("oncoref.antigens.table", lambda group="CTA", **kw: legacy_table)
+    from vaxrank.cta_targeting import _cached_antigens_catalog
+    monkeypatch.setattr(
+        "vaxrank.cta_targeting._cached_antigens_catalog",
+        getattr(_cached_antigens_catalog, "__wrapped__", _cached_antigens_catalog),
+    )
 
     # Current selection index: PRAME + WNT8A are CTA; YBX2 is Unsafe;
     # OR10A4 is Other:Nonreproductive; SYNTH_UNASSESSED is absent (Unassessed).
-    policy_id = "oncoref.cta-selection.2026-11-08.1"
-    role_policy_id = "oncoref.sequence-roles.2026-11-04.1"
-    snapshot_id = "sha256:" + "b" * 64
-    reference_id = "openvax:reference:v1:sha256:" + "c" * 64
     selection_index = dict(
         selection_policy="cta_selection",
         policy_id=policy_id,
         role_policy_id=role_policy_id,
         reference_id=reference_id,
         source_snapshot_id=snapshot_id,
-        oncoref_version="1.58.2-test",
+        oncoref_version="1.67.17-test",
         direct_cta_gene_ids=frozenset({PRAME, WNT8A}),
+        published_nomination_gene_ids=frozenset({PRAME, YBX2, OR10A4, SYNTH_UNASSESSED}),
         by_gene={
             PRAME: dict(
                 entity_id="PEG:prame",
@@ -210,9 +224,12 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
                 assessment_status="screened",
                 decision_reason="Meets reproductive and cancer criteria",
                 reasons=("Meets reproductive and cancer criteria",),
-                evidence_flags=(),
                 direct_target_candidate=True,
                 shared_sequence="allow",
+                published_nomination=True,
+                nomination_source_ids=("CTpedia",),
+                reproductive_origin_class="germline",
+                representative_transcripts=frozenset({"ENST00000398741"}),
                 policy_id=policy_id,
                 role_policy_id=role_policy_id,
                 reference_id=reference_id,
@@ -228,9 +245,12 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
                 assessment_status="screened",
                 decision_reason="Newly selected current CTA locus",
                 reasons=("Newly selected current CTA locus",),
-                evidence_flags=(),
                 direct_target_candidate=True,
                 shared_sequence="allow",
+                published_nomination=False,
+                nomination_source_ids=(),
+                reproductive_origin_class="germline",
+                representative_transcripts=frozenset({"ENST00000061492"}),
                 policy_id=policy_id,
                 role_policy_id=role_policy_id,
                 reference_id=reference_id,
@@ -246,9 +266,11 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
                 assessment_status="screened",
                 decision_reason="Normal bulk; HPA tissue clusters",
                 reasons=("Normal bulk", "HPA tissue clusters"),
-                evidence_flags=(),
                 direct_target_candidate=False,
                 shared_sequence="exclude",
+                published_nomination=True,
+                nomination_source_ids=("CTpedia",),
+                reproductive_origin_class="SOMATIC",
                 policy_id=policy_id,
                 role_policy_id=role_policy_id,
                 reference_id=reference_id,
@@ -264,9 +286,11 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
                 assessment_status="screened",
                 decision_reason="Olfactory/nonreproductive normal RNA",
                 reasons=("Olfactory/nonreproductive normal RNA",),
-                evidence_flags=(),
                 direct_target_candidate=False,
                 shared_sequence="allow",
+                published_nomination=True,
+                nomination_source_ids=("CTpedia",),
+                reproductive_origin_class="",
                 policy_id=policy_id,
                 role_policy_id=role_policy_id,
                 reference_id=reference_id,
@@ -315,10 +339,10 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
     assert by_id[SYNTH_UNASSESSED].status == "unassessed_current_selection"
     assert {a.gene_id for a in current_res.admitted_antigens} == {PRAME, WNT8A}
 
-    # Distinct categories + separate legacy label recorded on every rejected decision
+    # Distinct categories + separate published-nomination label recorded on every rejected decision
     assert by_id[YBX2].gene_identity["current_selection_category"] == "Unsafe"
-    assert by_id[YBX2].gene_identity["legacy_cta_label"]["legacy_canonical_default"] is True
-    assert by_id[YBX2].gene_identity["legacy_cta_label"]["legacy_restriction"] == "SOMATIC"
+    assert by_id[YBX2].gene_identity["legacy_cta_label"]["published_nomination"] is True
+    assert by_id[YBX2].gene_identity["legacy_cta_label"]["reproductive_origin_class"] == "SOMATIC"
     assert by_id[YBX2].gene_identity["selection_policy_id"] == policy_id
     assert by_id[YBX2].gene_identity["selection_source_snapshot_id"] == snapshot_id
     assert by_id[OR10A4].gene_identity["current_selection_classification"] == "Other:Nonreproductive"
@@ -346,7 +370,7 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
     fact_map = dict(bio["facts"])
     assert fact_map["OncoRef target class"] == f"CTA ({policy_id})"
     assert fact_map["OncoRef snapshot"] == snapshot_id
-    assert "legacy_canonical (TESTIS)" in fact_map["Legacy CTA label"]
+    assert "published_nomination (germline)" in fact_map["Legacy CTA label"]
     assert "25 TPM" in fact_map["Patient tumor expression"]
 
     # 5) Offline native replay retains policy + snapshot identity without querying OncoRef
@@ -361,8 +385,6 @@ def test_synthetic_legacy_admitted_but_current_unsafe_other_unassessed_and_repla
         raise AssertionError("Offline replay must not query live OncoRef")
 
     monkeypatch.setattr("oncoref.antigens.table", _forbid)
-    monkeypatch.setattr("oncoref.cta.cta_gene_ids", _forbid)
-    monkeypatch.setattr("oncoref.cta.cta_unfiltered_gene_ids", _forbid)
     reloaded = CTAExpressionResult.load(saved)
     assert reloaded == current_res
     assert reloaded.target_reference["policy_id"] == policy_id

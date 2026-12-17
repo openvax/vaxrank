@@ -164,8 +164,8 @@ class TissueRiskAssessment(DataclassSerializable):
     proteins: tuple[TissueRiskProtein, ...]
     coverage: HPAEvidenceCoverage
     hpa_provenance: HPAReferenceProvenance
-    cta_unfiltered_gene_count: int
-    cta_unfiltered_gene_ids_sha256: str
+    cta_source_gene_count: int
+    cta_source_gene_ids_sha256: str
     excluded_cta_source_gene_ids: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self):
@@ -173,10 +173,10 @@ class TissueRiskAssessment(DataclassSerializable):
         ids = [protein.gene_id for protein in proteins]
         if len(ids) != len(set(ids)):
             raise ValueError("Tissue-risk assessment has duplicate source genes")
-        if not is_sha256_digest(self.cta_unfiltered_gene_ids_sha256):
-            raise ValueError("CTA universe provenance requires a SHA-256 digest")
-        if self.cta_unfiltered_gene_count <= 0:
-            raise ValueError("CTA universe provenance cannot be empty")
+        if not is_sha256_digest(self.cta_source_gene_ids_sha256):
+            raise ValueError("CTA source gene set provenance requires a SHA-256 digest")
+        if self.cta_source_gene_count <= 0:
+            raise ValueError("CTA source gene set provenance cannot be empty")
         object.__setattr__(self, "proteins", proteins)
         object.__setattr__(
             self,
@@ -291,11 +291,13 @@ def derive_tissue_risk_proteins(
 
     A source gene qualifies when any selected cell-type row is Medium or High
     with Enhanced, Supported, or Approved reliability under the default policy.
-    Genes in oncoref's full unfiltered CTA candidate universe are then removed
-    by source identity only.
+    Genes in oncoref's current screened direct-target CTA selection (via
+    ``oncoref.antigens``, matching ``oncoref_cta_source_gene_ids()``) are then
+    removed by source identity only; legacy unfiltered Unsafe nominations are
+    retained in HPA IHC tissue-risk screening.
     """
-    from oncoref.cta import cta_unfiltered_gene_ids
     from oncoref.hpa import hpa_normal_tissue
+    from .reference_proteome import oncoref_cta_source_gene_ids
 
     policy = resolve_tissue_risk_policy(
         tissue_group_names,
@@ -320,7 +322,7 @@ def derive_tissue_risk_proteins(
 
     cta_gene_ids = frozenset(
         normalize_ensembl_gene_id(gene_id)
-        for gene_id in cta_unfiltered_gene_ids()
+        for gene_id in oncoref_cta_source_gene_ids()
     )
     tissue_to_groups: dict[str, list[str]] = {}
     for group in policy.tissue_groups:
@@ -406,8 +408,8 @@ def derive_tissue_risk_proteins(
         proteins=tuple(proteins),
         coverage=HPAEvidenceCoverage(**counts),
         hpa_provenance=provenance,
-        cta_unfiltered_gene_count=len(cta_gene_ids),
-        cta_unfiltered_gene_ids_sha256=hashlib.sha256(
+        cta_source_gene_count=len(cta_gene_ids),
+        cta_source_gene_ids_sha256=hashlib.sha256(
             "\n".join(sorted(cta_gene_ids)).encode("utf-8")
         ).hexdigest(),
         excluded_cta_source_gene_ids=tuple(excluded_cta_gene_ids),

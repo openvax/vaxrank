@@ -3,7 +3,7 @@
 import oncoref
 from packaging.version import Version
 import pytest
-from oncoref import cta
+from oncoref import antigens
 from oncoref.version import DATA_VERSION, SOURCE_MATRIX_VERSION
 from pyensembl import EnsemblRelease
 
@@ -32,39 +32,50 @@ def test_common_host_builder_rejects_old_owner_before_source_access(monkeypatch)
 
 
 def test_public_default_cta_admission_keeps_extended_targets_explicit():
-    core = cta.cta_df().set_index("Symbol")
-    assert "PRAME" in cta.cta_gene_names()
-    assert "GPX5" in cta.cta_extended_gene_names()
-    assert "GPX5" not in cta.cta_gene_names()
-    genome = EnsemblRelease(93)
-    excluded = tuple(sorted(oncoref.cta_annotation_gene_ids(genome, unfiltered=True)))
+    from vaxrank.cta_targeting import load_cta_selection
+    from vaxrank.reference_proteome import cta_source_gene_ids_for_genome
 
-    for symbol, canonical in (("PRAME", True), ("GPX5", False), ("SPAG9", False)):
-        resolution = resolve_cta_reference_evidence(core.loc[symbol, "Ensembl_Gene_ID"], genome=genome)
+    selection = load_cta_selection()
+    table = antigens.table("all", species="human").set_index("protein_group_label")
+    prame_id = "ENSG00000185686"
+    gpx5_id = "ENSG00000224586"
+    spag9_id = "ENSG00000008294"
+    assert prame_id in selection["direct_cta_gene_ids"]
+    assert gpx5_id in selection["published_nomination_gene_ids"]
+    assert gpx5_id not in selection["direct_cta_gene_ids"]
+    assert table.loc["GPX5", "category"] == "Reproductive Antigen only"
+    assert table.loc["SPAG9", "category"] == "Unsafe"
+    genome = EnsemblRelease(93)
+    direct_excluded = tuple(sorted(cta_source_gene_ids_for_genome(genome)))
+
+    for gene_id, canonical in ((prame_id, True), (gpx5_id, False), (spag9_id, False)):
+        resolution = resolve_cta_reference_evidence(gene_id, genome=genome)
         evidence = resolution.evidence
         assert evidence.canonical_default is canonical
         assert evidence.oncoref_version == oncoref.__version__
         assert evidence.oncoref_data_version == DATA_VERSION
         assert evidence.oncoref_source_matrix_version == SOURCE_MATRIX_VERSION
-        assert resolution.self_reference_excluded_gene_ids == excluded
-        assert evidence.gene_id in excluded
+        if canonical:
+            assert resolution.self_reference_excluded_gene_ids == direct_excluded
+        else:
+            assert set(direct_excluded) <= set(resolution.self_reference_excluded_gene_ids)
+        assert evidence.gene_id in resolution.self_reference_excluded_gene_ids
 
 
-@pytest.mark.parametrize("symbol", ["GPX5", "SPAG9"])
+@pytest.mark.parametrize("gene_id", ["ENSG00000224586", "ENSG00000008294"])
 def test_public_noncanonical_cta_stays_held_out_and_replays_without_reference_queries(
-    monkeypatch, symbol,
+    monkeypatch, gene_id,
 ):
-    # GPX5 is extended-only; SPAG9 is a newly nominated, filtered-out record.
-    # Neither source nomination nor extended membership admits a construct.
-    row = cta.cta_df().set_index("Symbol").loc[symbol]
+    # GPX5 is Reproductive Antigen only; SPAG9 is Unsafe.
+    # Neither published nomination nor non-CTA status admits a construct.
     assessment = assess_cta_antigen(
         # Synthetic sequence: this test checks reference admission, not source
         # protein identity or peptide presentation.
         amino_acids="ACDEFGHIKLMNPQRSTVWY",
-        gene_id=row.Ensembl_Gene_ID,
+        gene_id=gene_id,
         genome=EnsemblRelease(93),
         tumor_expression=PatientTumorExpressionEvidence(
-            gene_id=row.Ensembl_Gene_ID, sample_id="synthetic-patient",
+            gene_id=gene_id, sample_id="synthetic-patient",
             value=10, unit="TPM", evidence_source="synthetic fixture",
             evidence_version="1", assay="synthetic RNA-seq"),
         policy=CTAAdmissionPolicy(2, "TPM"),
@@ -76,9 +87,7 @@ def test_public_noncanonical_cta_stays_held_out_and_replays_without_reference_qu
     def forbidden(*args, **kwargs):
         raise AssertionError("Saved CTA admission must not re-resolve a reference")
 
-    monkeypatch.setattr(cta, "cta_evidence", forbidden)
-    monkeypatch.setattr(cta, "cta_gene_ids", forbidden)
-    monkeypatch.setattr(cta, "cta_unfiltered_gene_ids", forbidden)
+    monkeypatch.setattr(antigens, "table", forbidden)
     monkeypatch.setattr(oncoref, "__version__", "future-reference")
     assert CTAAdmissionAssessment.from_json(saved) == assessment
 
@@ -121,8 +130,7 @@ def test_identical_rbmy_transcripts_retain_independent_expression_and_source_ide
     monkeypatch.setattr(oncoref, "resolve_gene_identity", forbidden)
     monkeypatch.setattr(oncoref, "cta_annotation_gene_identities", forbidden)
     monkeypatch.setattr(oncoref, "proteoform_key", forbidden)
-    monkeypatch.setattr(cta, "cta_evidence", forbidden)
-    monkeypatch.setattr(cta, "cta_unfiltered_gene_ids", forbidden)
+    monkeypatch.setattr(oncoref.antigens, "table", forbidden)
     monkeypatch.setattr(oncoref, "__version__", "future-reference")
     monkeypatch.setattr("oncoref.version.DATA_VERSION", "future-data")
     assert CTAExpressionResult.load(path) == result
