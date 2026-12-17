@@ -1388,24 +1388,47 @@ def annotate_credited_alleles(report_df, epitopes):
     if not by_position:
         return report_df
 
-    def describe(row):
+    n_rows = len(report_df)
+    pred_ids = (
+        report_df["Prediction identity"].tolist()
+        if "Prediction identity" in report_df.columns
+        else [None] * n_rows
+    )
+    peptides = (
+        report_df["Mutant peptide sequence"].tolist()
+        if "Mutant peptide sequence" in report_df.columns
+        else [None] * n_rows
+    )
+    offsets = (
+        report_df["Peptide offset"].tolist()
+        if "Peptide offset" in report_df.columns
+        else [None] * n_rows
+    )
+    alleles = (
+        report_df["Allele"].tolist()
+        if "Allele" in report_df.columns
+        else [None] * n_rows
+    )
+    credits = []
+    for pred_id, peptide, offset, allele in zip(pred_ids, peptides, offsets, alleles):
         attributed = by_position.get((
-            cells.text(row.get("Prediction identity")),
-            cells.text(row.get("Mutant peptide sequence")),
-            int(cells.number(row.get("Peptide offset")) or 0)))
+            cells.text(pred_id),
+            cells.text(peptide),
+            int(cells.number(offset) or 0),
+        ))
         if not attributed:
-            return ""
-        allele = cells.text(row.get("Allele"))
-        entry = attributed.get(allele)
+            credits.append("")
+            continue
+        entry = attributed.get(cells.text(allele))
         if entry is None:
             # Attributed, but not to this allele. Saying so is the point:
             # the processing score printed on this row is not credited here.
-            return "no"
-        return entry.reason()
+            credits.append("no")
+        else:
+            credits.append(entry.reason())
 
     report_df = report_df.copy()
-    report_df[ALLELE_CREDIT_COLUMN] = [
-        describe(row) for _, row in report_df.iterrows()]
+    report_df[ALLELE_CREDIT_COLUMN] = credits
     return report_df
 
 

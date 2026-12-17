@@ -513,34 +513,31 @@ def score_prediction_frame(
 
     # Compute WT epitopes for peptides that overlap the mutation
     wt_peptides: dict[str, str] = {}
-    for _, row in predictions_df.iterrows():
-        peptide = row["peptide"]
-        peptide_start_offset = row["peptide_offset"]
-        peptide_length = row["peptide_length"]
-        peptide_end_offset = peptide_start_offset + peptide_length
-
-        overlaps_targetable = antigen.interval_is_targetable(
-            peptide_start_offset, peptide_end_offset
-        )
-        overlaps_mutation = has_variant(antigen) and overlaps_targetable
-
-        if (
-            overlaps_mutation
-            and epitope_config.comparison_reference == "annotation_reference"
-            and protein_fragment is not None
-            and peptide not in wt_peptides
+    if (
+        epitope_config.comparison_reference == "annotation_reference"
+        and protein_fragment is not None
+        and has_variant(antigen)
+    ):
+        for peptide, peptide_start_offset, peptide_length in zip(
+            predictions_df["peptide"],
+            predictions_df["peptide_offset"],
+            predictions_df["peptide_length"],
         ):
-            # Only records a comparator the reference actually supports at
-            # these positions. An indel shifts downstream reference
-            # coordinates, so slicing at the mutant's own offsets used to
-            # yield an unrelated reference peptide and label it wild type.
-            # None means no length-matched comparator exists; the mutant
-            # peptide then simply carries no WT entry.
-            wt_peptide = protein_fragment.wildtype_peptide_at(
-                peptide_start_offset, peptide_length
-            )
-            if wt_peptide is not None:
-                wt_peptides[peptide] = wt_peptide
+            if peptide in wt_peptides:
+                continue
+            peptide_end_offset = peptide_start_offset + peptide_length
+            if antigen.interval_is_targetable(peptide_start_offset, peptide_end_offset):
+                # Only records a comparator the reference actually supports at
+                # these positions. An indel shifts downstream reference
+                # coordinates, so slicing at the mutant's own offsets used to
+                # yield an unrelated reference peptide and label it wild type.
+                # None means no length-matched comparator exists; the mutant
+                # peptide then simply carries no WT entry.
+                wt_peptide = protein_fragment.wildtype_peptide_at(
+                    peptide_start_offset, peptide_length
+                )
+                if wt_peptide is not None:
+                    wt_peptides[peptide] = wt_peptide
 
     valid_wt_peptides = {
         mutant_pep: wt_pep
@@ -567,15 +564,37 @@ def score_prediction_frame(
 def index_wt_predictions(wt_df) -> dict[tuple[str, str, str, str, str], Any]:
     """Index WT prediction rows by ``(source_sequence_name, allele, kind, method, version)``."""
     grouped: dict[tuple[str, str, str, str, str], Any] = {}
-    for _, row in wt_df.iterrows():
+    if wt_df.empty:
+        return grouped
+    n = len(wt_df)
+    kinds = wt_df["kind"].tolist() if "kind" in wt_df.columns else [None] * n
+    methods = (
+        wt_df["prediction_method_name"].tolist()
+        if "prediction_method_name" in wt_df.columns
+        else [""] * n
+    )
+    versions = (
+        wt_df["predictor_version"].tolist()
+        if "predictor_version" in wt_df.columns
+        else [""] * n
+    )
+    records = wt_df.to_dict("records")
+    for source_name, allele, kind, method, version, record in zip(
+        wt_df["source_sequence_name"].tolist(),
+        wt_df["allele"].tolist(),
+        kinds,
+        methods,
+        versions,
+        records,
+    ):
         key = (
-            row["source_sequence_name"],
-            row["allele"],
-            row.get("kind") or "pMHC_affinity",
-            row.get("prediction_method_name", "") or "",
-            row.get("predictor_version", "") or "",
+            source_name,
+            allele,
+            kind or "pMHC_affinity",
+            method or "",
+            version or "",
         )
-        grouped[key] = row
+        grouped[key] = record
     return grouped
 
 

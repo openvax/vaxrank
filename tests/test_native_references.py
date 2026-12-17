@@ -261,3 +261,163 @@ def test_index_option_requires_native_input(tmp_path):
     with pytest.raises(ValueError, match="requires a native"):
         run_cli(["--external-input", str(table), "--index-native-references",
                  "--output-csv", str(tmp_path / "report.csv")])
+
+
+def test_varcode_genome_with_fasta_roundtrips_without_copying_fasta_or_leaking_fds(tmp_path, reference):
+    """--genome-fasta wraps pyensembl.Genome in varcode.genome.Genome cleanly."""
+    from types import SimpleNamespace
+    from varcode import Variant
+    from varcode.genome import Genome as VarcodeGenome
+
+    from vaxrank.direct_input import direct_content_identity
+    from vaxrank.reference_proteome import ensembl_dataset_cache_identity
+
+    _, base_variant = reference
+    base_genome = base_variant.genome
+    fa = tmp_path / "external_genome.fa"
+    fa.write_text(">1\n" + "ACGT" * 600 + "\n")
+
+    vg = VarcodeGenome(base_genome, fasta=str(fa), verify=False)
+    wrapped_variant = Variant(
+        base_variant.contig,
+        base_variant.original_start,
+        base_variant.original_ref,
+        base_variant.original_alt,
+        genome=vg,
+    )
+
+    # 1. Native JSON round-trip & direct_content_identity (used immediately on --genome-fasta)
+    payload = to_native_json(wrapped_variant)
+    replayed = from_native_json(payload, Variant)
+    assert isinstance(replayed.genome, VarcodeGenome)
+    assert replayed.genome.sequence("1", 1, 8) == "ACGTACGT"
+    content_hash, _ = direct_content_identity(SimpleNamespace(), [wrapped_variant])
+    assert len(content_hash) == 64
+
+    # 2. Ensembl proteome cache identity unwraps varcode.genome.Genome to reuse caches
+    assert ensembl_dataset_cache_identity(vg) == ensembl_dataset_cache_identity(base_genome)
+
+    # 3. EpitopeDataset.save() does NOT copy external --genome-fasta into .references/
+    dataset = EpitopeDataset.from_predictions([_make_epitope("SIINFEKL", ic50=100.0)])
+    dataset.direct_sources = [{"variant": payload, "properties": {}}]
+    archive = tmp_path / "varcode_genome_archive" / "native.tsv"
+    dataset.save(archive)
+    refs_dir = Path(str(archive) + ".references")
+    bundled_files = list(refs_dir.glob("*")) if refs_dir.exists() else []
+    assert not any(
+        f.is_file() and f.read_bytes() == fa.read_bytes()
+        for f in bundled_files
+    ), "External --genome-fasta must not be copied into .references/"
+    loaded = EpitopeDataset.load(archive)
+    loaded_variant = from_native_json(loaded.direct_sources[0]["variant"], Variant)
+    assert isinstance(loaded_variant.genome, VarcodeGenome)
+    assert loaded_variant.genome.sequence("1", 1, 8) == "ACGTACGT"
+
+    # 4. Deserializing >300 variants sharing one --genome-fasta interns Genome and avoids FD exhaustion
+    decoded = [from_native_json(payload, Variant) for _ in range(300)]
+    assert decoded[0].genome is decoded[-1].genome
+    assert decoded[0].genome == decoded[-1].genome
+
+
+def test_cli_cram_with_genome_fasta_forwards_reference_and_completes(tmp_path, monkeypatch):
+    """Passing --bam *.cram with --genome-fasta works end-to-end even when CRAM UR moved."""
+    import pysam
+    from pyensembl import Genome
+
+    from .test_isovar_support_contract import CDNA, MUTANT
+
+    attrs = (
+        'gene_id "g"; gene_name "G"; transcript_id "t"; transcript_name "T"; '
+        'exon_number "1"; exon_id "e"; protein_id "p"; '
+        'gene_biotype "protein_coding"; transcript_biotype "protein_coding";'
+    )
+    features = [
+        ("gene", 1001, 1033), ("transcript", 1001, 1033), ("exon", 1001, 1033),
+        ("CDS", 1001, 1030), ("start_codon", 1001, 1003), ("stop_codon", 1031, 1033),
+    ]
+    gtf = tmp_path / "ref.gtf"
+    gtf.write_text("".join(
+        f"1\ttest\t{name}\t{start}\t{end}\t.\t+\t0\t{attrs}\n"
+        for name, start, end in features
+    ))
+    cdna, protein = tmp_path / "cdna.fa", tmp_path / "protein.fa"
+    cdna.write_text(">t\n" + CDNA + "\n")
+    protein.write_text(">p transcript:t\nMAAAAKGGGG\n")
+    genome = Genome(
+        reference_name="GRCm38",
+        annotation_name="test",
+        annotation_version=1,
+        gtf_path_or_url=str(gtf),
+        transcript_fasta_paths_or_urls=[str(cdna)],
+        protein_fasta_paths_or_urls=[str(protein)],
+        cache_directory_path=str(tmp_path / "cache"),
+    )
+    genome.index()
+
+    # Build a chromosome FASTA matching the transcript on chr1:1001..1033
+    chrom_seq = "A" * 1000 + CDNA + "A" * 1000
+    orig_fa = tmp_path / "orig_ref.fa"
+    orig_fa.write_text(">1\n" + chrom_seq + "\n")
+    pysam.faidx(str(orig_fa))
+
+    # Write a CRAM referencing orig_fa, then move orig_fa -> moved_ref.fa so
+    # decoding requires forwarding reference_filename=--genome-fasta.
+    cram_path = tmp_path / "reads.cram"
+    header = pysam.AlignmentHeader.from_dict({
+        "HD": {"VN": "1.6", "SO": "coordinate"},
+        "SQ": [{"SN": "1", "LN": len(chrom_seq)}],
+        "RG": [{"ID": "rg", "SM": "sample"}],
+    })
+    with pysam.AlignmentFile(str(cram_path), "wc", header=header, reference_filename=str(orig_fa)) as out:
+        for idx in range(3):
+            read = pysam.AlignedSegment(header)
+            read.query_name = f"r{idx}"
+            read.query_sequence = MUTANT
+            read.flag = 0
+            read.reference_id = 0
+            read.reference_start = 1000
+            read.mapping_quality = 60
+            read.cigarstring = f"{len(MUTANT)}M"
+            read.query_qualities = pysam.qualitystring_to_array("I" * len(MUTANT))
+            read.set_tag("RG", "rg")
+            out.write(read)
+    pysam.index(str(cram_path))
+
+    moved_fa = tmp_path / "moved_ref.fa"
+    shutil.move(str(orig_fa), str(moved_fa))
+    shutil.move(str(orig_fa) + ".fai", str(moved_fa) + ".fai")
+
+    vcf = tmp_path / "variants.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "1\t1016\t.\tA\tC\t.\tPASS\t.\n"
+    )
+
+    from varcode import Variant, VariantCollection
+    from varcode.genome import Genome as VarcodeGenome
+    import varcode.cli
+
+    def load_with_fasta(args):
+        vg = VarcodeGenome(genome, fasta=args.genome_fasta, verify=False)
+        return VariantCollection([Variant("1", 1016, "A", "C", genome=vg)])
+
+    monkeypatch.setattr(varcode.cli, "variant_collection_from_args", load_with_fasta)
+    out_epitopes = tmp_path / "out_cram.tsv"
+    run_cli([
+        "--vcf", str(vcf),
+        "--bam", str(cram_path),
+        "--genome-fasta", str(moved_fa),
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "H2-Kb",
+        "--mhc-epitope-lengths", "8",
+        "--vaccine-peptide-length", "10",
+        "--min-alt-rna-reads", "1",
+        "--no-processing-aware-annotation",
+        "--output-epitopes", str(out_epitopes),
+    ])
+    loaded = EpitopeDataset.load(out_epitopes)
+    assert loaded.mutation_fragments
+    frag = next(iter(loaded.mutation_fragments.values()))
+    assert isinstance(frag.variant.genome, VarcodeGenome)
+    assert frag.n_alt_reads >= 2

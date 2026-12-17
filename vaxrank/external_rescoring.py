@@ -615,12 +615,13 @@ def _retained_genomes(report):
     if report.dataset is None:
         return ()
     from pyensembl import Genome, EnsemblRelease
+    from varcode.genome import Genome as VarcodeGenome
     from .native_serialization import from_native_json
     genomes = {id(fragment.variant.genome): fragment.variant.genome
                for fragment in report.dataset.mutation_fragments.values()}
     for saved in report.dataset.construction_reports:
         if saved.get('genome') is not None:
-            reference = from_native_json(saved['genome'], (Genome, EnsemblRelease))
+            reference = from_native_json(saved['genome'], (Genome, EnsemblRelease, VarcodeGenome))
             genomes[id(reference)] = reference
     return tuple(genomes.values())
 

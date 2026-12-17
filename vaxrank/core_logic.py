@@ -11,6 +11,7 @@
 # limitations under the License.
 
 
+from contextlib import nullcontext
 import logging
 from dataclasses import replace
 from typing import Optional
@@ -272,7 +273,12 @@ def create_vaccine_peptides_dict(
         and vaccine_peptides_for_variant is _DEFAULT_VACCINE_PEPTIDES_FOR_VARIANT
         and predict_epitopes is _DEFAULT_PREDICT_EPITOPES
     )
-    with redirect_logging_for_progress():
+    dataset_batch_ctx = (
+        epitope_dataset.batch_mutations()
+        if epitope_dataset is not None and hasattr(epitope_dataset, "batch_mutations")
+        else nullcontext()
+    )
+    with redirect_logging_for_progress(), dataset_batch_ctx:
         if not use_batched_prediction:
             for isovar_result in progress(reconciled.results, "Selecting vaccine peptides", "variant"):
                 variant = isovar_result.variant
