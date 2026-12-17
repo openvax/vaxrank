@@ -7,7 +7,7 @@ from pathlib import Path
 import msgspec
 
 from .modalities import known_modalities
-from .native_serialization import from_native_json, to_native_json
+from .native_serialization import from_native_json, to_native_json, to_native_repr
 
 
 def pipeline_native_dataset(args, variants, epitope_config, *, patient_background=None):
@@ -260,34 +260,52 @@ def _source_graph(ranked, options, *, legacy_names=False):
         for source, peptides in ranked]
 
 
+_CLASS_CANDIDATE_EPITOPE = {"__module__": "vaxrank.candidate_epitope", "__name__": "CandidateEpitope"}
+_CLASS_PEPTIDE_CONSTRUCT = {"__module__": "vaxrank.peptide", "__name__": "PeptideConstruct"}
+_CLASS_INPUT_SCOPE = {"__module__": "vaxrank.input_scope", "__name__": "InputScope"}
+_CLASS_SELF_REF_SOURCE = {"__module__": "vaxrank.vaccine_antigen", "__name__": "SelfReferenceSource"}
+_CLASS_SELF_REF_MATCH = {"__module__": "vaxrank.vaccine_antigen", "__name__": "SelfReferenceMatch"}
+_CLASS_VACCINE_ANTIGEN = {"__module__": "vaxrank.vaccine_antigen", "__name__": "VaccineAntigen"}
+_CLASS_MUTANT_FRAGMENT = {"__module__": "vaxrank.mutant_protein_fragment", "__name__": "MutantProteinFragment"}
+_CLASS_TUPLE = {"__module__": "builtins", "__name__": "tuple"}
+_CLASS_SET = {"__module__": "builtins", "__name__": "set"}
+_CLASS_PREDICTION = {"__module__": "mhctools.pred", "__name__": "Prediction"}
+_EMPTY_TUPLE_DICT = {"__class__": _CLASS_TUPLE, "__value__": []}
+
+
 def _canonical_native(value):
     if isinstance(value, list):
         return [_canonical_native(item) for item in value]
     if not isinstance(value, dict):
         return value
+    metadata = value.get('__class__')
+    if metadata == _CLASS_PREDICTION and value.get('peptide_input') is None:
+        mc = value.get('measurement_context')
+        if mc is None or (isinstance(mc, dict) and '__class__' not in mc):
+            return value
     result = {key: _canonical_native(item) for key, item in value.items()}
-    metadata = result.get('__class__')
-    if (metadata == dict(__module__='vaxrank.candidate_epitope', __name__='CandidateEpitope')
-            and result.get('host_reference_match') is None):
-        result.pop('host_reference_match', None)
-    if (metadata == dict(__module__='vaxrank.candidate_epitope', __name__='CandidateEpitope')
-            and not result.get('ms_scoring')):
-        result.pop('ms_scoring', None)
-    if (metadata == dict(__module__='vaxrank.peptide', __name__='PeptideConstruct')
-            and not result.get('antigens')):
-        result.pop('antigens', None)
-    if metadata == dict(__module__='vaxrank.input_scope', __name__='InputScope'):
+    if metadata is None:
+        return result
+    if metadata == _CLASS_CANDIDATE_EPITOPE:
+        if result.get('host_reference_match') is None:
+            result.pop('host_reference_match', None)
+        if not result.get('ms_scoring'):
+            result.pop('ms_scoring', None)
+    elif metadata == _CLASS_PEPTIDE_CONSTRUCT:
+        if not result.get('antigens'):
+            result.pop('antigens', None)
+    elif metadata == _CLASS_INPUT_SCOPE:
         for key in ('host_taxon_id', 'mhc_species', 'host_reference_sha256', 'rna_evidence_extent'):
             if result.get(key) is None:
                 result.pop(key, None)
-    if metadata == dict(__module__='vaxrank.vaccine_antigen', __name__='SelfReferenceSource'):
+    elif metadata == _CLASS_SELF_REF_SOURCE:
         for key in ('orf_id', 'reference_entry', 'reference_occurrence'):
             if result.get(key) in ('', None):
                 result.pop(key, None)
-    if metadata == dict(__module__='vaxrank.vaccine_antigen', __name__='SelfReferenceMatch'):
+    elif metadata == _CLASS_SELF_REF_MATCH:
         if not result.get('reference_sha256'):
             result.pop('reference_sha256', None)
-    if metadata == dict(__module__='vaxrank.vaccine_antigen', __name__='VaccineAntigen'):
+    elif metadata == _CLASS_VACCINE_ANTIGEN:
         if result.get('origin') is None:
             result.pop('origin', None)
         if result.get('source_protein_completeness', 'unassessed') == 'unassessed':
@@ -296,41 +314,44 @@ def _canonical_native(value):
             result.pop('source_protein_sha256', None)
         if result.get('source_protein_length') is None:
             result.pop('source_protein_length', None)
-    if (metadata == dict(__module__='vaxrank.vaccine_antigen', __name__='VaccineAntigen')
-            and result.get('source_protein_offset', 0) == 0):
-        result.pop('source_protein_offset', None)
-    if metadata == dict(__module__='vaxrank.mutant_protein_fragment', __name__='MutantProteinFragment'):
+        if result.get('source_protein_offset', 0) == 0:
+            result.pop('source_protein_offset', None)
+        if result.get('rna_support') == _EMPTY_TUPLE_DICT:
+            result.pop('rna_support')
+        if result.get('normal_observations') == _EMPTY_TUPLE_DICT:
+            result.pop('normal_observations')
+    elif metadata == _CLASS_MUTANT_FRAGMENT:
         for key in ('proxy_expression_tpm', 'proxy_expression_q1_tpm', 'proxy_expression_q3_tpm'):
             if result.get(key) is None:
                 result.pop(key, None)
         for key in ('proxy_expression_cancer_code', 'proxy_expression_source', 'proxy_expression_gene_name'):
             if result.get(key, '') == '':
                 result.pop(key, None)
-    if metadata in (
-            dict(__module__='vaxrank.vaccine_antigen', __name__='VaccineAntigen'),
-            dict(__module__='vaxrank.mutant_protein_fragment', __name__='MutantProteinFragment')):
-        empty_tuple = dict(__class__=dict(__module__='builtins', __name__='tuple'), __value__=[])
-        if result.get('rna_support') == empty_tuple:
+        if result.get('rna_support') == _EMPTY_TUPLE_DICT:
             result.pop('rna_support')
-        if result.get('normal_observations') == empty_tuple:
+        if result.get('normal_observations') == _EMPTY_TUPLE_DICT:
             result.pop('normal_observations')
-    prediction_tuple = (metadata == dict(__module__='builtins', __name__='tuple')
-                        and result['__value__'] and all(
-                            isinstance(item, dict) and item.get('__class__') ==
-                            dict(__module__='mhctools.pred', __name__='Prediction')
-                            for item in result['__value__']))
-    if metadata == dict(__module__='builtins', __name__='set') or prediction_tuple:
-        result['__value__'].sort(key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False))
+    elif metadata == _CLASS_SET:
+        items = result['__value__']
+        if len(items) > 1:
+            items.sort(key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False))
+    elif metadata == _CLASS_TUPLE:
+        items = result['__value__']
+        if len(items) > 1 and all(
+            isinstance(item, dict) and item.get('__class__') == _CLASS_PREDICTION
+            for item in items
+        ):
+            items.sort(key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False))
     return result
 
 
 def design_digest(args, value):
     from .selection_policy import canonical_digest
     references = args._design_dataset._assembly_references
-    return canonical_digest(_canonical_native(references.source_identity(to_native_json(value))))
+    return canonical_digest(_canonical_native(references.source_identity_repr(to_native_repr(value))))
 
 
-def _assembly_identity(args, ranked, options, context, *, legacy_names=False):
+def _assembly_identity(args, ranked, options, context, *, legacy_names=False, source_graph=None):
     configuration = asdict(options)
     # The explicit auto spelling preserves the historical endpoint rule.
     # Adding that spelling must not force inference during native replay.
@@ -363,7 +384,11 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False):
         for key in ('variant_types', 'variant_contexts'):
             if not configuration['antigen_allocation'].get(key):
                 configuration['antigen_allocation'].pop(key, None)
-    graph = _source_graph(ranked, options, legacy_names=legacy_names)
+    graph = (
+        [dict(source=row['source'], candidates=[dict(c) for c in row['candidates']]) for row in source_graph]
+        if source_graph is not None
+        else _source_graph(ranked, options, legacy_names=legacy_names)
+    )
     # Explanatory metadata added in 3.47.24 is protected by the payload
     # checksum, but does not change assembly inputs or invalidate old designs.
     for source in graph:
@@ -432,8 +457,17 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False):
 def _payload_digest(args, products, window_audit, graph):
     from .selection_policy import canonical_digest
     references = args._design_dataset._assembly_references
-    return canonical_digest((_canonical_native(references.source_identity(products)), window_audit,
-                             _canonical_native(references.source_identity(graph))))
+    products_id = (
+        references.source_identity(products)
+        if isinstance(products, str)
+        else references.source_identity_repr(products)
+    )
+    graph_id = (
+        references.source_identity(graph)
+        if isinstance(graph, str)
+        else references.source_identity_repr(graph)
+    )
+    return canonical_digest((_canonical_native(products_id), window_audit, _canonical_native(graph_id)))
 
 
 def restore_products(args, ranked, modality, options, context=None):
@@ -482,26 +516,51 @@ def record_products(args, ranked, modality, options, products, context=None, win
     from .selection_policy import modality_configuration
     configuration = modality_configuration(modality, asdict(options))
     configuration.update(context or {})
-    payload = to_native_json(products)
+    payload_repr = to_native_repr(products)
+    payload = json.dumps(payload_repr, allow_nan=False)
     window_audit = json.loads(json.dumps(window_audit, allow_nan=False))
     inputs = _source_graph(ranked, options)
+    # Compute assembly identity from the unmutated source graph before
+    # emitted_antigen_names are rewritten below, avoiding a second graph build.
+    identity = _assembly_identity(args, ranked, options, context, source_graph=inputs)
     if any(p.antigen_sources for p in products):
-        from .assembly_antigens import emitted_antigens_for_candidate
+        from .assembly_antigens import source_matches_candidate
+        # Pre-index product antigen sources by (source_identifier, gene_name)
+        # so linking every ranked candidate is O(candidates) instead of
+        # O(candidates * products * antigens).
+        sources_by_key: dict[tuple, list[tuple[str, dict]]] = {}
+        for product in products:
+            for name, sources in product.antigen_sources.items():
+                for source in sources:
+                    key = (source['source_identifier'], source['gene_name'])
+                    sources_by_key.setdefault(key, []).append((name, source))
         for row in inputs:
             for candidate in row['candidates']:
+                antigen = candidate['antigen']
+                matched_sources = sources_by_key.get((antigen.source_identifier, antigen.gene_name))
+                if not matched_sources:
+                    candidate['emitted_antigen_names'] = []
+                    continue
                 # Window refinement can crop a candidate and renumber its
                 # alternates. Link by retained source/evidence identities and
                 # exact contained sequence, not the mutable display label.
-                mapping = emitted_antigens_for_candidate(candidate['antigen'], candidate['amino_acids'],
-                                                         candidate['epitopes'], products)
-                candidate['emitted_antigen_names'] = sorted({name for names in mapping.values() for name in names})
-    graph = dict(
+                epitopes = candidate['epitopes']
+                sequence = candidate['amino_acids']
+                prediction_ids = {e.prediction_group_source for e in epitopes}
+                input_ids = {e.input_provenance.input_id for e in epitopes if e.input_provenance}
+                candidate['emitted_antigen_names'] = sorted({
+                    name
+                    for name, source in matched_sources
+                    if source_matches_candidate(source, antigen, sequence, prediction_ids, input_ids)
+                })
+    graph_obj = dict(
         inputs=inputs,
         products={p.name: list(p.antigen_names) for p in products})
     if selection_audit is not None:
-        graph['assembly_decisions'] = selection_audit
-    graph = to_native_json(graph)
+        graph_obj['assembly_decisions'] = selection_audit
+    graph_repr = to_native_repr(graph_obj)
+    graph = json.dumps(graph_repr, allow_nan=False)
     assembly[modality] = dict(
-        contract=1, identity=_assembly_identity(args, ranked, options, context),
+        contract=1, identity=identity,
         configuration=configuration, products=payload, window_audit=window_audit,
-        source_graph=graph, payload_sha256=_payload_digest(args, payload, window_audit, graph))
+        source_graph=graph, payload_sha256=_payload_digest(args, payload_repr, window_audit, graph_repr))

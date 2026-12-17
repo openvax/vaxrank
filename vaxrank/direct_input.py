@@ -132,13 +132,37 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
         variants, tumor_sample_name=getattr(args, 'tumor_sample_name', None))
     from .construct_replay import capture_direct_sources
     capture_direct_sources(dataset, results, dna_vaf_by_variant=dna_vaf)
+    # Preserve shared MutantProteinFragment object identity across epitopes
+    # belonging to the same variant so downstream serialization/grouping
+    # deduplicates by id(fragment) instead of repeating work per epitope.
+    updated_fragments = {}
+    for fragment in dataset.mutation_fragments.values():
+        frag_id = id(fragment)
+        if frag_id not in updated_fragments:
+            new_vaf = dna_vaf.get(fragment.variant, fragment.dna_vaf)
+            updated_fragments[frag_id] = (
+                fragment if new_vaf == fragment.dna_vaf
+                else replace(fragment, dna_vaf=new_vaf)
+            )
     dataset.mutation_fragments = {
-        key: replace(fragment, dna_vaf=dna_vaf.get(fragment.variant, fragment.dna_vaf))
-        for key, fragment in dataset.mutation_fragments.items()}
+        key: updated_fragments[id(fragment)]
+        for key, fragment in dataset.mutation_fragments.items()
+    }
+    normalized_alleles: dict[str, str] = {'': ''}
+
+    def norm_allele(allele):
+        if not allele:
+            return ''
+        cached = normalized_alleles.get(allele)
+        if cached is None:
+            cached = normalize_hla_allele(allele)
+            normalized_alleles[allele] = cached
+        return cached
+
     def canonical_predictions(peptide):
-        return tuple(replace(p, allele=normalize_hla_allele(p.allele) if p.allele else '')
+        return tuple(replace(p, allele=norm_allele(p.allele))
                      for p in peptide.predictions_flat())
-    observed = sorted({normalize_hla_allele(p.allele)
+    observed = sorted({norm_allele(p.allele)
                        for e in dataset.epitopes for p in e.predictions_flat() if p.allele})
     provenance = replace(provenance, observed_mhc_alleles=tuple(observed))
     dataset.provenance = (provenance,)
@@ -146,7 +170,7 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
         e, predictions=canonical_predictions(e), input_provenance=provenance,
         comparators={name: replace(c, predictions=canonical_predictions(c))
                      for name, c in e.comparators.items()},
-        patient_alleles=tuple(normalize_hla_allele(a) for a in e.patient_alleles),
+        patient_alleles=tuple(norm_allele(a) for a in e.patient_alleles),
         per_allele_scores={}, allele_attributions=()) for e in dataset.epitopes)
     frame = epitopes_to_topiary_df(dataset.epitopes)
     if frame.empty:
@@ -158,7 +182,7 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
     for field in fields:
         frame[field] = frame.prediction_id.map(
             {key: getattr(fragment, field) for key, fragment in dataset.mutation_fragments.items()})
-    if any(getattr(f, 'proxy_expression_cancer_code', '') for f in dataset.mutation_fragments.values()):
+    if any(getattr(f, 'proxy_expression_cancer_code', '') for f in updated_fragments.values()):
         for field in ('proxy_expression_tpm', 'proxy_expression_cancer_code', 'proxy_expression_source'):
             frame[field] = frame.prediction_id.map(
                 {key: getattr(fragment, field) for key, fragment in dataset.mutation_fragments.items()})

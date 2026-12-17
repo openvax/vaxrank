@@ -160,10 +160,16 @@ class AntigenDataset:
                 key = name if len(catalogs) == 1 else input_id + ':' + name
                 antigens[key] = _antigen_from_dict(antigen)
         captured = {to_native_json(a) for a in antigens.values()}
+        seen_ids = {id(a) for a in antigens.values()}
         for antigen in dataset.antigens.values():
+            antigen_id = id(antigen)
+            if antigen_id in seen_ids:
+                continue
+            seen_ids.add(antigen_id)
             payload = to_native_json(antigen)
             if payload in captured:
                 continue
+            captured.add(payload)
             identity = hashlib.sha256(payload.encode()).hexdigest()
             antigens[identity] = antigen
         scope = InputScope()

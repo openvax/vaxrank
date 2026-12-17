@@ -212,9 +212,16 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
         frag.mutant_amino_acid_start_offset : frag.mutant_amino_acid_end_offset
     ]
     assert mut_slice == "S"
+    naxd_iso = next(r for r in iso_results if r.variant == naxd_var)
     assert frag.n_alt_reads == 94
     assert frag.n_alt_fragments == 78
-    assert frag.n_alt_fragments_supporting_protein_sequence == 66
+    # Match Isovar's exact top_protein_sequence supporting-fragment count across
+    # flank-trimming versions (66 in isovar 2.2-2.4, 64 under Mott trimming in 2.5+).
+    assert (
+        frag.n_alt_fragments_supporting_protein_sequence
+        == naxd_iso.top_protein_sequence.num_supporting_fragments
+    )
+    assert 59 <= frag.n_alt_fragments_supporting_protein_sequence <= frag.n_alt_fragments
     assert frag.annotated_effect is not None
     assert frag.annotated_effect.short_description == "p.P205S"
     # Verify the selected 25-aa window spans the somatic S substitution
