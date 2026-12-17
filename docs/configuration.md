@@ -193,3 +193,18 @@ The plain `affinity.logistic(m, w)` is the raw sigmoid and caps below 1, about
 
 Invalid DSL strings are rejected at config load rather than mid-pipeline, so
 typos in the YAML surface before any predictions run.
+
+## MHC allele status and expression masking
+
+When tumor sequencing indicates HLA/MHC loss of heterozygosity (LOH) or
+transcriptional silencing of an allele, pass `--mhc-allele-status FILE` or
+`--mhc-loh-alleles` (YAML key `mhc_allele_status`). Vaxrank masks tumor-lost
+or silenced alleles across species (human HLA, canine DLA, murine H-2, swine
+SLA) using [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) while keeping
+normal-tissue self-epitope screening intact.
+
+To build a canonical `mhc_allele_status.json` from upstream callers (T1K,
+arcasHLA, HLA-PERS, LOHHLA, DASH, LILAC, POLYSOLVER), direct bulk RNA k-mer
+allele-specific expression, or single-cell tumor-cluster expression, run
+`vaxrank mhc-status -o mhc_allele_status.json ...` (`vaxrank mhc-status --help`
+lists every supported input flag).

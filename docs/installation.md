@@ -17,29 +17,23 @@ for data setup, explicit bundles and saved-run replay.
 
 ## Common CTA evidence
 
-The ordinary installation supports OncoRef 1.23.1 through 1.27.0 (installs resolve to 1.24.0 while PirlyGenes, which Topiary requires, caps it; pirl-unc/pirlygenes#665) and requires
-ORFdata 0.42.6 or newer,
-which support the [common RNA restriction policy](antigen-inputs.md#common-rna-restriction-policy-experimental).
-CTA dependencies are included in the ordinary installation; no extra is required.
-
-Common CTA evidence and patient-background comparisons use one environment with
-Topiary 5.109.0 or newer. PirlyGenes also constrains the supported OncoRef range,
-so resolve
-related upgrades together:
+The ordinary installation includes [OncoRef](https://github.com/pirl-unc/oncoref),
+[ORFdata](https://github.com/pirl-unc/orfdata), and
+[Topiary](https://github.com/openvax/topiary) with no optional extra required.
+Resolve upgrades across the OpenVax stack together and verify compatibility:
 
 ```sh
-pip install --upgrade vaxrank topiary pirlygenes oncoref
+pip install --upgrade vaxrank topiary oncoref orfdata hitlist
 pip check
 ```
 
-The resolver may retain an older supported OncoRef release until a compatible
-PirlyGenes release is available. Do not bypass these constraints with `--no-deps`.
-
-The common policy remains opt-in: supply `restriction_policy`, its RNA evidence
-and the complete host reference. Installing a newer reference package does not
-admit a target, change historical CTA defaults or reinterpret saved decisions.
-OncoRef 1.24's [TCR-T evidence](https://pirl-unc.github.io/oncoref/cta-release-1.24.0/)
-retains its peptide, HLA and product limits; it is not an automatic admission
+Do not bypass dependency bounds with `--no-deps`. The
+[common RNA restriction policy](antigen-inputs.md#common-rna-restriction-policy-experimental)
+remains opt-in: supply `restriction_policy`, its RNA evidence, and the complete
+host reference. Installing a newer reference package does not admit a target,
+change historical CTA defaults, or reinterpret saved decisions. OncoRef's
+[TCR-T evidence](https://pirl-unc.github.io/oncoref/cta-release-1.24.0/)
+retains its peptide, HLA, and product limits; it is not an automatic admission
 override for vaccine windows.
 
 ## Reference annotation
@@ -83,6 +77,12 @@ fallback path.
 
 ## Isovar version window
 
-RNA reconstruction requires a compatible Isovar release; see
-[Isovar support compatibility](isovar-support.md) for the tested range and the
-measurements Vaxrank retains from it.
+RNA reconstruction requires a compatible [Isovar](https://github.com/openvax/isovar)
+release; see [Isovar support compatibility](isovar-support.md) for the tested
+range and the measurements Vaxrank retains from it.
+
+## Next step
+
+Verify the installation with the [Quick start](index.md#quick-start) B16 smoke
+test, then pick your [input workflow](input-workflows.md) and
+[MHC binding predictor](mhc-predictors.md).

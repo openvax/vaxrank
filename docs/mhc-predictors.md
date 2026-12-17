@@ -53,12 +53,12 @@ installation and allele/length support.
 
 ## Optional Weirdo category scores
 
-Topiary 5.95 supports the released Weirdo model through
-`pip install 'topiary[weirdo]>=5.95,<6'`. Its `foreignness` predictions are
-allele-independent and retain their exact model/artifact version and score
-policy through Topiary tables, native `CandidateEpitope` records, and saved
-Vaxrank datasets. Imported matched-comparator rows also retain their own
-measurement context.
+[Topiary](https://github.com/openvax/topiary) includes the released
+[WEIRDO](https://openvax.github.io/mhctools/predictors/foreignness/) model in
+its ordinary installation. Its `foreignness` predictions are allele-independent
+and retain their exact model/artifact version and score policy through Topiary
+tables, native `CandidateEpitope` records, and saved Vaxrank datasets. Imported
+matched-comparator rows also retain their own measurement context.
 
 For a dataset that already contains Weirdo predictions, opt into the score
 with `epitopes.score_expr=peptide_view(foreignness[weirdo].score)`. Ordinary

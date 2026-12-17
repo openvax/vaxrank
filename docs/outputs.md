@@ -200,3 +200,47 @@ candidate table and native prediction dataset.
 | Flag | Output |
 |---|---|
 | `--output-neoepitope-report` | XLSX (default) or CSV (by extension) |
+
+## Comparing runs
+
+Compare two saved runs (for example, different selection policies or RNA vs
+DNA-only reconstructions) with `vaxrank compare`:
+
+```sh
+vaxrank compare RUN_A RUN_B --output-dir compare_out/
+```
+
+`vaxrank compare` reports rank-preservation statistics, per-target Top-K
+gained/lost attribution tables, and peptide/mRNA construct diffs. Pass `--json`
+for machine-readable JSON on stdout or `--pdf` to also render
+`comparison_report.pdf`.
+
+## Auditing assembled constructs
+
+Run a non-mutating post-assembly audit on an explicit `ConstructSequence` JSON
+or an emitted peptide/mRNA `manifest.json` with `vaxrank audit`:
+
+```sh
+vaxrank audit peptide/manifest.json -o audit.json --output-html audit.html \
+    --pepsickle --serum-peptidases
+```
+
+Optional flags add whole-peptide half-life caches (`--half-life-cache`) and
+opt-in complete-construct MHC, exact-self, and tissue-risk near-self safety
+inventories (`--mhc-cache` or `--predictor`, `--genome` or `--host-reference`,
+`--risk-ligand-index`, and `--tissue-risk-predictions`). Auditing records
+evidence without modifying biological candidate ranking.
+
+## Local caches and test data
+
+Inspect or prune local reference caches and verify or export the shared Sid
+regression dataset with `vaxrank data`:
+
+```sh
+vaxrank data dirs
+vaxrank data status
+vaxrank data test-data --output /tmp/sid-retrieval-tests --offline
+```
+
+See [TEST_DATA.md](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md)
+for the Sid test data provenance and offline verification contract.
