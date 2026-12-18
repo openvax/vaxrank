@@ -119,7 +119,8 @@ def test_cli_cram_reference_requires_bam(tmp_path):
         ]))
 
 
-def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pool", [False, True])
+def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path, monkeypatch, pool):
     genome, cram_path, moved_fa, vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
 
     monkeypatch.setattr(
@@ -128,9 +129,18 @@ def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path,
         lambda args: VariantCollection([Variant("1", 1016, "A", "C", genome=genome)]),
     )
     out_epitopes = tmp_path / "out_cram_ref.tsv"
+    inputs = []
+    if pool:
+        bam = tmp_path / "second.bam"
+        with pysam.AlignmentFile(str(cram_path), "rc", reference_filename=str(moved_fa)) as reads:
+            with pysam.AlignmentFile(str(bam), "wb", template=reads) as out:
+                for read in reads:
+                    out.write(read)
+        pysam.index(str(bam))
+        inputs = ["--bam", str(bam), "--rna-combine-alignment-files", "--pooled-sample-id", "stock"]
     run_cli([
         "--vcf", str(vcf),
-        "--bam", str(cram_path),
+        *inputs, "--bam", str(cram_path),
         "--cram-reference", str(moved_fa),
         "--mhc-predictor", "random",
         "--mhc-alleles", "H2-Kb",
@@ -143,7 +153,14 @@ def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path,
     loaded = EpitopeDataset.load(out_epitopes)
     assert loaded.mutation_fragments
     frag = next(iter(loaded.mutation_fragments.values()))
-    assert frag.n_alt_reads >= 2
+    assert frag.n_alt_reads == (6 if pool else 3)
+    if pool:
+        source = loaded.provenance[0]
+        assert source.scope.sample_id == "stock"
+        assert source.report_declarations["rna_libraries"] == {
+            "second": str(bam), "tumor": str(cram_path)}
+        assert set(source.report_declarations["file_sha256"]) == {
+            str(vcf.resolve()), str(bam.resolve()), str(cram_path.resolve())}
     assert "MAAAAQGGGG" in frag.amino_acids
 
 
@@ -264,3 +281,44 @@ def test_isovar_input_rejects_conflicting_cram_reference_and_reference_filename(
     }))
     with pytest.raises(ValueError, match="not both with different paths"):
         load_isovar_input(req_path, genome=genome)
+
+
+def test_repeated_bam_requires_grouping():
+    with pytest.raises(ValueError, match="Multiple --bam"):
+        run_cli(["--vcf", "tumor.vcf", "--bam", "one.bam", "--bam=two.cram",
+                 "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb"])
+
+
+@pytest.mark.parametrize("use_manifest", [False, True])
+def test_separate_rna_samples_have_independent_inputs_and_outputs(tmp_path, use_manifest):
+    from vaxrank.cli.entry_point import rna_sample_runs
+
+    vcf = tmp_path / "tumor.vcf"
+    vcf.touch()
+    inputs = []
+    manifest = tmp_path / "samples.tsv"
+    rows = ["sample_id\tlibrary_id\tpath"]
+    for sample in ["early", "late"]:
+        bam = tmp_path / f"{sample}.bam"
+        bam.touch()
+        (tmp_path / f"{sample}.json").touch()
+        inputs.extend(["--bam", str(bam)])
+        rows.append(f"{sample}\tlib\t{bam.name}")
+    manifest.write_text("\n".join(rows))
+    inputs = ["--sample-manifest", str(manifest)] if use_manifest else inputs + ["--rna-multiple-samples"]
+    args = parse_vaxrank_args([
+        "--vcf", str(vcf), *inputs, "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb",
+        "--output-dir", str(tmp_path / "results"),
+        "--mhc-allele-status", str(tmp_path / "{sample_id}.json"),
+        "--output-csv", str(tmp_path / "{sample_id}.csv"),
+    ])
+    first, second = rna_sample_runs(args)
+    for run, sample in [(first, "early"), (second, "late")]:
+        assert run.bam == [str(tmp_path / f"{sample}.bam")]
+        assert run.rna_sample_id == sample
+        assert run.output_dir == str(tmp_path / "results" / sample)
+        assert run.mhc_allele_status == str(tmp_path / f"{sample}.json")
+        assert run.output_csv == str(tmp_path / f"{sample}.csv")
+    args.output_csv = str(tmp_path / "shared.csv")
+    with pytest.raises(ValueError, match="--output-csv must include"):
+        rna_sample_runs(args)

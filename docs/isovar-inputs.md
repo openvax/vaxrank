@@ -5,7 +5,7 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **2.2.0+**, Topiary **6.12.1+**, ORFdata **0.63.4+**, and their compatible dependencies.
+Requires Isovar **2.8.1+**, Topiary **6.17.0+**, ORFdata **0.63.4+**, and their compatible dependencies.
 All six Isovar target families and unified `isovar.RNACandidateSet` payloads
 flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
 into `vaxrank.antigens_from_isovar`.
@@ -26,6 +26,40 @@ request new junction predictions.
 explicit alternative to annotation-reference comparators for direct RNA and
 saved protein-hypothesis inputs. They retain the exact somatic reversion policy,
 germline background, nucleotide/transcript alternatives and phase uncertainty.
+
+## Multiple RNA alignments
+
+For technical libraries from the same sample, repeat `--bam` with
+`--rna-combine-alignment-files`. Isovar checks reference compatibility and
+keeps read names distinct across libraries. Supply a sample identity with
+`--pooled-sample-id` or `--rna-sample-id`. Repeated alignments without an
+explicit grouping policy fail before prediction.
+
+```sh
+vaxrank --vcf somatic.vcf --bam long.bam --bam short.cram \
+  --cram-reference genome.fa --rna-combine-alignment-files --pooled-sample-id tumor \
+  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01' --output-dir results
+```
+
+Use `--rna-multiple-samples` for separate samples with the same variant
+inputs and genotype. Each file gets its own ranking under
+`--output-dir/SAMPLE_ID/`. Isovar derives IDs from filenames. For explicit
+IDs or multiple libraries per sample, replace the BAM and grouping flags
+with `--sample-manifest samples.tsv`. Isovar accepts JSON, CSV or TSV and
+resolves relative paths from the manifest's directory.
+
+```text
+sample_id	library_id	path
+early	short	early.bam
+early	long	early.cram
+late	short	late.bam
+```
+
+With separate samples, use `--mhc-allele-status 'status/{sample_id}.json'`
+for stock-specific evidence. A fixed path applies to all samples. Each
+explicit output file, policy directory or log path must contain
+`{sample_id}`, for example `--output-csv 'ranked-{sample_id}.csv'`.
+Default log files are named `python.SAMPLE_ID.log`.
 
 ## Supported sources
 

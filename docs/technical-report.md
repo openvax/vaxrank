@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 2026** · **Vaxrank v3.128.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 18, 2026** · **Vaxrank v3.136.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -44,6 +44,8 @@ vaxrank \
     --output-dir vaccine_out/ \
     --output-pdf-report vaccine-peptides.pdf
 ```
+
+For [multiple RNA alignments](isovar-inputs.md#multiple-rna-alignments), Isovar pools technical libraries only within a declared sample. Vaxrank ranks separate samples independently and records the sample identity and each library path in the native evidence.
 
 Optional import modes accept precomputed epitope tables from [LENS](https://gitlab.com/landscape-of-effective-neoantigens-software) (`--external-input`), [pVACseq](https://github.com/griffithlab/pVACtools) (`--external-input`), Exacto, or auto-detected external sources (`--external-input`, with `--external-policy keep|augment|rescore`), as well as [Topiary](https://github.com/openvax/topiary) tables, saved Vaxrank archives (`--external-input`), CTA expression tables, and [Isovar](https://github.com/openvax/isovar) RNA assemblies across SNVs/indels, non-canonical ORFs, structural variants, fusions, viral ORFs, and splice isoforms (Figure 1). Output can be written as PDF, HTML, plain text, Excel spreadsheets, peptide or mRNA FASTA files, or clinical review dossiers.
 
