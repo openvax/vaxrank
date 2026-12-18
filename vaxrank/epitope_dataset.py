@@ -882,7 +882,10 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
     from .vaccine_peptide import VaccinePeptide
 
     dataset = report.dataset
-    from .core_logic import vaccine_peptides_from_epitopes
+    from .core_logic import (
+        select_vaccine_peptides_across_fragments,
+        vaccine_peptides_from_epitopes,
+    )
     from .external_report import ExternalReport, ExternalRecord
     from .external_input import lens_ranking_result, pvacseq_ranking_result
 
@@ -973,7 +976,8 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
         else 'source'
     )
     pending_entries = []
-    for fragment, antigen, candidates in mutation_groups.values():
+    mutation_entries_by_key: dict[tuple[str, Any], dict[str, Any]] = {}
+    for (input_id, _frag_json, _antigen_json), (fragment, antigen, candidates) in mutation_groups.items():
         vaccines = vaccine_peptides_from_epitopes(
             fragment.variant, fragment, candidates, epitope_config=dataset.config, antigen=antigen,
             vaccine_config=options.vaccine_config,
@@ -981,11 +985,36 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             num_target_epitopes_to_keep=(options.num_target_epitopes_to_keep
                                         if options.num_target_epitopes_to_keep is not None else 1000),
             manufacturability_config=options.manufacturability_config)
+        group_key = (input_id, fragment.variant)
+        bucket = mutation_entries_by_key.get(group_key)
+        if bucket is None:
+            mutation_entries_by_key[group_key] = {
+                "variant": fragment.variant,
+                "peptide_lists": [vaccines],
+                "has_rna": bool(fragment.n_rna_alt),
+                "dna_vaf": fragment.dna_vaf,
+            }
+        else:
+            bucket["peptide_lists"].append(vaccines)
+            bucket["has_rna"] = bool(bucket["has_rna"] or fragment.n_rna_alt)
+            if bucket["dna_vaf"] is None and fragment.dna_vaf is not None:
+                bucket["dna_vaf"] = fragment.dna_vaf
+    for bucket in mutation_entries_by_key.values():
+        merged = select_vaccine_peptides_across_fragments(
+            bucket["peptide_lists"],
+            vaccine_config=options.vaccine_config,
+            max_vaccine_peptides_per_variant=(
+                options.vaccine_config.max_vaccine_peptides_per_variant
+                if options.vaccine_config is not None
+                else 1
+            ),
+            require_target_epitopes=options.require_target_epitopes_in_variant,
+        )
         pending_entries.append(ExternalVariantEntry(
-            variant=fragment.variant, vaccine_peptide=vaccines[0] if vaccines else None,
-            vaccine_peptides=tuple(vaccines),
-            resolved_protein_context=True, has_rna_support=bool(fragment.n_rna_alt),
-            dna_vaf=fragment.dna_vaf))
+            variant=bucket["variant"], vaccine_peptide=merged[0] if merged else None,
+            vaccine_peptides=tuple(merged),
+            resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
+            dna_vaf=bucket["dna_vaf"]))
     options = source_options
     raw_antigen_groups = [
         (

@@ -37,6 +37,82 @@ from .varcode_effects import (
 logger = logging.getLogger(__name__)
 
 
+def resolve_effect_for_protein_sequence(isovar_result, protein_sequence, *, germline=None):
+    """Return a reading-frame-matched Varcode effect for ``protein_sequence``.
+
+    Matches ``topiary.io_isovar._resolve_effect_for_protein``: keeps
+    ``isovar_result.predicted_effect`` when its transcript is in
+    ``protein_sequence.transcripts`` or its mutant protein sequence contains
+    ``protein_sequence.amino_acids``; otherwise evaluates
+    ``variant.effect_on_transcript(tx)`` across ``protein_sequence.transcripts``
+    (forwarding ``germline`` when supplied) and returns the top-priority effect
+    (falling back to ``isovar_result.predicted_effect``).
+    """
+    effect = getattr(isovar_result, "predicted_effect", None)
+    if protein_sequence is None:
+        return effect
+    protein_txs = tuple(getattr(protein_sequence, "transcripts", ()) or ())
+    if not protein_txs:
+        return effect
+    protein_tx_ids = {getattr(tx, "id", None) for tx in protein_txs} - {None}
+    effect_tx_id = getattr(getattr(effect, "transcript", None), "id", None)
+    if effect_tx_id is not None and effect_tx_id in protein_tx_ids:
+        return effect
+    sequence = getattr(protein_sequence, "amino_acids", None) or ""
+    mut_prot = getattr(effect, "mutant_protein_sequence", None)
+    if (
+        effect is not None
+        and isinstance(mut_prot, str)
+        and sequence
+        and sequence in mut_prot
+    ):
+        return effect
+    variant = getattr(isovar_result, "variant", None)
+    effect_on_transcript = getattr(variant, "effect_on_transcript", None)
+    if not callable(effect_on_transcript):
+        return effect
+    germline_context = resolve_germline_context(germline)
+    tx_effects = []
+    for tx in protein_txs:
+        try:
+            tx_effect = (
+                effect_on_transcript(tx, germline=germline_context)
+                if germline_context is not None
+                else effect_on_transcript(tx)
+            )
+        except Exception:
+            continue
+        if tx_effect is not None:
+            tx_effects.append(tx_effect)
+    if not tx_effects:
+        return effect
+    try:
+        from varcode import EffectCollection
+
+        resolved = EffectCollection(tx_effects).top_priority_effect()
+        if resolved is not None:
+            return resolved
+    except Exception:
+        pass
+    return tx_effects[0]
+
+
+def candidate_splicing_status(selection) -> tuple[bool, bool]:
+    """Return ``(has_splicing_uncertainty, is_speculative_alt_splice)`` for a DNA candidate."""
+    path = selection.get("candidate_path") or ()
+    has_splice_unc = any(
+        "splicing" in (step.get("uncertainty") or ())
+        for step in path
+    )
+    mechs = {
+        m
+        for step in path
+        for m in (step.get("mechanisms") or ())
+    }
+    is_speculative_alt_splice = has_splice_unc and bool(mechs - {"normal"})
+    return has_splice_unc, is_speculative_alt_splice
+
+
 def find_mutation_region(reference_protein, mutant_protein, *, align_right=True):
     """Return the differing region between reference and mutant proteins.
 
@@ -494,7 +570,15 @@ class MutantProteinFragment(DataclassSerializable):
         return windowed, new_start, new_end
 
     @classmethod
-    def from_isovar_result(cls, isovar_result, *, annotated_effect=None, co_somatic_variants=None):
+    def from_isovar_result(
+        cls,
+        isovar_result,
+        *,
+        annotated_effect=None,
+        co_somatic_variants=None,
+        protein_sequence=None,
+        germline=None,
+    ):
         """
         Create a MutantProteinFragment from an isovar.IsovarResult object
 
@@ -502,11 +586,18 @@ class MutantProteinFragment(DataclassSerializable):
         ----------
         isovar_result : isovar.IsovarResult
         annotated_effect : varcode.MutationEffect, optional
-            Phased/germline-refined effect override (defaults to
-            ``isovar_result.predicted_effect``).
+            Phased/germline-refined effect override (defaults to a
+            reading-frame-matched Varcode effect for ``protein_sequence``,
+            falling back to ``isovar_result.predicted_effect``).
         co_somatic_variants : iterable of varcode.Variant, optional
             Additional cis-phased somatic variants consolidated into this
             fragment.
+        protein_sequence : isovar.ProteinSequence, optional
+            Specific assembled reading-frame protein sequence to wrap
+            (defaults to ``isovar_result.top_protein_sequence``).
+        germline : varcode.GermlineContext or iterable of varcode.Variant, optional
+            Matched patient germline variants forwarded when resolving a
+            reading-frame-matched effect for a non-top ``protein_sequence``.
 
         Returns
         -------
@@ -514,17 +605,28 @@ class MutantProteinFragment(DataclassSerializable):
         """
         from isovar import __version__ as isovar_version
 
-        protein_sequence = isovar_result.top_protein_sequence
+        top_protein = isovar_result.top_protein_sequence
+        if protein_sequence is None:
+            protein_sequence = top_protein
         if protein_sequence is None:
             return None
         effect = (
             annotated_effect
             if annotated_effect is not None
-            else isovar_result.predicted_effect
+            else resolve_effect_for_protein_sequence(
+                isovar_result, protein_sequence, germline=germline
+            )
         )
         if co_somatic_variants is None:
-            raw_co = list(
-                getattr(isovar_result, "co_somatic_variants_in_top_protein_sequence", None) or ()
+            raw_co = (
+                list(
+                    getattr(
+                        isovar_result, "co_somatic_variants_in_top_protein_sequence", None
+                    )
+                    or ()
+                )
+                if protein_sequence is top_protein
+                else []
             )
             eff_vars = getattr(effect, "variants", None) or ()
             if len(eff_vars) > 1:
@@ -587,6 +689,152 @@ class MutantProteinFragment(DataclassSerializable):
             co_somatic_variants=resolved_co)
 
     @classmethod
+    def from_variant_dna_all(
+        cls,
+        variant,
+        protein_sequence_length,
+        *,
+        effects=None,
+        germline=None,
+        co_somatic_variants=(),
+    ):
+        """Return distinct ``MutantProteinFragment`` windows across coding isoforms.
+
+        Enumerate concrete outcomes, retain usable changed proteins, and order
+        them by consequence priority, mutant protein length, and deterministic
+        transcript/partner IDs. When at least one coding transcript yields an
+        unambiguous internal-exon outcome (no ``"splicing"`` uncertainty),
+        speculative alternate-splice hypotheses (exon-skip, intron-retention,
+        cryptic splice) on minor splice-boundary isoforms are excluded so they
+        cannot displace canonical coding isoforms in DNA-only mode (#1112).
+        True splice-site variants where every transcript carries ``"splicing"``
+        uncertainty retain all splice outcomes.
+
+        Candidates producing identical ``(amino_acids, mutant_start, mutant_end)``
+        windows collapse to their highest-ranked representative transcript.
+
+        Parameters
+        ----------
+        variant : varcode.Variant
+        protein_sequence_length : int
+            Desired length of each protein fragment window around the mutation.
+        effects : iterable of Varcode effects, optional
+            Existing annotations, including patient baseline and phase evidence.
+            When supplied, use these without reannotating the bare variant.
+            An empty iterable produces no fragments.
+        germline : varcode.GermlineContext or iterable of varcode.Variant, optional
+            Matched patient germline variants forwarded to
+            ``variant.effects(germline=...)`` when ``effects`` is not supplied.
+
+        Returns
+        -------
+        list[MutantProteinFragment]
+        """
+        germline_context = resolve_germline_context(germline)
+        candidates = list(
+            _dna_protein_candidates(variant, effects, germline=germline_context)
+        )
+        if not candidates:
+            logger.debug(
+                "No usable protein-changing outcomes for %s, skipping DNA fallback",
+                variant.short_description)
+            return []
+
+        has_unambiguous_coding = any(
+            not candidate_splicing_status(row[3])[0] for row in candidates
+        )
+        if has_unambiguous_coding:
+            candidates = [
+                row for row in candidates
+                if not candidate_splicing_status(row[3])[1]
+            ]
+
+        candidates.sort(
+            key=lambda row: (
+                -classification_priority(row[1]),
+                -len(row[2]),
+                row[3]["transcript_id"],
+                row[3]["partner_transcript_id"] or "",
+                row[3]["five_prime_transcript_id"] or "",
+                row[3]["three_prime_transcript_id"] or "",
+            )
+        )
+
+        fragments = []
+        seen_windows: set[tuple[str, int, int]] = set()
+        for outcomes, best_effect, mut_protein, selection in candidates:
+            transcript = best_effect.transcript
+            transcripts = [transcript]
+            partner = getattr(best_effect, "partner_transcript", None)
+            if partner is not None and partner.id != transcript.id:
+                transcripts.append(partner)
+            mut_start, mut_end = selection["mutation_start"], selection["mutation_end"]
+            mut_len = mut_end - mut_start
+
+            if mut_len <= 1:
+                # Point mutation or zero-length deletion/junction: center a
+                # protein_sequence_length window on the locus.
+                mutation_midpoint = (mut_start + mut_end) // 2
+                half_window = protein_sequence_length // 2
+                window_start = max(0, mutation_midpoint - half_window)
+                window_end = min(len(mut_protein), window_start + protein_sequence_length)
+                window_start = max(0, window_end - protein_sequence_length)
+            else:
+                # Multi-residue alteration (MNV, insertion, frameshift, stop-loss,
+                # cryptic exon, out-of-frame fusion): preserve the entire mutant
+                # span plus flanking context on both sides so downstream window
+                # selection scores junction and distal epitopes alike.
+                flank = max(0, (protein_sequence_length - 1) // 2)
+                window_start = max(0, mut_start - flank)
+                window_end = min(len(mut_protein), mut_end + flank)
+                if window_end - window_start < protein_sequence_length:
+                    window_end = min(len(mut_protein), window_start + protein_sequence_length)
+                    window_start = max(0, window_end - protein_sequence_length)
+
+            amino_acids = mut_protein[window_start:window_end]
+            local_mut_start = max(0, mut_start - window_start)
+            local_mut_end = min(len(amino_acids), mut_end - window_start)
+            window_key = (amino_acids, local_mut_start, local_mut_end)
+            if window_key in seen_windows:
+                continue
+            seen_windows.add(window_key)
+
+            resolved_co = [v for v in co_somatic_variants if v != variant]
+            eff_vars = getattr(best_effect, "variants", None) or ()
+            if len(eff_vars) > 1:
+                for v in eff_vars:
+                    if v != variant and v not in resolved_co:
+                        resolved_co.append(v)
+
+            fragments.append(
+                cls(
+                    variant=variant,
+                    gene_name=transcript.gene.name,
+                    amino_acids=amino_acids,
+                    mutant_amino_acid_start_offset=local_mut_start,
+                    mutant_amino_acid_end_offset=local_mut_end,
+                    # No RNA was consulted, so there is nothing to label: zero
+                    # here means "no reads counted", and rna_evidence_method stays
+                    # blank rather than claiming a derivation produced the zeros.
+                    n_overlapping_reads=0,
+                    n_alt_reads=0,
+                    n_ref_reads=0,
+                    n_alt_reads_supporting_protein_sequence=0,
+                    sequence_source=SEQUENCE_SOURCE_VARCODE_TRANSLATION,
+                    supporting_reference_transcripts=transcripts,
+                    supporting_reference_protein_ids=tuple(sorted({
+                        t.protein_id for t in transcripts if getattr(t, "protein_id", None)})),
+                    dna_effect_selection=selection,
+                    annotated_effect=(
+                        outcomes if (effects is not None or germline_context is not None) else None
+                    ),
+                    protein_start_offset=window_start,
+                    co_somatic_variants=tuple(resolved_co),
+                )
+            )
+        return fragments
+
+    @classmethod
     def from_variant_dna(
         cls,
         variant,
@@ -597,114 +845,19 @@ class MutantProteinFragment(DataclassSerializable):
         co_somatic_variants=(),
     ):
         """
-        Create a MutantProteinFragment from DNA annotation alone (no RNA),
-        using varcode's MutantTranscript.  Used as an opt-in fallback when
-        isovar has no RNA support for a variant.
+        Create the highest-priority MutantProteinFragment from DNA annotation alone (no RNA).
 
-        Enumerate concrete outcomes and retain usable, changed proteins before
-        choosing the most protein-disruptive effect. Within that tier, prefer
-        the longest mutant protein, then lex-sorted transcript and partner IDs.
-        Candidate provenance and the selected transcript pair stay attached.
-
-        Parameters
-        ----------
-        variant : varcode.Variant
-        protein_sequence_length : int
-            Desired length of the protein fragment window around the mutation.
-        effects : iterable of Varcode effects, optional
-            Existing annotations, including patient baseline and phase evidence.
-            When supplied, use these without reannotating the bare variant.
-            An empty iterable produces no fragment.
-        germline : varcode.GermlineContext or iterable of varcode.Variant, optional
-            Matched patient germline variants forwarded to
-            ``variant.effects(germline=...)`` when ``effects`` is not supplied.
-
-        Returns
-        -------
-        MutantProteinFragment or None
+        Delegates to :meth:`from_variant_dna_all` and returns the first ranked
+        fragment, or ``None`` when no usable protein-changing outcome exists.
         """
-        germline_context = resolve_germline_context(germline)
-        candidates = list(
-            _dna_protein_candidates(variant, effects, germline=germline_context)
+        fragments = cls.from_variant_dna_all(
+            variant,
+            protein_sequence_length,
+            effects=effects,
+            germline=germline,
+            co_somatic_variants=co_somatic_variants,
         )
-        if not candidates:
-            logger.debug(
-                "No usable protein-changing outcomes for %s, skipping DNA fallback",
-                variant.short_description)
-            return None
-
-        outcomes, best_effect, mut_protein, selection = min(
-            candidates,
-            key=lambda row: (
-                -classification_priority(row[1]), -len(row[2]),
-                row[3]["transcript_id"],
-                row[3]["partner_transcript_id"] or "",
-                row[3]["five_prime_transcript_id"] or "",
-                row[3]["three_prime_transcript_id"] or "",
-            ))
-        transcript = best_effect.transcript
-        transcripts = [transcript]
-        partner = getattr(best_effect, "partner_transcript", None)
-        if partner is not None and partner.id != transcript.id:
-            transcripts.append(partner)
-        mut_start, mut_end = selection["mutation_start"], selection["mutation_end"]
-        mut_len = mut_end - mut_start
-
-        if mut_len <= 1:
-            # Point mutation or zero-length deletion/junction: center a
-            # protein_sequence_length window on the locus.
-            mutation_midpoint = (mut_start + mut_end) // 2
-            half_window = protein_sequence_length // 2
-            window_start = max(0, mutation_midpoint - half_window)
-            window_end = min(len(mut_protein), window_start + protein_sequence_length)
-            window_start = max(0, window_end - protein_sequence_length)
-        else:
-            # Multi-residue alteration (MNV, insertion, frameshift, stop-loss,
-            # cryptic exon, out-of-frame fusion): preserve the entire mutant
-            # span plus flanking context on both sides so downstream window
-            # selection scores junction and distal epitopes alike.
-            flank = max(0, (protein_sequence_length - 1) // 2)
-            window_start = max(0, mut_start - flank)
-            window_end = min(len(mut_protein), mut_end + flank)
-            if window_end - window_start < protein_sequence_length:
-                window_end = min(len(mut_protein), window_start + protein_sequence_length)
-                window_start = max(0, window_end - protein_sequence_length)
-
-        amino_acids = mut_protein[window_start:window_end]
-        local_mut_start = max(0, mut_start - window_start)
-        local_mut_end = min(len(amino_acids), mut_end - window_start)
-
-        resolved_co = list(v for v in co_somatic_variants if v != variant)
-        eff_vars = getattr(best_effect, "variants", None) or ()
-        if len(eff_vars) > 1:
-            for v in eff_vars:
-                if v != variant and v not in resolved_co:
-                    resolved_co.append(v)
-
-        return cls(
-            variant=variant,
-            gene_name=transcript.gene.name,
-            amino_acids=amino_acids,
-            mutant_amino_acid_start_offset=local_mut_start,
-            mutant_amino_acid_end_offset=local_mut_end,
-            # No RNA was consulted, so there is nothing to label: zero
-            # here means "no reads counted", and rna_evidence_method stays
-            # blank rather than claiming a derivation produced the zeros.
-            n_overlapping_reads=0,
-            n_alt_reads=0,
-            n_ref_reads=0,
-            n_alt_reads_supporting_protein_sequence=0,
-            sequence_source=SEQUENCE_SOURCE_VARCODE_TRANSLATION,
-            supporting_reference_transcripts=transcripts,
-            supporting_reference_protein_ids=tuple(sorted({
-                t.protein_id for t in transcripts if getattr(t, "protein_id", None)})),
-            dna_effect_selection=selection,
-            annotated_effect=(
-                outcomes if (effects is not None or germline_context is not None) else None
-            ),
-            protein_start_offset=window_start,
-            co_somatic_variants=tuple(resolved_co),
-        )
+        return fragments[0] if fragments else None
 
     # ── RNA evidence, in whichever unit the source actually has ──────────
     #

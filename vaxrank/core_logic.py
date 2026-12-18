@@ -327,7 +327,7 @@ def create_vaccine_peptides_dict(
             for isovar_result in reconciled.results:
                 effect_override = reconciled.effect_overrides.get(id(isovar_result))
                 co_somatic = reconciled.co_somatic_by_id.get(id(isovar_result), ())
-                long_protein_fragment = build_protein_fragment_for_variant(
+                fragments = build_protein_fragments_for_variant(
                     isovar_result=isovar_result,
                     vaccine_peptide_length=vaccine_peptide_length,
                     vaccine_config=vaccine_config,
@@ -340,33 +340,33 @@ def create_vaccine_peptides_dict(
                     predicted_effect_override=effect_override,
                     co_somatic_variants=co_somatic,
                 )
-                if long_protein_fragment is None:
-                    continue
-                if retained_protein_fragments is not None:
-                    retained_protein_fragments.append(long_protein_fragment)
-                prepared.append((isovar_result, long_protein_fragment))
-                requests.append(
-                    EpitopePredictionRequest(
-                        protein_fragment=long_protein_fragment,
-                        genome=isovar_result.variant.genome,
-                        patient_background=(
-                            patient_background_contexts.get(id(isovar_result))
-                            if patient_background_contexts is not None
-                            else None
-                        ),
-                        germline_variants=germline_overlay,
+                for long_protein_fragment in fragments:
+                    if retained_protein_fragments is not None:
+                        retained_protein_fragments.append(long_protein_fragment)
+                    prepared.append((isovar_result, long_protein_fragment))
+                    requests.append(
+                        EpitopePredictionRequest(
+                            protein_fragment=long_protein_fragment,
+                            genome=isovar_result.variant.genome,
+                            patient_background=(
+                                patient_background_contexts.get(id(isovar_result))
+                                if patient_background_contexts is not None
+                                else None
+                            ),
+                            germline_variants=germline_overlay,
+                        )
                     )
-                )
 
-            epitopes_per_variant = predict_epitopes_batch(
+            epitopes_per_fragment = predict_epitopes_batch(
                 mhc_predictor=mhc_predictor,
                 requests=requests,
                 epitope_config=epitope_config,
                 policy_evaluations=policy_evaluations,
                 annotate=annotate,
             )
+            per_variant_peptides: dict = {}
             for (isovar_result, long_protein_fragment), epitopes in progress(
-                list(zip(prepared, epitopes_per_variant)),
+                list(zip(prepared, epitopes_per_fragment)),
                 "Selecting vaccine peptides",
                 "variant",
             ):
@@ -386,6 +386,15 @@ def create_vaccine_peptides_dict(
                     vaccine_config=vaccine_config,
                     manufacturability_config=manufacturability_config,
                 )
+                per_variant_peptides.setdefault(variant, []).append(vaccine_peptides)
+
+            for variant, fragment_peptide_lists in per_variant_peptides.items():
+                vaccine_peptides = select_vaccine_peptides_across_fragments(
+                    fragment_peptide_lists,
+                    vaccine_config=vaccine_config,
+                    max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
+                    require_target_epitopes=require_target_epitopes,
+                )
                 if not vaccine_peptides:
                     continue
                 if require_target_epitopes and not any(
@@ -396,204 +405,95 @@ def create_vaccine_peptides_dict(
     return vaccine_peptides_dict
 
 
-def build_protein_fragment_for_variant(
-    isovar_result: IsovarResult,
-    vaccine_peptide_length: int = 25,
-    vaccine_config: Optional[VaccineConfig] = None,
-    allow_dna_only_fallback: bool = False,
-    reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
-    min_flank_aa: Optional[int] = None,
-    proxy_expression_lookup=None,
-    germline_variants=None,
-    predicted_effect_override=None,
-    co_somatic_variants=(),
-) -> Optional[MutantProteinFragment]:
-    """Construct and log the ``MutantProteinFragment`` for one variant, or return ``None``."""
-    from topiary import FRAGMENTS
+def select_vaccine_peptides_across_fragments(
+    vaccine_peptides_per_fragment,
+    *,
+    vaccine_config=None,
+    max_vaccine_peptides_per_variant=1,
+    require_target_epitopes=True,
+):
+    """Select the highest-scoring reading frame / isoform ``VaccinePeptide`` list for one variant.
 
-    variant = isovar_result.variant
-    effective_fallback = resolve_reference_fallback(
-        reference_fallback, allow_dna_only_fallback
-    )
-    if min_flank_aa is not None and (isinstance(min_flank_aa, bool) or int(min_flank_aa) < 1):
-        raise ValueError(f"min_flank_aa must be a positive integer; got {min_flank_aa!r}.")
-    if isinstance(min_rna_alt_reads, bool) or int(min_rna_alt_reads) < 1:
-        raise ValueError(
-            f"min_rna_alt_reads must be a positive integer; got {min_rna_alt_reads!r}."
-        )
-
-    if isovar_result.passes_all_filters:
-        from_isovar_kwargs = {}
-        if predicted_effect_override is not None:
-            from_isovar_kwargs["annotated_effect"] = predicted_effect_override
-        if co_somatic_variants:
-            from_isovar_kwargs["co_somatic_variants"] = co_somatic_variants
-        long_protein_fragment = MutantProteinFragment.from_isovar_result(
-            isovar_result, **from_isovar_kwargs
-        )
-        if long_protein_fragment is None:
-            logger.info(
-                "RNA assembly produced no protein fragment for %s",
-                variant.short_description,
-            )
-            return None
-        if (
-            min_flank_aa is not None
-            and getattr(isovar_result, "sv_rna_result", None) is None
-        ):
-            from topiary.io_isovar import _extend_rna_sequence_from_predicted_effect
-
-            extended = _extend_rna_sequence_from_predicted_effect(
-                isovar_result,
-                long_protein_fragment.amino_acids,
-                long_protein_fragment.mutant_amino_acid_start_offset,
-                long_protein_fragment.mutant_amino_acid_end_offset,
-                int(min_flank_aa),
-            )
-            if extended is not None:
-                extended_seq, new_start, new_end, _ = extended
-                left_shift = new_start - long_protein_fragment.mutant_amino_acid_start_offset
-                new_protein_start = (
-                    max(0, long_protein_fragment.protein_start_offset - left_shift)
-                    if long_protein_fragment.protein_start_offset is not None
-                    else None
-                )
-                long_protein_fragment = replace(
-                    long_protein_fragment,
-                    amino_acids=extended_seq,
-                    mutant_amino_acid_start_offset=new_start,
-                    mutant_amino_acid_end_offset=new_end,
-                    protein_start_offset=new_protein_start,
-                )
-                logger.info(
-                    "Extended truncated RNA flanks for %s from predicted_effect (min_flank_aa=%d, len=%d)",
-                    variant.short_description,
-                    int(min_flank_aa),
-                    len(extended_seq),
-                )
-    elif effective_fallback in ("rna_alt", "always"):
-        has_alignment_reads = getattr(isovar_result, "read_evidence", None) is not None
-        alt_frags = getattr(isovar_result, "num_alt_fragments", None)
-        alt_reads = getattr(isovar_result, "num_alt_reads", None)
-        observed_alt = alt_frags if alt_frags is not None else alt_reads
-        if effective_fallback == "rna_alt" and (
-            not has_alignment_reads
-            or observed_alt is None
-            or observed_alt < int(min_rna_alt_reads)
-        ):
-            return None
-        vc = vaccine_config or VaccineConfig(
-            preferred_peptide_length=vaccine_peptide_length
-        )
-        protein_sequence_length = max(
-            vc.preferred_peptide_length + 2 * vc.padding_around_mutation,
-            2 * int(min_flank_aa or 0) + 1,
-        )
-        germline_context = resolve_germline_context(germline_variants)
-        supplied_effect = (
-            predicted_effect_override
-            if predicted_effect_override is not None
-            else isovar_result.predicted_effect
-        )
-        if effect_needs_germline_reannotation(variant, supplied_effect, germline_context):
-            dna_effects = None
-        elif supplied_effect is not None:
-            dna_effects = [supplied_effect]
-        else:
-            dna_effects = None
-        long_protein_fragment = MutantProteinFragment.from_variant_dna(
-            variant,
-            protein_sequence_length,
-            effects=dna_effects,
-            germline=germline_context,
-            **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
-        )
-        if long_protein_fragment is None:
-            logger.info(
-                "DNA-only fallback produced no protein fragment for %s",
-                variant.short_description,
-            )
-            return None
-        total_reads = getattr(isovar_result, "num_total_reads", None)
-        if has_alignment_reads and isinstance(total_reads, int) and total_reads > 0:
-            alt_r = getattr(isovar_result, "num_alt_reads", 0)
-            ref_r = getattr(isovar_result, "num_ref_reads", 0)
-            total_f = getattr(isovar_result, "num_total_fragments", None)
-            alt_f = getattr(isovar_result, "num_alt_fragments", None)
-            ref_f = getattr(isovar_result, "num_ref_fragments", None)
-            long_protein_fragment = replace(
-                long_protein_fragment,
-                n_overlapping_reads=int(total_reads),
-                n_alt_reads=int(alt_r) if isinstance(alt_r, int) else 0,
-                n_ref_reads=int(ref_r) if isinstance(ref_r, int) else 0,
-                n_alt_reads_supporting_protein_sequence=0,
-                n_overlapping_fragments=total_f if isinstance(total_f, int) else None,
-                n_alt_fragments=alt_f if isinstance(alt_f, int) else None,
-                n_ref_fragments=ref_f if isinstance(ref_f, int) else None,
-                n_alt_fragments_supporting_protein_sequence=0,
-                rna_evidence_method=RNA_EVIDENCE_METHOD_ALIGNMENT,
-                rna_evidence_subject=FRAGMENTS,
-            )
-        if proxy_expression_lookup is not None and long_protein_fragment.n_alt_reads == 0:
-            from .proxy_expression import resolve_proxy_expression_gene
-
-            gene_id, proxy_gene_name, is_upstream_complex = resolve_proxy_expression_gene(
-                long_protein_fragment
-            )
-            proxy_gene_name = proxy_gene_name or long_protein_fragment.gene_name
-            proxy = proxy_expression_lookup.lookup(
-                gene_id=gene_id,
-                gene_name=proxy_gene_name,
-            )
-            role_note = (
-                f" (5' upstream gene {proxy_gene_name})"
-                if is_upstream_complex and proxy_gene_name
-                else ""
-            )
-            if proxy is not None:
-                long_protein_fragment = replace(
-                    long_protein_fragment,
-                    proxy_expression_tpm=proxy.tpm,
-                    proxy_expression_q1_tpm=proxy.q1_tpm,
-                    proxy_expression_q3_tpm=proxy.q3_tpm,
-                    proxy_expression_cancer_code=proxy.cancer_code,
-                    proxy_expression_source=proxy_expression_lookup.source_label + role_note,
-                    proxy_expression_gene_name=proxy_gene_name or "",
-                )
-                logger.info(
-                    "Using DNA-only fallback for %s (no variant-covering RNA reads; %s %.2f TPM%s)",
-                    variant.short_description,
-                    proxy_expression_lookup.source_label,
-                    proxy.tpm,
-                    role_note,
-                )
-            else:
-                long_protein_fragment = replace(
-                    long_protein_fragment,
-                    proxy_expression_tpm=0.0,
-                    proxy_expression_cancer_code=proxy_expression_lookup.cancer_code,
-                    proxy_expression_source=(
-                        proxy_expression_lookup.source_label
-                        + role_note
-                        + " (gene absent from expression table)"
-                    ),
-                    proxy_expression_gene_name=proxy_gene_name or "",
-                )
-                logger.info(
-                    "Using DNA-only fallback for %s (no variant-covering RNA reads; gene %s absent from %s, proxy=0.0 TPM)",
-                    variant.short_description,
-                    proxy_gene_name,
-                    proxy_expression_lookup.source_label,
-                )
-        else:
-            logger.info(
-                "Using DNA-only fallback for %s (no RNA support)",
-                variant.short_description,
-            )
+    Window selection runs separately inside each translated fragment so
+    ``parent_window`` and ``source_window`` coordinates stay consistent per
+    source sequence. When a variant yields multiple fragments (e.g. ``CDKN2A``
+    p16INK4a / p14ARF on RNA, or canonical vs alternate isoforms in DNA-only
+    fallback), this helper selects the winning reading frame / isoform by
+    comparing ``combined_score`` (with ``score_fraction_of_best`` and
+    ``VaccinePeptide.lexicographic_sort_key`` tie-breaking).
+    """
+    non_empty = [list(vps) for vps in vaccine_peptides_per_fragment if vps]
+    if not non_empty:
+        return []
+    if require_target_epitopes:
+        eligible_lists = [
+            [vp for vp in vps if vp.contains_target_epitopes()]
+            for vps in non_empty
+        ]
+        eligible_lists = [vps for vps in eligible_lists if vps]
+        if not eligible_lists:
+            return non_empty[0]
     else:
-        return None
+        eligible_lists = non_empty
 
+    if len(eligible_lists) == 1:
+        return eligible_lists[0]
+
+    score_fraction = (
+        vaccine_config.score_fraction_of_best
+        if vaccine_config is not None
+        else 0.99
+    )
+    limit = (
+        vaccine_config.max_vaccine_peptides_per_variant
+        if vaccine_config is not None
+        else max_vaccine_peptides_per_variant
+    )
+    has_source_windows = any(
+        "source_window" in vp.window_selection_audit
+        for vps in eligible_lists
+        for vp in vps
+    )
+
+    if has_source_windows or limit <= 1:
+        best_score = max(vps[0].combined_score for vps in eligible_lists)
+        if isclose(best_score, 0.0):
+            near_best = eligible_lists
+        else:
+            threshold = best_score - abs(best_score) * (1.0 - score_fraction)
+            near_best = [
+                vps
+                for vps in eligible_lists
+                if vps[0].combined_score >= threshold
+            ]
+        near_best.sort(key=lambda vps: VaccinePeptide.lexicographic_sort_key(vps[0]))
+        return near_best[0]
+
+    pooled = [vp for vps in eligible_lists for vp in vps]
+    best_score = max(vp.combined_score for vp in pooled)
+    if isclose(best_score, 0.0):
+        filtered = pooled
+    else:
+        threshold = best_score - abs(best_score) * (1.0 - score_fraction)
+        filtered = [
+            vp
+            for vp in pooled
+            if vp.combined_score >= threshold
+        ]
+    filtered.sort(key=VaccinePeptide.lexicographic_sort_key)
+    deduped = []
+    seen_seqs: set[str] = set()
+    for vp in filtered:
+        if vp.amino_acids in seen_seqs:
+            continue
+        seen_seqs.add(vp.amino_acids)
+        deduped.append(vp)
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
+def _log_protein_fragment(variant, long_protein_fragment):
     amino_acids = getattr(long_protein_fragment, "amino_acids", None)
     if (
         isinstance(amino_acids, str)
@@ -613,7 +513,373 @@ def build_protein_fragment_for_variant(
     else:
         logger.info("Mutant protein fragment for %s: %s", variant, long_protein_fragment)
     logger.debug("Mutant protein fragment details for %s: %r", variant, long_protein_fragment)
-    return long_protein_fragment
+
+
+def build_protein_fragments_for_variant(
+    isovar_result: IsovarResult,
+    vaccine_peptide_length: int = 25,
+    vaccine_config: Optional[VaccineConfig] = None,
+    allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
+    proxy_expression_lookup=None,
+    germline_variants=None,
+    predicted_effect_override=None,
+    co_somatic_variants=(),
+) -> list[MutantProteinFragment]:
+    """Construct and log all distinct ``MutantProteinFragment`` objects for one variant.
+
+    - When tumor RNA passes filters, emits one fragment per distinct expressed
+      coding reading frame in
+      ``isovar_result.distinct_reading_frame_protein_sequences`` (single-frame
+      loci produce 1 fragment; dual-frame loci such as ``CDKN2A`` p16INK4a /
+      p14ARF emit both reading frames with frame-matched Varcode effects,
+      #1107).
+    - When DNA fallback runs (``rna_alt`` / ``always``), emits all distinct
+      coding isoform windows via :meth:`MutantProteinFragment.from_variant_dna_all`
+      so canonical coding isoforms (e.g. HCC1395 ``ADAR`` p.E806V /
+      ``AERMGFTVVT``) are scored alongside alternate isoforms (#1112).
+    """
+    from topiary import FRAGMENTS
+
+    variant = isovar_result.variant
+    effective_fallback = resolve_reference_fallback(
+        reference_fallback, allow_dna_only_fallback
+    )
+    if min_flank_aa is not None and (isinstance(min_flank_aa, bool) or int(min_flank_aa) < 1):
+        raise ValueError(f"min_flank_aa must be a positive integer; got {min_flank_aa!r}.")
+    if isinstance(min_rna_alt_reads, bool) or int(min_rna_alt_reads) < 1:
+        raise ValueError(
+            f"min_rna_alt_reads must be a positive integer; got {min_rna_alt_reads!r}."
+        )
+
+    fragments: list[MutantProteinFragment] = []
+    if isovar_result.passes_all_filters:
+        germline_context = resolve_germline_context(germline_variants)
+        top_protein = getattr(isovar_result, "top_protein_sequence", None)
+        distinct_proteins = list(
+            getattr(isovar_result, "distinct_reading_frame_protein_sequences", None) or ()
+        )
+        if not distinct_proteins:
+            distinct_proteins = [top_protein]
+        override_tx_id = getattr(
+            getattr(predicted_effect_override, "transcript", None), "id", None
+        )
+        override_matches_any_frame = override_tx_id is not None and any(
+            override_tx_id
+            in {
+                getattr(tx, "id", None)
+                for tx in (getattr(ps, "transcripts", None) or ())
+            }
+            for ps in distinct_proteins
+            if ps is not None
+        )
+        seen_windows: set[tuple[str, int, int]] = set()
+        for protein_sequence in distinct_proteins:
+            from_isovar_kwargs: dict = {}
+            is_top = protein_sequence is top_protein
+            prot_tx_ids = {
+                getattr(tx, "id", None)
+                for tx in (getattr(protein_sequence, "transcripts", None) or ())
+            } - {None}
+            override_matches = predicted_effect_override is not None and (
+                (override_tx_id in prot_tx_ids)
+                if override_matches_any_frame
+                else is_top
+            )
+            if override_matches:
+                from_isovar_kwargs["annotated_effect"] = predicted_effect_override
+            if co_somatic_variants and (override_matches or (is_top and not override_matches_any_frame)):
+                from_isovar_kwargs["co_somatic_variants"] = co_somatic_variants
+            if not is_top:
+                from_isovar_kwargs["protein_sequence"] = protein_sequence
+            if germline_context is not None and not override_matches and (not is_top or override_matches_any_frame):
+                from_isovar_kwargs["germline"] = germline_context
+            long_protein_fragment = MutantProteinFragment.from_isovar_result(
+                isovar_result, **from_isovar_kwargs
+            )
+            if long_protein_fragment is None:
+                continue
+            if (
+                min_flank_aa is not None
+                and getattr(isovar_result, "sv_rna_result", None) is None
+            ):
+                from topiary.io_isovar import _extend_rna_sequence_from_predicted_effect
+
+                extended = _extend_rna_sequence_from_predicted_effect(
+                    isovar_result,
+                    long_protein_fragment.amino_acids,
+                    long_protein_fragment.mutant_amino_acid_start_offset,
+                    long_protein_fragment.mutant_amino_acid_end_offset,
+                    int(min_flank_aa),
+                    predicted_effect=long_protein_fragment.annotated_effect,
+                )
+                if extended is not None:
+                    extended_seq, new_start, new_end, _ = extended
+                    left_shift = new_start - long_protein_fragment.mutant_amino_acid_start_offset
+                    new_protein_start = (
+                        max(0, long_protein_fragment.protein_start_offset - left_shift)
+                        if long_protein_fragment.protein_start_offset is not None
+                        else None
+                    )
+                    long_protein_fragment = replace(
+                        long_protein_fragment,
+                        amino_acids=extended_seq,
+                        mutant_amino_acid_start_offset=new_start,
+                        mutant_amino_acid_end_offset=new_end,
+                        protein_start_offset=new_protein_start,
+                    )
+                    logger.info(
+                        "Extended truncated RNA flanks for %s from predicted_effect (min_flank_aa=%d, len=%d)",
+                        variant.short_description,
+                        int(min_flank_aa),
+                        len(extended_seq),
+                    )
+            amino_acids = getattr(long_protein_fragment, "amino_acids", None)
+            if isinstance(amino_acids, str):
+                window_key = (
+                    amino_acids,
+                    long_protein_fragment.mutant_amino_acid_start_offset,
+                    long_protein_fragment.mutant_amino_acid_end_offset,
+                )
+                if window_key in seen_windows:
+                    continue
+                seen_windows.add(window_key)
+            fragments.append(long_protein_fragment)
+        if not fragments:
+            logger.info(
+                "RNA assembly produced no protein fragment for %s",
+                variant.short_description,
+            )
+            return []
+    elif effective_fallback in ("rna_alt", "always"):
+        has_alignment_reads = getattr(isovar_result, "read_evidence", None) is not None
+        alt_frags = getattr(isovar_result, "num_alt_fragments", None)
+        alt_reads = getattr(isovar_result, "num_alt_reads", None)
+        observed_alt = alt_frags if alt_frags is not None else alt_reads
+        if effective_fallback == "rna_alt" and (
+            not has_alignment_reads
+            or observed_alt is None
+            or observed_alt < int(min_rna_alt_reads)
+        ):
+            return []
+        vc = vaccine_config or VaccineConfig(
+            preferred_peptide_length=vaccine_peptide_length
+        )
+        protein_sequence_length = max(
+            vc.preferred_peptide_length + 2 * vc.padding_around_mutation,
+            2 * int(min_flank_aa or 0) + 1,
+        )
+        germline_context = resolve_germline_context(germline_variants)
+        if predicted_effect_override is not None:
+            dna_effects = [predicted_effect_override]
+        else:
+            supplied_effect = isovar_result.predicted_effect
+            if effect_needs_germline_reannotation(variant, supplied_effect, germline_context):
+                dna_effects = None
+            elif supplied_effect is None:
+                dna_effects = None
+            else:
+                from varcode import iter_candidate_paths
+                from varcode.effects import Unresolved
+
+                candidate_paths = list(iter_candidate_paths(supplied_effect))
+                has_multi_variant = (
+                    bool(co_somatic_variants)
+                    or len(getattr(supplied_effect, "variants", None) or ()) > 1
+                    or any(
+                        len(getattr(eff, "variants", None) or ()) > 1
+                        for eff, _ in candidate_paths
+                    )
+                )
+                has_supplied_phase = germline_context is None and any(
+                    getattr(c, "phase", None)
+                    for _, path in candidate_paths
+                    for c in path
+                )
+                has_custom_baseline = False
+                if germline_context is None:
+                    for eff, _ in candidate_paths:
+                        orig_seq = getattr(eff, "original_protein_sequence", None)
+                        tx_seq = getattr(
+                            getattr(eff, "transcript", None), "protein_sequence", None
+                        )
+                        if (
+                            isinstance(orig_seq, str)
+                            and isinstance(tx_seq, str)
+                            and orig_seq != tx_seq
+                        ):
+                            has_custom_baseline = True
+                            break
+                if (
+                    isinstance(supplied_effect, Unresolved)
+                    or has_multi_variant
+                    or has_supplied_phase
+                    or has_custom_baseline
+                ):
+                    dna_effects = [supplied_effect]
+                else:
+                    supplied_tx_id = getattr(
+                        getattr(supplied_effect, "transcript", None), "id", None
+                    )
+                    all_effects = []
+                    if callable(getattr(variant, "effects", None)):
+                        try:
+                            raw_effects = (
+                                variant.effects(germline=germline_context)
+                                if germline_context is not None
+                                else variant.effects()
+                            )
+                            all_effects = list(raw_effects or ())
+                        except Exception:
+                            all_effects = []
+                    if all_effects:
+                        dna_effects = [supplied_effect] + [
+                            eff
+                            for eff in all_effects
+                            if getattr(getattr(eff, "transcript", None), "id", None)
+                            != supplied_tx_id
+                        ]
+                    else:
+                        dna_effects = [supplied_effect]
+        if getattr(MutantProteinFragment.from_variant_dna, "__func__", None) is not _DEFAULT_FROM_VARIANT_DNA:
+            single_dna = MutantProteinFragment.from_variant_dna(
+                variant,
+                protein_sequence_length,
+                effects=dna_effects,
+                germline=germline_context,
+                **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
+            )
+            raw_dna_fragments = [single_dna] if single_dna is not None else []
+        else:
+            raw_dna_fragments = MutantProteinFragment.from_variant_dna_all(
+                variant,
+                protein_sequence_length,
+                effects=dna_effects,
+                germline=germline_context,
+                **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
+            )
+        if not raw_dna_fragments:
+            logger.info(
+                "DNA-only fallback produced no protein fragment for %s",
+                variant.short_description,
+            )
+            return []
+        total_reads = getattr(isovar_result, "num_total_reads", None)
+        for long_protein_fragment in raw_dna_fragments:
+            if has_alignment_reads and isinstance(total_reads, int) and total_reads > 0:
+                alt_r = getattr(isovar_result, "num_alt_reads", 0)
+                ref_r = getattr(isovar_result, "num_ref_reads", 0)
+                total_f = getattr(isovar_result, "num_total_fragments", None)
+                alt_f = getattr(isovar_result, "num_alt_fragments", None)
+                ref_f = getattr(isovar_result, "num_ref_fragments", None)
+                long_protein_fragment = replace(
+                    long_protein_fragment,
+                    n_overlapping_reads=int(total_reads),
+                    n_alt_reads=int(alt_r) if isinstance(alt_r, int) else 0,
+                    n_ref_reads=int(ref_r) if isinstance(ref_r, int) else 0,
+                    n_alt_reads_supporting_protein_sequence=0,
+                    n_overlapping_fragments=total_f if isinstance(total_f, int) else None,
+                    n_alt_fragments=alt_f if isinstance(alt_f, int) else None,
+                    n_ref_fragments=ref_f if isinstance(ref_f, int) else None,
+                    n_alt_fragments_supporting_protein_sequence=0,
+                    rna_evidence_method=RNA_EVIDENCE_METHOD_ALIGNMENT,
+                    rna_evidence_subject=FRAGMENTS,
+                )
+            if proxy_expression_lookup is not None and long_protein_fragment.n_alt_reads == 0:
+                from .proxy_expression import resolve_proxy_expression_gene
+
+                gene_id, proxy_gene_name, is_upstream_complex = resolve_proxy_expression_gene(
+                    long_protein_fragment
+                )
+                proxy_gene_name = proxy_gene_name or long_protein_fragment.gene_name
+                proxy = proxy_expression_lookup.lookup(
+                    gene_id=gene_id,
+                    gene_name=proxy_gene_name,
+                )
+                role_note = (
+                    f" (5' upstream gene {proxy_gene_name})"
+                    if is_upstream_complex and proxy_gene_name
+                    else ""
+                )
+                if proxy is not None:
+                    long_protein_fragment = replace(
+                        long_protein_fragment,
+                        proxy_expression_tpm=proxy.tpm,
+                        proxy_expression_q1_tpm=proxy.q1_tpm,
+                        proxy_expression_q3_tpm=proxy.q3_tpm,
+                        proxy_expression_cancer_code=proxy.cancer_code,
+                        proxy_expression_source=proxy_expression_lookup.source_label + role_note,
+                        proxy_expression_gene_name=proxy_gene_name or "",
+                    )
+                    logger.info(
+                        "Using DNA-only fallback for %s (no variant-covering RNA reads; %s %.2f TPM%s)",
+                        variant.short_description,
+                        proxy_expression_lookup.source_label,
+                        proxy.tpm,
+                        role_note,
+                    )
+                else:
+                    long_protein_fragment = replace(
+                        long_protein_fragment,
+                        proxy_expression_tpm=0.0,
+                        proxy_expression_cancer_code=proxy_expression_lookup.cancer_code,
+                        proxy_expression_source=(
+                            proxy_expression_lookup.source_label
+                            + role_note
+                            + " (gene absent from expression table)"
+                        ),
+                        proxy_expression_gene_name=proxy_gene_name or "",
+                    )
+                    logger.info(
+                        "Using DNA-only fallback for %s (no variant-covering RNA reads; gene %s absent from %s, proxy=0.0 TPM)",
+                        variant.short_description,
+                        proxy_gene_name,
+                        proxy_expression_lookup.source_label,
+                    )
+            else:
+                logger.info(
+                    "Using DNA-only fallback for %s (no RNA support)",
+                    variant.short_description,
+                )
+            fragments.append(long_protein_fragment)
+    else:
+        return []
+
+    for long_protein_fragment in fragments:
+        _log_protein_fragment(variant, long_protein_fragment)
+    return fragments
+
+
+def build_protein_fragment_for_variant(
+    isovar_result: IsovarResult,
+    vaccine_peptide_length: int = 25,
+    vaccine_config: Optional[VaccineConfig] = None,
+    allow_dna_only_fallback: bool = False,
+    reference_fallback: Optional[str] = None,
+    min_rna_alt_reads: int = 1,
+    min_flank_aa: Optional[int] = None,
+    proxy_expression_lookup=None,
+    germline_variants=None,
+    predicted_effect_override=None,
+    co_somatic_variants=(),
+) -> Optional[MutantProteinFragment]:
+    """Construct and log the primary ``MutantProteinFragment`` for one variant, or return ``None``."""
+    fragments = build_protein_fragments_for_variant(
+        isovar_result=isovar_result,
+        vaccine_peptide_length=vaccine_peptide_length,
+        vaccine_config=vaccine_config,
+        allow_dna_only_fallback=allow_dna_only_fallback,
+        reference_fallback=reference_fallback,
+        min_rna_alt_reads=min_rna_alt_reads,
+        min_flank_aa=min_flank_aa,
+        proxy_expression_lookup=proxy_expression_lookup,
+        germline_variants=germline_variants,
+        predicted_effect_override=predicted_effect_override,
+        co_somatic_variants=co_somatic_variants,
+    )
+    return fragments[0] if fragments else None
 
 
 def vaccine_peptides_for_variant(
@@ -672,7 +938,7 @@ def vaccine_peptides_for_variant(
     peptides (no strong MHC binder subsequences), returns an empty list.
     """
     variant = isovar_result.variant
-    long_protein_fragment = build_protein_fragment_for_variant(
+    fragments = build_protein_fragments_for_variant(
         isovar_result=isovar_result,
         vaccine_peptide_length=vaccine_peptide_length,
         vaccine_config=vaccine_config,
@@ -685,40 +951,57 @@ def vaccine_peptides_for_variant(
         predicted_effect_override=predicted_effect_override,
         co_somatic_variants=co_somatic_variants,
     )
-    if long_protein_fragment is None:
+    if not fragments:
         return []
     if retained_protein_fragments is not None:
-        retained_protein_fragments.append(long_protein_fragment)
+        retained_protein_fragments.extend(fragments)
 
     self_germline = (
         germline_proteome_overlay
         if germline_proteome_overlay is not None
         else GermlineProteomeOverlay.from_variants(germline_variants)
     )
-    epitopes = predict_epitopes(
-        mhc_predictor=mhc_predictor,
-        protein_fragment=long_protein_fragment,
-        epitope_config=epitope_config,
-        genome=variant.genome,
-        **({"annotate": annotate} if annotate is not None else {}),
-        **({"policy_evaluations": policy_evaluations} if policy_evaluations is not None else {}),
-        **({'patient_background': patient_background} if patient_background is not None else {}),
-        **({'germline_variants': self_germline} if self_germline is not None else {}),
+    require_target_epitopes = (
+        vaccine_config.require_target_epitopes_in_variant
+        if vaccine_config is not None
+        else True
     )
-    if epitope_dataset is not None:
-        epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)
-        if defer_window_selection:
-            return []  # The common workflow selects windows after scoring all inputs.
-    return vaccine_peptides_from_epitopes(
-        variant=variant,
-        long_protein_fragment=long_protein_fragment,
-        epitopes=epitopes,
-        vaccine_peptide_length=vaccine_peptide_length,
-        max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
-        num_target_epitopes_to_keep=num_target_epitopes_to_keep,
-        epitope_config=epitope_config,
+    per_fragment_peptides = []
+    for long_protein_fragment in fragments:
+        epitopes = predict_epitopes(
+            mhc_predictor=mhc_predictor,
+            protein_fragment=long_protein_fragment,
+            epitope_config=epitope_config,
+            genome=variant.genome,
+            **({"annotate": annotate} if annotate is not None else {}),
+            **({"policy_evaluations": policy_evaluations} if policy_evaluations is not None else {}),
+            **({'patient_background': patient_background} if patient_background is not None else {}),
+            **({'germline_variants': self_germline} if self_germline is not None else {}),
+        )
+        if epitope_dataset is not None:
+            epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)
+            if defer_window_selection:
+                continue
+        per_fragment_peptides.append(
+            vaccine_peptides_from_epitopes(
+                variant=variant,
+                long_protein_fragment=long_protein_fragment,
+                epitopes=epitopes,
+                vaccine_peptide_length=vaccine_peptide_length,
+                max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
+                num_target_epitopes_to_keep=num_target_epitopes_to_keep,
+                epitope_config=epitope_config,
+                vaccine_config=vaccine_config,
+                manufacturability_config=manufacturability_config,
+            )
+        )
+    if epitope_dataset is not None and defer_window_selection:
+        return []  # The common workflow selects windows after scoring all inputs.
+    return select_vaccine_peptides_across_fragments(
+        per_fragment_peptides,
         vaccine_config=vaccine_config,
-        manufacturability_config=manufacturability_config,
+        max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
+        require_target_epitopes=require_target_epitopes,
     )
 
 
@@ -1047,3 +1330,4 @@ def ranked_vaccine_peptides(variant_to_vaccine_peptides_dict):
 
 _DEFAULT_VACCINE_PEPTIDES_FOR_VARIANT = vaccine_peptides_for_variant
 _DEFAULT_PREDICT_EPITOPES = predict_epitopes
+_DEFAULT_FROM_VARIANT_DNA = MutantProteinFragment.from_variant_dna.__func__
