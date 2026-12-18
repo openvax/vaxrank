@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from pyensembl import ensembl_grch38
-from varcode import StructuralVariant, Variant, VariantCollection
+from varcode import Variant
 from topiary import DEFAULT_CLASS1_EPITOPE_LENGTHS
 
 from vaxrank import (
@@ -174,13 +174,16 @@ def test_fusions_cli_end_to_end_repeatable_and_manifest(tmp_path):
 def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
     """Verify StructuralVariants parsed from --vcf are partitioned and routed to isovar.run_isovar."""
     snv = Variant(contig="17", start=7674220, ref="C", alt="T", genome=ensembl_grch38)
-    sv = StructuralVariant(contig="17", start=7674220, end=7675000, sv_type="DEL", genome=ensembl_grch38)
-    mixed_collection = VariantCollection([snv, sv])
-
     bam_path = tmp_path / "tumor.bam"
     bam_path.write_bytes(b"BAM")
     mixed_vcf = tmp_path / "mixed.vcf"
-    mixed_vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+    mixed_vcf.write_text(
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "17\t7674220\t.\tC\tT\t.\tPASS\t.\n"
+        "17\t7674221\tdel\tC\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=7675000\n"
+        "17\t7674300\tins\tG\t<INS>\t.\tPASS\tSVTYPE=INS;SVINSSEQ=ACGTTG\n"
+        "chr17_KI270730v1_random\t900\tscaffold\tT\t<INS>\t.\tPASS\tSVTYPE=INS;SVINSSEQ=CCAGTC\n"
+    )
 
     captured = {}
 
@@ -195,7 +198,6 @@ def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
     monkeypatch.setattr(entry_point, "filter_threshold_dict_from_args", lambda args: {})
     monkeypatch.setattr(entry_point, "phasing_parameters_from_args", lambda args, variants: {})
     monkeypatch.setattr(entry_point, "germline_variants_from_args", lambda args, variants: None)
-    monkeypatch.setattr(entry_point, "variant_collection_from_args", lambda args: mixed_collection)
 
     args = parse_vaxrank_args([
         "--vcf", str(mixed_vcf),
@@ -210,7 +212,10 @@ def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
 
     assert len(captured["variants"]) == 1
     assert captured["variants"][0] == snv
-    assert list(captured["sv_variants"]) == [sv]
+    svs = {sv.sv_type: sv for sv in captured["sv_variants"]}
+    assert len(captured["sv_variants"]) == 2
+    assert svs["DEL"].end == 7675000
+    assert svs["INS"].alt_assembly == "ACGTTG"
     assert captured["sv_options"] == {"include_exploratory_orfs": True}
     assert captured["sv_genome"] is not None
 

@@ -13,10 +13,9 @@ hitlist>=2.151.0,<3
 # 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
 # Genome.transcript_to_gene_map().
 pyensembl>=2.45.0,<3.0.0
-# 14.8.0+ supplies shared --germline-vcf, VariantCollection.partition_structural_variants(), and symbolic SV mate parsing.
-varcode>=14.8.0,<15.0.0
-# 2.8.1 supplies sample manifests and library-scoped BAM/CRAM pooling.
-isovar>=2.8.1,<3.0.0
+# Scoped normal VCFs and exact allele policies for Isovar and the full patient baseline.
+varcode>=15.2.1,<16
+isovar>=2.8.6,<3
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 supplies shared --mhc-alleles parsing, CleavageModel.scored_endpoint, and half-life kinds.
 mhctools>=4.8.1,<5.0.0
