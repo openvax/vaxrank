@@ -37,7 +37,7 @@ from .varcode_effects import (
 logger = logging.getLogger(__name__)
 
 
-def resolve_effect_for_protein_sequence(isovar_result, protein_sequence):
+def resolve_effect_for_protein_sequence(isovar_result, protein_sequence, *, germline=None):
     """Return a reading-frame-matched Varcode effect for ``protein_sequence``.
 
     Matches ``topiary.io_isovar._resolve_effect_for_protein``: keeps
@@ -45,8 +45,8 @@ def resolve_effect_for_protein_sequence(isovar_result, protein_sequence):
     ``protein_sequence.transcripts`` or its mutant protein sequence contains
     ``protein_sequence.amino_acids``; otherwise evaluates
     ``variant.effect_on_transcript(tx)`` across ``protein_sequence.transcripts``
-    and returns the top-priority effect (falling back to
-    ``isovar_result.predicted_effect``).
+    (forwarding ``germline`` when supplied) and returns the top-priority effect
+    (falling back to ``isovar_result.predicted_effect``).
     """
     effect = getattr(isovar_result, "predicted_effect", None)
     if protein_sequence is None:
@@ -71,10 +71,15 @@ def resolve_effect_for_protein_sequence(isovar_result, protein_sequence):
     effect_on_transcript = getattr(variant, "effect_on_transcript", None)
     if not callable(effect_on_transcript):
         return effect
+    germline_context = resolve_germline_context(germline)
     tx_effects = []
     for tx in protein_txs:
         try:
-            tx_effect = effect_on_transcript(tx)
+            tx_effect = (
+                effect_on_transcript(tx, germline=germline_context)
+                if germline_context is not None
+                else effect_on_transcript(tx)
+            )
         except Exception:
             continue
         if tx_effect is not None:
@@ -572,6 +577,7 @@ class MutantProteinFragment(DataclassSerializable):
         annotated_effect=None,
         co_somatic_variants=None,
         protein_sequence=None,
+        germline=None,
     ):
         """
         Create a MutantProteinFragment from an isovar.IsovarResult object
@@ -589,6 +595,9 @@ class MutantProteinFragment(DataclassSerializable):
         protein_sequence : isovar.ProteinSequence, optional
             Specific assembled reading-frame protein sequence to wrap
             (defaults to ``isovar_result.top_protein_sequence``).
+        germline : varcode.GermlineContext or iterable of varcode.Variant, optional
+            Matched patient germline variants forwarded when resolving a
+            reading-frame-matched effect for a non-top ``protein_sequence``.
 
         Returns
         -------
@@ -604,7 +613,9 @@ class MutantProteinFragment(DataclassSerializable):
         effect = (
             annotated_effect
             if annotated_effect is not None
-            else resolve_effect_for_protein_sequence(isovar_result, protein_sequence)
+            else resolve_effect_for_protein_sequence(
+                isovar_result, protein_sequence, germline=germline
+            )
         )
         if co_somatic_variants is None:
             raw_co = (

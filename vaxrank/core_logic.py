@@ -460,10 +460,11 @@ def select_vaccine_peptides_across_fragments(
         if isclose(best_score, 0.0):
             near_best = eligible_lists
         else:
+            threshold = best_score - abs(best_score) * (1.0 - score_fraction)
             near_best = [
                 vps
                 for vps in eligible_lists
-                if vps[0].combined_score / best_score >= score_fraction
+                if vps[0].combined_score >= threshold
             ]
         near_best.sort(key=lambda vps: VaccinePeptide.lexicographic_sort_key(vps[0]))
         return near_best[0]
@@ -473,10 +474,11 @@ def select_vaccine_peptides_across_fragments(
     if isclose(best_score, 0.0):
         filtered = pooled
     else:
+        threshold = best_score - abs(best_score) * (1.0 - score_fraction)
         filtered = [
             vp
             for vp in pooled
-            if vp.combined_score / best_score >= score_fraction
+            if vp.combined_score >= threshold
         ]
     filtered.sort(key=VaccinePeptide.lexicographic_sort_key)
     deduped = []
@@ -554,6 +556,7 @@ def build_protein_fragments_for_variant(
 
     fragments: list[MutantProteinFragment] = []
     if isovar_result.passes_all_filters:
+        germline_context = resolve_germline_context(germline_variants)
         top_protein = getattr(isovar_result, "top_protein_sequence", None)
         distinct_proteins = list(
             getattr(isovar_result, "distinct_reading_frame_protein_sequences", None) or ()
@@ -562,6 +565,15 @@ def build_protein_fragments_for_variant(
             distinct_proteins = [top_protein]
         override_tx_id = getattr(
             getattr(predicted_effect_override, "transcript", None), "id", None
+        )
+        override_matches_any_frame = override_tx_id is not None and any(
+            override_tx_id
+            in {
+                getattr(tx, "id", None)
+                for tx in (getattr(ps, "transcripts", None) or ())
+            }
+            for ps in distinct_proteins
+            if ps is not None
         )
         seen_windows: set[tuple[str, int, int]] = set()
         for protein_sequence in distinct_proteins:
@@ -574,14 +586,18 @@ def build_protein_fragments_for_variant(
                 for tx in (getattr(protein_sequence, "transcripts", None) or ())
             } - {None}
             override_matches = predicted_effect_override is not None and (
-                is_top or (override_tx_id is not None and override_tx_id in prot_tx_ids)
+                (override_tx_id in prot_tx_ids)
+                if override_matches_any_frame
+                else is_top
             )
             if override_matches:
                 from_isovar_kwargs["annotated_effect"] = predicted_effect_override
-            if co_somatic_variants and (is_top or override_matches):
+            if co_somatic_variants and (override_matches or (is_top and not override_matches_any_frame)):
                 from_isovar_kwargs["co_somatic_variants"] = co_somatic_variants
             if not is_top:
                 from_isovar_kwargs["protein_sequence"] = protein_sequence
+            if germline_context is not None and not override_matches:
+                from_isovar_kwargs["germline"] = germline_context
             long_protein_fragment = MutantProteinFragment.from_isovar_result(
                 isovar_result, **from_isovar_kwargs
             )
@@ -670,12 +686,40 @@ def build_protein_fragments_for_variant(
                 from varcode import iter_candidate_paths
                 from varcode.effects import Unresolved
 
+                candidate_paths = list(iter_candidate_paths(supplied_effect))
+                has_multi_variant = (
+                    bool(co_somatic_variants)
+                    or len(getattr(supplied_effect, "variants", None) or ()) > 1
+                    or any(
+                        len(getattr(eff, "variants", None) or ()) > 1
+                        for eff, _ in candidate_paths
+                    )
+                )
                 has_supplied_phase = germline_context is None and any(
                     getattr(c, "phase", None)
-                    for _, path in iter_candidate_paths(supplied_effect)
+                    for _, path in candidate_paths
                     for c in path
                 )
-                if isinstance(supplied_effect, Unresolved) or has_supplied_phase:
+                has_custom_baseline = False
+                if germline_context is None:
+                    for eff, _ in candidate_paths:
+                        orig_seq = getattr(eff, "original_protein_sequence", None)
+                        tx_seq = getattr(
+                            getattr(eff, "transcript", None), "protein_sequence", None
+                        )
+                        if (
+                            isinstance(orig_seq, str)
+                            and isinstance(tx_seq, str)
+                            and orig_seq != tx_seq
+                        ):
+                            has_custom_baseline = True
+                            break
+                if (
+                    isinstance(supplied_effect, Unresolved)
+                    or has_multi_variant
+                    or has_supplied_phase
+                    or has_custom_baseline
+                ):
                     dna_effects = [supplied_effect]
                 else:
                     supplied_tx_id = getattr(

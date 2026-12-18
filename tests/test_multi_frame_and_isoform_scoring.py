@@ -12,6 +12,7 @@ from vaxrank.core_logic import (
     build_protein_fragments_for_variant,
     create_vaccine_peptides_dict,
     run_vaxrank,
+    select_vaccine_peptides_across_fragments,
     vaccine_peptides_for_variant,
 )
 from vaxrank.epitope_config import EpitopeConfig
@@ -510,3 +511,98 @@ def test_multi_isoform_dna_fallback_recovers_canonical_over_speculative_splice_a
     )
     assert res_alt.ranked_vaccine_peptides
     assert "AERMGFTVLP" in res_alt.ranked_vaccine_peptides[0][1][0].amino_acids
+
+
+def test_select_vaccine_peptides_across_fragments_handles_negative_scores():
+    """Sign-safe score-fraction threshold keeps -1.0 above -10.0 (never dividing by negative best)."""
+    from vaxrank.candidate_epitope import CandidateEpitope
+    from vaxrank.ranking import SOURCE_AGNOSTIC_RANKING_RULES
+    from vaxrank.vaccine_antigen import (
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+    from vaxrank.vaccine_peptide import VaccinePeptide
+
+    def _make_vp(seq, *, epitope_score, combined_expr):
+        antigen = VaccineAntigen(
+            kind="mutation",
+            amino_acids=seq,
+            targetable_mask=TargetableMask((AminoAcidInterval(0, len(seq)),)),
+            tumor_specificity=TumorSpecificityAttestation(
+                status="admitted",
+                evidence_kind="synthetic_fixture",
+                evidence_source="test",
+                patient_specific=True,
+            ),
+            gene_name="GENE1",
+            gene_id="ENSG00000000001",
+            transcript_ids=("ENST00000000001",),
+            protein_ids=("ENSP00000000001",),
+            species="homo_sapiens",
+            source_identifier=f"cand-{seq}",
+        )
+        ep = CandidateEpitope(
+            sequence=seq[:9],
+            source_sequence=seq,
+            offset=0,
+            occurs_in_reference=False,
+            overlaps_targetable=True,
+            per_allele_scores={"HLA-A*02:01": epitope_score},
+        )
+        return VaccinePeptide(
+            antigen=antigen,
+            epitopes=[ep],
+            combined_score_expr=combined_expr,
+            ranking_rules=SOURCE_AGNOSTIC_RANKING_RULES,
+        )
+
+    # Give the worse combined_score (-10.0) a BETTER lexicographic_sort_key
+    # (epitope_score 1.0 vs 0.5) so an inverted ratio (-10.0 / -1.0 = 10.0 >= 0.99)
+    # would wrongly pick it.
+    best = _make_vp("SIINFEKLAAAAAAA", epitope_score=0.5, combined_expr="-1.0")
+    worst = _make_vp("GILGFVFTLAAAAAA", epitope_score=1.0, combined_expr="-10.0")
+    assert best.combined_score == -1.0
+    assert worst.combined_score == -10.0
+    assert worst.lexicographic_sort_key() < best.lexicographic_sort_key()
+
+    chosen = select_vaccine_peptides_across_fragments(
+        [[worst], [best]],
+        max_vaccine_peptides_per_variant=1,
+    )
+    assert [vp.amino_acids for vp in chosen] == ["SIINFEKLAAAAAAA"]
+
+    chosen_multi = select_vaccine_peptides_across_fragments(
+        [[worst], [best]],
+        max_vaccine_peptides_per_variant=2,
+    )
+    assert [vp.amino_acids for vp in chosen_multi] == ["SIINFEKLAAAAAAA"]
+
+
+def test_resolve_effect_for_protein_sequence_forwards_germline_context():
+    """Non-top reading frames receive germline context when resolving frame-matched effects."""
+    calls = []
+
+    class _Tx:
+        def __init__(self, tid):
+            self.id = tid
+
+    class _Var:
+        def effect_on_transcript(self, tx, germline=None):
+            calls.append((tx.id, germline))
+            return SimpleNamespace(transcript=tx, short_description=f"eff:{tx.id}")
+
+    tx1, tx2 = _Tx("T1"), _Tx("T2")
+    res = SimpleNamespace(
+        variant=_Var(),
+        predicted_effect=SimpleNamespace(transcript=tx1, mutant_protein_sequence="AAAAA"),
+    )
+    prot2 = SimpleNamespace(amino_acids="BBBBB", transcripts=[tx2])
+    from varcode import GermlineContext
+
+    grch38 = EnsemblRelease(93)
+    gc = GermlineContext.from_variants([Variant("15", 90970444, "T", "C", genome=grch38)])
+    resolved = resolve_effect_for_protein_sequence(res, prot2, germline=gc)
+    assert resolved.transcript.id == "T2"
+    assert calls == [("T2", gc)]
