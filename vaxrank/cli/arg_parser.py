@@ -20,6 +20,7 @@ from importlib.resources import files
 
 import argcomplete
 from isovar.cli import make_isovar_arg_parser
+from isovar.cli.rna_args import enable_multi_bam_args, sample_manifest_from_args
 from mhctools.cli import add_mhc_args
 
 
@@ -131,15 +132,19 @@ def make_vaxrank_arg_parser():
         parents=[parent_parser],
     )
     arg_parser.add_argument('--version', action='version', version='Vaxrank %s' % (__version__,))
+    rna_group = enable_multi_bam_args(arg_parser)
+    rna_group.description = (
+        "Separate samples get independent rankings under --output-dir/SAMPLE_ID. "
+        "Use {sample_id} in explicit output paths and sample-specific --mhc-allele-status files."
+    )
     # Allow DNA-only runs (--reference-fallback always / --cancer-type / --gene-expression)
     # without requiring a dummy --bam file (openvax/vaxrank#907). Missing --bam
     # without DNA-only opt-in is validated cleanly in check_args().
     for action in arg_parser._actions:
         if '--bam' in action.option_strings:
-            action.required = False
-            action.default = None
             action.help = (
-                "BAM file containing tumor RNAseq reads. Optional when "
+                "Indexed tumor RNA BAM/CRAM. Repeating requires --rna-combine-alignment-files "
+                "or --rna-multiple-samples. Optional when "
                 "--reference-fallback always, --cancer-type, or --gene-expression is set."
             )
             break
@@ -1589,7 +1594,7 @@ def add_config_override_args(arg_parser):
     )
 
 
-_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--bam")
+_RUN_FLAGS = ("--vcf", "--maf", "--variant", "--json-variants", "--bam", "--sample-manifest")
 
 _IMPORT_FLAGS = (
     "--external-input", "--fusions", "--input-manifest", "--gene-expression",
@@ -1707,7 +1712,33 @@ def parse_vaxrank_args(args_list):
                 pass
         defaults[a.dest] = val
     parsed._parser_defaults = defaults
+    if hasattr(parsed, 'bams'):
+        if parsed.rna_combine_alignment_files and not parsed.pooled_sample_id:
+            parsed.pooled_sample_id = parsed.rna_sample_id
+        if (parsed.bams or parsed.sample_manifest is not None or parsed.pooled_sample_id is not None
+                or parsed.rna_multiple_samples or parsed.rna_combine_alignment_files):
+            manifest = sample_manifest_from_args(parsed)
+            if manifest is not None:
+                if len(manifest.samples) == 1 and not parsed.rna_multiple_samples:
+                    select_rna_sample(parsed, manifest.samples[0])
+                else:
+                    parsed.rna_samples = manifest.samples
+                    parsed.bam = None  # No single alignment represents this cohort.
+        del parsed.bams
     return parsed
+
+
+def select_rna_sample(args, sample):
+    """Bind one Isovar group to the paths and identities used for direct evidence."""
+    if args.rna_sample_id and args.rna_sample_id != sample.sample_id:
+        raise ValueError(f"--rna-sample-id conflicts with sample {sample.sample_id!r}")
+    args.rna_sample = sample
+    args.rna_sample_id = sample.sample_id
+    args.bam = [str(lib.path) for lib in sample.libraries]
+    if not args.rna_source:
+        args.rna_source = '+'.join(sample.library_ids)
+
+
 class _ConfigOverrideAction(Action):
     def __init__(self, option_strings, dest, **kwargs):
         self.override_kind = kwargs.pop("override_kind")

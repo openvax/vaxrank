@@ -476,8 +476,13 @@ def test_missing_input_paths_name_the_flag_before_any_work(tmp_path, monkeypatch
         ("--mhc-alleles-file", str(tmp_path / "alleles.txt"), "--mhc-alleles-file: no such file"),
     ]
     for flag, value, expected in cases:
+        argv = _pipeline_args(tmp_path, *out)
+        if flag in argv:
+            argv[argv.index(flag) + 1] = value
+        else:
+            argv.extend([flag, value])
         with pytest.raises(SystemExit) as exit_info:
-            entry_point.main(_pipeline_args(tmp_path, flag, value, *out))
+            entry_point.main(argv)
         assert exit_info.value.code == 1
         assert expected in capsys.readouterr().err, flag
 
