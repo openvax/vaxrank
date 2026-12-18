@@ -90,7 +90,7 @@ PRIMARY_OUTPUT_FLAGS = (
     ("--output-pdf-report",             "output_pdf_report",
         "PDF summary report"),
     ("--output-neoepitope-report",      "output_neoepitope_report",
-        "per-(peptide, allele) prediction table as CSV or XLSX"),
+        "per-(peptide, allele) prediction table as CSV/TSV (optionally gzip) or XLSX"),
     ("--output-json-file",              "output_json_file",
         "legacy ranked-candidate JSON"),
     ("--output-passing-variants-csv",   "output_passing_variants_csv",

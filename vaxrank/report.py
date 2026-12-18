@@ -2029,21 +2029,32 @@ def _pdf_via_pdfkit(html_path, pdf_report_path):
         pdfkit.from_file(html_path, pdf_report_path, options=options)
 
 
-def _pdf_via_weasyprint(html_path, pdf_report_path):
+class WeasyPrintUnavailable(ValueError):
+    """The native PDF renderer could not load."""
+
+
+def require_weasyprint(*, probe=False):
+    """Load WeasyPrint and optionally exercise its native text renderer in memory."""
     try:
         import weasyprint
+        if probe:
+            weasyprint.HTML(string="<p>Vaxrank</p>").write_pdf()
+        return weasyprint
     except (ImportError, OSError) as error:
         # WeasyPrint loads Pango/Cairo through ctypes at import, so a machine
         # without them raises a dlopen failure from inside cffi. The fix is
         # known -- test.sh and AGENTS.md both carry it -- so say it here rather
         # than printing the loader's stack.
-        raise ValueError(
+        raise WeasyPrintUnavailable(
             "The weasyprint PDF backend needs Pango and Cairo: %s. On macOS "
             "with Homebrew, export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib "
             "(./test.sh and ./deploy.sh do this already); on Debian or Ubuntu "
             "install libpango-1.0-0 and libpangocairo-1.0-0. Or run with "
             "--pdf-backend pdfkit." % error) from error
-    doc = weasyprint.HTML(filename=html_path)
+
+
+def _pdf_via_weasyprint(html_path, pdf_report_path):
+    doc = require_weasyprint().HTML(filename=html_path)
     doc.write_pdf(pdf_report_path)
 
 

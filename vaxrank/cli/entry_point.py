@@ -374,8 +374,9 @@ def emit_external_neoepitope_report(
         _lazy("save_predictions")(epitopes, args.output_epitopes, dataset=dataset)
     if report_df is None:
         return
-    _lazy("write_neoepitope_report")(
+    return _lazy("write_neoepitope_report")(
         report_df=report_df,
+        max_rank=getattr(args, 'output_epitopes_max_rank', None),
         epitopes=epitopes,
         excel_report_path=(
             getattr(args, 'output_neoepitope_report', '') or None),
@@ -1966,7 +1967,17 @@ def _run_parsed_cli(args, args_list):
     # bundle (FASTAs + manifest + ranked-peptides CSV +
     # JSON dump) without listing every flag. Explicit
     # ``--output-csv`` / ``--output-json-file`` paths win.
+    explicit_pdf = bool(getattr(args, 'output_pdf_report', None))
     populate_default_output_paths(args)
+    if getattr(args, 'output_pdf_report', None) and args.pdf_backend == 'weasyprint':
+        from ..report import WeasyPrintUnavailable, require_weasyprint
+        try:
+            require_weasyprint(probe=True)
+        except WeasyPrintUnavailable as error:
+            if explicit_pdf:
+                raise ValueError(f"--output-pdf-report: {error}") from error
+            logger.warning("Skipping automatic PDF %s. %s", args.output_pdf_report, error)
+            args.output_pdf_report = ''
     from ..external_rescoring import cta_gene_expression_path
     if (cta_gene_expression_path(args)
             and getattr(args, 'output_dir', None)
@@ -2009,6 +2020,7 @@ def _run_parsed_cli(args, args_list):
     args_for_report = args
     report_df = None
     predictions = None
+    export_keys = None
     data = {}
 
     if not getattr(args, 'input_json_file', None):
@@ -2050,7 +2062,7 @@ def _run_parsed_cli(args, args_list):
                     len(alleles), ", ".join(alleles))
         # Emit the same per-(peptide, allele) report for every input producer.
         prepare_output_destinations(args)
-        emit_external_neoepitope_report(
+        export_keys = emit_external_neoepitope_report(
             args, report_df, predictions, epitope_config)
         # Template reports want a dict here, not a Namespace —
         # ``vars(args)`` matches the pipeline path's
@@ -2526,6 +2538,10 @@ def _run_parsed_cli(args, args_list):
         dataset = args._design_dataset
         dataset.selection['source_ranking'] = recorded_source_ranking(
             ranked_variants_with_vaccine_peptides, dataset.selection.get('source_evidence', {}))
+        if export_keys is not None:
+            logger.info("Writing a ranked prediction subset without full design replay to %s",
+                        args.output_epitopes)
+            dataset = dataset.prediction_subset(export_keys)
         dataset.save(args.output_epitopes)
     if getattr(args, 'output_antigens', None):
         from ..antigen_input import AntigenDataset
