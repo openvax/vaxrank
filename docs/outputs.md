@@ -21,6 +21,8 @@ classification rule.
 | `--output-pdf-report` | PDF report (WeasyPrint default; legacy `--pdf-backend=pdfkit` opt-in) |
 | `--output-xlsx-report` | Ranked candidate windows: All sheet and one sheet per source |
 | `--output-csv` | The same ranked candidate rows and columns as the workbook |
+| `--output-epitopes` | Native prediction evidence and design state, CSV or TSV with optional gzip |
+| `--output-neoepitope-report` | Ranked prediction rows, CSV or TSV with optional gzip, or XLSX |
 | `--output-json-file` | Explicit legacy ranked-object JSON export |
 | `--output-policy-dir` | Optional resolved configuration and policy decision/evidence tables |
 | `--output-tumor-board-dossier` | Machine-readable 6-layer `tumor_board_dossier.json` with deterministic hard safety gates and soft review flags |
@@ -43,6 +45,21 @@ and policy decisions. `--output-policy-dir DIR` additionally writes
 criteria. Removing those optional exports does not prevent native replay.
 Checksum-verified `candidate_predictions.tsv.references/` resources, when present,
 are required for portable annotation/reference access; keep them with the dataset.
+
+When WeasyPrint cannot load its native libraries, Vaxrank warns and skips
+the automatic PDF. An explicit `--output-pdf-report` request checks the
+renderer before prediction and stops immediately if it is unavailable.
+
+For large runs, set `--output-epitopes candidates.tsv.gz` and
+`--output-neoepitope-report predictions.csv.gz`. Both options accept
+`.csv.gz` and `.tsv.gz`. The native file can be replayed directly.
+
+For a smaller prediction-only export, `--output-epitopes-max-rank 100`
+keeps the first 100 rows by global Vaxrank report rank. The native subset
+retains all measurements and alleles for each selected epitope occurrence,
+so it can have more than 100 rows. It supports prediction rescoring and
+omits the full design and assembly state. Omit the limit to replay the
+original design. The limit leaves ranking and constructed products unchanged.
 
 Migration from earlier output bundles:
 

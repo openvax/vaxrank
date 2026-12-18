@@ -535,7 +535,7 @@ def add_output_args(arg_parser):
     output_args_group.add_argument(
         "--output-neoepitope-report",
         default="",
-        help="Per-(peptide, allele) prediction table: CSV for a .csv path, otherwise XLSX. "
+        help="Per-(peptide, allele) prediction table as CSV or TSV (optionally .gz), or XLSX. "
              "Focused on the predicted minimal MHC ligands; available "
              "from any --vaccine-type and from the LENS / pVACseq "
              "external paths.")
@@ -566,11 +566,17 @@ def add_output_args(arg_parser):
         "--output-epitopes",
         default="",
         help="Path to save native prediction evidence and design state as TSV/CSV "
-             "(format inferred from extension). Replay with --external-input.")
+             "(.tsv, .csv, .tsv.gz, .csv.gz). Replay with --external-input.")
     native_output_group.add_argument(
         '--no-output-epitopes', action='store_true',
         help='Do not write the default candidate_predictions.tsv under --output-dir. '
              'Reports and product files still use the loaded native evidence and saved design.')
+
+    output_args_group.add_argument(
+        "--output-epitopes-max-rank", type=int, metavar="N",
+        help="Export only the first N rows by global Vaxrank prediction rank. "
+             "Native output keeps all measurements for those epitope occurrences "
+             "as a prediction subset without the full design. Does not change ranking or products.")
 
     output_args_group.add_argument(
         "--output-isovar-csv",
@@ -1140,6 +1146,15 @@ def check_args(args):
             "following flags so vaxrank knows where to write "
             "results:\n%s" % flag_lines)
 
+    limit = getattr(args, 'output_epitopes_max_rank', None)
+    if limit is not None:
+        if limit < 1:
+            raise ValueError('--output-epitopes-max-rank must be a positive integer')
+        if getattr(args, 'input_json_file', None):
+            raise ValueError('--output-epitopes-max-rank requires prediction evidence, unavailable in legacy JSON')
+        if not (getattr(args, 'output_epitopes', None) or getattr(args, 'output_neoepitope_report', None)
+                or (getattr(args, 'output_dir', None) and not getattr(args, 'no_output_epitopes', False))):
+            raise ValueError('--output-epitopes-max-rank requires --output-epitopes or --output-neoepitope-report')
     output_files = {}
     for flag, attr, _ in _PRIMARY_OUTPUT_FLAGS:
         value = getattr(args, attr, None)

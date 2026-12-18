@@ -1487,8 +1487,8 @@ def _neoepitope_column_number_format(column_name):
 def write_neoepitope_table(frame, path):
     """Write a prediction table, including its empty schema, by file extension."""
     ensure_parent_dir(path)
-    if str(path).lower().endswith('.csv'):
-        frame.to_csv(path, index=False)
+    if str(path).lower().endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
+        frame.to_csv(path, sep="\t" if is_tsv_path(path) else ",", index=False)
     else:
         excel_frame = frame.copy()
         for col in excel_frame.columns:
@@ -1513,7 +1513,7 @@ def write_neoepitope_table(frame, path):
 
 def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
                             csv_report_path=None, epitope_config=None,
-                            topiary_df=None):
+                            topiary_df=None, max_rank=None):
     """
     Score epitopes and write a neoepitope report from imported data.
 
@@ -1539,6 +1539,8 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
     excel_report_path : str, optional
     csv_report_path : str, optional
     epitope_config : EpitopeConfig, optional
+    max_rank : int, optional
+        Limit the report to the first N ranked rows and return their occurrence keys.
     topiary_df : pandas.DataFrame, optional
         Pre-built topiary long-form rows to use for DSL validation and
         scoring. ``read_pvacseq_report`` stores this on ``report_df.attrs`` so
@@ -1546,7 +1548,9 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
         expressions.
     """
     paths = [path for path in (csv_report_path, excel_report_path) if path]
-    if not paths:
+    if max_rank is not None and max_rank < 1:
+        raise ValueError("max_rank must be positive")
+    if not paths and max_rank is None:
         return
     if report_df.empty:
         columns = list(report_df.columns) or list(neoepitope_core_row('', '', None, '', None, '', ''))
@@ -1555,7 +1559,7 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
             'vaxrank_rank_eligible', 'vaxrank_exclusion_reason'])))
         for path in paths:
             write_neoepitope_table(frame, path)
-        return
+        return set() if max_rank is not None else None
     from .epitope_config import EpitopeConfig
     from .epitope_dsl import (
         epitopes_to_topiary_df,
@@ -1673,5 +1677,9 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
         report_df.insert(1, 'source_rank',
                          report_df.groupby('Input source', sort=False).cumcount() + 1)
 
+    if max_rank is not None:
+        report_df = report_df.head(max_rank)
     for path in paths:
         write_neoepitope_table(report_df, path)
+    if max_rank is not None:
+        return set(report_df[[identity_col, peptide_col, offset_col]].itertuples(index=False, name=None))

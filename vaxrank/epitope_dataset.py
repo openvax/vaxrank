@@ -586,6 +586,41 @@ class EpitopeDataset:
         return evidence_views(TopiaryResult(pd.concat(frames, ignore_index=True),
                                             metadata=self.result.metadata))
 
+    def prediction_subset(self, keys):
+        """Keep complete measurements for selected occurrences, without design state.
+
+        Parameters
+        ----------
+        keys : set of tuple
+            Exact (prediction identity, peptide, offset) keys from the ranked report.
+
+        Returns
+        -------
+        EpitopeDataset
+            A prediction-only dataset. Whole-run decisions and assembled products
+            would refer to excluded occurrences, so they stay with the original.
+        """
+        candidates = tuple(e for e in self.epitopes if e.prediction_group_key in keys)
+        if {e.prediction_group_key for e in candidates} != keys:
+            raise ValueError("Ranked prediction identities disagree with native epitope evidence")
+        frame = self.scoring_frame()
+        columns = ['prediction_id', 'peptide', 'peptide_offset']
+        mask = [key in keys for key in frame[columns].itertuples(index=False, name=None)]
+        rows = self.result.long_df.loc[mask].copy()
+        selection = {'prediction_subset': True}
+        if 'source_evidence' in self.selection:
+            selection['source_evidence'] = self.selection['source_evidence']
+        if 'score_groups' in self.selection:
+            ids = {e.prediction_group_source for e in candidates}
+            selection['score_groups'] = [
+                kept for group in self.selection['score_groups']
+                if (kept := [identity for identity in group if identity in ids])]
+        return EpitopeDataset(
+            result=TopiaryResult(rows, metadata=deepcopy(self.result.metadata), form='long'),
+            epitopes=candidates, provenance=self.provenance, config=self.config,
+            selection=selection, native_references=self.native_references,
+            host_reference=self.host_reference)
+
     def save(self, path):
         """Persist evidence with Topiary and objects with the native codec."""
         from .selection_policy import encode_evaluations

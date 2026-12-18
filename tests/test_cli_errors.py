@@ -663,3 +663,35 @@ def test_vaxrank_version_flag_outputs_vaxrank_version(capsys):
         parser.parse_args(['--version'])
     assert exit_info.value.code == 0
     assert f"Vaxrank {__version__}" in capsys.readouterr().out
+
+
+def test_explicit_weasyprint_probes_before_loading_inputs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def missing_native_text(**kwargs):
+        raise OSError('cannot load Pango')
+
+    monkeypatch.setitem(sys.modules, "weasyprint", SimpleNamespace(HTML=missing_native_text))
+    with pytest.raises(ValueError, match="--output-pdf-report.*cannot load Pango"):
+        entry_point.run_cli([
+            "--external-input", str(tmp_path / "missing.tsv"),
+            "--output-pdf-report", str(tmp_path / "wanted.pdf"),
+            "--log-path", str(tmp_path / "run.log")])
+    assert not (tmp_path / "wanted.pdf").exists()
+
+
+def test_automatic_pdf_unavailable_preserves_other_outputs(tmp_path, monkeypatch, capsys):
+    from .test_epitope_dataset import evidence
+
+    source = tmp_path / "table.tsv"
+    evidence().to_tsv(source)
+    monkeypatch.setitem(sys.modules, "weasyprint", None)
+    out = tmp_path / "out"
+    entry_point.run_cli([
+        "--external-input", str(source), "--output-dir", str(out),
+        "--no-processing-aware-annotation", "--log-path", str(tmp_path / "run.log")])
+    assert "Skipping automatic PDF" in capsys.readouterr().err
+    assert (out / "candidate_predictions.tsv").is_file()
+    assert (out / "ranked_candidates.csv").is_file()
+    assert not (out / "vaccine_report.pdf").exists()
+    assert "vaccine_report.pdf" not in (out / "run_summary.txt").read_text()

@@ -86,21 +86,26 @@ def test_missing_flanks_become_native_nulls_without_losing_empty_strings(missing
     assert load_predictions(path) == list(dataset.epitopes)
 
 
-def test_simple_table_and_native_cli_reload(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["csv", "csv.gz", "tsv.gz"])
+def test_simple_table_and_native_cli_reload(tmp_path, monkeypatch, suffix):
     import mhctools.cli
     import vaxrank.cli.entry_point
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     monkeypatch.setattr(vaxrank.cli.entry_point, 'annotate_predictions_with_processing', forbidden)
     source = tmp_path / 'table.tsv'
     evidence().to_tsv(source)
-    native = tmp_path / 'native.tsv'
-    first_report = tmp_path / 'first.csv'
+    native = tmp_path / f'native.{suffix}'
+    first_report = tmp_path / f'first.{suffix}'
     run_cli(['--external-input', str(source), '--output-epitopes', str(native),
              '--output-neoepitope-report', str(first_report),
              '--config-value', 'epitopes.score_expr=new_feature / affinity.value'])
     second_report = tmp_path / 'second.csv'
     run_cli(['--external-input', str(native), '--output-neoepitope-report', str(second_report)])
-    first, second = pd.read_csv(first_report), pd.read_csv(second_report)
+    if suffix.endswith(".gz"):
+        for path in (native, first_report):
+            assert path.read_bytes().startswith(b"\x1f\x8b")
+    first = pd.read_csv(first_report, sep="\t" if suffix == "tsv.gz" else ",")
+    second = pd.read_csv(second_report)
     assert first.vaxrank_score.tolist() == second.vaxrank_score.tolist() == [0.2, 0.02]
     assert first['Construction limitation'].str.contains('missing antigen').all()
     assert len(load_predictions(native)) == 2
@@ -403,3 +408,26 @@ def test_typed_prediction_producers_survive_native_replay(producer, kind, allele
         assert (leaf.kind, leaf.value, leaf.score, leaf.percentile_rank) == (kind, value, 0.42, 2.0)
         assert leaf.measurement_context == prediction.measurement_context
         assert (leaf.predictor_name, leaf.predictor_version) == ('test', '1')
+
+
+def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path):
+    source = tmp_path / 'table.tsv'
+    evidence().to_tsv(source)
+    native = tmp_path / 'subset.tsv.gz'
+    report = tmp_path / 'subset.csv.gz'
+    run_cli(['--external-input', str(source), '--output-epitopes', str(native),
+             '--output-neoepitope-report', str(report), '--output-epitopes-max-rank', '1',
+             '--no-processing-aware-annotation',
+             '--config-value', 'epitopes.score_expr=new_feature / affinity.value'])
+    first = pd.read_csv(report)
+    assert first['rank'].tolist() == [1]
+    assert first.vaxrank_score.tolist() == [0.2]
+    saved = EpitopeDataset.load(native)
+    assert saved.result.df.prediction_id.tolist() == ['original-two']
+    assert [e.sequence for e in saved.epitopes] == ['GILGFVFTL']
+    assert saved.selection['prediction_subset']
+    assert 'construct_assembly' not in saved.selection
+    again = tmp_path / 'again.tsv.gz'
+    run_cli(['--external-input', str(native), '--output-neoepitope-report', str(again),
+             '--no-processing-aware-annotation'])
+    assert pd.read_csv(again, sep='\t').vaxrank_score.tolist() == [0.2]
