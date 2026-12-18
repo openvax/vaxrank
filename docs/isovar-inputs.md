@@ -5,7 +5,7 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **2.8.1+**, Topiary **6.17.0+**, ORFdata **0.63.4+**, and their compatible dependencies.
+Requires Isovar **2.9.0+**, Topiary **6.17.0+**, ORFdata **0.63.4+**, and their compatible dependencies.
 All six Isovar target families and unified `isovar.RNACandidateSet` payloads
 flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
 into `vaxrank.antigens_from_isovar`.
@@ -62,6 +62,25 @@ for stock-specific evidence. A fixed path applies to all samples. Each
 explicit output file, policy directory or log path must contain
 `{sample_id}`, for example `--output-csv 'ranked-{sample_id}.csv'`.
 Default log files are named `python.SAMPLE_ID.log`.
+
+### Matched-normal RNA controls
+
+For direct variant inputs, add `--normal-bam normal.bam` alongside the tumor
+`--bam`. An indexed normal CRAM can use its own `--normal-cram-reference genome.fa`.
+Each biological sample takes one normal, including a sample with multiple
+tumor libraries. For the manifest above use
+`--normal-bam 'controls/{sample_id}.bam'` to pair `early` with `controls/early.bam`
+and `late` with `controls/late.bam`. Vaxrank checks both paths before processing.
+Paths are relative to the working directory. The optional FASTA can use the
+same placeholder or one shared path.
+
+Inspect `--output-isovar-csv` or the saved direct-source variant properties
+for `normal_rna_source`, `normal_rna_status`, `num_normal_alt_reads`,
+`num_normal_ref_reads` and `num_normal_other_reads`. Normal observations leave
+tumor support, phasing and ranking unchanged. A zero alternate count without
+coverage is uninformative. Unresolved contigs and unsupported events such as
+structural variants have unavailable counts. Normal RNA evidence alone cannot
+establish somatic or germline origin. Use `--germline-vcf` for normal DNA calls.
 
 ## Supported sources
 

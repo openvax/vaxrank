@@ -1,7 +1,8 @@
-"""Regression tests for CRAM reference forwarding via CLI --cram-reference and --input-isovar (#1114)."""
+"""CRAM reference forwarding, tumor pooling and matched-normal RNA (#1114, #1124)."""
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import shutil
@@ -322,3 +323,106 @@ def test_separate_rna_samples_have_independent_inputs_and_outputs(tmp_path, use_
     args.output_csv = str(tmp_path / "shared.csv")
     with pytest.raises(ValueError, match="--output-csv must include"):
         rna_sample_runs(args)
+
+
+@pytest.mark.parametrize(
+    "normal_reads, expected_status, expected_alt, expected_ref",
+    [("alt", "alt_observed", 3, 0), ("reference", "ref_observed", 0, 3), ("empty", "no_coverage", 0, 0)],
+)
+def test_direct_normal_rna_evidence_survives_reload(
+    tmp_path, monkeypatch, normal_reads, expected_status, expected_alt, expected_ref,
+):
+    genome, cram, fasta, vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+    variant = Variant("1", 1016, "A", "C", genome=genome)
+    monkeypatch.setattr(varcode.cli, "variant_collection_from_args", lambda args: VariantCollection([variant]))
+    # Intentionally reuse read names between tumor and control. The normal CRAM
+    # needs its own reference even though the tumor library is a BAM.
+    tumor = tmp_path / "sample.bam"
+    normal = tmp_path / "normal.cram"
+    with pysam.AlignmentFile(str(cram), "rc", reference_filename=str(fasta)) as reads:
+        with pysam.AlignmentFile(str(tumor), "wb", template=reads) as case, \
+                pysam.AlignmentFile(str(normal), "wc", template=reads, reference_filename=str(fasta)) as ctrl:
+            for read in reads:
+                case.write(read)
+                if normal_reads == "empty":
+                    continue
+                if normal_reads == "reference":
+                    read.query_sequence = _REF_CDNA
+                    read.query_qualities = pysam.qualitystring_to_array("I" * len(_REF_CDNA))
+                ctrl.write(read)
+    pysam.index(str(tumor))
+    pysam.index(str(normal))
+    table = tmp_path / "isovar.csv"
+    evidence = tmp_path / "evidence.tsv.gz"
+    passing = tmp_path / "passing.csv"
+    run_cli([
+        "--vcf", str(vcf), "--bam", str(tumor),
+        "--normal-bam", str(normal), "--normal-cram-reference", str(fasta),
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
+        "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1",
+        "--no-processing-aware-annotation", "--output-isovar-csv", str(table),
+        "--output-epitopes", str(evidence), "--output-passing-variants-csv", str(passing),
+    ])
+    with table.open() as stream:
+        row, = csv.DictReader(stream)
+    assert row["num_alt_reads"] == "3"
+    assert row["normal_rna_status"] == expected_status
+    assert int(row["num_normal_alt_reads"]) == expected_alt
+    assert int(row["num_normal_ref_reads"]) == expected_ref
+    loaded = EpitopeDataset.load(evidence)
+    assert {frag.n_alt_reads for frag in loaded.mutation_fragments.values()} == {3}
+    props = loaded.direct_sources[0]["properties"]
+    assert props["num_normal_alt_reads"] == expected_alt
+    assert props["num_normal_ref_reads"] == expected_ref
+    assert props["normal_rna_status"] == expected_status
+    declaration = loaded.provenance[0].report_declarations
+    assert declaration["normal_rna"] == {"normal_bam": str(normal), "normal_cram_reference": str(fasta)}
+    for source in (normal, fasta):
+        assert declaration["file_sha256"][str(source.resolve())] == hashlib.sha256(source.read_bytes()).hexdigest()
+
+    normal.unlink()
+    replay = tmp_path / "replayed.csv"
+    run_cli(["--external-input", str(evidence), "--output-passing-variants-csv", str(replay),
+             "--no-processing-aware-annotation"])
+    assert replay.read_bytes() == passing.read_bytes()
+
+
+def test_normal_rna_pairs_every_sample_before_processing(tmp_path):
+    from vaxrank.cli.entry_point import rna_sample_runs
+
+    manifest = tmp_path / "samples.tsv"
+    manifest.write_text("sample_id\tlibrary_id\tpath\nearly\ta\ta.bam\nearly\tb\tb.bam\nlate\tc\tc.bam\n")
+    for name in ["case.vcf", "a.bam", "b.bam", "c.bam", "early.normal.cram", "early.fa", "late.fa"]:
+        (tmp_path / name).touch()
+    flags = [
+        "--vcf", str(tmp_path / "case.vcf"), "--sample-manifest", str(manifest),
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--output-dir", str(tmp_path / "out"),
+    ]
+    with pytest.raises(ValueError, match="must include"):
+        rna_sample_runs(parse_vaxrank_args(flags + ["--normal-bam", str(tmp_path / "early.normal.cram")]))
+    controls = ["--normal-bam", str(tmp_path / "{sample_id}.normal.cram"),
+                "--normal-cram-reference", str(tmp_path / "{sample_id}.fa")]
+    args = parse_vaxrank_args(flags + controls)
+    with pytest.raises(ValueError, match="late.normal.cram"):
+        rna_sample_runs(args)
+    (tmp_path / "late.normal.cram").touch()
+    early, late = rna_sample_runs(args)
+    assert early.bam == [str(tmp_path / "a.bam"), str(tmp_path / "b.bam")]
+    assert late.bam == [str(tmp_path / "c.bam")]
+    for run in (early, late):
+        assert run.normal_bam == str(tmp_path / f"{run.rna_sample_id}.normal.cram")
+        assert run.normal_cram_reference == str(tmp_path / f"{run.rna_sample_id}.fa")
+
+
+def test_control_requires_tumor_and_cannot_be_repeated(tmp_path):
+    flags = ["--vcf", "case.vcf", "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb"]
+    with pytest.raises(ValueError, match="requires tumor"):
+        parse_vaxrank_args(flags + ["--normal-bam", "normal.bam", "--reference-fallback", "always"])
+    with pytest.raises(ValueError, match="requires --normal-bam"):
+        parse_vaxrank_args(flags + ["--bam", "case.bam", "--normal-cram-reference", "assembly.fa"])
+    with pytest.raises(SystemExit):
+        parse_vaxrank_args(flags + ["--bam", "case.bam", "--normal-bam", "n1.bam", "--normal-bam=n2.bam"])
+    bam = tmp_path / "case.bam"
+    bam.touch()
+    with pytest.raises(ValueError, match="distinct from every tumor"):
+        parse_vaxrank_args(flags + ["--bam", str(bam), "--normal-bam", str(bam)])
