@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 18, 2026** · **Vaxrank v3.137.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 18, 2026** · **Vaxrank v3.138.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -46,6 +46,8 @@ vaxrank \
 ```
 
 For [multiple RNA alignments](isovar-inputs.md#multiple-rna-alignments), Isovar pools technical libraries only within a declared sample. Vaxrank ranks separate samples independently and records the sample identity and each library path in the native evidence.
+
+A numeric genome argument selects a human Ensembl release. With [patient expression](input-workflows.md#patient-expression-and-cancer-type), the cancer type supplies OncoRef lineage context for reporting. The default mixed score uses measured alternate RNA support where present and patient gene TPM for zero-read DNA fallback. Supplying patient expression excludes cohort TPM from this calculation.
 
 Vaxrank probes the WeasyPrint text renderer before prediction. Missing libraries stop an explicit PDF request and produce a warning for an automatic PDF. Both native evidence and ranked predictions support [gzip output](outputs.md#analysis-reports). A rank-limited export carries prediction evidence for a subset of occurrences and omits the original product design.
 

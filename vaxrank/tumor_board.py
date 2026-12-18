@@ -237,6 +237,8 @@ def build_tumor_board_dossier(
     ranked_variants_with_vaccine_peptides,
     *,
     patient_id: str = "",
+    cancer_type: str | None = None,
+    cancer_lineage: str | None = None,
     mhc_alleles: list[str] | tuple[str, ...] | None = None,
     mhc_allele_status: dict[str, Any] | None = None,
     dna_vaf_by_variant: dict | None = None,
@@ -729,6 +731,9 @@ def build_tumor_board_dossier(
         "review_flagged_count": review_flagged_count,
         "candidates": candidates,
     }
+    if cancer_type:
+        body["cancer_type"] = cancer_type
+        body["cancer_lineage"] = cancer_lineage
     hash_body = {**body, "candidates": hash_candidates}
     dossier_sha256 = _canonical_sha256(hash_body)
     return {"dossier_sha256": dossier_sha256, **body}

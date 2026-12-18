@@ -1375,6 +1375,10 @@ def write_run_summary(args, patient_info, source, products=None):
         return
     os.makedirs(output_dir, exist_ok=True)
     lines = ["Vaxrank run summary", "=" * 19, ""]
+    if getattr(args, 'cancer_type', None):
+        lines.append(f"Cancer type: {args.cancer_type}")
+        if getattr(args, 'cancer_lineage', None):
+            lines.append(f"Lineage: {args.cancer_lineage}")
     from ..reference_coverage import coverage_lines
     host = getattr(getattr(args, '_design_dataset', None), 'host_reference', None)
     lines.extend(coverage_lines(host.coverage if host is not None else None))
@@ -1427,7 +1431,7 @@ def write_run_summary(args, patient_info, source, products=None):
                     "Expression source: %s (DNA-only translation; n_alt_reads stays 0)"
                     % label
                 )
-        elif getattr(args, 'cancer_type', None):
+        elif getattr(args, 'cancer_type', None) and not is_cta_expr and has_direct_input(args):
             proxy_summary = getattr(args, '_proxy_expression_summary', None)
             if proxy_summary:
                 lines.append(
@@ -1690,9 +1694,13 @@ def configure_logging(args):
 def resolve_ensembl_release(args):
     """Select a release without changing an explicit species/build/release pin."""
     ensembl_release = getattr(args, 'ensembl_release', None)
+    requested = getattr(args, 'genome', None)
+    if isinstance(requested, str) and requested.isdecimal():
+        requested = int(requested)
+        if ensembl_release is None:
+            args.ensembl_release = ensembl_release = requested
     if ensembl_release is not None:
         import pyensembl
-        requested = getattr(args, 'genome', None)
         if requested is None:
             args.genome = pyensembl.EnsemblRelease(ensembl_release)
         else:
@@ -1884,6 +1892,15 @@ def _load_ranked_input_data(args):
     if loaded is None:
         raise ValueError('No antigen input supplied; provide direct variants, an antigen input or a saved report')
     ranked, report_df, predictions, patient_info, dna_vaf = loaded
+    dataset = getattr(args, '_design_dataset', None)
+    if dataset is not None:
+        if getattr(args, 'cancer_type', None):
+            dataset.selection['cancer_context'] = {
+                'cancer_type': args.cancer_type, 'cancer_lineage': getattr(args, 'cancer_lineage', None)}
+        elif dataset.selection.get('cancer_context'):
+            context = dataset.selection['cancer_context']
+            args.cancer_type = context['cancer_type']
+            args.cancer_lineage = context.get('cancer_lineage')
     data = dict(variants=ranked, patient_info=patient_info,
                 args={key: value for key, value in vars(args).items()
                       if key not in ('_design_dataset', '_dna_allele_depths_by_variant', 'rna_sample')},
@@ -1984,7 +2001,6 @@ def _run_parsed_cli(args, args_list):
             and not getattr(args, 'output_cta_admission', None)):
         args.output_cta_admission = os.path.join(args.output_dir, 'cta_admission.json')
     validate_output_destinations(args)
-    log_args_summary(args)
 
     # Fail fast when no output path is set, *before* loading inputs or
     # running predictions. Otherwise a long --input-lens run silently
@@ -1992,6 +2008,7 @@ def _run_parsed_cli(args, args_list):
     # --output-* flag, with no default destination). Applies to both
     # the VCF/BAM pipeline path and the external-input path.
     _lazy("check_args")(args)
+    log_args_summary(args)
     validate_input_paths(args)
     resolved_purity_evidence = None
     if getattr(args, 'purity_evidence', None) is not None:
@@ -2461,6 +2478,8 @@ def _run_parsed_cli(args, args_list):
         tumor_board_dossier = build_tumor_board_dossier(
             ranked_variants_with_vaccine_peptides,
             patient_id=tb_patient_id,
+            cancer_type=args_for_report.get('cancer_type'),
+            cancer_lineage=args_for_report.get('cancer_lineage'),
             mhc_alleles=tb_alleles,
             mhc_allele_status=mhc_status_audit,
             dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
@@ -2510,6 +2529,8 @@ def _run_parsed_cli(args, args_list):
             tumor_board_dossier = build_tumor_board_dossier(
                 ranked_variants_with_vaccine_peptides,
                 patient_id=tb_patient_id,
+                cancer_type=args_for_report.get('cancer_type'),
+                cancer_lineage=args_for_report.get('cancer_lineage'),
                 mhc_alleles=tb_alleles,
                 mhc_allele_status=mhc_status_audit,
                 dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
@@ -2795,7 +2816,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             proxy_expression_lookup.id_column,
             proxy_expression_lookup.value_column,
         )
-    elif proxy_cancer:
+    elif proxy_cancer and not getattr(args, 'gene_expression', None):
         from ..proxy_expression import (
             OncoRefProxyExpressionLookup,
             validate_human_host_for_proxy_expression,

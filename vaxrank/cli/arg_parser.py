@@ -141,13 +141,14 @@ def make_vaxrank_arg_parser():
     # without requiring a dummy --bam file (openvax/vaxrank#907). Missing --bam
     # without DNA-only opt-in is validated cleanly in check_args().
     for action in arg_parser._actions:
+        if '--genome' in action.option_strings:
+            action.help += " A bare number (e.g. 115) pins a human Ensembl release."
         if '--bam' in action.option_strings:
             action.help = (
                 "Indexed tumor RNA BAM/CRAM. Repeating requires --rna-combine-alignment-files "
                 "or --rna-multiple-samples. Optional when "
                 "--reference-fallback always, --cancer-type, or --gene-expression is set."
             )
-            break
     # None distinguishes omission from explicitly passing even the upstream
     # default (e.g. --min-variant-sequence-coverage 2) over a YAML override.
     # Resolve these only in the RNA entry point, after merging configuration,
@@ -303,7 +304,7 @@ def add_advanced_args(arg_parser):
         default=None,
         choices=("never", "rna_alt", "always"),
         help="Policy when Isovar RNA assembly fails (or when --bam is omitted): "
-             "'never' (default with --bam), 'rna_alt' (fall back to DNA annotation "
+             "'never' (default with --bam alone), 'rna_alt' (fall back to DNA annotation "
              "only when measured alt RNA reads >= --min-rna-alt-reads, preserving "
              "measured read counts), or 'always' (always fall back to DNA annotation "
              "using varcode's MutantTranscript, preserving measured alt counts when "
@@ -321,16 +322,6 @@ def add_advanced_args(arg_parser):
         help="Extend verified matching flanks of truncated Isovar RNA fragments "
              "from predicted_effect up to this many amino acids per side "
              "(requires --bam, e.g. 14).")
-    advanced_group.add_argument(
-        "--cancer-type",
-        default=None,
-        metavar="CANCER_TYPE",
-        help="Human OncoRef cancer type code or name (e.g. SKCM, melanoma, BRCA, "
-             "LUAD, SARC_OS) whose whole-gene cohort median expression (clean TPM) "
-             "is used as a cohort expression proxy for DNA-only runs without --bam. "
-             "Implies --reference-fallback always, defaults combined_score_expr to "
-             "'sqrt(proxy_expression_tpm) * target_epitope_score' unless overridden, "
-             "and stays explicitly labeled as cohort proxy expression (never patient RNA).")
     add_prediction_cache_arg(advanced_group)
     advanced_group.add_argument(
         "--tumor-sample-name",
@@ -1185,7 +1176,11 @@ def check_args(args):
     has_direct_variants = any(
         getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     )
-    proxy_cancer = getattr(args, 'cancer_type', None)
+    cancer_type = getattr(args, 'cancer_type', None)
+    if cancer_type is not None:
+        from oncoref.cancer_types import cancer_lineage_group, resolve_cancer_type
+        args.cancer_type = resolve_cancer_type(cancer_type)
+        args.cancer_lineage = cancer_lineage_group(args.cancer_type)
     is_cta_expr = bool(cta_gene_expression_path(args))
     gene_expr_table = None if is_cta_expr else getattr(args, 'gene_expression', None)
     ref_fallback = getattr(args, 'reference_fallback', None)
@@ -1208,17 +1203,12 @@ def check_args(args):
             "--gene-expression-id-column and --gene-expression-value-column require "
             "--gene-expression."
         )
-    if proxy_cancer and gene_expr_table:
-        raise ValueError(
-            "Pass --gene-expression or --cancer-type, not both."
-        )
-    if proxy_cancer:
+    if cancer_type and not getattr(args, 'gene_expression', None):
         if getattr(args, 'bam', None):
             raise ValueError(
-                "--cancer-type cannot be combined with --bam. "
+                "Cohort expression from --cancer-type cannot be combined with --bam. "
                 "Omit --bam when using whole-gene cohort proxy expression for DNA-only runs, "
-                "or pass --gene-expression with --reference-fallback always for patient "
-                "bulk-RNA fallback on 0-read loci."
+                "or supply --gene-expression for patient bulk-RNA fallback on zero-read loci."
             )
         if not has_direct_variants:
             raise ValueError(
@@ -1229,13 +1219,9 @@ def check_args(args):
             args.reference_fallback = 'always'
             ref_fallback = 'always'
     if gene_expr_table and has_direct_variants:
-        if getattr(args, 'bam', None):
-            if ref_fallback not in ('rna_alt', 'always'):
-                raise ValueError(
-                    "--gene-expression with --bam requires --reference-fallback always "
-                    "(or rna_alt) so 0-read DNA-only loci are explicitly opted into bulk-RNA fallback."
-                )
-        elif ref_fallback in (None, 'never'):
+        if ref_fallback == 'never':
+            raise ValueError("--gene-expression for direct variants conflicts with --reference-fallback never.")
+        if ref_fallback is None:
             args.reference_fallback = 'always'
             ref_fallback = 'always'
     if (
@@ -1435,12 +1421,20 @@ def add_external_rescoring_args(arg_parser):
     arg_parser.add_argument('--output-antigens', metavar='JSON',
                             help='Experimental: export resolved source antigens and admission evidence, without predictions.')
     arg_parser.add_argument(
+        '--cancer-type',
+        metavar='CANCER_TYPE',
+        help="OncoRef code or name (e.g. SKCM or melanoma). With --gene-expression, "
+             "record cancer type and lineage as context only. For DNA-only variants "
+             "without a patient table, use OncoRef whole-gene cohort median TPM "
+             "as a proxy and enable --reference-fallback always.")
+    arg_parser.add_argument(
         '--gene-expression',
         default=None,
         metavar='PATH',
         help='Patient bulk-RNA gene-level expression table (TSV/CSV, e.g. Salmon, Kallisto, '
              'STAR, or Cufflinks TPM). With direct variants (--vcf/--maf/--variant), supplies '
-             'expression for 0-read DNA-only fallback loci; with --fusions, attaches whole-gene '
+             'expression for zero-read loci (defaults --reference-fallback to always, even with --bam). '
+             'With --fusions, attaches whole-gene '
              'expression; standalone with --cta-* options, runs patient CTA expression targeting.',
     )
     arg_parser.add_argument(
@@ -1548,7 +1542,7 @@ def external_input_arg_parser():
     arg_parser.add_argument(
         "--genome",
         default=None,
-        help="Reference assembly for annotation (e.g. GRCh38 or GRCm38). "
+        help="Reference assembly (e.g. GRCh38 or GRCm38) or human Ensembl release (e.g. 115). "
              "With --ensembl-release, requires a matching assembly and any explicit "
              "release pin (e.g. GRCh38:93).")
     # Mutation reports need annotation; native inputs may retain it already.

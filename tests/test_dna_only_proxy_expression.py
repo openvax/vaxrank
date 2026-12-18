@@ -987,25 +987,26 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
     )
 
     dummy_csv = str(tmp_path / "dummy.csv")
-    # Validation: cannot combine --gene-expression and --cancer-type
-    with pytest.raises(ValueError, match="not both"):
-        check_args(parse_vaxrank_args([
-            "--vcf", b16_vcf,
-            "--mhc-predictor", "random",
-            "--mhc-alleles", "H2-Kb",
-            "--gene-expression", str(bulk_tsv),
-            "--cancer-type", "SKCM",
+    # Patient TPM determines the scoring policy even with a cancer label.
+    from vaxrank.vaccine_config import MIXED_EXPRESSION_COMBINED_SCORE_EXPR
+    for extra in ([], ["--bam", b16_bam]):
+        args = parse_vaxrank_args([
+            "--vcf", b16_vcf, *extra,
+            "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb",
+            "--gene-expression", str(bulk_tsv), "--cancer-type", "melanoma",
             "--output-csv", dummy_csv,
-        ]))
+        ])
+        check_args(args)
+        assert args.reference_fallback == "always"
+        assert args.cancer_type == "SKCM"
+        expected = MIXED_EXPRESSION_COMBINED_SCORE_EXPR if extra else PROXY_EXPRESSION_COMBINED_SCORE_EXPR
+        assert vaccine_config_from_args(args).combined_score_expr == expected
 
-    # Validation: --gene-expression + --bam requires explicit --reference-fallback
-    with pytest.raises(ValueError, match="--reference-fallback"):
+    with pytest.raises(ValueError, match="--reference-fallback never"):
         check_args(parse_vaxrank_args([
-            "--vcf", b16_vcf,
-            "--bam", b16_bam,
-            "--mhc-predictor", "random",
-            "--mhc-alleles", "H2-Kb",
-            "--gene-expression", str(bulk_tsv),
+            "--vcf", b16_vcf, "--bam", b16_bam,
+            "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb",
+            "--gene-expression", str(bulk_tsv), "--reference-fallback", "never",
             "--output-csv", dummy_csv,
         ]))
 
@@ -1031,14 +1032,18 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         "--mhc-peptide-lengths", "9",
         "--min-epitope-score", "1e-100",
         "--gene-expression", str(bulk_tsv),
+        "--cancer-type", "melanoma",
         "--output-ascii-report", str(out_txt),
         "--output-tumor-board-dossier", str(out_dossier),
         "--no-output-epitopes",
     ])
     report_text = out_txt.read_text(encoding="utf-8")
+    assert "SKCM" in report_text
     assert "Patient bulk RNA (b16_bulk_tpm.tsv)" in report_text
     assert "not patient RNA" not in report_text
     dossier = json.loads(out_dossier.read_text(encoding="utf-8"))
+    assert dossier["cancer_type"] == "SKCM"
+    assert dossier["cancer_lineage"] == "Melanoma"
     assert dossier["candidates"]
     by_gene = {c["gene_name"]: c for c in dossier["candidates"]}
     assert any(
@@ -1053,13 +1058,13 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         for f in c["review_flags"]
     )
 
-    # End-to-end mixed RNA (--bam) + --allow-dna-only-fallback + --gene-expression
+    # Patient TPM enables fallback even when the cancer label is supplied.
     out_mixed = tmp_path / "b16_mixed.json"
     main([
         "--vcf", b16_vcf,
         "--bam", b16_bam,
         "--genome", "GRCm38",
-        "--reference-fallback", "always",
+        "--cancer-type", "SKCM",
         "--mhc-predictor", "random",
         "--mhc-alleles", "H2-Kb,H2-Db",
         "--mhc-peptide-lengths", "9",
@@ -1069,6 +1074,7 @@ def test_gene_expression_table_cli_validation_and_dna_only_run(tmp_path):
         "--no-output-epitopes",
     ])
     mixed_dossier = json.loads(out_mixed.read_text(encoding="utf-8"))
+    assert mixed_dossier["cancer_type"] == "SKCM"
     assert mixed_dossier["candidates"]
     # RNA-backed candidates keep their real alt read counts and are NOT tagged as proxy
     assert any(

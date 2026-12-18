@@ -28,6 +28,27 @@ and admission evidence. Unresolved sequence hypotheses stay in upstream tables.
 A manifest replaces individual input flags. Direct `--vcf`/`--bam` inputs can
 still be added alongside it.
 
+## Patient expression and cancer type
+
+```sh
+vaxrank --vcf somatic.vcf --genome 115 --bam tumor.bam \
+  --gene-expression patient.tsv --cancer-type SKCM \
+  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01' --output-dir results
+```
+
+For direct variant inputs, supplying patient TPM enables
+`--reference-fallback always` by default. Measured alternate RNA support
+takes precedence. A fallback sequence with zero alternate reads uses
+patient gene TPM while the recorded read count stays zero. Use
+`--reference-fallback rna_alt` to require measured alternate support for
+fallback. An explicit `never` conflicts with the patient fallback table.
+
+With patient expression, `--cancer-type` supplies the OncoRef cancer code
+and lineage for reports, native evidence and the tumor board dossier.
+Missing patient measurements stay missing. Cohort median TPM is used only
+for DNA-only variants when a cancer type is supplied without patient
+expression. Standalone CTA expression retains its own admission rules.
+
 ## Declare the scope of combined reports
 
 A single VCF/BAM run or imported report needs no manifest:

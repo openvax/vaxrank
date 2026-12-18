@@ -608,8 +608,9 @@ class EpitopeDataset:
         mask = [key in keys for key in frame[columns].itertuples(index=False, name=None)]
         rows = self.result.long_df.loc[mask].copy()
         selection = {'prediction_subset': True}
-        if 'source_evidence' in self.selection:
-            selection['source_evidence'] = self.selection['source_evidence']
+        for name in ('source_evidence', 'cancer_context'):
+            if name in self.selection:
+                selection[name] = self.selection[name]
         if 'score_groups' in self.selection:
             ids = {e.prediction_group_source for e in candidates}
             selection['score_groups'] = [
