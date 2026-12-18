@@ -561,7 +561,7 @@ def build_protein_fragments_for_variant(
         distinct_proteins = list(
             getattr(isovar_result, "distinct_reading_frame_protein_sequences", None) or ()
         )
-        if not distinct_proteins and top_protein is not None:
+        if not distinct_proteins:
             distinct_proteins = [top_protein]
         override_tx_id = getattr(
             getattr(predicted_effect_override, "transcript", None), "id", None
@@ -577,8 +577,6 @@ def build_protein_fragments_for_variant(
         )
         seen_windows: set[tuple[str, int, int]] = set()
         for protein_sequence in distinct_proteins:
-            if protein_sequence is None:
-                continue
             from_isovar_kwargs: dict = {}
             is_top = protein_sequence is top_protein
             prot_tx_ids = {
@@ -596,7 +594,7 @@ def build_protein_fragments_for_variant(
                 from_isovar_kwargs["co_somatic_variants"] = co_somatic_variants
             if not is_top:
                 from_isovar_kwargs["protein_sequence"] = protein_sequence
-            if germline_context is not None and not override_matches:
+            if germline_context is not None and not override_matches and (not is_top or override_matches_any_frame):
                 from_isovar_kwargs["germline"] = germline_context
             long_protein_fragment = MutantProteinFragment.from_isovar_result(
                 isovar_result, **from_isovar_kwargs
