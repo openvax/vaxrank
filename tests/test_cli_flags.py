@@ -103,6 +103,23 @@ def test_resolve_ensembl_release_sets_genome():
     assert args.genome is mock_genome
 
 
+@pytest.mark.parametrize("inputs", [
+    ["--vcf", "tumor.vcf", "--mhc-predictor", "random", "--mhc-alleles", "HLA-A*02:01"],
+    ["--external-input", "predictions.tsv"],
+])
+def test_numeric_genome_pins_human_release(inputs):
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+
+    for extra in [[], ["--ensembl-release", "115"]]:
+        args = parse_vaxrank_args(inputs + ["--genome", "115", *extra])
+        resolve_ensembl_release(args)
+        assert args.genome.release == args.ensembl_release == 115
+        assert args.genome.reference_name == "GRCh38"
+    conflict = parse_vaxrank_args(inputs + ["--genome", "115", "--ensembl-release", "93"])
+    with pytest.raises(ValueError, match="conflicts with --genome annotation release 115"):
+        resolve_ensembl_release(conflict)
+
+
 def test_resolve_ensembl_release_noop_when_not_set():
     args = MagicMock()
     args.ensembl_release = None

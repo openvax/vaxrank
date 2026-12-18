@@ -331,10 +331,9 @@ class TemplateDataCreator(object):
         self.prediction_configuration = args_for_report.get('_effective_prediction_configuration', {})
         self.processing_enabled = args_for_report.get('processing_aware_annotation')
         self.proxy_expression_summary = args_for_report.get('_proxy_expression_summary')
-        self.proxy_expression_cancer_type = (
-            args_for_report.get('cancer_type')
-            or args_for_report.get('proxy_expression_cancer_type')
-        )
+        self.cancer_type = args_for_report.get('cancer_type')
+        self.cancer_lineage = args_for_report.get('cancer_lineage')
+        self.proxy_expression_cancer_type = args_for_report.get('proxy_expression_cancer_type')
         self.dna_only_mode = bool(
             (
                 args_for_report.get('reference_fallback') == 'always'
@@ -499,6 +498,10 @@ class TemplateDataCreator(object):
                     'Somatic variants with predicted coding effects, RNA support and '
                     'predicted MHC ligands'
                 ] = self.patient_info.num_variants_with_vaccine_peptides
+        if self.cancer_type:
+            patient_info['Cancer type'] = self.cancer_type
+            if self.cancer_lineage:
+                patient_info['Cancer lineage'] = self.cancer_lineage
         if self.proxy_expression_summary:
             if self.proxy_expression_summary.get('cancer_code') == 'patient_bulk_rna':
                 patient_info['Expression fallback (0-read DNA-only loci)'] = (

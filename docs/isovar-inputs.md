@@ -13,7 +13,9 @@ Unknown payloads and contradictory sequences, coordinates or declarations fail.
 The existing `--vcf`/`--bam` workflow remains available (and automatically
 routes structural variants from `--vcf` and bundled ncORFs through Isovar).
 
-For annotation, `--genome GRCh38:93` pins release 93. If `--ensembl-release`
+For human annotation, `--genome 115` selects [Ensembl release 115](https://sep2025.archive.ensembl.org/index.html)
+on GRCh38. Use an assembly-qualified pin such as `--genome GRCm38:102` for mouse.
+The human pin `--genome GRCh38:93` selects release 93. If `--ensembl-release`
 is also supplied, it must agree with that pin; conflicting values fail before
 inputs are read. Use an unpinned assembly, such as `--genome GRCh38`, when
 selecting the annotation release with `--ensembl-release`. This rule is shared
