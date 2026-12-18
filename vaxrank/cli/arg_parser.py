@@ -1739,7 +1739,6 @@ def select_rna_sample(args, sample):
         args.rna_source = '+'.join(sample.library_ids)
 
 
-
 class _ConfigOverrideAction(Action):
     def __init__(self, option_strings, dest, **kwargs):
         self.override_kind = kwargs.pop("override_kind")

@@ -67,7 +67,7 @@ HELP_TOPICS = {
     "variants": ("variant input: VCF, MAF, structural variants, genome",
                  ("Variants", "Structural variants")),
     "isovar": ("RNA reads, assembly, translation and filtering (Isovar)", (
-        "RNA", "Determine coding sequence from RNA",
+        "RNA", "Multiple BAM/CRAM inputs", "Determine coding sequence from RNA",
         "Translation from cDNA to protein sequence",
         "Protein sequences (grouping equivalent translations)", "Filtering",
         "Matched germline", "Read phasing", "Parallel execution")),
