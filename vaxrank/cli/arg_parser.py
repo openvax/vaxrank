@@ -1178,6 +1178,8 @@ def check_args(args):
             raise ValueError(f"--min-flank-aa must be a positive integer; got {min_flank_aa!r}.")
         if not getattr(args, 'bam', None):
             raise ValueError("--min-flank-aa requires --bam.")
+    if getattr(args, 'cram_reference', None) and not getattr(args, 'bam', None):
+        raise ValueError("--cram-reference requires --bam.")
     if (
         getattr(args, 'gene_expression_id_column', None)
         or getattr(args, 'gene_expression_value_column', None)

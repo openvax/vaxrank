@@ -1,0 +1,266 @@
+"""Regression tests for CRAM reference forwarding via CLI --cram-reference and --input-isovar (#1114)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+
+import pysam
+import pytest
+
+from orfdata import ORFCatalog, ORFRecord, TranscriptORF
+from pyensembl import Genome
+from varcode import Variant, VariantCollection
+import varcode.cli
+
+from vaxrank import load_isovar_input
+from vaxrank.cli.arg_parser import check_args, parse_vaxrank_args
+from vaxrank.cli.entry_point import run_cli
+from vaxrank.epitope_dataset import EpitopeDataset
+from vaxrank.isovar_input import ISOVAR_INPUT_SCHEMA
+
+
+_REF_CDNA = "ATG" + "GCT" * 4 + "AAA" + "GGC" * 4 + "TAA"
+_MUT_CDNA = "ATG" + "GCT" * 4 + "CAA" + "GGC" * 4 + "TAA"
+
+
+def _build_detached_cram_fixture(tmp_path, monkeypatch):
+    """Build a tiny self-contained genome and a CRAM whose @SQ UR: FASTA was moved away."""
+    monkeypatch.setenv("REF_PATH", "")
+    monkeypatch.setenv("REF_CACHE", "")
+
+    attrs = (
+        'gene_id "g1"; gene_name "CRAMGENE"; transcript_id "t1"; transcript_name "T1"; '
+        'protein_id "p1"; gene_biotype "protein_coding"; transcript_biotype "protein_coding";'
+    )
+    gtf = tmp_path / "ref.gtf"
+    gtf.write_text(
+        f"1\ttest\tgene\t1001\t1033\t.\t+\t.\t{attrs}\n"
+        f"1\ttest\ttranscript\t1001\t1033\t.\t+\t.\t{attrs}\n"
+        f'1\ttest\texon\t1001\t1033\t.\t+\t.\t{attrs} exon_number "1"; exon_id "e1";\n'
+        f"1\ttest\tCDS\t1001\t1030\t.\t+\t0\t{attrs}\n"
+        f"1\ttest\tstart_codon\t1001\t1003\t.\t+\t0\t{attrs}\n"
+        f"1\ttest\tstop_codon\t1031\t1033\t.\t+\t0\t{attrs}\n"
+    )
+    cdna = tmp_path / "cdna.fa"
+    protein = tmp_path / "protein.fa"
+    cdna.write_text(f">t1\n{_REF_CDNA}\n")
+    protein.write_text(">p1 transcript:t1\nMAAAAKGGGG\n")
+    genome = Genome(
+        reference_name="GRCm38",
+        annotation_name="test",
+        annotation_version=1,
+        gtf_path_or_url=str(gtf),
+        transcript_fasta_paths_or_urls=[str(cdna)],
+        protein_fasta_paths_or_urls=[str(protein)],
+        cache_directory_path=str(tmp_path / "cache"),
+    )
+    genome.index()
+
+    chrom_seq = "A" * 1000 + _REF_CDNA + "A" * 1000
+    orig_fa = tmp_path / "orig_ref.fa"
+    orig_fa.write_text(f">1\n{chrom_seq}\n")
+    pysam.faidx(str(orig_fa))
+
+    cram_path = tmp_path / "tumor.cram"
+    header = pysam.AlignmentHeader.from_dict({
+        "HD": {"VN": "1.6", "SO": "coordinate"},
+        "SQ": [{"SN": "1", "LN": len(chrom_seq)}],
+        "RG": [{"ID": "rg", "SM": "sample"}],
+    })
+    with pysam.AlignmentFile(
+        str(cram_path), "wc", header=header, reference_filename=str(orig_fa)
+    ) as out:
+        for idx in range(3):
+            read = pysam.AlignedSegment(header)
+            read.query_name = f"r{idx}"
+            read.query_sequence = _MUT_CDNA
+            read.flag = 0
+            read.reference_id = 0
+            read.reference_start = 1000
+            read.mapping_quality = 60
+            read.cigarstring = f"{len(_MUT_CDNA)}M"
+            read.query_qualities = pysam.qualitystring_to_array("I" * len(_MUT_CDNA))
+            read.set_tag("RG", "rg")
+            out.write(read)
+    pysam.index(str(cram_path))
+
+    moved_fa = tmp_path / "moved_ref.fa"
+    shutil.move(str(orig_fa), str(moved_fa))
+    shutil.move(str(orig_fa) + ".fai", str(moved_fa) + ".fai")
+
+    vcf = tmp_path / "somatic.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "1\t1016\t.\tA\tC\t.\tPASS\t.\n"
+    )
+    return genome, cram_path, moved_fa, vcf
+
+
+def test_cli_cram_reference_requires_bam(tmp_path):
+    vcf = tmp_path / "somatic.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "7\t140453136\t.\tA\tT\t.\tPASS\t.\n"
+    )
+    ref = tmp_path / "ref.fa"
+    ref.write_text(">1\nACGT\n")
+    with pytest.raises(ValueError, match="--cram-reference requires --bam"):
+        check_args(parse_vaxrank_args([
+            "--vcf", str(vcf),
+            "--cram-reference", str(ref),
+            "--reference-fallback", "always",
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "HLA-A*02:01",
+            "--output-epitopes", str(tmp_path / "out.tsv"),
+        ]))
+
+
+def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path, monkeypatch):
+    genome, cram_path, moved_fa, vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+
+    monkeypatch.setattr(
+        varcode.cli,
+        "variant_collection_from_args",
+        lambda args: VariantCollection([Variant("1", 1016, "A", "C", genome=genome)]),
+    )
+    out_epitopes = tmp_path / "out_cram_ref.tsv"
+    run_cli([
+        "--vcf", str(vcf),
+        "--bam", str(cram_path),
+        "--cram-reference", str(moved_fa),
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "H2-Kb",
+        "--mhc-epitope-lengths", "8",
+        "--vaccine-peptide-length", "10",
+        "--min-alt-rna-reads", "1",
+        "--no-processing-aware-annotation",
+        "--output-epitopes", str(out_epitopes),
+    ])
+    loaded = EpitopeDataset.load(out_epitopes)
+    assert loaded.mutation_fragments
+    frag = next(iter(loaded.mutation_fragments.values()))
+    assert frag.n_alt_reads >= 2
+    assert "MAAAAQGGGG" in frag.amino_acids
+
+
+@pytest.mark.parametrize("ref_key", ["cram_reference", "reference_filename"])
+def test_isovar_input_reconstruct_variant_orfs_with_cram_reference(tmp_path, monkeypatch, ref_key):
+    genome, cram_path, moved_fa, _vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+
+    req_path = tmp_path / f"variant_orfs_{ref_key}.json"
+    req_path.write_text(json.dumps({
+        "schema": ISOVAR_INPUT_SCHEMA,
+        "somatic": True,
+        "scope": {"sample_id": "sample"},
+        "options": {"protein": {"min_variant_sequence_coverage": 1}},
+        "reconstruct": {
+            "family": "variant_orfs",
+            "inputs": {
+                "bam": cram_path.name,
+                ref_key: moved_fa.name,
+                "sample_id": "sample",
+                "source": cram_path.name,
+                "variant": {"contig": "1", "start": 1016, "ref": "A", "alt": "C"},
+                "reference_orfs": [{"transcript_id": "t1", "annotated": True}],
+            },
+        },
+    }))
+    dataset = load_isovar_input(req_path, genome=genome)
+    assert any(
+        a.amino_acids == "MAAAAQGGGG" and a.tumor_specificity.admits_construct
+        for a in dataset.antigens.values()
+    )
+
+
+@pytest.mark.parametrize("ref_key", ["cram_reference", "reference_filename"])
+def test_isovar_input_catalogue_reconstruct_with_cram_reference(tmp_path, monkeypatch, ref_key):
+    genome, cram_path, moved_fa, vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+
+    tx = genome.transcript_by_id("t1")
+    reference = TranscriptORF.from_annotation(tx)
+    exported = reference.to_dict()
+    record = ORFRecord(
+        orf_id="orf1",
+        gene_id="g1",
+        gene_name="CRAMGENE",
+        transcript_id="t1",
+        contig="1",
+        strand="+",
+        coding_blocks=tuple(map(tuple, exported["coding_blocks"])),
+        protein_sequence=exported["protein_sequence"],
+        biotype="protein_coding",
+        ribosome_studies=(),
+        peptides=(),
+        genome_build=reference.context.genome_build,
+        species=reference.context.species,
+        taxon_id=reference.context.taxon_id,
+        reference_context=reference.context,
+        source="synthetic_cram_test",
+    )
+    catalog = ORFCatalog(
+        [record],
+        {
+            "genome_build": reference.context.genome_build,
+            "species": reference.context.species,
+            "taxon_id": reference.context.taxon_id,
+            "coordinates": "1-based-inclusive",
+            "sources": ["synthetic_cram_test"],
+        },
+    )
+    catalog_path = tmp_path / "catalog.json"
+    catalog.save(catalog_path)
+    catalog_sha = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+
+    req_path = tmp_path / f"catalog_{ref_key}.json"
+    req_path.write_text(json.dumps({
+        "schema": ISOVAR_INPUT_SCHEMA,
+        "somatic": True,
+        "scope": {"sample_id": "sample"},
+        "options": {"protein": {"min_variant_sequence_coverage": 1}},
+        "reconstruct": {
+            "family": "variant_orfs",
+            "inputs": {
+                "vcf": vcf.name,
+                "bam": cram_path.name,
+                ref_key: moved_fa.name,
+                "catalog": catalog_path.name,
+                "expected_sha256": catalog_sha,
+            },
+        },
+    }))
+    dataset = load_isovar_input(req_path, genome=genome)
+    assert any(
+        a.amino_acids == "MAAAAQGGGG" and a.tumor_specificity.admits_construct
+        for a in dataset.antigens.values()
+    )
+
+
+def test_isovar_input_rejects_conflicting_cram_reference_and_reference_filename(tmp_path, monkeypatch):
+    genome, cram_path, moved_fa, _vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+    other_fa = tmp_path / "other_ref.fa"
+    other_fa.write_text(">1\nACGT\n")
+
+    req_path = tmp_path / "conflict.json"
+    req_path.write_text(json.dumps({
+        "schema": ISOVAR_INPUT_SCHEMA,
+        "somatic": True,
+        "scope": {"sample_id": "sample"},
+        "reconstruct": {
+            "family": "variant_orfs",
+            "inputs": {
+                "bam": cram_path.name,
+                "cram_reference": moved_fa.name,
+                "reference_filename": other_fa.name,
+                "sample_id": "sample",
+                "source": cram_path.name,
+                "variant": {"contig": "1", "start": 1016, "ref": "A", "alt": "C"},
+                "reference_orfs": [{"transcript_id": "t1", "annotated": True}],
+            },
+        },
+    }))
+    with pytest.raises(ValueError, match="not both with different paths"):
+        load_isovar_input(req_path, genome=genome)

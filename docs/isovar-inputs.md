@@ -229,9 +229,10 @@ an unresolved result instead of guessing a frame.
 `inputs` may be an inline object or an existing JSON/JSON.gz file. Python accepts
 the corresponding typed objects. CLI alignment requests use Isovar's indexed
 BAM/CRAM opener; provide `num_rna_decompression_threads` in `inputs` to control
-reading. Python callers can supply already-opened alignment objects, including
-an explicit CRAM reference. Scratch/reference cache directories belong in
-`inputs`, not in reconstruction controls.
+reading, and optional `cram_reference` (or `reference_filename`) when decoding
+CRAM inputs whose header `UR:` or `REF_PATH`/`REF_CACHE` cannot be used. Python
+callers can also supply already-opened alignment objects. Scratch/reference
+cache directories belong in `inputs`, not in reconstruction controls.
 
 | Family | CLI `inputs` contract |
 | --- | --- |

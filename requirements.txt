@@ -15,13 +15,13 @@ hitlist>=2.151.0,<3
 pyensembl>=2.45.0,<3.0.0
 # 14.8.0+ supplies shared --germline-vcf, VariantCollection.partition_structural_variants(), and symbolic SV mate parsing.
 varcode>=14.8.0,<15.0.0
-# 2.2.0+ auto-partitions SVs out of --vcf, inherits --germline-vcf from varcode, and adds screened soft-clip rescue.
-isovar>=2.2.0,<3.0.0
+# 2.6.0+ supplies --cram-reference / CRAM auto-resolution, auto-partitions SVs out of --vcf, inherits --germline-vcf, and adds screened soft-clip rescue & multi-frame coding outputs.
+isovar>=2.6.0,<3.0.0
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 supplies shared --mhc-alleles parsing, CleavageModel.scored_endpoint, and half-life kinds.
 mhctools>=4.8.1,<5.0.0
-# 6.12.1+ pairs with isovar 2.x and supplies fragments_from_fusions, auto-detected reports, reference_fallback, and 8-12mer defaults.
-topiary>=6.12.1,<7.0.0
+# 6.17.0+ vectorizes rank_candidates/combine_sources, pairs with isovar>=2.5.0, and supplies fragments_from_fusions, auto-detected reports, reference_fallback, and 8-12mer defaults.
+topiary>=6.17.0,<7.0.0
 # 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.15,<2.0.0
 # 0.63.4 ships the bundled GRCh38 ncORF/uORF catalog used by isovar.

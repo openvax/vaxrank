@@ -219,6 +219,20 @@ def _reference_orfs(entries, genome, base):
     return references
 
 
+def resolve_cram_reference_input(inputs, base, *, pop=False):
+    """Resolve an optional ``cram_reference`` or ``reference_filename`` path."""
+    getter = inputs.pop if pop else inputs.get
+    cram_ref = getter('cram_reference', None)
+    ref_file = getter('reference_filename', None)
+    resolved_cram = _resolve_path(cram_ref, base) if cram_ref is not None else None
+    resolved_ref = _resolve_path(ref_file, base) if ref_file is not None else None
+    if resolved_cram is not None and resolved_ref is not None and resolved_cram != resolved_ref:
+        raise ValueError(
+            'Specify cram_reference or reference_filename, not both with different paths'
+        )
+    return resolved_cram if resolved_cram is not None else resolved_ref
+
+
 def _request_inputs(family, inputs, genome, base, stack):
     import isovar
     from isovar.cli.rna_args import alignment_file_from_args
@@ -231,9 +245,23 @@ def _request_inputs(family, inputs, genome, base, stack):
         fusion, references, reads = fusion_from_dict(data)
         return dict(fusion=fusion, references=references, reads=reads)
     bam_path = _resolve_path(data.pop('bam'), base)
-    bam = stack.enter_context(alignment_file_from_args(SimpleNamespace(
-        bam=bam_path, num_rna_decompression_threads=data.pop(
-            'num_rna_decompression_threads', NUM_RNA_DECOMPRESSION_THREADS))))
+    cram_ref = resolve_cram_reference_input(data, base, pop=True)
+    viral_fasta = (
+        _resolve_path(data['genome_fasta'], base)
+        if family == 'viral' and data.get('genome_fasta') is not None
+        else None
+    )
+    bam = stack.enter_context(alignment_file_from_args(
+        SimpleNamespace(
+            bam=bam_path,
+            cram_reference=cram_ref,
+            genome_fasta=viral_fasta,
+            num_rna_decompression_threads=data.pop(
+                'num_rna_decompression_threads', NUM_RNA_DECOMPRESSION_THREADS
+            ),
+        ),
+        genome=genome,
+    ))
     data['bam'] = bam
     if family == 'variant_orfs':
         from varcode import Variant
@@ -286,14 +314,19 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     from isovar.cli.rna_args import alignment_file_from_args
     from isovar.default_parameters import NUM_RNA_DECOMPRESSION_THREADS
     from .antigen_input import AntigenDataset
-    allowed = {'vcf', 'bam', 'catalog', 'expected_sha256', 'num_rna_decompression_threads', 'germline_vcf'}
+    allowed = {
+        'vcf', 'bam', 'catalog', 'expected_sha256',
+        'num_rna_decompression_threads', 'germline_vcf',
+        'cram_reference', 'reference_filename',
+    }
     catalog_spec = inputs.get('catalog')
     using_bundled = catalog_spec in ('bundled', True)
     required = {'vcf', 'bam', 'catalog'} if using_bundled else {'vcf', 'bam', 'catalog', 'expected_sha256'}
     if set(inputs) - allowed or not required <= set(inputs):
         raise ValueError(
             'Catalogue reconstruction requires vcf, bam, catalog (and expected_sha256 unless '
-            'catalog="bundled"; optional: germline_vcf, num_rna_decompression_threads)'
+            'catalog="bundled"; optional: germline_vcf, cram_reference, reference_filename, '
+            'num_rna_decompression_threads)'
         )
     if genome is None:
         raise ValueError('Catalogue reconstruction requires a selected host annotation')
@@ -319,9 +352,17 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
         raise ValueError('Catalogue reconstruction requires a declared RNA sample_id')
     result = AntigenDataset({}, scope=scope)
     records_by_tid = _catalog_records_by_transcript(catalog)
-    with alignment_file_from_args(SimpleNamespace(bam=_resolve_path(inputs['bam'], base),
-            num_rna_decompression_threads=inputs.get('num_rna_decompression_threads',
-                                                    NUM_RNA_DECOMPRESSION_THREADS))) as bam:
+    cram_ref = resolve_cram_reference_input(inputs, base)
+    with alignment_file_from_args(
+        SimpleNamespace(
+            bam=_resolve_path(inputs['bam'], base),
+            cram_reference=cram_ref,
+            num_rna_decompression_threads=inputs.get(
+                'num_rna_decompression_threads', NUM_RNA_DECOMPRESSION_THREADS
+            ),
+        ),
+        genome=genome,
+    ) as bam:
         for variant in variants:
             references = [
                 orf
