@@ -14,6 +14,7 @@
 
 
 from contextlib import contextmanager, nullcontext
+from copy import copy
 from importlib import import_module
 from importlib.resources import files
 import json
@@ -2873,7 +2874,15 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         from ..construct_replay import pipeline_native_dataset
         epitope_dataset = pipeline_native_dataset(args, variants, epitope_config,
                                                  patient_background=prepared_background)
-    germline_variants = _lazy("germline_variants_from_args")(args, variants)
+    # Restrict read phasing to nominated loci (including SV mates). The
+    # reference proteome screen must still see distant patient alleles.
+    nominated = [*variants, *sv_variants_from_vcf] if getattr(args, "bam", None) else variants
+    germline_variants = _lazy("germline_variants_from_args")(args, nominated)
+    patient_normal = germline_variants
+    if germline_variants is not None and getattr(args, "germline_window_bp", None) != "all":
+        full_args = copy(args)
+        full_args.germline_window_bp = "all"
+        patient_normal = _lazy("germline_variants_from_args")(full_args, nominated)
     if getattr(args, 'bam', None):
         sv_inputs = list(sv_variants_from_vcf)
         isovar_kwargs = {}
@@ -3019,7 +3028,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         **({'policy_evaluations': policy_evaluations} if epitope_config.selection_policy else {}),
         **({'patient_background': patient_background} if patient_background is not None else {}),
         **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
-        **({'germline_variants': germline_variants} if germline_variants is not None else {}),
+        **({'germline_variants': patient_normal} if patient_normal is not None else {}),
     )
 
     from ..selection_policy import write_run_policy

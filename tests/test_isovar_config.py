@@ -266,3 +266,28 @@ def test_nc_orf_catalog_flag_reaches_isovar(run_config):
 
     run_config(["--nc-orf-catalog", "/tmp/custom-ncorfs.json.gz"])
     assert run_config.nc_orf_catalog == "/tmp/custom-ncorfs.json.gz"
+
+def test_normal_scope_preserves_complete_patient_baseline(run_config, monkeypatch, tmp_path):
+    from pyensembl import cached_release
+    from varcode import Variant, VariantCollection
+    from vaxrank.cli import entry_point
+
+    genome = cached_release(87)
+    somatic = Variant("1", 20000, "A", "C", genome)
+    monkeypatch.setattr(entry_point, "variant_collection_from_args", lambda args: VariantCollection([somatic]))
+    path = tmp_path / "normal.vcf"
+    path.write_text(
+        "##fileformat=VCFv4.2\n##reference=GRCh38\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "1\t20000\t.\tA\tC,G\t.\tPASS\t.\n"
+        "1\t50000\t.\tG\tT\t.\tPASS\t.\n")
+    flags = ["--germline-vcf", str(path)]
+    _, _, ranked = run_config(flags)
+    assert {v.alt for v in run_config.germline_variants} == {"C", "G"}
+    assert {v.alt for v in ranked["germline_variants"]} == {"C", "G", "T"}
+    with pytest.warns(UserWarning, match="Dropping"):
+        _, _, ranked = run_config(flags + ["--germline-overlap", "drop"])
+    assert [v.alt for v in run_config.germline_variants] == ["G"]
+    assert {v.alt for v in ranked["germline_variants"]} == {"G", "T"}
+    with pytest.raises(ValueError, match="exact somatic/germline overlap"):
+        run_config(flags + ["--germline-overlap", "error"])

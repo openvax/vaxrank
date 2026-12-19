@@ -97,7 +97,7 @@ def test_structural_variant_effect_with_exons_and_breakends_roundtrip(tmp_path):
     import json
     import pytest
     from varcode import StructuralVariant
-    from varcode.effects import StructuralVariantEffect
+    from varcode.effects import Inversion, StructuralVariantEffect
     from varcode.structural_variant import Breakend
 
     from vaxrank.epitope_dataset import EpitopeDataset
@@ -111,11 +111,15 @@ def test_structural_variant_effect_with_exons_and_breakends_roundtrip(tmp_path):
     sv_effects = [e for e in sv.effects() if isinstance(e, StructuralVariantEffect)]
     assert sv_effects, "Expected a StructuralVariantEffect spanning internal coding exon"
     effect = sv_effects[0]
+    assert type(effect) is Inversion
 
     payload = to_native_json(effect)
     assert "pyensembl.exon" in payload
-    replayed_effect = from_native_json(payload, StructuralVariantEffect)
-    assert type(replayed_effect) is StructuralVariantEffect
+    # The native format validates the exact root class, including SV subtypes.
+    with pytest.raises(ValueError, match="decoded to Inversion, expected StructuralVariantEffect"):
+        from_native_json(payload, StructuralVariantEffect)
+    replayed_effect = from_native_json(payload, Inversion)
+    assert type(replayed_effect) is Inversion
     assert replayed_effect.variant == sv
 
     # Fragment + EpitopeDataset.add_mutation + save/load round-trip (the CLI SV path)
@@ -134,7 +138,7 @@ def test_structural_variant_effect_with_exons_and_breakends_roundtrip(tmp_path):
         annotated_effect=effect,
     )
     replayed_frag = from_native_json(to_native_json(fragment), MutantProteinFragment)
-    assert isinstance(replayed_frag.annotated_effect, StructuralVariantEffect)
+    assert type(replayed_frag.annotated_effect) is Inversion
 
     prov = InputProvenance(
         input_id="vcf_bam:sv-test",
@@ -152,7 +156,7 @@ def test_structural_variant_effect_with_exons_and_breakends_roundtrip(tmp_path):
     loaded = EpitopeDataset.load(archive)
     assert len(loaded.mutation_fragments) == 1
     loaded_frag = next(iter(loaded.mutation_fragments.values()))
-    assert isinstance(loaded_frag.annotated_effect, StructuralVariantEffect)
+    assert type(loaded_frag.annotated_effect) is Inversion
 
     # Breakend and frozenset also round-trip cleanly
     bnd = Breakend(contig="1", position=1500, keeps="left")
@@ -167,4 +171,4 @@ def test_structural_variant_effect_with_exons_and_breakends_roundtrip(tmp_path):
         "__name__": "GermlineContext",
     }
     with pytest.raises(ValueError, match="not permitted"):
-        from_native_json(json.dumps(tampered), StructuralVariantEffect)
+        from_native_json(json.dumps(tampered), Inversion)
