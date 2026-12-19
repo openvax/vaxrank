@@ -1,0 +1,157 @@
+"""Exercise MHCtools' interpreter selection and actual subprocess protocol (#1128)."""
+
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import venv
+
+from mhctools import PeptideInput
+import pytest
+
+from vaxrank.cleavage_inference import audit_pepsickle_inputs
+from vaxrank.cli import entry_point
+from vaxrank.processing import pepsickle_installed
+
+
+def install_worker(tmp_path, monkeypatch):
+    """An isolated Python with distinct package metadata, weights and deterministic scores."""
+    root = tmp_path / "worker"
+    venv.EnvBuilder(symlinks=True).create(root)
+    python = root / "bin" / "python"
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    site = Path(subprocess.check_output(
+        [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip())
+    package = site / "pepsickle"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "sequence_featurization_tools.py").touch()
+    (package / "model_functions.py").write_text("""
+from pathlib import Path
+
+def initialize_epitope_model(human_only):
+    if human_only and Path(__file__).with_name('missing-human').exists():
+        raise RuntimeError('missing human weights')
+    return 0.7 if human_only else 0.2
+
+initialize_digestion_gb_model = initialize_digestion_model = initialize_epitope_model
+
+def predict_protein_cleavage_locations(sequence, model, **options):
+    return [(i, aa, model if i+1 < len(sequence) else 0.0) for i, aa in enumerate(sequence)]
+""")
+    weights = b"worker weights"
+    (package / "trained_model_dict.pickle").write_bytes(weights)
+    metadata = site / "pepsickle-9.8.7.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pepsickle\nVersion: 9.8.7\n")
+    monkeypatch.setenv("PEPSICKLE_PYTHON", str(python))
+    return hashlib.sha256(weights).hexdigest()
+
+
+@pytest.mark.parametrize("host_installed", [False, True])
+def test_audit_uses_selected_worker_even_when_host_differs(tmp_path, monkeypatch, caplog, host_installed):
+    digest = install_worker(tmp_path, monkeypatch)
+    if host_installed:
+        host = tmp_path / "pepsickle"
+        host.mkdir()
+        (host / "__init__.py").touch()
+        (host / "trained_model_dict.pickle").write_bytes(b"different host weights")
+        monkeypatch.syspath_prepend(str(tmp_path))
+    else:
+        original = importlib.util.find_spec
+        monkeypatch.setattr(importlib.util, "find_spec",
+                            lambda name, *a, **kw: None if name == "pepsickle" else original(name, *a, **kw))
+    entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
+    assert pepsickle_installed()
+    assert not caplog.records
+    for human_only, score in ((False, .2), (True, .7)):
+        profile, = audit_pepsickle_inputs([PeptideInput("ACDE")], human_only=human_only)
+        assert profile.status == "observations_returned", profile.error_message
+        assert profile.model.version == "9.8.7"
+        assert profile.model_asset_sha256 == digest
+        assert profile.raw_residue_scores == (score, score, score, 0.)
+
+
+def test_gb_override_does_not_supply_an_epitope_model(tmp_path, monkeypatch):
+    install_worker(tmp_path, monkeypatch)
+    host = tmp_path / "host"
+    venv.EnvBuilder(symlinks=True).create(host)
+    monkeypatch.setenv("PEPSICKLE_GB_PYTHON", os.environ["PEPSICKLE_PYTHON"])
+    monkeypatch.delenv("PEPSICKLE_PYTHON")
+    monkeypatch.setattr(sys, "executable", str(host / "bin" / "python"))
+    assert not pepsickle_installed()
+
+
+def test_empty_worker_cannot_use_host_weights(tmp_path, monkeypatch):
+    venv.EnvBuilder(symlinks=True).create(tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PEPSICKLE_PYTHON", str(tmp_path / "bin" / "python"))
+    assert not pepsickle_installed()
+    with pytest.raises(ValueError, match="PEPSICKLE_PYTHON"):
+        entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
+    profile, = audit_pepsickle_inputs([PeptideInput("ACDE")])
+    assert profile.status == "unassessed"
+    assert profile.reason_codes == ("pepsickle_model_assets_unavailable",)
+    assert profile.model_asset_sha256 == ""
+
+
+def test_fresh_direct_input_checks_the_worker_by_default_but_replay_does_not(tmp_path, monkeypatch):
+    from varcode import Variant, VariantCollection
+    from vaxrank.epitope_dataset import EpitopeDataset
+    from vaxrank.prediction_policy import retained_processing
+
+    from .test_cram_reference_1114 import _build_detached_cram_fixture
+
+    genome, cram, fasta, vcf = _build_detached_cram_fixture(tmp_path, monkeypatch)
+    variants = VariantCollection([Variant("1", 1016, "A", "C", genome=genome)])
+    monkeypatch.setattr("varcode.cli.variant_collection_from_args", lambda args: variants)
+    digest = install_worker(tmp_path, monkeypatch)
+    evidence = tmp_path / "direct.tsv.gz"
+    flags = [
+        "--vcf", str(vcf), "--bam", str(cram), "--cram-reference", str(fasta),
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
+        "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1", "--min-epitope-score", "1e-100",
+    ]
+    entry_point.run_cli([*flags, "--output-epitopes", str(evidence)])
+    original = retained_processing([EpitopeDataset.load(evidence)])
+    assert original and {p.model_asset_sha256 for p in original.values()} == {digest}
+
+    def unexpected_probe(*args, **kwargs):
+        raise AssertionError("Replay and explicit opt-out must not probe the worker")
+
+    monkeypatch.setattr("mhctools.pepsickle_runtime_status", unexpected_probe)
+    replay = tmp_path / "replay.tsv.gz"
+    entry_point.run_cli(["--external-input", str(evidence), "--output-epitopes", str(replay)])
+    assert retained_processing([EpitopeDataset.load(replay)]) == original
+    disabled = tmp_path / "disabled.tsv.gz"
+    entry_point.run_cli([*flags, "--no-processing-aware-annotation", "--output-epitopes", str(disabled)])
+    assert not retained_processing([EpitopeDataset.load(disabled)])
+
+
+def test_model_that_cannot_load_is_unavailable_before_scoring(tmp_path, monkeypatch):
+    install_worker(tmp_path, monkeypatch)
+    package, = (tmp_path / "worker").glob("lib/python*/site-packages/pepsickle")
+    (package / "missing-human").touch()
+    assert pepsickle_installed()
+    assert not pepsickle_installed(human_only=True)
+    with pytest.raises(ValueError, match="missing human weights"):
+        entry_point.require_pepsickle_if_requested(["--processing-aware-annotation", "--pepsickle-human-only"])
+
+
+def test_replay_preserves_missing_hash_and_rejects_conflicting_worker_weights():
+    from types import SimpleNamespace
+    from vaxrank.prediction_policy import retained_processing
+
+    def dataset(**extra):
+        record = dict(peptide_sequence="ACDE", source_sequence="ACDEF", peptide_offset=0,
+                      predictor_name="pepsickle", predictor_version="1.0", **extra)
+        return SimpleNamespace(selection={"processing_annotations": [record]})
+
+    old, = retained_processing([dataset()]).values()
+    assert old.model_asset_sha256 == ""
+    with pytest.raises(ValueError, match="weight SHA-256"):
+        retained_processing([dataset(model_asset_sha256="invalid")])
+    with pytest.raises(ValueError, match="conflicting processing annotations"):
+        retained_processing([dataset(model_asset_sha256="a" * 64), dataset(model_asset_sha256="b" * 64)])

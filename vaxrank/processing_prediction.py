@@ -36,6 +36,8 @@ import math
 from numbers import Real
 from typing import Optional
 
+from .file_digest import is_sha256_digest
+
 
 @dataclass(frozen=True)
 class ProcessingPrediction:
@@ -67,6 +69,9 @@ class ProcessingPrediction:
     predictor_version : Optional[str]
         Predictor version string when the predictor exposes one,
         else ``None``.
+    model_asset_sha256 : str
+        SHA-256 of the weights used for inference, empty for older or
+        externally supplied records without a digest.
     c_term_cleavage_prob : Optional[float]
         Probability the proteasome cuts at the ligand's C-terminus
         boundary. Range [0, 1]; None at a sequence endpoint. An endpoint
@@ -88,8 +93,11 @@ class ProcessingPrediction:
     max_internal_cut_prob: float = 0.0
     processing_score: Optional[float] = None
     c_boundary_status: str = ""
+    model_asset_sha256: str = ""
 
     def __post_init__(self):
+        if self.model_asset_sha256 != "" and not is_sha256_digest(self.model_asset_sha256):
+            raise ValueError("Invalid processing model weight SHA-256")
         end = self.peptide_offset + len(self.peptide_sequence)
         if (type(self.peptide_offset) is not int or self.peptide_offset < 0
                 or not self.peptide_sequence

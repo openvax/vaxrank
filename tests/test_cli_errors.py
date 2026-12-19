@@ -344,25 +344,24 @@ def test_a_run_with_peptides_or_without_funnel_counts_does_not_warn(caplog):
 
 
 def _without_pepsickle(monkeypatch):
-    import importlib.util
-    real = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, "find_spec",
-                        lambda name, *a, **k: None if name == "pepsickle" else real(name, *a, **k))
+    # An explicit invalid override must never fall back to a host installation.
+    monkeypatch.setenv("PEPSICKLE_PYTHON", str(Path(__file__) / "no-python"))
 
 
 def test_missing_pepsickle_is_one_info_line_not_a_warning_by_default(monkeypatch, caplog):
     import logging
     _without_pepsickle(monkeypatch)
     entry_point.require_pepsickle_if_requested(["--mhc-predictor", "random"])  # not requested: no error
-    with caplog.at_level(logging.INFO, logger=entry_point.logger.name):
-        assert entry_point.processing_annotation_available() is False
+    from vaxrank import processing
+    with caplog.at_level(logging.INFO, logger=processing.logger.name):
+        assert processing.load_default_processing_predictor() is None
     assert [r.levelno for r in caplog.records] == [logging.INFO]
-    assert "mhctools[pepsickle]" in caplog.records[0].getMessage()
+    assert "PEPSICKLE_PYTHON" in caplog.records[0].getMessage()
 
 
 def test_asking_for_pepsickle_by_name_fails_when_it_is_missing(monkeypatch):
     _without_pepsickle(monkeypatch)
-    with pytest.raises(ValueError, match=r"--processing-aware-annotation: pepsickle is not installed"):
+    with pytest.raises(ValueError, match=r"--processing-aware-annotation: Pepsickle epitope runtime unavailable"):
         entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
 
 
@@ -378,7 +377,7 @@ def test_processing_aware_prefix_and_override_respect_parsed_value(tmp_path, mon
         entry_point.main(_pipeline_args(
             tmp_path, "--processing-aware", "--output-csv", str(tmp_path / "o.csv")))
     assert exit_info.value.code == 1
-    assert "--processing-aware-annotation: pepsickle is not installed" in capsys.readouterr().err
+    assert "--processing-aware-annotation: Pepsickle epitope runtime unavailable" in capsys.readouterr().err
 
     # Passing --no-processing-aware-annotation afterward disables it; must not fail.
     from vaxrank.cli.arg_parser import parse_vaxrank_args
@@ -389,23 +388,12 @@ def test_processing_aware_prefix_and_override_respect_parsed_value(tmp_path, mon
 
 
 def test_pepsickle_availability_single_source_of_truth_in_processing(monkeypatch):
-    """#783: processing.pepsickle_installed is the shared check for CLI and processing layer."""
+    """#783: a broken override takes precedence over any host installation."""
     from vaxrank import processing
 
     _without_pepsickle(monkeypatch)
-    monkeypatch.delenv("PEPSICKLE_PYTHON", raising=False)
-    monkeypatch.delenv("PEPSICKLE_GB_PYTHON", raising=False)
     assert processing.pepsickle_installed() is False
-    assert entry_point.pepsickle_installed() is False
     assert processing.load_default_processing_predictor() is None
-
-
-def test_installed_pepsickle_runs_the_annotation_silently(monkeypatch, caplog):
-    import importlib.util
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: object())
-    entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
-    assert entry_point.processing_annotation_available() is True
-    assert not caplog.records
 
 
 def test_explicit_pepsickle_request_fails_before_the_pipeline(tmp_path, monkeypatch, capsys):
@@ -419,16 +407,7 @@ def test_explicit_pepsickle_request_fails_before_the_pipeline(tmp_path, monkeypa
         entry_point.main(_pipeline_args(
             tmp_path, "--processing-aware-annotation", "--output-csv", str(tmp_path / "o.csv")))
     assert exit_info.value.code == 1
-    assert "--processing-aware-annotation: pepsickle is not installed" in capsys.readouterr().err
-
-
-def test_pepsickle_in_a_configured_interpreter_counts_as_installed(monkeypatch):
-    _without_pepsickle(monkeypatch)
-    monkeypatch.delenv("PEPSICKLE_PYTHON", raising=False)
-    monkeypatch.delenv("PEPSICKLE_GB_PYTHON", raising=False)
-    assert entry_point.pepsickle_installed() is False
-    monkeypatch.setenv("PEPSICKLE_PYTHON", "/opt/pepsickle-venv/bin/python")
-    assert entry_point.pepsickle_installed() is True
+    assert "--processing-aware-annotation: Pepsickle epitope runtime unavailable" in capsys.readouterr().err
 
 
 def test_testdata_module_answers_version_like_vaxrank(capsys):

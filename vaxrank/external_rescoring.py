@@ -1245,7 +1245,10 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         dataset.selection['external_fragments'] = external_fragments
     dataset.selection['external_policy'] = _MODE_TO_TOPIARY_POLICY[mode]
     frame.attrs['epitope_dataset'] = dataset
-    frame.attrs['saved_evidence_input'] = any(r.dataset is not None for r in reports)
+    # Direct calls build a dataset in memory. Only imported evidence should
+    # suppress default processing, including when mixed with a fresh call.
+    direct_only = all(r.source_format == 'vcf_bam' for r in reports)
+    frame.attrs['saved_evidence_input'] = not direct_only and any(r.dataset is not None for r in reports)
     return updated, frame, scored
 
 

@@ -108,15 +108,6 @@ selection heuristics, not calibrated probabilities of an immune response.
 NetMHCpan's BA and EL ranks describe different trained endpoints
 ([DTU output documentation](https://services.healthtech.dtu.dk/services/NetMHCpan-4.2/)).
 
-Processing annotation still uses mhctools' source-sequence Pepsickle interface,
-which supplies the cleavage profile needed for occurrence-specific annotation.
-It has no allele axis and does not change ranking. Its geometric-mean summary
-is displayed explicitly and is not a calibrated presentation probability.
-Native output retains the source sequence, offset, model/version and boundary
-status for each annotation. Replay restores those records without inference;
-`--processing-aware-annotation` explicitly requests a new annotation pass.
-A sequence endpoint keeps its missing C-boundary score.
-
 Configured candidate and junction models are described through Topiary's public
 `describe_prediction_models` API. The report keeps this configuration separate
 from identities observed in prediction rows: configuring a model is not proof
@@ -127,3 +118,24 @@ External/native replay runs no candidate or junction inference implicitly.
 Select fresh/additive candidate inference or an explicit junction model to
 request it. Direct VCF/BAM runs may reuse their single candidate model for
 junctions; multiple candidate models require an explicit junction choice.
+
+## Pepsickle runtime
+
+[MHCtools](https://openvax.github.io/mhctools/predictors/processing/#pepsickle)
+runs the Pepsickle epitope model in a subprocess. For a separate installation,
+set `PEPSICKLE_PYTHON` to the compatible Python executable or launcher.
+`PEPSICKLE_GB_PYTHON` applies only to the gradient-boosted digestion model.
+Without an override, MHCtools uses the current Python environment.
+
+Fresh VCF/BAM runs check the selected model by default. If the model cannot
+load, Vaxrank logs the reason and skips annotation. When you explicitly request
+`--processing-aware-annotation`, an unavailable model stops the run before ranking.
+Use `--no-processing-aware-annotation` to disable this step.
+
+The native annotation records the worker's package version in `predictor_version`
+and the weight SHA-256 in `model_asset_sha256`. Cleavage audits report the same
+identity in `model.version` and `model_asset_sha256`. Replaying saved evidence
+does not inspect the current installation or fill in missing historical hashes.
+Each annotation applies to one source sequence and offset. A sequence endpoint
+has no C-boundary score. The geometric mean is a review aid and leaves ranking
+unchanged. It has no interpretation as a calibrated presentation probability.

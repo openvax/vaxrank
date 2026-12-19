@@ -1,12 +1,10 @@
 """Effective policies and contextual annotations survive composed CLI replay."""
 
 import json
-import math
 import pytest
 
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_dataset import EpitopeDataset
-from vaxrank.processing_prediction import ProcessingPrediction
 from vaxrank.prediction_policy import retained_processing
 
 from .input_scope_helpers import write_input_manifest
@@ -58,30 +56,24 @@ def test_explicit_junction_endpoint_is_reported_and_replayed_without_inference(t
 
 
 def test_processing_occurrence_evidence_is_retained_without_reinference(tmp_path, monkeypatch):
-    annotations = {}
+    from .test_pepsickle_runtime import install_worker
 
-    def annotate(ranked, predictions, **kwargs):
-        epitope = next(e for e in predictions if e.source_sequence)
-        record = ProcessingPrediction(
-            peptide_sequence=epitope.sequence, source_sequence=epitope.source_sequence,
-            peptide_offset=epitope.offset, predictor_name='pepsickle', predictor_version='test-1',
-            c_term_cleavage_prob=.4, max_internal_cut_prob=.3,
-            processing_score=math.sqrt(.4 * .7))
-        annotations[record.key()] = record
-        return 1, annotations
-
-    monkeypatch.setattr('vaxrank.cli.entry_point.annotate_predictions_with_processing', annotate)
-    # The stub stands in for a working pepsickle, so do not require the real install.
-    monkeypatch.setattr('vaxrank.cli.entry_point.pepsickle_installed', lambda: True)
+    digest = install_worker(tmp_path, monkeypatch)
     source = tmp_path / 'first.tsv'
     run_cli(['--input-manifest', write_input_manifest(tmp_path / 'inputs.json', INPUTS[:1]),
              '--output-epitopes', str(source), '--processing-aware-annotation',
              '--pepsickle-threshold', '0.7'])
     first = EpitopeDataset.load(source)
-    assert retained_processing([first]) == annotations
+    annotations = retained_processing([first])
+    assert annotations
+    assert {(r.predictor_version, r.model_asset_sha256) for r in annotations.values()} == {('9.8.7', digest)}
     stage = first.selection['run_configuration']['effective_predictions']['processing']
     assert stage['configuration']['threshold'] == .7
-    assert stage['coverage'] == dict(annotated_occurrences=1, assessed_c_boundaries=1)
+    assert stage['coverage']['annotated_occurrences'] == len(annotations)
+    assert stage['coverage']['assessed_c_boundaries'] > 0
+    assert stage['models'] == [dict(model='pepsickle', version='9.8.7',
+                                     endpoint='proteasome_cleavage', model_asset_sha256=digest)]
+    monkeypatch.setenv('PEPSICKLE_PYTHON', str(tmp_path / 'missing'))
     monkeypatch.setattr('vaxrank.cli.entry_point.annotate_predictions_with_processing', forbidden)
     output = tmp_path / 'replay.tsv'
     html_path = tmp_path / 'replay.html'
@@ -97,4 +89,4 @@ def test_processing_occurrence_evidence_is_retained_without_reinference(tmp_path
     assert 'Recorded cleavage annotations' in html
     assert 'Disabled for this run; cleavage unassessed' not in html
     assert 'replayed evidence; no new inference' in html
-    assert 'test-1' in html
+    assert '9.8.7' in html
