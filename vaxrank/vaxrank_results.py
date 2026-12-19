@@ -156,6 +156,10 @@ class VaxrankResults(DataclassSerializable):
                 ('rna_vaf', rna_vaf),
             ))
 
+            normal = getattr(isovar_result, "normal_rna", None)
+            if normal is not None:
+                variant_dict.update(normal.to_record())
+
             variant_dict["has_vaccine_peptide"] = bool(
                 self.variant_to_vaccine_peptides_dict.get(variant))
 

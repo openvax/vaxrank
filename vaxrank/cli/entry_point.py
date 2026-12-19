@@ -512,7 +512,7 @@ _MISSING_SENTINEL = object()
 
 _ARG_GROUPS = (
     ("Inputs", (
-        'vcf', 'bam', 'sample_manifest', 'fusions', 'min_fusion_reads', 'fusion_padding',
+        'vcf', 'bam', 'normal_bam', 'normal_cram_reference', 'sample_manifest', 'fusions', 'min_fusion_reads', 'fusion_padding',
         'external_input', 'input_manifest', 'input_isovar', 'input_antigens',
         'external_policy', 'external_prediction_prefix', 'external_peptide_only',
         'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_flank_aa',
@@ -1311,7 +1311,7 @@ def processing_annotation_available():
 # ``--prediction-cache`` accepts either a single file or a partitioned Parquet
 # dataset directory supported by topiary (#783).
 _INPUT_FILE_FLAGS = (
-    'vcf', 'maf', 'bam', 'json_variants', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
+    'vcf', 'maf', 'bam', 'normal_bam', 'normal_cram_reference', 'json_variants', 'germline_vcf', 'genome_fasta', 'mhc_alleles_file',
     'mhc_allele_status', 'selection_overrides', 'clonality_input', 'cn_segments',
     'purity_evidence', 'fusions', 'gene_expression', 'input_antigens',
     'input_isovar', 'input_manifest', 'sample_manifest',
@@ -1816,6 +1816,13 @@ def rna_sample_runs(args):
     samples = getattr(args, 'rna_samples', ())
     if not samples:
         return [args]
+    from isovar import normal_rna_paths
+
+    controls = normal_rna_paths(
+        getattr(args, 'normal_bam', None), getattr(args, 'normal_cram_reference', None),
+        sample_ids=[sample.sample_id for sample in samples],
+        tumor_paths=(lib.path for sample in samples for lib in sample.libraries),
+    )
     template = Namespace(**{k: v for k, v in vars(args).items() if k != 'rna_samples'})
     runs = []
     seen = set()
@@ -1826,6 +1833,7 @@ def rna_sample_runs(args):
         seen.add(sid.casefold())
         run = deepcopy(template)
         select_rna_sample(run, sample)
+        vars(run).update(controls.get(sid, {}))
         if run.output_dir:
             directory = Path(run.output_dir) / sid
             if directory.is_symlink():
@@ -2920,6 +2928,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             from isovar.cli.rna_args import (
                 alignment_file_from_args as isovar_alignment_file_from_args,
                 cram_reference_from_args as isovar_cram_reference_from_args,
+                normal_rna_kwargs_from_args,
             )
 
             variant_genome = (
@@ -2945,6 +2954,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                 filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
                 nc_orf_catalog=nc_orf_catalog_arg,
                 **({"reference_filename": cram_ref} if cram_ref is not None else {}),
+                **normal_rna_kwargs_from_args(args),
                 **_lazy("phasing_parameters_from_args")(args, variants),
                 **isovar_kwargs,
             )

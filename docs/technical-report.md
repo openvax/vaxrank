@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 18, 2026** · **Vaxrank v3.138.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 18, 2026** · **Vaxrank v3.139.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -301,6 +301,7 @@ Tumor RNA read counts also reflect sequencing depth, tumor purity, and transcrip
 Separate from the empirical cohort benchmarks above, Vaxrank's CI test suite enforces deterministic checks on clinical edge cases:
 
 - **CTA admission matrix:** Against [OncoRef](https://github.com/pirl-unc/oncoref) `1.64.1` at a `5.0 TPM` threshold, canonical CTAs at or above 5 TPM (`PRAME`, `MAGEA4`, `CTAG1B`) are admitted; low-expression `PRAME` (`1.0 TPM`), `BIRC5` (normal-tissue expression), and `CTAG2` (somatic leak) are held out for review; and non-CTA genes such as `ALB` are rejected with an error.
+- **Matched-normal RNA**. In direct variant runs, `--normal-bam` records separate Isovar counts for small variants. The control does not contribute to tumor expression, assembly or ranking. The [input guide](isovar-inputs.md#matched-normal-rna-controls) describes pairing and coverage status.
 - **Matched-normal coverage:** Normal DNA with `0/45x` coverage is admitted without warning, underpowered `0/4x` is flagged as low coverage, and `4/50x` alt support is automatically held out.
 - **Longitudinal biopsies:** Persistent targets (`T0=0.88 → T2=0.81`) and adequately powered loss (`0.42 → 0.0` at `60x`) are separated from qualitative detection followed by an underpowered `0/3x` biopsy, which remains unassessed rather than acquiring a cancer cell fraction of `0.0`.
 - **Input validation:** Incompatible CLI combinations (such as requesting sibling epitopes on a `--external-input` export that has no flanking sequence) raise an immediate error, and FASTA construct identifiers omit spaces and parentheses.

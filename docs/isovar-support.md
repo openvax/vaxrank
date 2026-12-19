@@ -1,7 +1,7 @@
 # Isovar support compatibility
 
-Vaxrank requires Isovar 1.120.0 or later, below 2.0, with Topiary 6.9.0 or
-later, ORFdata 0.52.0 or later, and Osteosarc 0.15.6 or later in the 0.15
+Vaxrank requires Isovar 2.9.0 or later, below 3.0, with Topiary 6.17.0 or
+later, ORFdata 0.63.4 or later, and Osteosarc 0.15.6 or later in the 0.15
 series (the pins in `requirements.txt`). Native
 [Isovar inputs](isovar-inputs.md) cover variant/ncORFs, SV ORFs, fusion,
 viral coding, targeted isoforms, ordinary protein-hypothesis exports, and
@@ -85,6 +85,10 @@ records sharing that exact candidate sequence within each
   in-file.
 
 ## Longitudinal support and matched-normal evidence
+
+For direct tumor alignments, [matched-normal RNA controls](isovar-inputs.md#matched-normal-rna-controls)
+add separate per-variant counts to Isovar CSV and saved direct evidence. Only
+tumor libraries contribute to tumor support and ranking.
 
 When multi-library, timepoint-scoped, or CTA-admission inputs are supplied,
 reports include a consolidated **Longitudinal and library support** matrix

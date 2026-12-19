@@ -15,7 +15,8 @@ hitlist>=2.151.0,<3
 pyensembl>=2.45.0,<3.0.0
 # Scoped normal VCFs and exact allele policies for Isovar and the full patient baseline.
 varcode>=15.2.1,<16
-isovar>=2.8.6,<3
+# Matched-normal RNA observations and independent CRAM references.
+isovar>=2.9.0,<3
 mhcgnomes>=3.64.4,<4.0.0
 # 4.8.1 supplies shared --mhc-alleles parsing, CleavageModel.scored_endpoint, and half-life kinds.
 mhctools>=4.8.1,<5.0.0

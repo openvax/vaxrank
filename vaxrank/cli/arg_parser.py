@@ -20,7 +20,9 @@ from importlib.resources import files
 
 import argcomplete
 from isovar.cli import make_isovar_arg_parser
-from isovar.cli.rna_args import enable_multi_bam_args, sample_manifest_from_args
+from isovar.cli.rna_args import (
+    add_normal_rna_args, enable_multi_bam_args, normal_rna_kwargs_from_args, sample_manifest_from_args,
+)
 from mhctools.cli import add_mhc_args
 
 
@@ -133,6 +135,7 @@ def make_vaxrank_arg_parser():
     )
     arg_parser.add_argument('--version', action='version', version='Vaxrank %s' % (__version__,))
     rna_group = enable_multi_bam_args(arg_parser)
+    add_normal_rna_args(arg_parser)
     rna_group.description = (
         "Separate samples get independent rankings under --output-dir/SAMPLE_ID. "
         "Use {sample_id} in explicit output paths and sample-specific --mhc-allele-status files."
@@ -1734,6 +1737,18 @@ def parse_vaxrank_args(args_list):
                     parsed.rna_samples = manifest.samples
                     parsed.bam = None  # No single alignment represents this cohort.
         del parsed.bams
+        controls = normal_rna_kwargs_from_args(parsed)
+        if controls and not getattr(parsed, 'rna_samples', None):
+            if not parsed.bam:
+                raise ValueError("--normal-bam requires tumor --bam or --sample-manifest")
+            from isovar import normal_rna_paths
+
+            sid = parsed.rna_sample_id or "sample"
+            paths = normal_rna_paths(
+                parsed.normal_bam, parsed.normal_cram_reference, sample_ids=[sid],
+                tumor_paths=[parsed.bam] if isinstance(parsed.bam, str) else parsed.bam,
+            )
+            vars(parsed).update(paths[sid])
     return parsed
 
 
