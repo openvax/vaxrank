@@ -446,14 +446,10 @@ def add_output_args(arg_parser):
              "for each predicted MHC ligand (c_term_cleavage_prob, "
              "max_internal_cut_prob, processing_score). On by default except "
              "for native/Topiary inputs, where new inference is opt-in. "
-             "Scores live on a separate ProcessingPrediction record "
-             "joined into the per-epitope report tables at render "
-             "time by (peptide, source, peptide_offset, predictor); see "
-             "vaxrank/processing_prediction.py. Pepsickle runs in an "
-             "isolated subprocess (issue #266) so torch's libomp "
-             "doesn't clash with the parent's pandas / numpy / "
-             "pyarrow OpenMP runtime. Doesn't change vaccine ranking; "
-             "adds info for review.")
+             "MHCtools runs Pepsickle in a subprocess. Set PEPSICKLE_PYTHON "
+             "to select a Python interpreter with the epitope model. An explicit "
+             "request requires an available model. Native annotations retain "
+             "its version and weight SHA-256. Ranking is unchanged.")
     annotation_group.add_argument(
         "--no-processing-aware-annotation",
         dest="processing_aware_annotation",

@@ -659,9 +659,9 @@ def test_dedup_by_content_when_duplicate_objects(monkeypatch):
     captured = {}
     stub = StubPepsickle({source: [0.1] * 14})
 
-    def _capture(pred_list, predictor=None, human_only=False, threshold=0.5):
+    def _capture(pred_list, **kwargs):
         captured['list'] = list(pred_list)
-        return real_annotate(pred_list, predictor=stub)
+        return real_annotate(pred_list, predictor=stub, **kwargs)
 
     monkeypatch.setattr(proc_mod, 'annotate_processing', _capture)
     annotate_predictions_with_processing(ranked, lens_epitopes)

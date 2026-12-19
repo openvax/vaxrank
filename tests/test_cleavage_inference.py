@@ -1,7 +1,6 @@
 """Full-context orchestration with explicit failures and real motif semantics."""
 
 from unittest.mock import patch
-from types import SimpleNamespace
 
 import mhctools
 import pytest
@@ -10,12 +9,11 @@ from mhctools.peptidases import get_cleavage_model
 
 from vaxrank.cleavage_inference import audit_pepsickle_inputs, audit_peptidase_inputs
 
-from .test_cleavage_profile import MODEL
 
-
-def identity():
-    return patch("vaxrank.cleavage_inference._pepsickle_model_identity",
-                 return_value=(MODEL, "a" * 64, ""))
+def identity(error=""):
+    status = mhctools.PepsickleRuntimeStatus(
+        "epitope", None if error else {"package_version": "1.2.3", "weights_sha256": "a" * 64}, error)
+    return patch.object(mhctools, "pepsickle_runtime_status", return_value=status)
 
 
 def test_contexts_deduplicated_without_losing_occurrences_or_source_offsets():
@@ -33,7 +31,7 @@ def test_contexts_deduplicated_without_losing_occurrences_or_source_offsets():
 
 def test_chemistry_and_missing_model_never_enter_sequence_only_backend():
     inputs = [PeptideInput("ACDE", n_term="acetylated"), PeptideInput("ACDE")]
-    with patch("vaxrank.cleavage_inference._pepsickle_model_identity", return_value=(MODEL, "", "")), \
+    with identity("missing"), \
             patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run:
         profiles = audit_pepsickle_inputs(inputs)
     run.assert_not_called()
@@ -75,14 +73,9 @@ def test_canonical_peptidase_chemistry_gate_is_preserved():
     assert p.status == "unassessed" and p.reason_codes
 
 
-def test_unreadable_weights_are_explicit_and_do_not_crash_the_audit(tmp_path):
-    weights = tmp_path / "trained_model_dict.pickle"
-    weights.write_bytes(b"fixture")
-    with patch("vaxrank.cleavage_inference.util.find_spec", return_value=SimpleNamespace(
-            origin=str(tmp_path / "__init__.py"))), \
-            patch("vaxrank.cleavage_inference.metadata.version", return_value="fixture"), \
-            patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run, \
-            patch("pathlib.Path.open", side_effect=PermissionError("weights not readable")):
+def test_unreadable_weights_are_explicit_and_do_not_crash_the_audit():
+    with identity("weights not readable"), \
+            patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run:
         p, = audit_pepsickle_inputs([PeptideInput("ACDE")])
     run.assert_not_called()
     assert p.status == "unassessed" and p.error_message == "weights not readable"
@@ -95,6 +88,6 @@ def test_invalid_model_settings_fail_before_loading_assets(threshold):
 
 
 def test_empty_input_does_not_load_models():
-    with patch("vaxrank.cleavage_inference._pepsickle_model_identity") as identify:
+    with patch.object(mhctools, "pepsickle_runtime_status") as identify:
         assert audit_pepsickle_inputs([]) == ()
     identify.assert_not_called()

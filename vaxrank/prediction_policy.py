@@ -194,6 +194,8 @@ def effective_prediction_configuration(args, ranked, predictions, products, proc
     for prediction in processing.values():
         model = dict(model=prediction.predictor_name, version=prediction.predictor_version,
                      endpoint='proteasome_cleavage')
+        if prediction.model_asset_sha256:
+            model['model_asset_sha256'] = prediction.model_asset_sha256
         if model not in processing_models:
             processing_models.append(model)
     annotation = dict(

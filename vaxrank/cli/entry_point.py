@@ -200,7 +200,7 @@ def maybe_combine_cis_snvs(variants, args):
 def annotate_predictions_with_processing(ranked_vaccine_peptides,
                                          lens_epitopes,
                                          human_only=False,
-                                         threshold=0.5):
+                                         threshold=0.5, *, runtime_status=None):
     """Run pepsickle credibility tagging across all CandidateEpitope records.
     Pulls them from BOTH the ranked-vaccine-peptides intermediate
     (one VP per variant; each VP has its own epitopes) AND the
@@ -253,7 +253,7 @@ def annotate_predictions_with_processing(ranked_vaccine_peptides,
     if not all_epitopes:
         return 0, {}
     return annotate_processing(
-        all_epitopes, human_only=human_only, threshold=threshold)
+        all_epitopes, human_only=human_only, threshold=threshold, runtime_status=runtime_status)
 
 
 _DEFAULT_VACCINE_TYPES = list(known_modalities())
@@ -1250,12 +1250,6 @@ def warn_if_no_vaccine_peptides(patient_info):
         loaded, coding, rna, hint)
 
 
-def pepsickle_installed():
-    """Single source of truth lives in ``vaxrank.processing`` (#783)."""
-    from ..processing import pepsickle_installed as _pepsickle_installed
-    return _pepsickle_installed()
-
-
 def _explicit_processing_aware_requested(args_or_list):
     """Return True when ``--processing-aware-annotation`` was explicitly enabled.
 
@@ -1282,27 +1276,17 @@ def _explicit_processing_aware_requested(args_or_list):
 
 
 def require_pepsickle_if_requested(args_or_list):
-    """Fail in the first second if ``--processing-aware-annotation`` was explicitly enabled
-    but pepsickle is not installed (openvax/vaxrank#770, #783).
-
-    The flag defaults on, so a missing optional install must not fail by default;
-    that case is handled, with one INFO line, where annotation would actually run.
-    """
-    if _explicit_processing_aware_requested(args_or_list) and not pepsickle_installed():
-        raise ValueError(
-            "--processing-aware-annotation: pepsickle is not installed. "
-            "Install it with `pip install mhctools[pepsickle]` or drop the flag.")
-
-
-def processing_annotation_available():
-    """Whether annotation can run now; say once, at INFO, when it cannot."""
-    if pepsickle_installed():
-        return True
-    logger.info(
-        "pepsickle is not installed, so proteasome-cleavage annotation is skipped. "
-        "Install `mhctools[pepsickle]` to enable it, or pass "
-        "--no-processing-aware-annotation to silence this message.")
-    return False
+    """Check explicit requests before the pipeline and reuse the worker identity."""
+    if not _explicit_processing_aware_requested(args_or_list):
+        return None
+    from mhctools import pepsickle_runtime_status
+    human_only = ('--pepsickle-human-only' in args_or_list if isinstance(args_or_list, (list, tuple))
+                  else getattr(args_or_list, 'pepsickle_human_only', False))
+    status = pepsickle_runtime_status("epitope", human_only=human_only)
+    if not status.available:
+        raise ValueError("--processing-aware-annotation: Pepsickle epitope runtime unavailable. "
+                         + status.detail)
+    return status
 
 
 # Input flags whose value is a local file, a directory, or either.
@@ -2035,9 +2019,8 @@ def _run_parsed_cli(args, args_list):
         getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     ):
         _lazy("validate_allele_arguments")(args)
-    # Decide now, not after the pipeline, so an explicit request for a missing
-    # optional install fails in the first second.
-    require_pepsickle_if_requested(args)
+    # Probe explicitly requested models before the expensive input stage.
+    processing_runtime = require_pepsickle_if_requested(args)
     confirm_output_dir_overwrite(args)
 
     # Every producer enters the same evidence scoring, selection and output
@@ -2115,11 +2098,11 @@ def _run_parsed_cli(args, args_list):
     from ..input_scope import validate_processing_host
     validate_processing_host(args, [getattr(source, 'genome', None)
                                     for source, _ in ranked_variants_with_vaccine_peptides])
-    if getattr(args, 'processing_aware_annotation', True) and processing_annotation_available():
+    if getattr(args, 'processing_aware_annotation', True):
         _, processing_predictions_by_key = annotate_predictions_with_processing(
             ranked_variants_with_vaccine_peptides, predictions,
             human_only=getattr(args, 'pepsickle_human_only', False),
-            threshold=getattr(args, 'pepsickle_threshold', 0.5))
+            threshold=getattr(args, 'pepsickle_threshold', 0.5), runtime_status=processing_runtime)
 
     # Cross-species MHC allele status / expression masking (#921, #932, #935)
     mhc_status_audit = None
