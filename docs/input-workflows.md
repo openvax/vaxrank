@@ -97,9 +97,10 @@ columns with these names are checked on every row, including LENS assembly
 markers; manifest values cannot override conflicts. An `mhc_alleles` table cell
 uses a JSON list. Conflicts fail before models or exports run.
 
-Report alleles may cover a subset of the declared genotype. MHCgnomes normalizes
-alleles; Vaxrank rejects reported alleles outside that set and does not infer a
-genotype from report coverage.
+Report alleles may cover a subset of the declared genotype. Vaxrank uses
+[MHCgnomes](https://github.com/openvax/mhcgnomes) to normalize allele names and
+rejects reported alleles outside that set. Inferred coverage cannot satisfy
+the typing requirement for combining reports.
 
 ## Rank using original predictions
 
@@ -108,14 +109,29 @@ vaxrank --input-manifest inputs.yaml --external-policy keep \
   --output-csv original-ranked.csv --output-input-predictions originals.tsv
 ```
 
-`input` is the default. It applies Vaxrank's filters and scoring to saved
+`keep` is the default. It applies Vaxrank's filters and scoring to saved
 measurements, retaining both pooled `rank` and within-source `source_rank`.
 Different models are not automatically calibrated. CSV and
 `--output-neoepitope-report report.xlsx` contain per-peptide/allele results.
 
-Saved-report-only runs need no predictor or prediction allele flags. New
-`antigens` or `cta_expression` entries still require a predictor and host
-annotation; only those entries receive new predictions.
+For saved reports, `--mhc-alleles` or `--mhc-alleles-file` can declare patient
+typing without running a predictor. The declaration must agree with typing in
+the manifest and reports. New `antigens` or `cta_expression` entries still
+require a predictor and host annotation.
+
+### Credit peptide-level evidence to alleles
+
+With `--allele-free-evidence all` (default), a processing score can contribute
+to every declared allele. Without typing, each peptide occurrence keeps its
+reported alleles. An occurrence with no pairing can use the alleles observed
+elsewhere in that report before filtering. Vaxrank marks inferred typing in
+the patient record and keeps broadcast credits separate from measured pairs.
+
+`from_input` credits only reported pairs. `selected` takes the highest-ranked
+allele and `top:N` takes up to N. With one rankable allele, `top:3` credits
+just that allele. With none, both ranking modes fall back to `all`.
+`--allele-selection-axis auto` uses the prediction kind with more finite
+allele values, preferring presentation over affinity on ties.
 
 Choose ranking signals with the Topiary DSL:
 

@@ -648,11 +648,20 @@ def _validate_report_scopes(reports, *, genome=None, alleles=()):
 
 def _observed_alleles(report):
     from topiary import is_stated
-    alleles = {a for e in report.epitopes for a in e.patient_alleles}
+    from .allele_evidence import ALLELE_SOURCE_BROADCAST
+
+    alleles = set()
     for epitope in report.epitopes:
+        # Saved candidates include credited score groups in patient_alleles.
+        # Only source pairs and actual predictions establish observations.
+        broadcast = {a.allele for a in epitope.allele_attributions
+                     if a.source == ALLELE_SOURCE_BROADCAST}
+        alleles.update(set(epitope.patient_alleles) - broadcast)
         for peptide in (epitope, *epitope.comparators.values()):
             alleles.update(p.allele for p in peptide.predictions_flat() if p.allele)
     if report.dataset is not None:
+        for source in report.dataset.provenance:
+            alleles.update(source.observed_mhc_alleles)
         frame = report.dataset.result.long_df
         for column in ('candidate_allele', 'allele'):
             if column in frame:
@@ -661,6 +670,7 @@ def _observed_alleles(report):
 
 
 def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, alleles=(),
+                 declared_alleles=(),
                  antigen_predictor_factory=None, antigen_alleles=(), epitope_config=None,
                  prepared_reports=(), cta_admission_writer=None, host_reference=None,
                  isovar_sources=None, patient_backgrounds=None, validation_provenance=(),
@@ -676,6 +686,8 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
     from .cta_input import CTAExpressionSource, predict_cta_source
     from .input_scope import InputScope, with_species_declarations
     from .host_reference import combine_host_references
+    typing = (InputScope(mhc_alleles=normalize_alleles(declared_alleles, "Patient typing"))
+              if declared_alleles else None)
     inputs = list(inputs)
     if patient_backgrounds and not any(fmt in ('antigens', 'isovar') for fmt, _ in inputs):
         raise ValueError('Patient-background pairs require new Isovar antigen inputs; '
@@ -821,6 +833,8 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
         # Legacy native readers reconstruct their table from candidate payloads.
         # Capture explicit table declarations before that adaptation drops them.
         report, (producer_scope, producer_declarations) = preloaded[input_index]
+        if typing is not None:
+            producer_scope = combine_scopes(producer_scope, typing, str(path))
         if report.dataset is not None and report.dataset.provenance:
             declared = combine_scopes(producer_scope, scope_from_mapping(scope_declarations, str(path)), str(path))
             stored = [
@@ -1035,9 +1049,10 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         raise ValueError('Antigen sequence inputs require input prediction mode')
     reports = read_reports(
         inputs, scopes=scopes, manifest_path=manifest_path, genome=genome, alleles=alleles,
+        declared_alleles=alleles if mode == "input" else (),
         antigen_predictor_factory=antigen_predictor_factory, antigen_alleles=antigen_alleles,
         epitope_config=epitope_config, prepared_reports=prepared_reports, host_reference=host_reference)
-    _validate_report_scopes(reports, genome=genome, alleles=alleles)
+    scope = _validate_report_scopes(reports, genome=genome, alleles=alleles)
     epitope_config = report_config(reports, epitope_config)
     policy_evaluations = []
     original = [e for report in reports for e in report.epitopes]
@@ -1088,6 +1103,8 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                 candidates = [e for e in report.epitopes if e.prediction_group_source in identities]
                 scored.extend(attach_per_allele_scores(
                     candidates, epitope_config, topiary_df=source_frame,
+                    genotype=scope.mhc_alleles or (),
+                    inferred=report.input_provenance.observed_mhc_alleles,
                     policy_evaluations=policy_evaluations))
     else:
         if any(r.dataset is not None for r in reports):
@@ -1326,11 +1343,11 @@ def load_unified_external(args, epitope_config, options, genome):
             "Add --external-policy rescore or augment to run it, or drop --mhc-predictor.")
     elif not direct and not cta and not antigens and (getattr(args, 'mhc_alleles', None)
                          or getattr(args, 'mhc_alleles_file', None)):
-        raise ValueError(
-            "Keep prediction policy uses the alleles recorded in each report. "
-            "Remove --mhc-alleles/--mhc-alleles-file, or use "
-            "--external-policy rescore with --mhc-predictor to predict "
-            "for an explicit HLA set.")
+        from mhctools.cli import mhc_alleles_from_args
+        from .allele_validation import validate_allele_arguments
+
+        validate_allele_arguments(args)
+        alleles = normalize_alleles(mhc_alleles_from_args(args), "Patient typing")
     from .cta_input import write_cta_admissions
     from .config.loader import load_vaxrank_config
     validation_provenance = ()
@@ -1342,6 +1359,7 @@ def load_unified_external(args, epitope_config, options, genome):
     loaded_reports = read_reports(
         [(fmt, path) for fmt, path, _ in specs],
         scopes=[scope for _, _, scope in specs],
+        declared_alleles=alleles if mode == "input" else (),
         manifest_path=getattr(args, 'input_manifest', None), genome=genome,
         antigen_predictor_factory=antigen_predictor_factory, antigen_alleles=antigen_alleles,
         epitope_config=epitope_config,

@@ -59,6 +59,126 @@ FRAME_SHAPES = [
 
 
 @pytest.mark.parametrize("identity_column,group_columns", FRAME_SHAPES)
+def test_top_three_never_pads_a_partial_ranking(identity_column, group_columns):
+    frame = _frame(identity_column)
+    frame.loc[frame.allele == B, "value"] = float("inf")
+    typing = (A, B, "HLA-C*07:02")
+    policy = AllelePolicy.parse("top:3")
+    [credits] = attribute_frame(
+        frame, policy, genotype_for=lambda key: typing, group_columns=group_columns).values()
+    assert [(c.allele, c.rank_position, c.source) for c in credits] == [(A, 1, ALLELE_SOURCE_SELECTED)]
+
+    frame.loc[frame.allele == A, "value"] = None
+    [credits] = attribute_frame(
+        frame, policy, genotype_for=lambda key: typing, group_columns=group_columns).values()
+    assert [c.allele for c in credits] == list(typing)
+    assert credits[-1].source == ALLELE_SOURCE_BROADCAST
+    assert all(c.rank_position is None for c in credits)
+
+
+def test_unpaired_occurrence_uses_report_inference_before_frame_fallback():
+    frame = _frame("prediction_id")
+    frame.loc[frame.allele == "", "prediction_id"] = "unpaired"
+    options = dict(group_columns=PREDICTION_GROUP_COLUMNS)
+    [credits] = attribute_frame(
+        frame, AllelePolicy.parse("all"), inferred=(B,), **options).values()
+    assert [(a.allele, a.source) for a in credits] == [(B, ALLELE_SOURCE_BROADCAST)]
+    [credits] = attribute_frame(frame, AllelePolicy.parse("all"), **options).values()
+    assert [a.allele for a in credits] == [A, B]
+    assert not attribute_frame(frame, AllelePolicy.parse("from_input"), inferred=(B,), **options)
+    frame["sample_name"] = ["first", "first", "second"]
+    assert not attribute_frame(frame, AllelePolicy.parse("all"), **options)
+
+
+def test_from_input_does_not_project_unpaired_scores_onto_known_typing():
+    from mhctools import Prediction
+    from vaxrank.candidate_epitope import CandidateEpitope
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_dsl import attach_per_allele_scores
+
+    measurement = Prediction(kind="antigen_processing", peptide="SIINFEKL", allele="",
+                             predictor_name="mhcflurry", predictor_version="2.1.1", score=0.8)
+    ep = CandidateEpitope(sequence="SIINFEKL", patient_alleles=(A, B), predictions=(measurement,))
+    cfg = EpitopeConfig(allele_free_evidence="from_input",
+                        score_expr="peptide_view(processing[mhcflurry].score)")
+    [scored] = attach_per_allele_scores([ep], cfg)
+    assert not scored.allele_attributions
+    assert not scored.per_allele_scores
+    assert scored.predictions_flat() == (measurement,)
+
+
+def test_from_input_retains_a_processing_only_pair_from_lens(tmp_path):
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_io import read_lens_report
+    from vaxrank.external_rescoring import prepare_reports
+
+    path = tmp_path / "processing.tsv"
+    path.write_text(
+        "peptide\tallele\tpep_context\tmhcflurry_2.1.1.aff\tmhcflurry_2.1.1.proc_score\n"
+        "SIINFEKL\tHLA-A02:01\tXXSIINFEKLXX\t\t0.8\n")
+    cfg = EpitopeConfig(allele_free_evidence="from_input",
+                        score_expr="peptide_view(processing[mhcflurry].score)")
+    [direct] = read_lens_report(path, epitope_config=cfg).epitopes
+    _, _, [prepared] = prepare_reports([("lens", str(path))], cfg, alleles=(A, B))
+    for ep in (direct, prepared):
+        assert ep.per_allele_scores == {A: 0.8}
+        assert [(a.allele, a.source) for a in ep.allele_attributions] == [(A, ALLELE_SOURCE_FROM_INPUT)]
+
+
+def test_native_partial_panel_scores_preserve_a_single_processing_measurement():
+    from unittest.mock import patch
+    from mhctools import RandomBindingPredictor
+    from topiary import TopiaryPredictor
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.epitope_logic import score_prediction_frame, assemble_candidate_epitopes
+    from vaxrank.vaccine_antigen import (
+        VaccineAntigen, TargetableMask, AminoAcidInterval, TumorSpecificityAttestation)
+
+    frame = _frame("source_sequence_name")
+    frame = frame[frame.allele != B].copy()
+    frame["peptide_length"] = 8
+    frame.loc[frame.allele == A, "score"] = 0.7
+    antigen = VaccineAntigen(
+        kind="mutation", amino_acids="SIINFEKL",
+        targetable_mask=TargetableMask(intervals=(AminoAcidInterval(start=0, end=8),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status="admitted", evidence_kind="somatic", evidence_source="test", rationale_code="test"))
+    predictor = TopiaryPredictor(models=[RandomBindingPredictor(alleles=[A, B])])
+    cfg = EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)")
+    with patch("vaxrank.epitope_logic.ReferenceProteome"):
+        scored = score_prediction_frame(frame, topiary_predictor=predictor,
+                                        antigen=antigen, source_name="s", epitope_config=cfg)
+        [ep] = assemble_candidate_epitopes(scored, {}, topiary_predictor=predictor, epitope_config=cfg)
+    assert ep.per_allele_scores == {A: 0.8, B: 0.8}
+    assert ep.allele_attributions[1].source == ALLELE_SOURCE_BROADCAST
+    assert sorted((p.kind, p.allele) for p in ep.predictions_flat()) == [
+        ("antigen_processing", ""), ("pMHC_affinity", A)]
+
+
+@pytest.mark.parametrize("policy,expected", [
+    ("all", [A, B]), ("selected", [A]), ("top:3", [A]), ("from_input", [A]),
+])
+def test_declared_typing_credits_only_eligible_peptide_evidence(tmp_path, policy, expected):
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.external_rescoring import prepare_reports
+
+    path = tmp_path / "one.tsv"
+    path.write_text(
+        "peptide\tallele\tpep_context\tmhcflurry_2.1.1.aff\tmhcflurry_2.1.1.proc_score\n"
+        "SIINFEKL\tHLA-A02:01\tXXSIINFEKLXX\t50\t0.8\n")
+    cfg = EpitopeConfig(allele_free_evidence=policy,
+                        score_expr="peptide_view(processing[mhcflurry].score)")
+    [report], _, [ep] = prepare_reports(
+        [("lens", str(path))], cfg, scopes=[{"mhc_alleles": [A, B]}])
+    assert report.input_provenance.observed_mhc_alleles == (A,)
+    assert [a.allele for a in ep.allele_attributions] == expected
+    assert {a: s for a, s in ep.per_allele_scores.items() if s} == {a: 0.8 for a in expected}
+    assert {p.allele for p in ep.predictions_flat() if p.allele} == {A}
+    if policy == "all":
+        assert ep.allele_attributions[1].source == ALLELE_SOURCE_BROADCAST
+
+
+@pytest.mark.parametrize("identity_column,group_columns", FRAME_SHAPES)
 @pytest.mark.parametrize("policy_text,expected", [
     ("all", [A, B]),
     ("selected", [A]),
@@ -456,12 +576,16 @@ def test_a_narrowing_policy_changes_the_scores(tmp_path, policy_text,
         "SIINFEKL\tHLA-A02:01\tXXSIINFEKLXX\t50\t0.8\n"
         "SIINFEKL\tHLA-B07:02\tXXSIINFEKLXX\t900\t0.8\n")
 
-    [scored] = read_lens_report(
-        source,
-        epitope_config=EpitopeConfig(
-            allele_free_evidence=policy_text,
-            score_expr="peptide_view(processing[mhcflurry].score)")).epitopes
+    from vaxrank.epitope_io import write_neoepitope_report
+
+    cfg = EpitopeConfig(allele_free_evidence=policy_text,
+                        score_expr="peptide_view(processing[mhcflurry].score)")
+    report = read_lens_report(source, epitope_config=cfg)
+    [scored] = report.epitopes
 
     # A*02:01 is the better binder, so it is the one 'selected' credits.
     assert scored.per_allele_scores[A] == pytest.approx(0.8)
     assert scored.per_allele_scores[B] == pytest.approx(expected_b)
+    output = tmp_path / "scores.csv"
+    write_neoepitope_report(report.report_df, [scored], epitope_config=cfg, csv_report_path=output)
+    assert pd.read_csv(output).set_index("Allele").vaxrank_score.to_dict() == scored.per_allele_scores

@@ -74,19 +74,18 @@ def add_epitope_prediction_args(arg_parser : argparse.ArgumentParser):
         "--allele-free-evidence",
         default=None,
         metavar="POLICY",
-        help="How peptide-level evidence (antigen processing, proteasomal "
-             "cleavage) is credited to MHC alleles: 'all' (default, every "
-             "genotype allele), 'selected' (the best-ranked allele, "
-             "falling back to the whole genotype when there is nothing to "
-             "rank on), 'top:N', or 'from_input' (only pairings the source "
-             "file already carried).")
+        help="Credit peptide-level evidence to 'all' eligible alleles (default), "
+             "the best ('selected'), up to N rankable alleles ('top:N'), or "
+             "only reported pairs ('from_input'). Both ranking modes use all "
+             "eligible alleles if none can be ranked. With --external-policy keep, "
+             "--mhc-alleles or --mhc-alleles-file declares patient typing.")
     allele_evidence_args.add_argument(
         "--allele-selection-axis",
         default=None,
         metavar="KIND",
         help="Which prediction kind ranks alleles for 'selected' / 'top:N'. "
-             "'auto' (default) prefers pMHC_presentation when the input "
-             "carries it, else pMHC_affinity.")
+             "'auto' (default) uses the better-covered of pMHC_presentation "
+             "and pMHC_affinity, preferring presentation on ties.")
 
     default_method_args = arg_parser.add_argument_group(
         "Default predictor methods (for unqualified DSL references)")

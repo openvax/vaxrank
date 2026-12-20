@@ -1224,7 +1224,8 @@ def read_lens_report(path, epitope_config=None, *, score_epitopes=True):
     report_df.attrs["topiary_df"] = scoring_df
     if score_epitopes:
         epitopes = attach_per_allele_scores(
-            epitopes, epitope_config, topiary_df=scoring_df)
+            epitopes, epitope_config, topiary_df=scoring_df,
+            reported_pairs={e.prediction_group_key: e.patient_alleles for e in epitopes})
     report_df = annotate_credited_alleles(report_df, epitopes)
     logger.info(
         "Loaded %d epitope(s) (%d row(s) × %d predictor(s)) from %s",

@@ -24,7 +24,7 @@ from topiary import TopiaryPredictor
 from topiary.ranking import EvalContext, apply_filter
 
 from .epitope_config import EpitopeConfig
-from .allele_evidence import apply_attribution, attribute_frame
+from .allele_evidence import apply_attribution, attribute_frame, is_peptide_level_kind
 from .epitope_dsl import (
     build_filter_node, build_score_node, prediction_group_columns,
 )
@@ -350,7 +350,7 @@ def score_prediction_frame(
     if predictions_df.empty:
         return None
 
-    from .allele_validation import validate_prediction_frame
+    from .allele_validation import parse_prediction_allele, validate_prediction_frame
 
     validate_prediction_frame(
         predictions_df,
@@ -394,14 +394,18 @@ def score_prediction_frame(
     # lives at the frame layer rather than on CandidateEpitope, where it
     # applied to LENS runs and silently did nothing here (#349).
     #
-    # No genotype is passed. This pipeline predicts every peptide against
-    # the patient's full typing, so the alleles the frame already names for
-    # a peptide *are* the genotype; deriving it from the rows avoids
-    # threading a second, possibly disagreeing, copy through.
+    # A predictor can return partial coverage. Use its configured panel
+    # even when a particular peptide has fewer allele-specific results.
+    genotype = tuple(sorted({
+        parse_prediction_allele(allele)
+        for model in getattr(topiary_predictor, "models", ()) or ()
+        for allele in getattr(model, "alleles", ()) or () if allele
+    }))
     policy = epitope_config.allele_policy
     allele_attributions = attribute_frame(
         predictions_df,
         policy,
+        genotype=genotype,
         default_methods=default_methods,
         group_columns=prediction_group_columns(predictions_df),
     )
@@ -411,6 +415,8 @@ def score_prediction_frame(
         policy,
         group_columns=prediction_group_columns(predictions_df),
     )
+    if predictions_df.empty:
+        return None
 
     filter_node = (
         build_filter_node(epitope_config)
@@ -669,6 +675,7 @@ def assemble_candidate_epitopes(
                 )
 
     rows = []
+    peptide_evidence = {}
     num_total = 0
     num_occurs_in_reference = 0
     num_low_scoring = 0
@@ -719,13 +726,24 @@ def assemble_candidate_epitopes(
                 group_key[-1]
             ]["baseline"]
 
+        # Projected groups carry distinct scores but share one original
+        # peptide measurement. Preserve that measurement (and WT lookup)
+        # with a blank allele, even if filtering removed the first group.
+        score_allele = row["allele"]
+        keep_observation = True
+        if (score_allele and group_key[:-1] in scored.allele_attributions
+                and is_peptide_level_kind(row.get("kind"))):
+            origin = (*group_key[:-1], row["kind"], row.get("prediction_method_name"),
+                      row.get("predictor_version"))
+            keep_observation = peptide_evidence.setdefault(origin, score_allele) == score_allele
+            row = {**row, "allele": ""}
         percentile_rank = finite_prediction_value(row.get("percentile_rank"))
 
         # Resolve WT comparator only when the peptide overlaps the
         # mutation — non-overlapping peptides aren't neoepitopes and
         # don't get a meaningful WT pair.
         wt_pred = None
-        if overlaps_mutation:
+        if overlaps_mutation and keep_observation:
             wt_key = (
                 peptide,
                 row["allele"],
@@ -786,7 +804,7 @@ def assemble_candidate_epitopes(
                 score=prediction_score,
                 percentile_rank=percentile_rank,
             )
-            if prediction_value is not None or prediction_score is not None
+            if keep_observation and (prediction_value is not None or prediction_score is not None)
             else None
         )
         rows.append(
@@ -819,10 +837,10 @@ def assemble_candidate_epitopes(
                 # truth — VaccinePeptide reads it directly and never
                 # recomputes from ic50 / percentile_rank.
                 "allele_score": epitope_score,
-                "per_allele_scores": {row["allele"]: epitope_score}
-                if row["allele"]
+                "per_allele_scores": {score_allele: epitope_score}
+                if score_allele
                 else {},
-                "patient_alleles": (row["allele"],) if row["allele"] else (),
+                "patient_alleles": (score_allele,) if score_allele else (),
             }
         )
 

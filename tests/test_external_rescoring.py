@@ -226,24 +226,80 @@ def test_single_input_alias_has_the_same_scores_provenance_and_constructs(fmt, p
     assert alias[3].mhc_alleles == repeated[3].mhc_alleles
 
 
+@pytest.fixture
+def partial_lens_report(tmp_path):
+    frame = pd.read_csv(INPUTS[0][1], sep="\t").iloc[:1].copy()
+    frame["mhcflurry_2.1.1.proc_score"] = 0.8
+    report = tmp_path / "lens.tsv"
+    frame.to_csv(report, sep="\t", index=False)
+    return report
+
+
+@pytest.mark.parametrize("use_file", [False, True])
+def test_keep_policy_uses_patient_typing_without_changing_raw_predictions(
+        tmp_path, partial_lens_report, use_file):
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+
+    cli = ["--external-input", "lens=" + str(partial_lens_report)]
+    if use_file:
+        typing = tmp_path / "typing.txt"
+        typing.write_text("A0201\nB0702\n")
+        cli.extend(["--mhc-alleles-file", str(typing)])
+    else:
+        cli.extend(["--mhc-alleles", "A0201,B0702"])
+    _, _, [ep], patient, _ = load_external_ranked(
+        parse_vaxrank_args(cli),
+        epitope_config=EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)"))
+    assert patient.mhc_alleles == ALLELES
+    assert patient.input_provenance[0].observed_mhc_alleles == (ALLELES[0],)
+    assert ep.per_allele_scores == dict.fromkeys(ALLELES, 0.8)
+    assert {p.allele for p in ep.predictions_flat() if p.allele} == {ALLELES[0]}
+
+
+def test_native_replay_does_not_turn_a_broadcast_into_an_observed_allele(
+        tmp_path, partial_lens_report):
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+    from vaxrank.cli.entry_point import main
+
+    native = tmp_path / "native.tsv"
+    expr = "peptide_view(processing[mhcflurry].score)"
+    main(["--external-input", "lens=" + str(partial_lens_report), "--mhc-alleles", "A0201,B0702",
+          "--config-text", "epitopes.score_expr=" + expr, "--output-epitopes", str(native),
+          "--no-processing-aware-annotation"])
+    args = parse_vaxrank_args(["--external-input", "epitopes=" + str(native)])
+    _, _, [ep], patient, _ = load_external_ranked(args, epitope_config=EpitopeConfig(score_expr=expr))
+    assert patient.mhc_alleles == ALLELES
+    assert patient.input_provenance[0].observed_mhc_alleles == (ALLELES[0],)
+    assert ep.input_provenance.observed_mhc_alleles == (ALLELES[0],)
+    assert ep.per_allele_scores == dict.fromkeys(ALLELES, 0.8)
+    assert [(a.allele, a.source) for a in ep.allele_attributions] == [
+        (ALLELES[0], "from_input"), (ALLELES[1], "broadcast")]
+
+
+def test_keep_policy_rejects_conflicting_typing_before_export(tmp_path):
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+
+    output = tmp_path / "originals.tsv"
+    args = parse_vaxrank_args(["--external-input", INPUTS[0][1], "--mhc-alleles", "A0101",
+                               "--output-input-predictions", str(output)])
+    with pytest.raises(ValueError, match="reported alleles outside declared"):
+        load_external_ranked(args)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize('source', [
     ['--external-input', 'lens=missing.tsv'],
     ['--external-input', 'pvacseq=missing.tsv'],
     ['--external-input', 'topiary=missing.tsv'],
 ])
-@pytest.mark.parametrize('extra', [
-    ['--mhc-predictor', 'random'],
-    ['--mhc-alleles', 'HLA-A*01:01'],
-    ['--mhc-alleles-file', 'missing-alleles.txt'],
-])
 @pytest.mark.parametrize("export_originals", [False, True])
-def test_input_mode_rejects_ignored_options_before_reading_or_exporting(
-        source, extra, export_originals, tmp_path):
+def test_input_mode_rejects_unused_predictor_before_reading_or_exporting(
+        source, export_originals, tmp_path):
     from vaxrank.cli.arg_parser import parse_vaxrank_args
 
     output = tmp_path / 'originals.tsv'
     export_args = ['--output-input-predictions', str(output)] if export_originals else []
-    args = parse_vaxrank_args(source + extra + export_args)
+    args = parse_vaxrank_args(source + ['--mhc-predictor', 'random'] + export_args)
     with pytest.raises(ValueError, match='--external-policy rescore'):
         load_external_ranked(args)
     assert not output.exists()
