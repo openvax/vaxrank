@@ -1,16 +1,8 @@
 # Shared fixture mechanics
 
-Acquisition, original-record selection, transport, and integrity mechanics
-come from Osteosarc (migrated at 0.2.3). Since 3.26, Vaxrank's Sid reads come
-from openvax-v1, the OpenVax libraries' shared Sid test data published by
-osteosarc 0.11 ([iskandr/osteosarc#56](https://github.com/iskandr/osteosarc/issues/56)),
-and Vaxrank no longer acquires or packages reads itself. Keep the reviewed
-recipe format, source/correction/reference pins, data bytes and scientific
-expectations unchanged.
-
-`vaxrank.testdata.sid` selects each cohort's historical records by exact
-digest and multiplicity from its openvax-v1 member, then writes them with the
-reviewed header and order, so the regressions run on unchanged inputs. This
-consumer uses published Osteosarc 0.14.x and Topiary releases. See
-[TEST_DATA.md](../TEST_DATA.md) and osteosarc's
-[shared test data](https://iskandr.github.io/osteosarc/test-data/#shared-test-data-openvax-v1).
+Vaxrank started using the shared Sid reads in 3.26. The current recipe
+pins the `openvax-v3` manifest from [Osteosarc](https://github.com/iskandr/osteosarc/issues/121).
+The package contains no Sid reads. Every cohort retains its reviewed record
+digests, order and multiplicity. The retrieval files have Vaxrank-specific
+names. Their parent members remain identifiable in the export manifest.
+See [TEST_DATA.md](../TEST_DATA.md) for offline validation and migration.

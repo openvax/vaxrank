@@ -44,14 +44,17 @@ def test_test_data_has_only_the_explicit_required_read_records(tmp_path):
     assert all(s["identity"]["url"] == url for url, s in provenance["sources"].items())
     assert len(provenance["cohorts"]) == len(plan["cohorts"]) == 67
     assert sum(len(c["records"]) for c in plan["cohorts"]) == 1840
-    read_files = {c["path"] for c in plan["cohorts"]}
-    read_files |= {c["path"] + ".bai" for c in plan["cohorts"] if c["format"] == "bam"}
+    built = {c["member"]: c for c in provenance["cohorts"]}
+    assert set(built) == {"vaxrank/" + c["path"] for c in plan["cohorts"]}
+    read_files = {c["path"] for c in built.values()}
+    read_files |= {c["path"] + ".bai" for c in built.values() if c["format"] == "bam"}
     observed_files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
                       and p.name.endswith((".bam", ".bai", ".cram", ".crai", ".sam", ".sam.gz",
                                            ".fastq", ".fastq.gz", ".fq", ".fq.gz", ".input.json.gz"))}
     assert observed_files == read_files
     for cohort in plan["cohorts"]:
-        path = root / cohort["path"]
+        local = built["vaxrank/" + cohort["path"]]
+        path = root / local["path"]
         if cohort["format"] == "bam":
             with sid_reads(cohort["path"]).open() as bam:
                 assert bam.check_index()
@@ -70,10 +73,10 @@ def test_test_data_has_only_the_explicit_required_read_records(tmp_path):
         assert actual == cohort["records"], cohort["path"]
     # Only indexed-retrieval smoke cases were reduced to one template. The
     # full reviewed context/ranking cohorts remain separately selected.
-    shared = json.loads((root / "osteosarc/shared-v1/manifest.json").read_text())
+    shared = json.loads((root / "osteosarc/vaxrank-retrieval-v1/manifest.json").read_text())
     assert len(shared["cases"]) == 49 and shared["original_vaccine_loci"] == 44
     for case in shared["cases"]:
-        with sid_reads("osteosarc/shared-v1/" + case["bam"]).open() as bam:
+        with sid_reads("osteosarc/vaxrank-retrieval-v1/" + case["bam"]).open() as bam:
             assert len({(r.get_tag("RG") if r.has_tag("RG") else "", r.query_name) for r in bam}) == 1
 
 
@@ -145,7 +148,7 @@ def test_packaged_cohorts_are_their_openvax_v3_members(monkeypatch):
     cohorts = json.loads((root / "provenance.json").read_text())["cohorts"]
     # A fusion's SAM lines sit inside its JSON document, not in a read file.
     fixtures = {
-        "vaxrank/" + cohort["path"]: (
+        cohort["member"]: (
             {"json": cohort["path"], "pointer": "/original_records"}
             if cohort["format"] == "fusion" else cohort["path"])
         for cohort in cohorts
@@ -159,6 +162,15 @@ def test_build_refuses_a_nonempty_destination(tmp_path):
     with pytest.raises(ValueError, match="must be empty"):
         build_sid_test_data(tmp_path)
     assert [p.name for p in tmp_path.iterdir()] == ["existing"]
+
+
+def test_wrong_parent_manifest_fails_before_materializing(tmp_path, monkeypatch):
+    import vaxrank.testdata.sid as sid
+
+    monkeypatch.setattr(sid, "published", lambda name: {"manifest_sha256": "a" * 64})
+    with pytest.raises(ValueError, match="does not match the published"):
+        build_sid_test_data(tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def test_exact_selection_preserves_duplicates_and_float_bits(tmp_path):

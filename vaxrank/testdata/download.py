@@ -15,6 +15,7 @@ raises on the first problem, and ``download_test_data`` exports.
 
 import ctypes
 import errno
+from hashlib import sha256
 from importlib import import_module
 import json
 import os
@@ -29,6 +30,7 @@ import argcomplete
 from datacache.cli_help import HelpArgumentParser
 
 from ..file_digest import is_sha256_digest
+from . import RETRIEVAL_DIRECTORY
 
 _UNSET = object()
 _LAZY_IMPORTS = {
@@ -83,11 +85,18 @@ def _sid_test_data(offline):
     return sid_test_data()
 
 
-def load_manifest(path=DEFAULT_MANIFEST, *, offline=False):
+def load_manifest(path=DEFAULT_MANIFEST, *, offline=False, output=None):
     """Validate an explicit manifest, or the Sid test data's retrieval manifest."""
-    if path is None:
-        path = _sid_test_data(offline) / "osteosarc/shared-v1/manifest.json"
+    default = path is None
+    if default:
+        path = _sid_test_data(offline) / RETRIEVAL_DIRECTORY / "manifest.json"
     manifest = json.loads(Path(path).read_text())
+    if default and output is not None:
+        previous = Path(output) / "manifest.json"
+        if not Path(output).is_symlink() and not previous.is_symlink() and previous.is_file():
+            raw = previous.read_bytes()
+            if sha256(raw).hexdigest() == manifest["previous_manifest_sha256"]:
+                manifest = json.loads(raw)
     if manifest.get("schema_version") != 1 or not manifest.get("dataset") or not manifest.get("data_version"):
         raise ValueError("Unsupported test-data manifest")
     assets = manifest.get("assets")
@@ -106,7 +115,9 @@ def load_manifest(path=DEFAULT_MANIFEST, *, offline=False):
         if type(asset["size_bytes"]) is not int or asset["size_bytes"] < 0:
             raise ValueError("Asset needs a nonnegative byte size")
         if "bundle_path" in asset:
-            if asset["bundle_path"] != "osteosarc/shared-v1/" + name:
+            directory = ("osteosarc/shared-v1" if manifest["data_version"] == "minimal-vaccine-rna-v2"
+                         else RETRIEVAL_DIRECTORY)
+            if asset["bundle_path"] != directory + "/" + name:
                 raise ValueError("Invalid bundled asset path")
         elif urlsplit(asset["url"]).scheme not in ("https", "http", "file"):
             raise ValueError("Unsupported asset URL scheme")
@@ -180,7 +191,7 @@ def inspect_dataset(output, manifest=None):
     given, so on its own it would call a symlinked asset available and would
     never notice an extra file.
     """
-    manifest = load_manifest() if manifest is None else manifest
+    manifest = load_manifest(output=output) if manifest is None else manifest
     return _inspect_dataset(Path(output), manifest)[0]
 
 
@@ -191,7 +202,7 @@ def verify_dataset(output, manifest=None):
     is usable keep one failure path. ``inspect_dataset`` reports the same
     findings without raising.
     """
-    manifest = load_manifest() if manifest is None else manifest
+    manifest = load_manifest(output=output) if manifest is None else manifest
     report, inspection = _inspect_dataset(Path(output), manifest)
     if report["status"] == "available":
         return Path(output)
@@ -245,13 +256,13 @@ def download_test_data(output=None, *, manifest_path=DEFAULT_MANIFEST,
     """
     if offline and repair_cache:
         raise ValueError("Offline mode cannot repair the download cache")
-    manifest = load_manifest(manifest_path, offline=offline)
+    manifest = load_manifest(manifest_path, offline=offline, output=output)
     if output is not None:
         output = Path(output).absolute()
         if output.exists() or output.is_symlink():
             return verify_dataset(output, manifest)
     if all("bundle_path" in asset for asset in manifest["assets"]):
-        bundled = _sid_test_data(offline) / "osteosarc/shared-v1"
+        bundled = _sid_test_data(offline) / RETRIEVAL_DIRECTORY
         verify_dataset(bundled, manifest)
         paths = {asset["filename"]: bundled / asset["filename"] for asset in manifest["assets"]}
     else:
@@ -344,7 +355,7 @@ def run_args(args, parser):
             parser.exit(code)
 
     try:
-        manifest = load_manifest(args.manifest, offline=args.offline or args.verify_only)
+        manifest = load_manifest(args.manifest, offline=args.offline or args.verify_only, output=args.output)
         report.update(dataset=manifest["dataset"], data_version=manifest["data_version"],
                       assets=len(manifest["assets"]))
         if args.verify_only:

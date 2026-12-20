@@ -5,7 +5,7 @@ Run from the repository root with a licensed local NetMHCpan 4.2 on PATH:
     python -m examples.osteosarc_test_data.generate_predictions --output NEW_DIRECTORY
 
 The pinned reads are the Sid recipe's selected records from the shared
-openvax-v1 test data (vaxrank.testdata.sid). The runtime Isovar that reconstructs them is whatever
+openvax-v3 test data (vaxrank.testdata.sid). The runtime Isovar that reconstructs them is whatever
 satisfies the floor requirements.txt declares, and the generated manifest
 records which versions actually ran. Those versions are historical provenance;
 current-runtime compatibility is checked by reconstructing the frozen contexts
@@ -61,6 +61,7 @@ def main(output_directory):
     executable, model_root, binary = netmhcpan_layout()
     logging.disable(logging.INFO)
     documented = json.loads((DATA / "documented.json").read_text())
+    provenance = json.loads((DATA.parents[1] / "provenance.json").read_text())
     contexts = {}
     # Windows with no length-matched wild-type comparator, per context.
     # Recorded rather than silently dropped so the cache states where
@@ -114,7 +115,8 @@ def main(output_directory):
             method="NetMHCpan 4.2c -BA binding-affinity and elution-score outputs, default model settings",
             predictor_name=cache.prediction_method_name, predictor_version=cache.predictor_version,
             package_versions={p: getattr(importlib.import_module(p), "__version__", None)
-                              for p in ("isovar", "mhctools", "topiary", "varcode", "vaxrank")},
+                              for p in ("isovar", "mhctools", "osteosarc", "topiary", "varcode", "vaxrank")},
+            reads=provenance["reads"], snapshot_id=provenance["snapshot_id"],
             executable_name=executable.name, executable_sha256=sha256(executable.read_bytes()).hexdigest(),
             model_assets_sha256=assets,
             generator_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),

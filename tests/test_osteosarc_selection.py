@@ -106,33 +106,12 @@ def test_pinned_predictions_are_complete_real_model_outputs():
     # determine whether the frozen evidence still composes with today's code.
     assert metadata["predictor_name"] == "netMHCpan-4.2"
     assert metadata["predictor_version"] == "4.2c"
-    # Compare the manifest to the JSON representation the generator writes.
-    # Immutable config tuples necessarily round-trip through JSON as lists.
-    expected_vaccine_config = json.loads(json.dumps(
-        msgspec.to_builtins(VaccineConfig())
-    ))
-    # Historical fixture predates optional window-policy settings.
-    assert expected_vaccine_config.pop("window_selection") is None
-    # This historical prediction artifact also predates distinct source windows
-    # and category allocation. Do not rewrite its producer configuration.
-    assert expected_vaccine_config.pop("max_windows_per_antigen_source") == 3
-    assert expected_vaccine_config.pop("antigen_allocation") is None
-    assert expected_vaccine_config.pop("shared_sequence_rna_policy") == "source"
-    # The pinned manifest predates the rename of the LENS source gate and the
-    # #1099 lowering of default min_peptide_length from 25 to 15.
-    expected_vaccine_config["included_antigen_sources"] = (
-        expected_vaccine_config.pop("included_lens_sources"))
-    assert expected_vaccine_config["min_peptide_length"] == 15
-    expected_vaccine_config["min_peptide_length"] = 25
-    assert metadata["vaccine_config"] == expected_vaccine_config
-    expected_epitope_config = msgspec.to_builtins(EpitopeConfig())
-    assert expected_epitope_config.pop("selection_policy") is None
-    assert expected_epitope_config.pop("ms_evidence") is None
-    assert expected_epitope_config.pop("comparison_reference") == 'annotation_reference'
-    assert expected_epitope_config.pop("patient_background_baseline") == 'focal'
-    assert expected_epitope_config.pop("cta_sequence_bundle") is None
-    assert expected_epitope_config.pop("cta_target_policy") is None
-    assert metadata["epitope_config"] == expected_epitope_config
+    provenance = json.loads((DATA.parents[1] / "provenance.json").read_text())
+    assert metadata["reads"] == provenance["reads"]
+    assert metadata["snapshot_id"] == provenance["snapshot_id"]
+    assert metadata["input_manifest_sha256"] == metadata["bundled_input_manifest_sha256"]
+    assert metadata["vaccine_config"] == json.loads(json.dumps(msgspec.to_builtins(VaccineConfig())))
+    assert metadata["epitope_config"] == json.loads(json.dumps(msgspec.to_builtins(EpitopeConfig())))
     cache = CachedPredictor.from_topiary_output(str(DATA / "netmhcpan42.tsv"))
     assert cache.fallback is None
     frame = cache.predict_peptides_dataframe(metadata["requested_peptides"])
@@ -141,6 +120,8 @@ def test_pinned_predictions_are_complete_real_model_outputs():
                 for k in ("pMHC_affinity", "pMHC_presentation")}
     assert set(frame[["peptide", "allele", "kind"]].itertuples(index=False, name=None)) == expected
     assert len(frame) == len(expected)
+    assert frame["score"].notna().all()
+    assert frame["value"].notna().equals(frame["kind"] == "pMHC_affinity")
     assert DOCUMENTED["historical_ranking_settings"] is None
     assert "HLA-A*01:11N" in DOCUMENTED["clinical_class_i"]
     assert "HLA-A*01:11N" not in cache.alleles

@@ -18,7 +18,7 @@ from vaxrank.testdata.sid import sid_test_data, sid_reads
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = sid_test_data() / "osteosarc/shared-v1"
+DATA = sid_test_data() / "osteosarc/vaxrank-retrieval-v1"
 MANIFEST = downloader.load_manifest()
 
 
@@ -210,7 +210,7 @@ def test_bundled_subset_covers_all_original_vaccine_loci_offline(monkeypatch):
 
 @pytest.mark.parametrize("case", MANIFEST["cases"], ids=lambda c: c["case_id"])
 def test_original_bams_and_indexes_are_usable(case):
-    with sid_reads("osteosarc/shared-v1/" + case["bam"]).open() as bam:
+    with sid_reads("osteosarc/vaxrank-retrieval-v1/" + case["bam"]).open() as bam:
         assert bam.check_index()
         reads = list(bam)
         assert len(reads) == case["selected_record_count"]
@@ -235,7 +235,7 @@ def test_isovar_consumes_original_ntf3_compound_rna_without_network(tmp_path):
     case, = [c for c in MANIFEST["cases"] if c["variant"]["gene"] == "NTF3"]
     allele = case["variant"]
     variant = Variant(allele["chrom"].removeprefix("chr"), allele["pos"], allele["ref"], allele["alt"], genome=genome)
-    with sid_reads("osteosarc/shared-v1/" + case["bam"]).open() as bam:
+    with sid_reads("osteosarc/vaxrank-retrieval-v1/" + case["bam"]).open() as bam:
         evidence = ReadCollector().read_evidence_for_variant(variant, bam)
     assert evidence.alt_reads
     # At this locus the adjacent reference G is T in the RNA: focal A>G alone
@@ -252,6 +252,43 @@ def test_export_failure_preserves_destination_absence(tmp_path, tiny_manifest, m
         downloader.download_test_data(tmp_path / "export", manifest_path=path, cache_root=tmp_path / "cache")
     assert not (tmp_path / "export").exists()
     assert not list(tmp_path.glob(".osteosarc-*"))
+
+
+@pytest.mark.shared_read_cache
+def test_vaxrank_names_preserve_every_previous_export_and_reject_tampering(tmp_path, monkeypatch, capsys):
+    import vaxrank.testdata.sid as sid
+
+    previous = tmp_path / "old"
+    update = sid.update_manifests
+
+    def keep_previous_export(root):
+        update(root)
+        shutil.copytree(root / "osteosarc/shared-v1", previous)
+
+    monkeypatch.setattr(sid, "update_manifests", keep_previous_export)
+    build = tmp_path / "build"
+    build.mkdir()
+    sid.build_sid_test_data(build)
+    prior = json.loads((previous / "manifest.json").read_text())
+    current = downloader.download_test_data(tmp_path / "current", offline=True)
+    assert MANIFEST["data_version"] == "vaxrank-retrieval-v1"
+    assert MANIFEST["reads"] == json.loads((build / "provenance.json").read_text())["reads"]
+    assert len(MANIFEST["assets"]) == len(prior["assets"]) == 98
+    for old, new in zip(prior["assets"], MANIFEST["assets"], strict=True):
+        assert new["filename"] == "vaxrank-" + old["filename"]
+        assert new["member"] == "vaxrank/" + old["bundle_path"].removesuffix(".bai")
+        assert (current / new["filename"]).read_bytes() == (previous / old["filename"]).read_bytes()
+
+    assert downloader.download_test_data(previous, offline=True) == previous
+    downloader.main(["--output", str(previous), "--verify-only"])
+    assert json.loads(capsys.readouterr().out)["data_version"] == prior["data_version"]
+    first = prior["assets"][0]
+    (previous / first["filename"]).write_bytes(b"corrupt")
+    with pytest.raises(FileValidationError):
+        downloader.verify_dataset(previous)
+    first.update(sha256=sha256(b"corrupt").hexdigest(), size_bytes=7)
+    (previous / "manifest.json").write_text(json.dumps(prior, indent=2, sort_keys=True) + "\n")
+    assert not downloader.inspect_dataset(previous)["verified"]
 
 
 def test_default_export_uses_only_the_sid_test_data(tmp_path, monkeypatch):

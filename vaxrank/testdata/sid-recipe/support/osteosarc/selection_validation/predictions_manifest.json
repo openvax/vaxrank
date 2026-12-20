@@ -24,19 +24,25 @@
     "allele_free_evidence": "all",
     "allele_selection_axis": "auto",
     "binding_affinity_cutoff": 5000.0,
+    "comparison_reference": "annotation_reference",
+    "cta_sequence_bundle": null,
+    "cta_target_policy": null,
     "default_methods": null,
     "filter_expr": null,
     "logistic_epitope_score_midpoint": 350.0,
     "logistic_epitope_score_width": 150.0,
     "min_epitope_score": 1e-05,
+    "ms_evidence": null,
+    "patient_background_baseline": "focal",
     "percentile_rank_cutoff": 10.0,
     "score_expr": null,
-    "scoring_mode": "affinity"
+    "scoring_mode": "affinity",
+    "selection_policy": null
   },
   "executable_name": "netMHCpan",
-  "executable_sha256": "675cde924f3c19ecb6314383a3fc4052e07a33573ac03e7631f3d57637c52ffc",
-  "generated": "2026-09-25T14:08:27+00:00",
-  "generator_sha256": "66043bfbc41e4729e33561dcc172b1a82a222d645eb838139f07650b66191f6a",
+  "executable_sha256": "cfd13678f4ba890e650443f67b88cc5f0b739834c5bc17a01b717e0c5d692a72",
+  "generated": "2026-12-20T19:27:17+00:00",
+  "generator_sha256": "7681dba97b3f7f4062df11c2e2f796b860ec4b53ea88977957421bbc7ae0ce24",
   "input_manifest_sha256": "c7f05094012531fe85e027902999f5a99c46f3983e8270b8e9c7634038cf57b7",
   "method": "NetMHCpan 4.2c -BA binding-affinity and elution-score outputs, default model settings",
   "model_assets_sha256": {
@@ -24921,13 +24927,14 @@
     "data/training.pseudo": "34eb9ba40b70aac59d78080348bf9e9723b9b28126196fda27cef57283fbd93c",
     "data/version": "d178911e90c4f477606678985e095afe87384b9a6c2b206cd3eb3ba4c8a0b2af"
   },
-  "output_sha256": "bda526b4eeb5ee90e5ab0d6a36c08a27e353b603c646037d92f27839e1eaa258",
+  "output_sha256": "c3499915eeb1e3da601c571bd490fbdf8b3f5189f622c840578a8f25396f0e0e",
   "package_versions": {
-    "isovar": "1.37.0",
-    "mhctools": "3.44.56",
-    "topiary": "5.71.1",
-    "varcode": "10.4.1",
-    "vaxrank": "3.22.0"
+    "isovar": "2.15.0",
+    "mhctools": "4.32.0",
+    "osteosarc": "0.15.17",
+    "topiary": "6.25.1",
+    "varcode": "15.4.1",
+    "vaxrank": "3.139.5"
   },
   "peptide_lengths": [
     8,
@@ -24938,6 +24945,10 @@
   "predictor_name": "netMHCpan-4.2",
   "predictor_version": "4.2c",
   "purpose": "Present-day class-I comparison, not historical provider predictions",
+  "reads": {
+    "bundle": "openvax-v3",
+    "manifest_sha256": "5d08041c5e6305830da90ec47602694f30b982317141f754f24808e5c52e8b75"
+  },
   "reconstruction": "Vaxrank adaptive context for each native peptide size; balanced, support fraction 0.85, coverage floor 2, assembly enabled; no DNA fallback",
   "requested_peptides": [
     "AAKAVKPK",
@@ -25556,25 +25567,30 @@
     "VVKPKKAAPKK"
   ],
   "self_reference_scope": "131-transcript GRCh38 fixture only, not a whole-human safety audit",
+  "snapshot_id": "e4224eeedc18b9a0e66d9e57afcb5f9d613ed76a775e58cd56d320937cd6cf6f",
   "unaligned_wt_comparators": {
     "H1_2-chr6-26055824-size16": 48,
     "H1_2-chr6-26055824-size25": 48
   },
   "vaccine_config": {
+    "antigen_allocation": null,
     "combined_score_expr": "sqrt(n_rna_alt) * target_epitope_score",
-    "included_antigen_sources": [
+    "included_lens_sources": [
       "SNV",
       "INDEL",
       "FUSION"
     ],
     "max_peptide_length": 25,
     "max_vaccine_peptides_per_variant": 1,
-    "min_peptide_length": 25,
+    "max_windows_per_antigen_source": 3,
+    "min_peptide_length": 15,
     "num_target_epitopes_to_keep": 1000,
     "padding_around_mutation": 5,
     "preferred_peptide_length": 25,
     "ranking_rules": null,
     "require_target_epitopes_in_variant": true,
-    "score_fraction_of_best": 0.99
+    "score_fraction_of_best": 0.99,
+    "shared_sequence_rna_policy": "source",
+    "window_selection": null
   }
 }

@@ -5,9 +5,11 @@ cohorts** from the public
 [CC0 Sid dataset](https://registry.opendata.aws/sid-osteosarc/). The Sid recipe
 stores no reads. The records come from **openvax-v3**, the OpenVax libraries' shared
 Sid test data, published by osteosarc 0.15.17
-([iskandr/osteosarc#121](https://github.com/iskandr/osteosarc/issues/121)). Each
-cohort is the openvax-v3 member `vaxrank/<path>`, e.g.
-`vaxrank/osteosarc/shared-v1/00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam`.
+([iskandr/osteosarc#121](https://github.com/iskandr/osteosarc/issues/121)). The
+recipe pins the parent manifest digest. In the generated provenance, `member`
+identifies the shared input and `path` identifies the local file. For example,
+the member `vaxrank/osteosarc/shared-v1/00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam`
+becomes `osteosarc/vaxrank-retrieval-v1/vaxrank-00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam`.
 
 The reviewed recipe ships in the package, in `vaxrank/testdata/sid-recipe`:
 
@@ -83,12 +85,14 @@ point of the commit.
 ## Use
 
 ```python
+import json
+from vaxrank.testdata import RETRIEVAL_DIRECTORY
 from vaxrank.testdata.sid import sid_test_data, sid_reads, sid_variants
 
 root = sid_test_data()  # builds the test files once per process
-cases = root / "osteosarc/shared-v1/manifest.json"
+cases = json.loads((root / RETRIEVAL_DIRECTORY / "manifest.json").read_text())["cases"]
+subset = sid_reads(RETRIEVAL_DIRECTORY + "/" + cases[0]["bam"])
 variants = sid_variants(["MAP2-chr2-209694768"])
-# sid_reads("osteosarc/shared-v1/<case>.bam") returns osteosarc.ReadSubset.
 ```
 
 `sid_test_data()` builds the files into a temporary process directory. It
@@ -112,7 +116,13 @@ vaxrank data test-data --output /tmp/sid-retrieval-tests --offline
 vaxrank data test-data --output /tmp/sid-retrieval-tests --verify-only
 ```
 
-Existing output is verified, never replaced. Explicit custom `--manifest`
+New exports identify themselves as `vaxrank-retrieval-v1`. The 49 case IDs
+are unchanged. Each BAM and index has a `vaxrank-` prefix and retains its
+original bytes. Use the manifest to find files. The Python function
+`sid_reads` also accepts original recipe paths under `osteosarc/shared-v1/`.
+Existing `minimal-vaccine-rna-v2` exports are verified in place against the
+previous manifest rebuilt from the shared panel. They are never renamed or
+overwritten. Explicit custom `--manifest`
 downloads retain the generic shared OpenVax cache API for existing callers.
 They do not participate in the Sid tests.
 
@@ -124,10 +134,10 @@ caller reads a status rather than parsing prose:
   "action": "export",
   "assets": 98,
   "cached_paths": null,
-  "data_version": "minimal-vaccine-rna-v2",
+  "data_version": "vaxrank-retrieval-v1",
   "dataset": "osteosarc",
   "error": null,
-  "files": {"00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam": {"status": "available", "verified": true}},
+  "files": {"vaxrank-00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam": {"status": "available", "verified": true}},
   "output": "/tmp/sid-retrieval-tests",
   "status": "available"
 }
@@ -195,6 +205,19 @@ The first run may fetch openvax-v3 into the configured cache. Ensembl data and
 reference-peptide caches (`PYENSEMBL_CACHE_DIR` and `VAXRANK_REF_PEPTIDES_DIR`)
 remain separate integration inputs, as in CI. Tests of their routing must set
 or clear the relevant variable explicitly.
+
+## Selection cache
+
+The five selection cohorts have separate offline NetMHCpan 4.2c predictions.
+The package stores a compressed table and materializes `netmhcpan42.tsv`.
+The manifest records the shared panel and snapshot, reconstruction inputs,
+model assets, tool versions and output digest. The 3.139.5 rebuild retained
+all 6,140 scores, affinity values and percentile ranks. Presentation scores
+live in `score`. The new table leaves `value` empty for those rows.
+
+The regression suite checks the shared members offline with
+`osteosarc.check_fixtures` and replays the selection cache without a live
+predictor. The archived construct audit has its own independent evidence.
 
 ## Changing the recipe
 
