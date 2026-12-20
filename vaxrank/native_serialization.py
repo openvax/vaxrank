@@ -540,6 +540,7 @@ def _migrate_state(class_object, state):
 
 
 _PREDICTION_CLASS_META = {"__module__": "mhctools.pred", "__name__": "Prediction"}
+_MODEL_IDENTITY_FIELDS = frozenset(("software_version", "model_name", "weights_version", "weights_sha256"))
 _TUPLE_CLASS_META = {"__module__": "builtins", "__name__": "tuple"}
 _SET_CLASS_META = {"__module__": "builtins", "__name__": "set"}
 _FROZENSET_CLASS_META = {"__module__": "builtins", "__name__": "frozenset"}
@@ -566,6 +567,10 @@ def _serialize_prediction_fast(prediction, registry, graph_registry):
     result = {}
     for name in field_names:
         val = getattr(prediction, name)
+        # MHCtools 4.32 represents absent model identity with empty strings.
+        # Keep historical source graphs stable without dropping real evidence.
+        if name in _MODEL_IDENTITY_FIELDS and val == "":
+            continue
         if val is None or type(val) in (str, int, float, bool):
             result[name] = val
         elif name == "measurement_context" and dataclasses.is_dataclass(val):

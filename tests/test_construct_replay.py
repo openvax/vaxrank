@@ -8,13 +8,26 @@ import pytest
 
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_dataset import ANTIGEN_COLUMN, EpitopeDataset
-from vaxrank.native_serialization import from_native_json, to_native_json
+from vaxrank.native_serialization import from_native_json, to_native_json, to_native_repr
 from vaxrank.vaccine_antigen import (
     AminoAcidInterval, TargetableMask, TumorSpecificityAttestation, VaccineAntigen,
 )
 
 from .test_epitope_dataset import evidence, forbidden
 from .test_external_rescoring import ContextPredictor
+
+
+def test_prediction_replay_omits_only_absent_model_identity():
+    from mhctools.pred import Prediction
+
+    base = Prediction(kind="pMHC_affinity", peptide="SIINFEKL", score=0.5, allele="H2-Kb")
+    original = to_native_repr(base)
+    identity = dict(software_version="1.2", model_name="test", weights_version="2026",
+                    weights_sha256="a" * 64)
+    assert original.keys().isdisjoint(identity)
+    measured = replace(base, **identity)
+    assert to_native_repr(measured) == {**original, **identity}
+    assert from_native_json(to_native_json(measured), Prediction) == measured
 
 
 @pytest.fixture(autouse=True)
