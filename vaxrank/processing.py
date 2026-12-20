@@ -73,6 +73,7 @@ import math
 
 from mhctools.processing_predictor import ProcessingPredictor
 
+from .cleavage_inference import verified_pepsickle_identity
 from .processing_prediction import ProcessingPrediction
 from .cleavage_profile import _residue_scores
 
@@ -220,10 +221,9 @@ def annotate_processing(epitopes, predictor=None,
     version = getattr(predictor, 'version', None)
     digest = ""
     if isinstance(predictor, Pepsickle):
-        if runtime_status is None or runtime_status.identity is None:
-            raise ValueError("Missing runtime identity for the selected Pepsickle model")
-        version = runtime_status.identity["package_version"]
-        digest = runtime_status.identity["weights_sha256"]
+        identity = verified_pepsickle_identity(predictor, runtime_status)
+        version = identity["package_version"]
+        digest = identity["weights_sha256"]
 
     # Batch every unique source into ONE predictor call when the
     # predictor exposes ``cleavage_probs_many`` (mhctools 3.13.3+).

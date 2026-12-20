@@ -9,18 +9,21 @@ from mhctools.peptidases import get_cleavage_model
 
 from vaxrank.cleavage_inference import audit_pepsickle_inputs, audit_peptidase_inputs
 
+from .test_pepsickle_runtime import install_worker
 
-def identity(error=""):
+
+def unavailable(error):
     status = mhctools.PepsickleRuntimeStatus(
-        "epitope", None if error else {"package_version": "1.2.3", "weights_sha256": "a" * 64}, error)
+        "epitope", None, error)
     return patch.object(mhctools, "pepsickle_runtime_status", return_value=status)
 
 
-def test_contexts_deduplicated_without_losing_occurrences_or_source_offsets():
+def test_contexts_deduplicated_without_losing_occurrences_or_source_offsets(tmp_path, monkeypatch):
+    install_worker(tmp_path, monkeypatch)
     inputs = [PeptideInput("ACDE", source_sequence_name="a"),
               PeptideInput("ACDE", source_sequence_name="b", source_start=40),
               PeptideInput("ACDEKK", source_sequence_name="final")]
-    with identity(), patch.object(mhctools.Pepsickle, "cleavage_probs_many", return_value={
+    with patch.object(mhctools.Pepsickle, "cleavage_probs_many", return_value={
             "ACDE": [.1, .2, .3, 0.], "ACDEKK": [.8, .7, .6, .5, .4, 0.]}) as run:
         profiles = audit_pepsickle_inputs(inputs)
     run.assert_called_once_with(("ACDE", "ACDEKK"))
@@ -31,7 +34,7 @@ def test_contexts_deduplicated_without_losing_occurrences_or_source_offsets():
 
 def test_chemistry_and_missing_model_never_enter_sequence_only_backend():
     inputs = [PeptideInput("ACDE", n_term="acetylated"), PeptideInput("ACDE")]
-    with identity("missing"), \
+    with unavailable("missing"), \
             patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run:
         profiles = audit_pepsickle_inputs(inputs)
     run.assert_not_called()
@@ -40,16 +43,18 @@ def test_chemistry_and_missing_model_never_enter_sequence_only_backend():
     assert profiles[1].reason_codes == ("pepsickle_model_assets_unavailable",)
 
 
-def test_bad_array_does_not_destroy_other_sequence_evidence():
-    with identity(), patch.object(mhctools.Pepsickle, "cleavage_probs_many", return_value={
+def test_bad_array_does_not_destroy_other_sequence_evidence(tmp_path, monkeypatch):
+    install_worker(tmp_path, monkeypatch)
+    with patch.object(mhctools.Pepsickle, "cleavage_probs_many", return_value={
             "ACDE": [float("nan")] * 4, "ACDEK": [.1] * 5}):
         profiles = audit_pepsickle_inputs([PeptideInput("ACDE"), PeptideInput("ACDEK")])
     assert [p.status for p in profiles] == ["failed", "observations_returned"]
     assert profiles[0].unassessed_bonds == (1, 2, 3)
 
 
-def test_batch_failure_is_explicit_not_no_cuts():
-    with identity(), patch.object(mhctools.Pepsickle, "cleavage_probs_many", side_effect=RuntimeError("failed")):
+def test_batch_failure_is_explicit_not_no_cuts(tmp_path, monkeypatch):
+    install_worker(tmp_path, monkeypatch)
+    with patch.object(mhctools.Pepsickle, "cleavage_probs_many", side_effect=RuntimeError("failed")):
         p, = audit_pepsickle_inputs([PeptideInput("ACDE")])
     assert p.status == "failed" and p.error_message == "failed"
     assert p.sites == ()
@@ -74,7 +79,7 @@ def test_canonical_peptidase_chemistry_gate_is_preserved():
 
 
 def test_unreadable_weights_are_explicit_and_do_not_crash_the_audit():
-    with identity("weights not readable"), \
+    with unavailable("weights not readable"), \
             patch.object(mhctools.Pepsickle, "cleavage_probs_many") as run:
         p, = audit_pepsickle_inputs([PeptideInput("ACDE")])
     run.assert_not_called()

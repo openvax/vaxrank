@@ -84,6 +84,45 @@ def test_gb_override_does_not_supply_an_epitope_model(tmp_path, monkeypatch):
     assert not pepsickle_installed()
 
 
+def test_changed_worker_after_cli_preflight_cannot_label_new_scores_with_old_hash(tmp_path, monkeypatch):
+    from .test_processing import _ep
+
+    original = install_worker(tmp_path, monkeypatch)
+    status = entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
+    package, = (tmp_path / "worker").glob("lib/python*/site-packages/pepsickle")
+    weights = b"new placeholder asset"
+    (package / "trained_model_dict.pickle").write_bytes(weights)
+    model = package / "model_functions.py"
+    model.write_text(model.read_text().replace("else 0.2", "else 0.82"))
+    epitopes = [_ep("ACDE", "AAACDEFFF", 2)]
+    with pytest.raises(ValueError, match="Pepsickle runtime changed"):
+        entry_point.annotate_predictions_with_processing([], epitopes, runtime_status=status)
+
+    count, records = entry_point.annotate_predictions_with_processing([], epitopes)
+    record, = records.values()
+    assert count == 1 and record.c_term_cleavage_prob == 0.82
+    assert record.model_asset_sha256 == hashlib.sha256(weights).hexdigest() != original
+
+
+def test_audit_rejects_worker_replaced_between_probe_and_batch(tmp_path, monkeypatch):
+    import mhctools
+
+    install_worker(tmp_path, monkeypatch)
+    probe = mhctools.pepsickle_runtime_status
+
+    def replace_after_probe(*args, **kwargs):
+        status = probe(*args, **kwargs)
+        package, = (tmp_path / "worker").glob("lib/python*/site-packages/pepsickle")
+        (package / "trained_model_dict.pickle").write_bytes(b"replacement weights")
+        return status
+
+    monkeypatch.setattr(mhctools, "pepsickle_runtime_status", replace_after_probe)
+    profile, = audit_pepsickle_inputs([PeptideInput("ACDE")])
+    assert profile.status == "failed"
+    assert "Pepsickle runtime changed" in profile.error_message
+    assert not profile.model_asset_sha256 and not profile.raw_residue_scores
+
+
 def test_empty_worker_cannot_use_host_weights(tmp_path, monkeypatch):
     venv.EnvBuilder(symlinks=True).create(tmp_path)
     monkeypatch.delenv("PYTHONPATH", raising=False)

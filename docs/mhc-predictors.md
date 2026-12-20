@@ -132,6 +132,11 @@ load, Vaxrank logs the reason and skips annotation. When you explicitly request
 `--processing-aware-annotation`, an unavailable model stops the run before ranking.
 Use `--no-processing-aware-annotation` to disable this step.
 
+Vaxrank checks that the model selected for the batch matches the initial runtime
+probe. If the worker changes between those checks, annotation stops and a
+cleavage audit reports a failed batch without scores or a weight hash. Restart
+the run with a stable worker environment.
+
 The native annotation records the worker's package version in `predictor_version`
 and the weight SHA-256 in `model_asset_sha256`. Cleavage audits report the same
 identity in `model.version` and `model_asset_sha256`. Replaying saved evidence
