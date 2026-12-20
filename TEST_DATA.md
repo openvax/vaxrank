@@ -1,19 +1,19 @@
 # Sid test data
 
-Vaxrank's Sid regression tests use **1,148 selected alignment records in 58
+Vaxrank's Sid regression tests use **1,840 selected alignment records in 67
 cohorts** from the public
 [CC0 Sid dataset](https://registry.opendata.aws/sid-osteosarc/). The Sid recipe
-stores no reads. The records come from **openvax-v1**, the OpenVax libraries' shared
-Sid test data, published by osteosarc 0.11
-([iskandr/osteosarc#56](https://github.com/iskandr/osteosarc/issues/56)). Each
-cohort is the openvax-v1 member `vaxrank/<path>`, e.g.
+stores no reads. The records come from **openvax-v3**, the OpenVax libraries' shared
+Sid test data, published by osteosarc 0.15.17
+([iskandr/osteosarc#121](https://github.com/iskandr/osteosarc/issues/121)). Each
+cohort is the openvax-v3 member `vaxrank/<path>`, e.g.
 `vaxrank/osteosarc/shared-v1/00-ABCF2-chr7-151218156-f30f618fb76a0e49.bam`.
 
 The reviewed recipe ships in the package, in `vaxrank/testdata/sid-recipe`:
 
 * `selection.json.gz` lists every cohort's records by exact digest, in order
   and with multiplicity;
-* `headers/` holds each cohort's reviewed SAM header (no records);
+* `headers/` holds reviewed SAM headers for the original cohorts (no records);
 * `fusion/` holds the two fusion inputs' RNA windows and reference hypotheses;
 * `catalog.json` pins the native `osteosarc.File` and `Variant` identities from
   snapshot `e4224eeedc18b9a0e66d9e57afcb5f9d613ed76a775e58cd56d320937cd6cf6f`;
@@ -29,6 +29,8 @@ The selection is explicit:
 * Five reconstruction/ranking cohorts and two context cohorts retain their
   reviewed records. Their counts, competing alignments, low-quality reads and
   ambiguity are part of the regressions, so these are not resampled.
+* Nine [construct audit cohorts](SID_CONSTRUCT_AUDIT.md) supply 692 records
+  across independent RNA sources. Their headers stay in the shared bundle.
 * Two fusion cases retain seven original SAM records and their reviewed RNA
   windows/reference hypotheses.
 
@@ -90,16 +92,16 @@ variants = sid_variants(["MAP2-chr2-209694768"])
 ```
 
 `sid_test_data()` builds the files into a temporary process directory. It
-reads the 58 members from openvax-v1 with `osteosarc.bundle_file`, which
-exports each into the osteosarc cache once, selects each cohort's records by
-digest (`osteosarc.cohort_bundle.select_records`), and writes them with the
-recipe's reviewed header and order. Missing, changed or extra records fail the
-build. The files are the same bytes as the zip Vaxrank shipped through 3.25.
+reads 67 members from openvax-v3 with `osteosarc.bundle_file`. The 58 original
+cohorts use the recipe's header and order to reproduce the files shipped
+through 3.25. The nine additional cohorts use the complete shared members
+and their indexes. A `bundle` header in the recipe selects this mode. The build
+checks record digests, order and multiplicity before copying these files.
 
-The first build downloads and verifies openvax-v1 (28 MB) into the osteosarc
+The first build downloads and verifies openvax-v3 (28 MB) into the osteosarc
 cache (`OSTEOSARC_CACHE`, else the shared OpenVax cache) and exports the
 members there; later builds reuse them offline. `provenance.json` in the built directory records the recipe hashes,
-the openvax-v1 manifest checksum, each cohort's source identity and the
+the openvax-v3 manifest checksum, each cohort's source identity and the
 osteosarc version.
 
 `vaxrank data test-data` exports the 49 retrieval cases (`python -m
@@ -175,7 +177,7 @@ Before each test, an autouse fixture clears `OSTEOSARC_CACHE` and
 developer's shell and CI's configured shared-read cache from changing unit-test
 behavior.
 
-Tests that reopen the real openvax-v1 cache, including installed-package tests,
+Tests that reopen the real openvax-v3 cache, including installed-package tests,
 opt in with `@pytest.mark.shared_read_cache`. They inherit the caller's cache
 settings. Sid fixture materialization during collection also uses that cache;
 tests that only read the resulting temporary files need no opt-in. An autouse
@@ -189,7 +191,7 @@ OSTEOSARC_CACHE="$PWD/.ci-cache/osteosarc" \
 OPENVAX_DATA_CACHE="$PWD/.ci-cache/fallback" ./test.sh
 ```
 
-The first run may fetch openvax-v1 into the configured cache. Ensembl data and
+The first run may fetch openvax-v3 into the configured cache. Ensembl data and
 reference-peptide caches (`PYENSEMBL_CACHE_DIR` and `VAXRANK_REF_PEPTIDES_DIR`)
 remain separate integration inputs, as in CI. Tests of their routing must set
 or clear the relevant variable explicitly.
@@ -199,7 +201,7 @@ or clear the relevant variable explicitly.
 The allowlist stores alignment digests, order and multiplicity, not read bases.
 Native BAM digests include float-tag bits lost by SAM text formatting.
 Historical SAM/fusion inputs use their original text representation. A cohort
-can only use records that openvax-v1 holds; adding records means adding them
+can only use records that openvax-v3 holds; adding records means adding them
 to the shared test data in osteosarc first.
 
 To update the source catalogue deliberately, first review/update the recipe and

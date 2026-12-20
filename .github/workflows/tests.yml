@@ -103,16 +103,16 @@ jobs:
         run: |
           python -c "import vaxrank; print(vaxrank.__version__)"
           vaxrank --help
-      - name: Key the openvax-v1 test reads by their manifest
-        id: openvax-v1
+      - name: Key the openvax-v3 test reads by their manifest
+        id: openvax-v3
         run: |
-          echo "manifest=$(python -c 'from osteosarc.shared import published; print(published("openvax-v1")["manifest_sha256"])')" >> "$GITHUB_OUTPUT"
-      - name: Restore openvax-v1 test reads
-        id: openvax-v1-cache
+          echo "manifest=$(python -c 'from osteosarc.shared import published; print(published("openvax-v3")["manifest_sha256"])')" >> "$GITHUB_OUTPUT"
+      - name: Restore openvax-v3 test reads
+        id: openvax-v3-cache
         uses: actions/cache/restore@v6
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
-          key: openvax-v1-${{ steps.openvax-v1.outputs.manifest }}
+          key: openvax-v3-${{ steps.openvax-v3.outputs.manifest }}
       - name: Key the OncoRef data bundle by its pinned release
         id: oncoref-data
         run: |
@@ -201,12 +201,12 @@ jobs:
         if: matrix.python-version == '3.14'
         uses: coverallsapp/github-action@v2.3.6
       # The matrix shares these keys; one job owns each save to avoid collisions.
-      - name: Save openvax-v1 test reads
-        if: matrix.python-version == '3.12' && steps.openvax-v1-cache.outputs.cache-hit != 'true'
+      - name: Save openvax-v3 test reads
+        if: matrix.python-version == '3.12' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
-          key: ${{ steps.openvax-v1-cache.outputs.cache-primary-key }}
+          key: ${{ steps.openvax-v3-cache.outputs.cache-primary-key }}
       - name: Save OncoRef data bundle
         if: matrix.python-version == '3.12' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

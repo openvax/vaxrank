@@ -1,4 +1,4 @@
-"""The reviewed read allowlist, exact records from openvax-v1, and offline builds."""
+"""The reviewed read allowlist, exact records from openvax-v3, and offline builds."""
 
 from collections import Counter
 import gzip
@@ -40,10 +40,10 @@ def test_test_data_has_only_the_explicit_required_read_records(tmp_path):
     assert provenance["corrections"] is False
     assert provenance["recipe_files"] == {p.relative_to(RECIPE).as_posix(): digest(p)
                                            for p in RECIPE.rglob("*") if p.is_file()}
-    assert len(provenance["sources"]) == 14
+    assert len(provenance["sources"]) == 19
     assert all(s["identity"]["url"] == url for url, s in provenance["sources"].items())
-    assert len(provenance["cohorts"]) == len(plan["cohorts"]) == 58
-    assert sum(len(c["records"]) for c in plan["cohorts"]) == 1148
+    assert len(provenance["cohorts"]) == len(plan["cohorts"]) == 67
+    assert sum(len(c["records"]) for c in plan["cohorts"]) == 1840
     read_files = {c["path"] for c in plan["cohorts"]}
     read_files |= {c["path"] + ".bai" for c in plan["cohorts"] if c["format"] == "bam"}
     observed_files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
@@ -79,7 +79,7 @@ def test_test_data_has_only_the_explicit_required_read_records(tmp_path):
 
 @pytest.mark.shared_read_cache
 def test_build_is_offline_once_the_reads_are_cached(tmp_path, monkeypatch):
-    sid_test_data()  # downloads openvax-v1 into the osteosarc cache if needed
+    sid_test_data()  # downloads openvax-v3 into the osteosarc cache if needed
     def forbidden(*args, **kwargs):
         raise AssertionError("Network access while building Sid test data")
     monkeypatch.setattr(socket.socket, "connect", forbidden)
@@ -127,19 +127,19 @@ def test_materialized_support_files_have_fresh_timestamps(tmp_path, monkeypatch)
 
 
 @pytest.mark.shared_read_cache
-def test_packaged_cohorts_are_their_openvax_v1_members(monkeypatch):
+def test_packaged_cohorts_are_their_openvax_v3_members(monkeypatch):
     """Every built cohort holds exactly its bundle member's records.
 
-    ``check_fixtures`` verifies openvax-v1 in full -- each file's digest and
+    ``check_fixtures`` verifies openvax-v3 in full -- each file's digest and
     size, every pinned record, the BAM indexes -- and then compares each
     cohort against its member as a multiset of SAM text, so a selection that
     dropped, added or duplicated a record fails here. The rest of the suite
     checks our copies against our own recipe; this is the only test that asks
     the bundle whether the recipe still describes it (openvax/vaxrank#522).
     """
-    root = sid_test_data()  # downloads openvax-v1 into the osteosarc cache if needed
+    root = sid_test_data()  # downloads openvax-v3 into the osteosarc cache if needed
     def forbidden(*args, **kwargs):
-        raise AssertionError("Network access while checking cohorts against openvax-v1")
+        raise AssertionError("Network access while checking cohorts against openvax-v3")
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket, "create_connection", forbidden)
     cohorts = json.loads((root / "provenance.json").read_text())["cohorts"]
@@ -151,7 +151,7 @@ def test_packaged_cohorts_are_their_openvax_v1_members(monkeypatch):
         for cohort in cohorts
     }
     assert len(fixtures) == len(cohorts)
-    assert check_fixtures("openvax-v1", fixtures, root=root) == {}
+    assert check_fixtures(READS, fixtures, root=root) == {}
 
 
 def test_build_refuses_a_nonempty_destination(tmp_path):

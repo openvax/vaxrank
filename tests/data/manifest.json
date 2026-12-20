@@ -11,7 +11,8 @@
     "isovar": "Released Isovar 1.61.0 producer evidence, including complete COLO829 DYNLL2 alternatives and synthetic source-contract fixtures. Osteosarc publishes source reads rather than these versioned reconstruction results; pin offline replay independently of reconstruction and annotation downloads. See isovar/README.md and its source/hash manifest.",
     "native-archives": "Frozen Varcode 14 effect and Vaxrank fragment JSON fixtures recording canonical Varcode 14 module paths for native JSON replay. Osteosarc supplies source reads and variants, while these fixtures capture the native archive format.",
     "siha_hpv16": "Bounded original-read SiHa-1 HPV16 viral RNA slice (GSM4785628 / SRR12650977; 46 alignments from 23 fragments + hpv16-GDC.fa.gz) mirrored from openvax/isovar (v1.64.1+, PR #607) for offline viral antigen provenance regressions (#656). Osteosarc publishes the human Sid osteosarcoma dataset only.",
-    "hcc1395_colo829_original": "Bounded original-read and polished-representative matched-normal human cancer reference fixtures mirrored verbatim from openvax/isovar (PRs #539, #540, #546) for offline somatic mutant-protein regressions (#658): HCC1395/BL (SEQC2 truth set + ONT RNA PRJNA934933 SRR23456709 partial/whole-run and SRR23456710 cDNA) and COLO829/BL (SMaHT truth set + CCLE RNA SRR8615617 + TAGET PacBio polished representatives). Osteosarc publishes the Sid dataset only."
+    "hcc1395_colo829_original": "Bounded original-read and polished-representative matched-normal human cancer reference fixtures mirrored verbatim from openvax/isovar (PRs #539, #540, #546) for offline somatic mutant-protein regressions (#658): HCC1395/BL (SEQC2 truth set + ONT RNA PRJNA934933 SRR23456709 partial/whole-run and SRR23456710 cDNA) and COLO829/BL (SMaHT truth set + CCLE RNA SRR8615617 + TAGET PacBio polished representatives). Osteosarc publishes the Sid dataset only.",
+    "osteosarc": "The Sid construct audit preserves four documented sequences, a compact RNA inventory and historical full-region NetMHCpan, cleavage and self-reference observations from Vaxrank #437. The shared openvax-v3 panel supplies all selected reads. Its subsets alone cannot reproduce this archived evidence. See SID_CONSTRUCT_AUDIT.md."
   },
   "files": {
     "b16.f10/b16.combined.bam": "5c6161eca2410e8d8d54feee91ed3952ea04822face1d58be41593aaae0be21d",
@@ -96,6 +97,10 @@
     "native-archives/fragment-varcode-14.json": "3ed88248188b296c12ce14712c142eb9755fc1051d509858f79e11ba121c9eca",
     "native-archives/limit-varcode-14.json": "1856dfdacee5c85bee4766f54d1402340a409ed92b6f6d74993c6eab597a92ec",
     "orfdata_snapshots/v4-host.json": "871b6d893863b2d1b8d0eaee581b85061fd1223255bfe6db608f9f14a19b49db",
+    "osteosarc/construct_audit/documented.json": "791d258a57729b2dbe67f2645bea290a7340750d247f5bf4373b646c03ea1662",
+    "osteosarc/construct_audit/predictions.json": "c1660ea0ad48b0694ca9f49e660d901f7db5e4a6518753f924a7f780209a1c0d",
+    "osteosarc/construct_audit/predictions.json.gz": "71c0bec346189e9a37abf03758ef5a3e91f3c5c2177014fc46a868a0ed4be6f5",
+    "osteosarc/construct_audit/rna.json": "50fe1afcf4e164ec85b9eba9f38dc6d5d3a19045147a120160233f2f577fa705",
     "published_policies/pvacseq-aggregate.tsv": "20de1f10f3991ab9579780b5361004f73e7dc1955f6375b802b7dbc7a460f648",
     "published_policies/pvacseq-expected.json": "d0eed57bc2a7cea6bb41eb8302b16aedf4ca4eec741bf371eb3b0f43398d72fe",
     "selection_policy/sid-evidence.tsv": "a916fef8ca19528299c877c81ec2f3247ab8777a2195dc78de8c9b13b5af2d90",

@@ -279,9 +279,15 @@ def _canonical_native(value):
     if not isinstance(value, dict):
         return value
     metadata = value.get('__class__')
-    if metadata == _CLASS_PREDICTION and value.get('peptide_input') is None:
+    if metadata == _CLASS_PREDICTION:
+        # MHCtools 4.32 added four empty defaults to older predictions.
+        # Ignore them only in replay digests. Keep the native record intact.
+        value = value.copy()
+        for key in ('software_version', 'model_name', 'weights_version', 'weights_sha256'):
+            if value.get(key) == '':
+                del value[key]
         mc = value.get('measurement_context')
-        if mc is None or (isinstance(mc, dict) and '__class__' not in mc):
+        if value.get('peptide_input') is None and (mc is None or (isinstance(mc, dict) and '__class__' not in mc)):
             return value
     result = {key: _canonical_native(item) for key, item in value.items()}
     if metadata is None:

@@ -402,9 +402,9 @@ def _decode_native_repr(value, registry, graph_registry=None):
             state["source_sequence_name"] = state.pop("source_id")
     if class_metadata == {"__module__": "varcode.genome", "__name__": "Genome"}:
         return _decode_varcode_genome(class_object, state)
+    state = _migrate_state(class_object, state)
     if hasattr(class_object, "from_dict"):
         return class_object.from_dict(state)
-    state = _migrate_state(class_object, state)
     return class_object(**state)
 
 

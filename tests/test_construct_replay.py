@@ -8,13 +8,41 @@ import pytest
 
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_dataset import ANTIGEN_COLUMN, EpitopeDataset
-from vaxrank.native_serialization import from_native_json, to_native_json
+from vaxrank.native_serialization import from_native_json, to_native_json, to_native_repr
 from vaxrank.vaccine_antigen import (
     AminoAcidInterval, TargetableMask, TumorSpecificityAttestation, VaccineAntigen,
 )
 
 from .test_epitope_dataset import evidence, forbidden
 from .test_external_rescoring import ContextPredictor
+
+
+@pytest.mark.parametrize("with_input", [False, True])
+def test_prediction_replay_ignores_only_empty_model_fields_in_design_digest(tmp_path, with_input):
+    from types import SimpleNamespace
+
+    from mhctools import PeptideInput
+    from mhctools.pred import Prediction
+    from vaxrank.construct_replay import design_digest, initialize_construct_replay
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.selection_policy import canonical_digest
+    from vaxrank.vaccine_config import VaccineConfig
+
+    args = SimpleNamespace(output_dir=str(tmp_path))
+    dataset = EpitopeDataset.from_predictions((), config=EpitopeConfig())
+    initialize_construct_replay(args, dataset, VaccineConfig())
+    base = Prediction(kind="pMHC_affinity", peptide="SIINFEKL", score=0.5, allele="H2-Kb",
+                      peptide_input=PeptideInput("SIINFEKL") if with_input else None)
+    original = to_native_repr(base)
+    identity = dict(software_version="1.2", model_name="test", weights_version="2026",
+                    weights_sha256="a" * 64)
+    legacy = {k: v for k, v in original.items() if k not in identity}
+    assert original == {**legacy, **dict.fromkeys(identity, "")}
+    assert design_digest(args, base) == canonical_digest(legacy)
+    for key, value in identity.items():
+        measured = replace(base, **{key: value})
+        assert design_digest(args, measured) == canonical_digest({**legacy, key: value})
+        assert from_native_json(to_native_json(measured), Prediction) == measured
 
 
 @pytest.fixture(autouse=True)

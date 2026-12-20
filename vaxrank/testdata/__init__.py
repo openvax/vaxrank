@@ -1,7 +1,7 @@
 """Vaxrank's regression test data: how it is described, built and downloaded.
 
 * ``sid`` builds the small Sid regression files from a reviewed recipe
-  (``sid-recipe/``, shipped as package data) and the shared ``openvax-v1`` reads
+  (``sid-recipe/``, shipped as package data) and the shared ``openvax-v3`` reads
   published by osteosarc. The recipe stores digests, headers and expectations,
   never reads.
 * ``download`` implements ``vaxrank data test-data`` (and ``python -m

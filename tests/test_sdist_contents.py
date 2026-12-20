@@ -85,8 +85,8 @@ def test_distributions_include_sid_recipe_and_only_pinned_canine_reads(tmp_path)
     with zipfile.ZipFile(wheel_path) as source:
         source.extractall(installed)
     # Import from the extracted wheel outside the checkout with every network
-    # connection forbidden: only the cached openvax-v1 reads are available.
-    reads = Path(osteosarc.fetch_bundle("openvax-v1"))
+    # connection forbidden: only the cached openvax-v3 reads are available.
+    reads = Path(osteosarc.fetch_bundle("openvax-v3"))
     cache = reads.parents[2]
     assert reads.is_relative_to(cache / "osteosarc" / "bundles")
     env = dict(os.environ, PYTHONPATH=str(installed) + os.pathsep + os.environ.get("PYTHONPATH", ""),
@@ -99,6 +99,11 @@ import vaxrank
 from vaxrank.testdata.sid import sid_test_data, sid_reads
 assert Path(vaxrank.__file__).is_relative_to(Path.cwd() / "installed")
 root = sid_test_data()
+audit = sorted((root / "osteosarc/construct_audit/rna").glob("*.bam"))
+assert len(audit) == 9
+for path in audit:
+    with sid_reads(path.relative_to(root).as_posix()).open() as bam:
+        assert bam.check_index() and bam.count() > 0
 m = json.loads((root / "osteosarc/shared-v1/manifest.json").read_text())
 assert len(m["cases"]) == 49
 for case in m["cases"]:

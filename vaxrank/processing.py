@@ -73,7 +73,7 @@ import math
 
 from mhctools.processing_predictor import ProcessingPredictor
 
-from .cleavage_inference import verified_pepsickle_identity
+from .cleavage_inference import verified_pepsickle_batch
 from .processing_prediction import ProcessingPrediction
 from .cleavage_profile import _residue_scores
 
@@ -220,24 +220,15 @@ def annotate_processing(epitopes, predictor=None,
 
     version = getattr(predictor, 'version', None)
     digest = ""
-    if isinstance(predictor, Pepsickle):
-        identity = verified_pepsickle_identity(predictor, runtime_status)
-        version = identity["package_version"]
-        digest = identity["weights_sha256"]
-
-    # Batch every unique source into ONE predictor call when the
-    # predictor exposes ``cleavage_probs_many`` (mhctools 3.13.3+).
-    # The per-source path used to spawn a fresh subprocess per
-    # sequence — ~1-2s startup × N sources turned a 30s run into 15
-    # minutes on Pt02. Stub predictors in tests only implement
-    # ``cleavage_probs``; fall back to the per-source loop for those.
     sources = list(by_source)
     probs_by_source = {}
     cleavage_probs_many = getattr(predictor, 'cleavage_probs_many', None)
-    if cleavage_probs_many is not None:
-        logger.info(
-            "Pepsickle: scoring %d unique source sequence(s) in a "
-            "single isolated-subprocess batch...", len(sources))
+    if isinstance(predictor, Pepsickle):
+        logger.info("Pepsickle: scoring %d unique source sequence(s) in one batch.", len(sources))
+        probs_by_source, identity = verified_pepsickle_batch(predictor, sources, runtime_status)
+        version = identity["software_version"]
+        digest = identity["weights_sha256"]
+    elif cleavage_probs_many is not None:
         try:
             probs_by_source = dict(cleavage_probs_many(sources))
         except Exception as e:

@@ -1,0 +1,43 @@
+{
+  "alleles": [
+    "HLA-A*01:01",
+    "HLA-B*08:01",
+    "HLA-B*27:05",
+    "HLA-C*01:02",
+    "HLA-C*07:01"
+  ],
+  "archive_commit": "8f2d874425025d1a56af890753ffa548058e0848",
+  "asset_count": 24880,
+  "asset_index_sha256": "cf068c71c67da0cdb4ca42d86aab48a5315c2d5871056b477dbd64e4d85a15ac",
+  "documented_sha256": "791d258a57729b2dbe67f2645bea290a7340750d247f5bf4373b646c03ea1662",
+  "executable_name": "netMHCpan",
+  "executable_sha256": "675cde924f3c19ecb6314383a3fc4052e07a33573ac03e7631f3d57637c52ffc",
+  "fixture_sha256": "71c0bec346189e9a37abf03758ef5a3e91f3c5c2177014fc46a868a0ed4be6f5",
+  "generator_sha256": "afbbc92401769147bfef41d21d1f3a50df4717bffbedf653a1b4604d9997d8b7",
+  "manifest_sha256": "2fa0f2331a8e6cc69fabb13c0509671aa18e7aa6297a4aa3d7042e8d8a10b2e0",
+  "method": "NetMHCpan 4.2c -BA affinity and EL, all observations; Pepsickle 0.1.3 default proteasome model; CPN initial-terminal qualitative rule",
+  "output_sha256": "48fb0ec5497a557443b232aa352e5bb23f61cada2bb30230021ed5cb8f2189d5",
+  "package_versions": {
+    "isovar": "1.8.1",
+    "mhctools": "3.41.0",
+    "oncoref": "1.8.194",
+    "pyensembl": "2.10.4",
+    "topiary": "5.53.0",
+    "varcode": "7.0.0",
+    "vaxrank": "3.18.0"
+  },
+  "peptide_lengths": [
+    8,
+    9,
+    10,
+    11
+  ],
+  "prediction_kinds": [
+    "pMHC_affinity",
+    "pMHC_presentation"
+  ],
+  "reconstruction": "Complete original regional BAMs, not selected fixtures. Vaxrank defaults: preferred vaccine length 25, adaptive RNA context, balanced, 0.85 compatible read-name support, independent two-read-object per-base floor; no gate overrides or DNA fallback",
+  "reconstruction_manifest_sha256": "9352019de2b55cf5f4d01ec07ee158688c6799e85c8be1b09109937a923a9499",
+  "rna_manifest_sha256": "74308170a3a6e7a37f3464937b4aff16ec745015ee67f3afec402abfbb98835b",
+  "scope": "Present-day model evidence, not historical selection agreement or clinical safety. Final peptide chemistry is explicitly conditional; complete historical mRNA products are unavailable."
+}
