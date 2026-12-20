@@ -2,9 +2,9 @@
 
 ``vaxrank/testdata/sid-recipe`` lists every read record the Sid tests use, with the
 fixture headers, fusion templates and non-read reference, expectation and
-prediction files. The reads come from openvax-v1, the OpenVax libraries'
-shared Sid test data published by osteosarc (iskandr/osteosarc#56). The first
-build downloads and verifies openvax-v1 (28 MB) into the osteosarc cache
+prediction files. The reads come from openvax-v3, the OpenVax libraries'
+shared Sid test data published by osteosarc (iskandr/osteosarc#121). The first
+build downloads and verifies openvax-v3 (28 MB) into the osteosarc cache
 (``OSTEOSARC_CACHE``, else the shared OpenVax cache); later builds are offline.
 """
 
@@ -18,11 +18,11 @@ import tempfile
 
 import osteosarc
 from osteosarc import ReadSubset, Variant, Variants, digest
-from osteosarc.cohort_bundle import select_records, update_manifests, write_cohort, write_json
+from osteosarc.cohort_bundle import record_digest, select_records, update_manifests, write_cohort, write_json
 from osteosarc.shared import published
 
 
-READS = "openvax-v1"
+READS = "openvax-v3"
 MEMBER_PREFIX = "vaxrank/"
 
 
@@ -35,8 +35,8 @@ def build_sid_test_data(destination):
     """Write the Sid test files into an empty directory and return it.
 
     Each cohort's records are selected by exact record digest from its
-    openvax-v1 member and written with the recipe's reviewed header and order,
-    so the files match the recipe's allowlist byte for byte.
+    openvax-v3 member. Complete audit members use the shared header and index.
+    Other fixtures retain their reviewed header and order.
     """
     recipe, root = recipe_directory(), Path(destination)
     if any(root.iterdir()):
@@ -57,9 +57,20 @@ def build_sid_test_data(destination):
         if identity["url"] != cohort["source"]:
             raise ValueError("%s comes from %s, not %s" % (member, identity["url"], cohort["source"]))
         provenance_sources[cohort["source"]] = dict(member_source=source_id, identity=identity)
-        path = Path(osteosarc.bundle_file(bundle, member))
-        records = select_records(ReadSubset(path, Path(str(path) + ".bai"), {}), cohort)
-        write_cohort(root, cohort, records, recipe)
+        path = Path(osteosarc.bundle_file(READS, member, offline=True))
+        subset = ReadSubset(path, Path(str(path) + ".bai"), {})
+        if cohort.get("header") == "bundle":
+            # The audit uses the whole member. Keep specimen headers in the
+            # shared data release and check exact order and multiplicity.
+            with subset.open() as bam:
+                if [record_digest(r) for r in bam] != cohort["records"]:
+                    raise ValueError("Shared member differs from the reviewed records: " + member)
+            target = root / cohort["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            shutil.copyfile(subset.index_path, str(target) + ".bai")
+        else:
+            write_cohort(root, cohort, select_records(subset, cohort), recipe)
     update_manifests(root)
     catalog = json.loads((recipe / "catalog.json").read_text())
     write_json(root / "provenance.json", dict(

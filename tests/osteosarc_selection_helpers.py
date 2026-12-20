@@ -33,7 +33,7 @@ def load_selection_inputs(directory, reference_directory=None):
     return genome, {c["variant"]["variant_id"]: c for c in manifest["cases"]}, metadata
 
 
-def reconstruct_selection(inputs, variant_id, length=25, flags=(), variant=None):
+def reconstruct_selection(inputs, variant_id, length=25, flags=(), variant=None, *, bam_path=None):
     """Reconstruct a pinned case, optionally comparing another allele on its BAM."""
     genome, cases, metadata = inputs
     case = cases[variant_id]
@@ -41,7 +41,8 @@ def reconstruct_selection(inputs, variant_id, length=25, flags=(), variant=None)
         variant, = sid_variants([variant_id]).to_varcode(genome=genome, assembly="GRCh38")
     config = VaccineConfig(preferred_peptide_length=length,
                            min_peptide_length=length, max_peptide_length=length)
-    bam_path = DATA / "isovar" / case["bam"]
+    if bam_path is None:
+        bam_path = DATA / "isovar" / case["bam"]
     # Pin pre-1.122 flank base quality (0) unless overridden so the frozen
     # offline NetMHCpan-4.2 cache (fallback=None) matches its recorded contexts
     # exactly under isovar>=1.122.0 (see openvax/isovar#834).

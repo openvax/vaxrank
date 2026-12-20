@@ -2,7 +2,7 @@
 """Export of the Sid retrieval test cases.
 
 The default exports the 49 retrieval cases from the Sid test data, which is
-built from the shared openvax-v1 reads (downloaded once into the osteosarc
+built from the shared openvax-v3 reads (downloaded once into the osteosarc
 cache; ``--offline`` never downloads them). Explicit custom manifests retain the
 generic verified-download API for existing callers.
 
@@ -75,7 +75,7 @@ def cache_root_for(cache_root=None):
 
 
 def _sid_test_data(offline):
-    """The Sid test files; offline, only if openvax-v1 is already cached."""
+    """The Sid test files; offline, only if openvax-v3 is already cached."""
     import osteosarc
     from .sid import READS, sid_test_data
     if offline:

@@ -15,6 +15,7 @@ Pytest configuration for vaxrank tests.
 """
 
 from pathlib import Path
+import socket
 
 import pytest
 import shutil
@@ -60,6 +61,18 @@ def isolate_hitlist_data(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(scope="module")
+def offline_sid_audit():
+    """Block network access during Sid reconstruction, replay and reporting."""
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Sid construct audit must stay offline")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", forbidden)
+        patch.setattr(socket, "create_connection", forbidden)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def isolate_shared_read_cache(request, monkeypatch):
     """Tests declare their cache environment unless they use the real bundle."""
@@ -98,7 +111,7 @@ def pytest_configure(config):
         "markers", "requires_netmhcpan: marks tests that require NetMHCpan"
     )
     config.addinivalue_line(
-        "markers", "shared_read_cache: use the caller's configured openvax-v1 cache"
+        "markers", "shared_read_cache: use the caller's configured openvax-v3 cache"
     )
 
 
