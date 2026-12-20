@@ -1,4 +1,4 @@
-"""Regression checks for documentation CI workflow triggers (#748)."""
+"""Regression checks for documentation CI triggers and cancellation (#748, #1136)."""
 
 from pathlib import Path
 
@@ -31,16 +31,18 @@ def test_docs_workflow_triggers_on_retarget_and_ready_for_review():
     build_if = workflow["jobs"]["build"]["if"]
     assert "github.event_name != 'pull_request'" in build_if
     assert "github.event.pull_request.state == 'open'" in build_if
-    assert "github.event.action != 'edited'" in build_if
-    assert "github.event.changes.base != null" in build_if
 
     deploy_job = workflow["jobs"]["deploy"]
     assert deploy_job["needs"] == "build"
     assert deploy_job["if"] == "github.ref == 'refs/heads/main'"
 
 
-def test_docs_workflow_concurrency_cancels_stale_pr_builds_only():
+def test_skipped_pr_edits_cannot_cancel_an_eligible_docs_build():
+    """A description edit starts a workflow but must never claim the PR's build slot."""
     workflow, _ = _load_docs_workflow()
-    concurrency = workflow["concurrency"]
-    assert "github.event.pull_request.number" in concurrency["group"]
+    assert "concurrency" not in workflow
+    build = workflow["jobs"]["build"]
+    assert "github.event.action != 'edited' || github.event.changes.base != null" in build["if"]
+    concurrency = build["concurrency"]
+    assert concurrency["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
     assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
