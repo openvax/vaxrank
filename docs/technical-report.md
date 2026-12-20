@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 19, 2026** · **Vaxrank v3.139.1** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 19, 2026** · **Vaxrank v3.139.2** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -51,7 +51,7 @@ A numeric genome argument selects a human Ensembl release. With [patient express
 
 Vaxrank probes the WeasyPrint text renderer before prediction. Missing libraries stop an explicit PDF request and produce a warning for an automatic PDF. Both native evidence and ranked predictions support [gzip output](outputs.md#analysis-reports). A rank-limited export carries prediction evidence for a subset of occurrences and omits the original product design.
 
-[MHCtools selects the Pepsickle interpreter](mhc-predictors.md#pepsickle-runtime) for processing annotation. Vaxrank records the package version and SHA-256 digest of the weights from that interpreter in the native annotations and cleavage audits. Replay preserves this evidence even if the original interpreter is unavailable.
+[MHCtools selects the Pepsickle interpreter](mhc-predictors.md#pepsickle-runtime) for processing annotation. Vaxrank compares the initial runtime fingerprint with the model identity MHCtools verifies during inference. A mismatch stops annotation. Successful annotations and cleavage audits record the worker package version and the SHA-256 digest of its weights. Replay preserves this evidence even if the original interpreter is unavailable.
 
 Optional import modes accept precomputed epitope tables from [LENS](https://gitlab.com/landscape-of-effective-neoantigens-software) (`--external-input`), [pVACseq](https://github.com/griffithlab/pVACtools) (`--external-input`), Exacto, or auto-detected external sources (`--external-input`, with `--external-policy keep|augment|rescore`), as well as [Topiary](https://github.com/openvax/topiary) tables, saved Vaxrank archives (`--external-input`), CTA expression tables, and [Isovar](https://github.com/openvax/isovar) RNA assemblies across SNVs/indels, non-canonical ORFs, structural variants, fusions, viral ORFs, and splice isoforms (Figure 1). Output can be written as PDF, HTML, plain text, Excel spreadsheets, peptide or mRNA FASTA files, or clinical review dossiers.
 
