@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 20, 2026** · **Vaxrank v3.139.5** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 20, 2026** · **Vaxrank v3.139.6** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -98,6 +98,12 @@ TotalBindingScore = sum_{s in subsequences} sum_{a in alleles} BindingScore(s, a
 By default, `BindingScore` applies a logistic transformation to predicted binding affinity (midpoint 350 nM, width 150 nM) as a smooth proxy for T-cell recognition. Only peptides overlapping targetable residues (mutated amino acids, fusion junctions, or admitted viral/CTA spans) and absent from the host self-proteome contribute to `TotalBindingScore`.
 
 Users can keep `openvax-v1` or switch to named [Topiary](https://github.com/openvax/topiary) scoring policies that incorporate eluted-ligand presentation (`presentation-v1`), blended presentation and affinity (`presentation-ba-v1`), C-terminal proteasomal cleavage (`presentation-ba-cterm-v1`), and [Hitlist](https://github.com/pirl-unc/hitlist) mass-spectrometry evidence (attaching `samples.parquet` condition context and excluding drug-treated, cytokine-stimulated, APM-perturbed, or modified-peptide elutions from baseline presentation boosts). When DNA-only fallback is enabled without tumor RNA, variants can be ranked by `TotalBindingScore` alone or paired with patient bulk-RNA gene expression or [OncoRef](https://github.com/pirl-unc/oncoref) cohort surrogate expression via `topiary.rna`, while unphased somatic variants landing in the same codon are skipped with a warning rather than translating separate single-SNV peptides. Starting in Vaxrank `3.111.0`, mutant sequences and surviving wild-type comparators are batched across all variants into two deduplicated predictor calls instead of invoking external CLI predictors twice per variant; starting in Vaxrank `3.126.0`, all six [Isovar](https://github.com/openvax/isovar) RNA target families flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar` into `TopiaryPredictor.predict_from_fragments()`.
+
+### Attributing peptide-level evidence
+
+Vaxrank records which alleles receive credit for a peptide-level measurement, such as a processing score. This is a scoring policy. The original measurement remains allele-free. Model-based assignment of ligands in multi-allelic data is described in [NNAlign_MA](https://pmc.ncbi.nlm.nih.gov/articles/PMC6885703/) and [NetMHCpan 4.1](https://pubmed.ncbi.nlm.nih.gov/32406916/).
+
+The eligible set comes from declared patient typing or the configured prediction panel. Without typing, each peptide occurrence keeps its reported pairings. Only an unpaired occurrence can use the unfiltered report's observed alleles. By default, all eligible alleles receive credit. With `top:N`, one to N finite results form a complete selection even if the patient has more alleles. With zero rankable alleles, `top:N` and `selected` fall back to all eligible alleles. The [input guide](input-workflows.md#credit-peptide-level-evidence-to-alleles) describes the configuration.
 
 ### Self-proteome screening and non-somatic antigen admission
 

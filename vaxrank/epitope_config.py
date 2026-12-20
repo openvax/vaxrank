@@ -120,15 +120,16 @@ class EpitopeConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         integrated processing score. One of:
 
         ``all``
-            Every allele in the patient's genotype. The default, and what
-            vaxrank has always done.
+            Every eligible allele (default). Declared typing takes precedence.
+            Without it, use the occurrence's reported alleles. An unpaired
+            occurrence can use the alleles inferred from its source report.
         ``selected``
             Only the best-ranked allele, on the axis named by
-            ``allele_selection_axis``. Falls back to ``all`` for a peptide
-            with no allele-scoped evidence to rank by, since "we do not know
-            which allele presents this" is not "this allele does".
+            ``allele_selection_axis``. Falls back to ``all`` when the
+            selected axis has no finite values.
         ``top:N``
-            The N best-ranked, same fallback.
+            Up to N rankable alleles. A partial ranking stays short. The
+            same fallback applies when no allele is rankable.
         ``from_input``
             Only pairings the source file actually carried.
 

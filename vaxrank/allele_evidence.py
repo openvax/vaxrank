@@ -47,6 +47,7 @@ applied to LENS runs and silently did nothing on the path most runs take
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 from serializable import DataclassSerializable
@@ -268,7 +269,7 @@ def _plain_number(value):
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number != number:  # NaN
+    if not math.isfinite(number):
         return None
     return number
 
@@ -351,18 +352,17 @@ def _ranked_alleles(rows, alleles, axis, default_methods=None):
     return best
 
 
-def attribute_peptide(rows, genotype, policy, default_methods=None) -> tuple:
+def attribute_peptide(rows, genotype, policy, default_methods=None, *, inferred=(), reported=()) -> tuple:
     """Return the :class:`AlleleAttribution` list for one peptide's rows.
 
     ``rows`` is that peptide's slice of a topiary frame. ``genotype`` is the
-    patient's allele set, or empty to use whatever the input paired.
+    patient's allele set, or empty to use whatever the input paired. An
+    inferred set can fill an entirely unpaired occurrence.
     """
-    # Derived from the allele-scoped rows themselves, NOT from the genotype:
-    # a broadcast allele must not be relabelled "from_input" on a second
-    # pass, or the audit record would claim the input paired a peptide with
-    # an allele it never mentioned.
+    # LENS can explicitly pair a row with an allele even when its only
+    # measurement is peptide-level. A genotype alone establishes no pair.
     from .candidate_epitope import stated_or_blank
-    from_input = tuple(sorted({
+    from_input = tuple(sorted(set(reported) | {
         stated
         for row in rows
         if is_allele_scoped_kind(row.get("kind"))
@@ -373,7 +373,7 @@ def attribute_peptide(rows, genotype, policy, default_methods=None) -> tuple:
     # only ever widen the attributed set, never narrow it — so it could not
     # be used to correct an input produced with the wrong or a wider panel.
     genotype = (
-        tuple(sorted({a for a in genotype if a})) if genotype else from_input)
+        tuple(sorted({a for a in genotype if a})) if genotype else from_input or inferred)
     if not genotype:
         return ()
 
@@ -434,19 +434,21 @@ def _identity_columns(group_columns):
 
 
 def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
-                    group_columns=None) -> dict:
+                    group_columns=None, genotype=(), inferred=(), reported_pairs=None) -> dict:
     """Attribute every peptide in a topiary frame.
 
     Returns ``{identity_tuple: (AlleleAttribution, ...)}`` keyed by the group
     columns other than ``allele`` — the same identity both input paths group
     on, so the result joins back to either.
 
+    A validated ``genotype`` takes precedence over reported pairs. When absent,
     ``genotype_for`` is called with an identity tuple and returns that
     peptide's genotype. Per peptide rather than per frame because the two
     paths differ: the native pipeline predicts every peptide against the
     patient's full typing, while LENS reports only the pairs that passed its
     own threshold, so candidates in one file arrive with different allele
-    sets.
+    sets. ``reported_pairs`` maps occurrences to explicit source pairings.
+    Use ``inferred`` from the same report only when no pair is known.
 
     Peptides with no allele-free evidence are skipped. Attribution is a
     statement about which alleles that evidence counts for, and a peptide
@@ -482,12 +484,24 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
                 row.get("allele")):
             has_allele_free.add(key)
 
+    # A caller can pass a combined frame without a validated patient
+    # scope. Never use another sample's alleles to fill an unpaired row.
+    if not genotype and any(
+            column in df and df[column].nunique(dropna=False) > 1
+            for column in ("input_patient_id", "sample_name", "input_id")):
+        inferred = ()
+    elif not genotype and not inferred:
+        inferred = tuple(sorted({
+            allele for row in records if is_allele_scoped_kind(row.get("kind"))
+            and (allele := stated_or_blank(row.get("allele")))
+        }))
     attributions = {}
     for key in has_allele_free:
-        genotype = tuple(genotype_for(key)) if genotype_for else ()
+        eligible = genotype or (tuple(genotype_for(key)) if genotype_for else ())
         attributed = attribute_peptide(
-            rows_by_identity[key], genotype, policy,
-            default_methods=default_methods)
+            rows_by_identity[key], eligible, policy,
+            reported=reported_pairs.get(key, ()) if reported_pairs else (),
+            default_methods=default_methods, inferred=inferred)
         if attributed:
             attributions[key] = attributed
     return attributions
@@ -496,11 +510,9 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
 def apply_attribution(df, attributions, policy, *, group_columns=None):
     """Write allele-free rows onto the alleles they were attributed to.
 
-    Only when the policy narrows. Under ``all`` the frame is returned
-    unchanged and topiary broadcasts, which is both the historical
-    behaviour and the honest one: the frame keeps saying what was
-    predicted, and the broadcast stays data shape rather than a claim in
-    the data.
+    Under ``all`` Topiary broadcasts to the existing allele groups. Only
+    materialize additional groups when a credited allele would be missing
+    from that occurrence. The source observations stay unchanged.
 
     A narrowing policy has to be written into the frame, because
     broadcasting has no way to reach only some of a peptide's alleles.
@@ -515,7 +527,11 @@ def apply_attribution(df, attributions, policy, *, group_columns=None):
     something the evaluation discarded. It is honest as of topiary 5.39.0,
     which is why the floor moved.
     """
-    if not policy.narrows or not attributions:
+    if not policy.narrows:
+        attributions = {
+            key: credits for key, credits in attributions.items()
+            if any(a.source == ALLELE_SOURCE_BROADCAST for a in credits)}
+    if not attributions and policy.name != POLICY_FROM_INPUT:
         return df
 
     from .candidate_epitope import stated_or_blank
@@ -527,10 +543,14 @@ def apply_attribution(df, attributions, policy, *, group_columns=None):
     for row in df.to_dict("records"):
         key = tuple(row.get(column) for column in identity)
         attributed = attributions.get(key)
-        if (attributed is None
-                or not is_peptide_level_kind(row.get("kind"))
-                or stated_or_blank(row.get("allele"))):
+        if not is_peptide_level_kind(row.get("kind")) or stated_or_blank(row.get("allele")):
             out.append(row)
+            continue
+        if not attributed:
+            # Topiary would broadcast a blank allele over a declared
+            # panel even when the source supplied no actual pairing.
+            if policy.name != POLICY_FROM_INPUT:
+                out.append(row)
             continue
         for attribution in attributed:
             out.append({**row, "allele": attribution.allele})

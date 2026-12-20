@@ -454,12 +454,13 @@ def result_with_kind_support(result_or_df, kind_support=None):
     return TopiaryResult(result_or_df)
 
 
-def score_predictions(epitopes, cfg, *, topiary_df=None,
-                      kind_support=None):
+def score_predictions(epitopes, cfg, *, topiary_df=None, kind_support=None,
+                      genotype=(), inferred=(), reported_pairs=None):
     """Score external-input epitopes using the configured Topiary DSL.
 
     Returns a ``pandas.Series`` of per-(peptide, allele) scores, indexed by
-    ``(prediction_id, peptide, peptide_offset, allele)``.
+    ``(prediction_id, peptide, peptide_offset, allele)``. The series carries
+    the pre-filter attribution decisions in ``attrs["allele_attributions"]``.
 
     Multi-model data (e.g. both MHCflurry and netMHCpan for
     ``pMHC_affinity``) is handled via topiary's
@@ -484,7 +485,8 @@ def score_predictions(epitopes, cfg, *, topiary_df=None,
     readers have no predictor and correctly leave it ``None``, in which
     case topiary resolves dependence from the rows.
     """
-    from topiary.ranking import EvalContext, evaluate_filter
+    from .allele_evidence import (
+        ALLELE_SOURCE_BROADCAST, ALLELE_SOURCE_FROM_INPUT, apply_attribution, attribute_frame)
 
     df = (epitopes_to_topiary_df(epitopes)
           if topiary_df is None else topiary_df)
@@ -493,8 +495,40 @@ def score_predictions(epitopes, cfg, *, topiary_df=None,
 
     validate_default_methods(cfg, df)
     resolved = resolve_default_methods(cfg, df)
-    resolved_versions = resolve_default_versions(cfg, df)
     group_columns = prediction_group_columns(df)
+    genotypes = genotype_map(epitopes)
+    # LENS may name an allele on a processing-only row. The original
+    # pairing survives import even though the measurement is allele-free.
+    if reported_pairs is None:
+        reported_pairs = {}
+        for ep in epitopes or ():
+            if ep.input_provenance is not None and ep.input_provenance.source_format == "lens":
+                broadcasts = {a.allele for a in ep.allele_attributions if a.source == ALLELE_SOURCE_BROADCAST}
+                reported_pairs[ep.prediction_group_key] = set(ep.patient_alleles) - broadcasts
+            elif ep.allele_attributions:
+                reported_pairs[ep.prediction_group_key] = {
+                    a.allele for a in ep.allele_attributions if a.source == ALLELE_SOURCE_FROM_INPUT}
+
+    # Both report export and ranking evaluate the same projected frame.
+    # Rank before filters so an affinity cutoff cannot change the credits.
+    policy = cfg.allele_policy
+    attributions = attribute_frame(
+        df, policy, genotype=genotype, inferred=inferred, reported_pairs=reported_pairs,
+        genotype_for=lambda key: genotypes.get(key, ()),
+        default_methods=resolved, group_columns=group_columns)
+    df = apply_attribution(df, attributions, policy, group_columns=group_columns)
+    scores = evaluate_prediction_groups(epitopes, cfg, df, group_columns, resolved, kind_support)
+    scores.attrs["allele_attributions"] = attributions
+    return scores
+
+
+def evaluate_prediction_groups(epitopes, cfg, df, group_columns, resolved, kind_support):
+    """Filter and score the attributed Topiary groups for one source."""
+    from topiary.ranking import EvalContext, evaluate_filter
+
+    if df.empty:
+        return pd.Series(dtype=float)
+    resolved_versions = resolve_default_versions(cfg, df)
     alleles = genotype_lookup(epitopes, group_columns, df=df)
     kind_support = effective_kind_support(df, kind_support)
 
@@ -544,7 +578,8 @@ def score_predictions(epitopes, cfg, *, topiary_df=None,
 
 
 def attach_per_allele_scores(epitopes, cfg=None, *, topiary_df=None,
-                             kind_support=None, policy_evaluations=None):
+                             kind_support=None, policy_evaluations=None,
+                             genotype=(), inferred=(), reported_pairs=None):
     """Score ``epitopes`` via the configured DSL and return a new list of
     :class:`~vaxrank.candidate_epitope.CandidateEpitope` instances with
     each one's ``per_allele_scores`` populated.
@@ -564,12 +599,13 @@ def attach_per_allele_scores(epitopes, cfg=None, *, topiary_df=None,
     ``topiary_df`` can be supplied by loaders that already have a
     richer topiary frame than can be reconstructed from CandidateEpitope
     objects alone, e.g. pVACseq passthrough annotation columns.
+
+    ``genotype`` is validated patient typing. ``inferred`` is the unfiltered
+    source report's observed set, usable only for an unpaired occurrence.
     """
     from dataclasses import replace
     from .candidate_epitope import stated_or_blank
     from .epitope_config import EpitopeConfig
-
-    from .allele_evidence import apply_attribution, attribute_frame
 
     if not epitopes:
         return epitopes
@@ -587,27 +623,10 @@ def attach_per_allele_scores(epitopes, cfg=None, *, topiary_df=None,
     # error (#388).
     validate_dsl_against_predictions(cfg, epitopes, topiary_df=topiary_df)
 
-    # Attribution runs on the unfiltered frame, so the policy ranks on the
-    # evidence the input carried rather than on whatever survived a cutoff:
-    # a filter on affinity would otherwise change which allele is credited
-    # with a peptide's processing score.
-    #
-    # And it runs before scoring, because a narrowing policy rewrites the
-    # frame the scores are computed from — that is what makes it a policy
-    # about scoring rather than a note attached to the result.
-    policy = cfg.allele_policy
-    genotypes = genotype_map(epitopes)
-    group_columns = prediction_group_columns(topiary_df)
-    attributions = attribute_frame(
-        topiary_df, policy,
-        genotype_for=lambda key: genotypes.get(key, ()),
-        default_methods=resolve_default_methods(cfg, topiary_df),
-        group_columns=group_columns)
-    scoring_df = apply_attribution(
-        topiary_df, attributions, policy, group_columns=group_columns)
-
     score_series = score_predictions(
-        epitopes, cfg, topiary_df=scoring_df, kind_support=kind_support)
+        epitopes, cfg, topiary_df=topiary_df, kind_support=kind_support,
+        genotype=genotype, inferred=inferred, reported_pairs=reported_pairs)
+    attributions = score_series.attrs.get("allele_attributions", {})
     if policy_evaluations is not None and "policy_evaluation" in score_series.attrs:
         policy_evaluations.append(score_series.attrs["policy_evaluation"])
     # score_series is keyed by prediction ID, peptide, offset, and allele.
