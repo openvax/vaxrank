@@ -660,123 +660,185 @@ def assemble_candidate_epitopes(
         epitope_config.selection_policy is None
         and epitope_config.ms_evidence is None
     )
+    df = scored.predictions_df
+    n_rows = len(df)
+    if n_rows == 0:
+        logger.info("0 total peptides: 0 occur in reference, 0 failed score threshold")
+        return []
+
+    score_map = score_series.to_dict()
+    ms_scoring_attr = score_series.attrs.get("ms_scoring")
+
+    src_col = df["source_sequence_name"].tolist()
+    pep_col = df["peptide"].tolist()
+    off_col = df["peptide_offset"].tolist()
+    len_col = df["peptide_length"].tolist()
+    allele_col = df["allele"].tolist()
+    kind_col = df["kind"].tolist() if "kind" in df.columns else [None] * n_rows
+    method_col = (
+        df["prediction_method_name"].tolist()
+        if "prediction_method_name" in df.columns
+        else [""] * n_rows
+    )
+    version_col = (
+        df["predictor_version"].tolist()
+        if "predictor_version" in df.columns
+        else [""] * n_rows
+    )
+    pct_col = df["percentile_rank"].tolist() if "percentile_rank" in df.columns else [None] * n_rows
+    val_col = df["value"].tolist() if "value" in df.columns else [None] * n_rows
+    aff_col = df["affinity"].tolist() if "affinity" in df.columns else [None] * n_rows
+    score_col = df["score"].tolist() if "score" in df.columns else [None] * n_rows
+    ctx_col = (
+        df["measurement_context"].tolist()
+        if "measurement_context" in df.columns
+        else [None] * n_rows
+    )
+
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
+    min_score = epitope_config.min_epitope_score
     if enforce_min_score:
-        for _, row in scored.predictions_df.iterrows():
-            gkey = (
-                row["source_sequence_name"],
-                row["peptide"],
-                row["peptide_offset"],
-                row["allele"],
-            )
-            if gkey in score_series and float(score_series[gkey]) >= epitope_config.min_epitope_score:
-                surviving_occurrences.add(
-                    (row["source_sequence_name"], row["peptide"], row["peptide_offset"])
-                )
+        for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
+            raw_score = score_map.get((src, pep, off, allele))
+            if raw_score is not None and float(raw_score) >= min_score:
+                surviving_occurrences.add((src, pep, off))
+
+    # Deduplicate proteome membership lookups per unique peptide instead of per (allele, predictor) row.
+    unique_peptides = dict.fromkeys(pep_col)
+    occurs_in_ref_map = {
+        pep: scored.reference_proteome.contains(pep) for pep in unique_peptides
+    }
+    occurs_in_non_cta_map = {
+        pep: scored.non_cta_reference_proteome.contains(pep) for pep in unique_peptides
+    }
+    has_var = has_variant(antigen)
+    logged_missing_wt: set[str] = set()
 
     rows = []
-    peptide_evidence = {}
-    num_total = 0
+    peptide_evidence: dict[tuple[Any, ...], Any] = {}
+    num_total = n_rows
     num_occurs_in_reference = 0
     num_low_scoring = 0
-    for _, row in scored.predictions_df.iterrows():
-        num_total += 1
-        peptide = row["peptide"]
-        peptide_length = row["peptide_length"]
-        peptide_start_offset = row["peptide_offset"]
+    for (
+        src,
+        peptide,
+        peptide_start_offset,
+        peptide_length,
+        allele,
+        raw_kind,
+        raw_method,
+        raw_version,
+        raw_pct,
+        raw_val,
+        raw_aff,
+        raw_score_val,
+        raw_ctx,
+    ) in zip(
+        src_col,
+        pep_col,
+        off_col,
+        len_col,
+        allele_col,
+        kind_col,
+        method_col,
+        version_col,
+        pct_col,
+        val_col,
+        aff_col,
+        score_col,
+        ctx_col,
+    ):
         peptide_end_offset = peptide_start_offset + peptide_length
 
         overlaps_targetable = antigen.interval_is_targetable(
             peptide_start_offset, peptide_end_offset
         )
-        overlaps_mutation = has_variant(antigen) and overlaps_targetable
+        overlaps_mutation = has_var and overlaps_targetable
 
-        occurs_in_reference = scored.reference_proteome.contains(peptide)
-        occurs_in_non_cta_reference = scored.non_cta_reference_proteome.contains(peptide)
+        occurs_in_reference = occurs_in_ref_map[peptide]
+        occurs_in_non_cta_reference = occurs_in_non_cta_map[peptide]
         if occurs_in_reference:
             logger.debug("Peptide %s occurs in reference", peptide)
             num_occurs_in_reference += 1
 
-        # reindex + fillna above guarantee every group tuple is in the series.
-        group_key = (
-            row["source_sequence_name"],
-            peptide,
-            peptide_start_offset,
-            row["allele"],
-        )
-        if group_key not in score_series:
+        group_key = (src, peptide, peptide_start_offset, allele)
+        raw_group_score = score_map.get(group_key)
+        if raw_group_score is None:
             num_low_scoring += 1
             continue
-        epitope_score = float(score_series[group_key])
+        epitope_score = float(raw_group_score)
         is_allele_free_companion = (
-            not row["allele"]
-            and (row["source_sequence_name"], peptide, peptide_start_offset)
-            in surviving_occurrences
+            not allele and (src, peptide, peptide_start_offset) in surviving_occurrences
         )
         if (
             enforce_min_score
-            and epitope_score < epitope_config.min_epitope_score
+            and epitope_score < min_score
             and not is_allele_free_companion
         ):
             num_low_scoring += 1
             continue
 
-        if "ms_scoring" in score_series.attrs:
-            epitope_score = score_series.attrs["ms_scoring"][group_key[:-1]][
-                group_key[-1]
-            ]["baseline"]
+        if ms_scoring_attr is not None:
+            epitope_score = ms_scoring_attr[(src, peptide, peptide_start_offset)][allele]["baseline"]
 
         # Projected groups carry distinct scores but share one original
         # peptide measurement. Preserve that measurement (and WT lookup)
         # with a blank allele, even if filtering removed the first group.
-        score_allele = row["allele"]
+        score_allele = allele
+        obs_allele = allele
         keep_observation = True
-        if (score_allele and group_key[:-1] in scored.allele_attributions
-                and is_peptide_level_kind(row.get("kind"))):
-            origin = (*group_key[:-1], row["kind"], row.get("prediction_method_name"),
-                      row.get("predictor_version"))
-            keep_observation = peptide_evidence.setdefault(origin, score_allele) == score_allele
-            row = {**row, "allele": ""}
-        percentile_rank = finite_prediction_value(row.get("percentile_rank"))
+        if (
+            score_allele
+            and (src, peptide, peptide_start_offset) in scored.allele_attributions
+            and is_peptide_level_kind(raw_kind)
+        ):
+            origin = (
+                src,
+                peptide,
+                peptide_start_offset,
+                raw_kind,
+                raw_method,
+                raw_version,
+            )
+            keep_observation = (
+                peptide_evidence.setdefault(origin, score_allele) == score_allele
+            )
+            obs_allele = ""
+
+        percentile_rank = finite_prediction_value(raw_pct)
+        kind = raw_kind or "pMHC_affinity"
+        method_name = raw_method or ""
+        predictor_version = raw_version or ""
 
         # Resolve WT comparator only when the peptide overlaps the
         # mutation — non-overlapping peptides aren't neoepitopes and
         # don't get a meaningful WT pair.
         wt_pred = None
         if overlaps_mutation and keep_observation:
-            wt_key = (
-                peptide,
-                row["allele"],
-                row.get("kind") or "pMHC_affinity",
-                row.get("prediction_method_name", "") or "",
-                row.get("predictor_version", "") or "",
-            )
+            wt_key = (peptide, obs_allele, kind, method_name, predictor_version)
             wt_row = wt_predictions_grouped.get(wt_key)
             if wt_row is None:
-                # Absent, not merely unpredicted: an indel or frameshift
-                # leaves some windows with no length-matched reference
-                # counterpart at all, so there was never a comparator to
-                # predict. Distinct from a comparator that exists but is
-                # too short to score.
-                wt_peptide = scored.wt_peptides.get(peptide)
-                if wt_peptide is None:
-                    if protein_fragment is None:
+                if peptide not in logged_missing_wt:
+                    logged_missing_wt.add(peptide)
+                    wt_peptide = scored.wt_peptides.get(peptide)
+                    if wt_peptide is None:
+                        if protein_fragment is None:
+                            logger.info(
+                                "No inferred WT comparator for explicit assembled "
+                                "mutation antigen peptide %s",
+                                peptide,
+                            )
+                        else:
+                            logger.info(
+                                "No position-aligned WT comparator for %s: the variant "
+                                "shifts reference coordinates across this window",
+                                peptide,
+                            )
+                    elif len(wt_peptide) < scored.min_peptide_length:
                         logger.info(
-                            "No inferred WT comparator for explicit assembled "
-                            "mutation antigen peptide %s",
-                            peptide,
+                            "No prediction for too-short WT epitope %s: possible stop-loss variant",
+                            wt_peptide,
                         )
-                    else:
-                        logger.info(
-                            "No position-aligned WT comparator for %s: the variant "
-                            "shifts reference coordinates across this window",
-                            peptide,
-                        )
-                elif len(wt_peptide) < scored.min_peptide_length:
-                    logger.info(
-                        "No prediction for too-short WT epitope %s: possible stop-loss variant",
-                        wt_peptide,
-                    )
             else:
                 wt_score = finite_prediction_value(wt_row.get("score"))
                 if wt_score is None:
@@ -793,30 +855,43 @@ def assemble_candidate_epitopes(
                     percentile_rank=wt_percentile_rank,
                 )
 
-        prediction_value = finite_prediction_value(row.get("value"))
-        prediction_score = finite_prediction_value(row.get("score"))
+        prediction_value = finite_prediction_value(raw_val)
+        prediction_score = finite_prediction_value(raw_score_val)
         if prediction_score is None and prediction_value is not None:
             raise ValueError("Topiary prediction row is missing a finite score")
-        mutant_pred = (
-            _prediction_from_row(
-                row,
+        if keep_observation and (
+            prediction_value is not None or prediction_score is not None
+        ):
+            context = (
+                raw_ctx
+                if isinstance(raw_ctx, Mapping) or hasattr(raw_ctx, "unit")
+                else None
+            )
+            phys_raw = raw_val
+            if kind == "pMHC_affinity":
+                aff_val = finite_prediction_value(raw_aff)
+                if aff_val is not None:
+                    phys_raw = aff_val
+            mutant_pred = Prediction(
+                kind=kind,
+                predictor_name=method_name,
+                predictor_version=predictor_version,
+                allele=obs_allele,
                 peptide=peptide,
+                value=physical_prediction_value(kind, phys_raw, context),
                 score=prediction_score,
                 percentile_rank=percentile_rank,
+                measurement_context=context,
             )
-            if keep_observation and (prediction_value is not None or prediction_score is not None)
-            else None
-        )
+        else:
+            mutant_pred = None
         rows.append(
             {
                 "peptide": peptide,
                 "source": antigen.amino_acids,
                 "offset": peptide_start_offset,
-                # Keyed by the same identity attribute_frame grouped on, so the
-                # native path records the credited alleles exactly as the
-                # external report path does.
                 "allele_attributions": scored.allele_attributions.get(
-                    (row["source_sequence_name"], peptide, peptide_start_offset),
+                    (src, peptide, peptide_start_offset),
                     (),
                 ),
                 "mutant": mutant_pred,
@@ -825,17 +900,8 @@ def assemble_candidate_epitopes(
                 "overlaps_mutation": overlaps_mutation,
                 "overlaps_targetable": overlaps_targetable,
                 "occurs_in_reference": occurs_in_reference,
-                # Exact self after removing source genes in oncoref's full CTA
-                # candidate universe. This may diverge from the raw reference flag
-                # for CTA-family peptides; shared sequences in any non-CTA gene
-                # remain present because the filtered index retains those genes.
                 "occurs_in_non_CTA_reference": occurs_in_non_cta_reference,
                 "self_reference_match": scored.antigen_self_matches[peptide],
-                # Per-(peptide, allele) DSL score; threaded onto the
-                # CandidateEpitope as ``per_allele_scores[allele]`` by
-                # ``candidate_epitopes_from_rows``. Single source of
-                # truth — VaccinePeptide reads it directly and never
-                # recomputes from ic50 / percentile_rank.
                 "allele_score": epitope_score,
                 "per_allele_scores": {score_allele: epitope_score}
                 if score_allele

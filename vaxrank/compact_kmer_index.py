@@ -135,8 +135,13 @@ class CompactKmerIndex(Set):
                     offsets = np.empty(_N_BUCKETS + 1, dtype=pos_dtype)
                     offsets[0] = 0
                     np.cumsum(counts, out=offsets[1:])
-                    order = np.argsort(codes, kind="quicksort")
-                    positions = pos[order]
+                    if pos_dtype == np.uint32:
+                        packed = (codes.astype(np.uint64) << 32) | pos
+                        packed.sort(kind="quicksort")
+                        positions = packed.astype(np.uint32)
+                    else:
+                        order = np.argsort(codes, kind="quicksort")
+                        positions = pos[order]
             self._offsets = offsets
             self._positions = positions
             return offsets, positions

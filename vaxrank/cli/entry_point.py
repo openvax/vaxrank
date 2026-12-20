@@ -2928,6 +2928,9 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
             else:
                 alignment_file = open_alignment(args)
             cram_ref = isovar_cram_reference_from_args(args, genome=variant_genome)
+            num_workers = getattr(args, "num_workers", 1)
+            if num_workers != 1:
+                isovar_kwargs["num_workers"] = num_workers
             isovar_results = _lazy("run_isovar")(
                 variants=variants,
                 germline_variants=germline_variants,

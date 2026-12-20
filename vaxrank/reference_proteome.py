@@ -78,6 +78,10 @@ def _cta_selection_cache_token(selection_policy: str) -> tuple[str, str, str]:
     )
 
 
+_cta_gene_ids_cache: dict[tuple, frozenset[str]] = {}
+_cta_gene_ids_cache_lock = threading.Lock()
+
+
 def cta_source_gene_ids_for_genome(genome, *, selection_policy: str = "cta_selection") -> frozenset[str]:
     """Human annotation-bound CTA exclusions scoped to current OncoRef selection.
 
@@ -90,6 +94,22 @@ def cta_source_gene_ids_for_genome(genome, *, selection_policy: str = "cta_selec
                          'use mapped species-specific host-reference evidence')
     import oncoref
     from .cta_targeting import load_cta_selection, load_selection_index
+    unpatched_oncoref = (
+        oncoref.cta_annotation_gene_ids is oncoref.gene_identity.cta_annotation_gene_ids
+        and oncoref.cta_annotation_gene_identities is oncoref.gene_identity.cta_annotation_gene_identities
+    )
+    dataset_identity = ensembl_dataset_cache_identity(genome) if unpatched_oncoref else None
+    cache_key = None
+    if dataset_identity is not None:
+        cache_key = (
+            dataset_identity,
+            selection_policy,
+            _cta_selection_cache_token(selection_policy),
+        )
+        with _cta_gene_ids_cache_lock:
+            cached = _cta_gene_ids_cache.get(cache_key)
+        if cached is not None:
+            return cached
     if selection_policy == "legacy":
         allowed = load_cta_selection()["published_nomination_gene_ids"]
     else:
@@ -101,11 +121,15 @@ def cta_source_gene_ids_for_genome(genome, *, selection_policy: str = "cta_selec
             if normalize_ensembl_gene_id(g) in allowed
         )
     identities = oncoref.cta_annotation_gene_identities(genome, candidates=allowed)
-    return frozenset(
+    result = frozenset(
         record.source_gene_id
         for record in identities
         if record.verified and record.canonical_gene_id in allowed
     )
+    if cache_key is not None:
+        with _cta_gene_ids_cache_lock:
+            _cta_gene_ids_cache[cache_key] = result
+    return result
 
 # In-memory cache for loaded kmer indexes to avoid repeated disk reads
 # Key: (content identity, min_len, max_len) -> AbstractSet[str]
@@ -121,6 +145,8 @@ _filtered_kmer_set_cache_lock = threading.Lock()
 # Protein/source snapshots avoid reconstructing every pyensembl Transcript for
 # each antigen. Only concrete pyensembl genomes are cached, using their public
 # serialized definition and resolved local source-file identities.
+_annotated_protein_records_cache: dict[str, tuple] = {}
+_annotated_protein_records_cache_lock = threading.Lock()
 _protein_source_snapshot_cache: dict[str, tuple] = {}
 _protein_source_snapshot_cache_lock = threading.Lock()
 _protein_source_index_cache: dict[str, CompactKmerIndex] = {}
@@ -237,15 +263,211 @@ def clear_reference_proteome_caches() -> None:
     for lock, cache in (
         (_kmer_set_cache_lock, _kmer_set_cache),
         (_filtered_kmer_set_cache_lock, _filtered_kmer_set_cache),
+        (_annotated_protein_records_cache_lock, _annotated_protein_records_cache),
         (_protein_source_snapshot_cache_lock, _protein_source_snapshot_cache),
         (_protein_source_index_cache_lock, _protein_source_index_cache),
         (_ensembl_source_digest_cache_lock, _ensembl_source_digest_cache),
+        (_cta_gene_ids_cache_lock, _cta_gene_ids_cache),
     ):
         with lock:
             cache.clear()
     oncoref_cta_source_gene_ids.cache_clear()
     from .cta_targeting import clear_cta_selection_caches
     clear_cta_selection_caches()
+
+
+def _unwrap_unmodified_pyensembl_genome(genome) -> Optional[Genome]:
+    """Return the concrete pyensembl ``Genome`` only if ``transcripts()`` is unpatched."""
+    if "transcripts" in getattr(genome, "__dict__", {}):
+        return None
+    from varcode.genome import Genome as VarcodeGenome
+
+    raw = genome._ensembl if isinstance(genome, VarcodeGenome) else genome
+    if "transcripts" in getattr(raw, "__dict__", {}):
+        return None
+    if not isinstance(raw, Genome):
+        return None
+    if type(raw).transcripts is not Genome.transcripts:
+        return None
+    return raw
+
+
+def read_annotated_protein_records(genome) -> tuple[tuple[str, str, str, str, str, str], ...]:
+    """Return ``(transcript_id, gene_id, protein_id, gene_name, biotype, protein_sequence)`` records.
+
+    For concrete unmodified :class:`pyensembl.Genome` instances, reads the SQLite
+    annotation tables in bulk and joins against ``protein_sequences`` in memory,
+    avoiding hundreds of thousands of per-transcript ORM queries while preserving
+    exact translation provenance. Falls back to iterating ``genome.transcripts()``
+    for mock or customized genomes.
+    """
+    cache_key = (
+        ensembl_dataset_cache_identity(genome)
+        if "transcripts" not in getattr(genome, "__dict__", {})
+        else None
+    )
+    if cache_key is not None:
+        with _annotated_protein_records_cache_lock:
+            cached = _annotated_protein_records_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    raw = _unwrap_unmodified_pyensembl_genome(genome)
+    records: list[tuple[str, str, str, str, str, str]] = []
+    used_fast_path = False
+    if raw is not None:
+        db = getattr(raw, "db", None)
+        pseqs = getattr(raw, "protein_sequences", None)
+        if (
+            db is not None
+            and pseqs is not None
+            and db.column_exists("transcript", "transcript_id")
+            and db.column_exists("transcript", "gene_id")
+        ):
+            used_fast_path = True
+            if db.column_exists("CDS", "protein_id"):
+                conn = db.connection
+                has_gene_name = db.column_exists("gene", "gene_name")
+                gene_names = (
+                    dict(conn.execute('SELECT gene_id, gene_name FROM "gene"').fetchall())
+                    if has_gene_name
+                    else {}
+                )
+                has_biotype = db.column_exists("transcript", "transcript_biotype")
+                tx_sql = (
+                    'SELECT transcript_id, gene_id, transcript_biotype FROM "transcript"'
+                    if has_biotype
+                    else 'SELECT transcript_id, gene_id, "" FROM "transcript"'
+                )
+                tx_rows = conn.execute(tx_sql).fetchall()
+                has_pver = db.column_exists("CDS", "protein_version")
+                cds_sql = (
+                    'SELECT DISTINCT transcript_id, protein_id, protein_version FROM "CDS" '
+                    "WHERE protein_id IS NOT NULL AND protein_id != ''"
+                    if has_pver
+                    else 'SELECT DISTINCT transcript_id, protein_id, NULL FROM "CDS" '
+                    "WHERE protein_id IS NOT NULL AND protein_id != ''"
+                )
+                cds_map: dict[str, tuple[str, Optional[int]]] = {}
+                for tid, pid, pver in conn.execute(cds_sql).fetchall():
+                    if tid not in cds_map:
+                        cds_map[tid] = (str(pid), int(pver) if pver else None)
+                fasta_dict = getattr(pseqs, "fasta_dictionary", None)
+                stripped_index = getattr(pseqs, "_stripped_index", None) or {}
+                use_dict = isinstance(fasta_dict, dict)
+                if not use_dict:
+                    from pyensembl.transcript import lookup_sequence_with_version_fallback
+                for tid, gid, biotype in tx_rows:
+                    cds = cds_map.get(tid)
+                    if cds is None:
+                        continue
+                    pid, pver = cds
+                    if use_dict:
+                        seq = fasta_dict.get(f"{pid}.{pver}") if pver is not None else None
+                        if seq is None:
+                            seq = fasta_dict.get(pid)
+                        if seq is None and pid.startswith("ENS") and "." in pid:
+                            seq = fasta_dict.get(pid.split(".", 1)[0])
+                        if seq is None and stripped_index:
+                            versioned = stripped_index.get(pid)
+                            if versioned is not None:
+                                seq = fasta_dict.get(versioned)
+                    else:
+                        seq = lookup_sequence_with_version_fallback(pseqs, pid, version=pver)
+                    if not seq:
+                        continue
+                    records.append((
+                        str(tid or ""),
+                        str(gid or ""),
+                        pid,
+                        str(gene_names.get(gid) or ""),
+                        str(biotype or ""),
+                        seq,
+                    ))
+
+    if not used_fast_path:
+        for transcript in progress(
+            genome.transcripts(), "Reading annotated proteins", "transcripts", leave=False
+        ):
+            seq = transcript.protein_sequence
+            if not seq:
+                continue
+            records.append((
+                str(getattr(transcript, "transcript_id", "") or ""),
+                str(getattr(transcript, "gene_id", "") or ""),
+                str(getattr(transcript, "protein_id", "") or ""),
+                str(getattr(transcript, "gene_name", "") or ""),
+                str(getattr(transcript, "biotype", "") or ""),
+                seq,
+            ))
+
+    result = tuple(records)
+    if cache_key is not None:
+        with _annotated_protein_records_cache_lock:
+            _annotated_protein_records_cache[cache_key] = result
+    return result
+
+
+class SnapshotKmerIndex(AbstractSet):
+    """Read-only k-mer set view sharing one proteome ``CompactKmerIndex`` across policies.
+
+    Avoids building separate 4-mer inverted indexes for full vs. CTA-excluded
+    proteomes or distinct ``(min_len, max_len)`` bounds while preserving exact
+    membership semantics.
+    """
+
+    __slots__ = ("_snapshot", "_source_index", "min_len", "max_len", "_exclude_gene_ids")
+
+    def __init__(
+        self,
+        snapshot: tuple,
+        source_index: CompactKmerIndex,
+        min_len: int,
+        max_len: int,
+        exclude_gene_ids: frozenset[str] = frozenset(),
+    ):
+        self._snapshot = snapshot
+        self._source_index = source_index
+        self.min_len = int(min_len)
+        self.max_len = int(max_len)
+        self._exclude_gene_ids = frozenset(exclude_gene_ids)
+
+    def __contains__(self, item: object) -> bool:
+        if not isinstance(item, str):
+            return False
+        plen = len(item)
+        if plen < self.min_len or plen > self.max_len or plen == 0 or "\x00" in item:
+            return False
+        indices = self._source_index.matching_entry_indices(item)
+        if not indices:
+            return False
+        if not self._exclude_gene_ids:
+            return True
+        snapshot = self._snapshot
+        excluded = self._exclude_gene_ids
+        for idx in indices:
+            for source in snapshot[idx][1]:
+                if source.gene_id not in excluded:
+                    return True
+        return False
+
+    def __iter__(self):
+        seen: set[str] = set()
+        effective_min = max(1, self.min_len)
+        excluded = self._exclude_gene_ids
+        for sequence, sources in self._snapshot:
+            if excluded and not any(s.gene_id not in excluded for s in sources):
+                continue
+            seq_len = len(sequence)
+            for k in range(effective_min, min(self.max_len, seq_len) + 1):
+                for j in range(seq_len - k + 1):
+                    kmer = sequence[j : j + k]
+                    if kmer not in seen:
+                        seen.add(kmer)
+                        yield kmer
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
 
 
 def _protein_source_snapshot(genome):
@@ -265,29 +487,23 @@ def _protein_source_snapshot(genome):
         getattr(getattr(genome, "species", None), "latin_name", "") or ""
     )
     sources_by_sequence: dict[str, set[SelfReferenceSource]] = {}
-    for transcript in progress(genome.transcripts(), "Reading annotated proteins", "transcripts", leave=False):
-        if not transcript.protein_sequence:
-            continue
-        gene_id = normalize_ensembl_gene_id(
-            getattr(transcript, "gene_id", "") or ""
-        )
+    for transcript_id, raw_gene_id, protein_id, gene_name, biotype, sequence in (
+        read_annotated_protein_records(genome)
+    ):
+        gene_id = normalize_ensembl_gene_id(raw_gene_id)
         if not gene_id:
             raise ValueError(
                 "Annotated protein self-reference transcript is missing a gene ID"
             )
         source = SelfReferenceSource(
             gene_id=gene_id,
-            transcript_id=str(
-                getattr(transcript, "transcript_id", "") or ""
-            ),
-            protein_id=str(getattr(transcript, "protein_id", "") or ""),
-            gene_name=str(getattr(transcript, "gene_name", "") or ""),
+            transcript_id=transcript_id,
+            protein_id=protein_id,
+            gene_name=gene_name,
             species=species,
-            transcript_biotype=str(getattr(transcript, "biotype", "") or ""),
+            transcript_biotype=biotype,
         )
-        sources_by_sequence.setdefault(
-            transcript.protein_sequence, set()
-        ).add(source)
+        sources_by_sequence.setdefault(sequence, set()).add(source)
 
     snapshot = tuple(
         (
@@ -498,16 +714,13 @@ def build_kmer_set_index(
     )
 
     # First, collect unique proteins - many transcripts share the same protein
-    unique_proteins = set()
-    transcripts = genome.transcripts()
-    for t in progress(transcripts, "Collecting unique proteins", "transcripts"):
-        if t.protein_sequence:
-            unique_proteins.add(t.protein_sequence)
+    records = read_annotated_protein_records(genome)
+    unique_proteins = {record[5] for record in records if record[5]}
 
     logger.info(
-        "Found %d unique proteins from %d transcripts",
+        "Found %d unique proteins from %d coding transcripts",
         len(unique_proteins),
-        len(transcripts),
+        len(records),
     )
 
     kmers = CompactKmerIndex.from_proteins(unique_proteins, min_len, max_len)
@@ -648,12 +861,14 @@ def genome_protein_dict(genome, exclude_gene_ids=None):
 
     proteins = {}
     num_excluded_transcripts = 0
-    for t in progress(genome.transcripts(), "Reading annotated proteins", "transcripts", leave=False):
-        gene_id = normalize_ensembl_gene_id(t.gene_id)
+    for transcript_id, raw_gene_id, _pid, _gname, _biotype, sequence in (
+        read_annotated_protein_records(genome)
+    ):
+        gene_id = normalize_ensembl_gene_id(raw_gene_id)
         if gene_id in excluded_gene_ids:
             num_excluded_transcripts += 1
-        elif t.protein_sequence:
-            proteins[t.transcript_id] = t.protein_sequence
+        elif sequence:
+            proteins[transcript_id] = sequence
     if excluded_gene_ids:
         logger.info(
             "Excluded %d transcripts from %d source genes",
@@ -694,6 +909,7 @@ class GermlineProteomeOverlay:
         self.max_kmer_length = max(1, int(max_kmer_length))
         self._entries = self._build_entries(self._variants, self.max_kmer_length)
         self._kmer_cache: dict[tuple[int, int, frozenset[str]], frozenset[str]] = {}
+        self._entry_index: Optional[CompactKmerIndex] = None
 
     @classmethod
     def from_variants(cls, germline_variants, *, max_kmer_length: int = DEFAULT_MAX_KMER_LENGTH):
@@ -804,6 +1020,17 @@ class GermlineProteomeOverlay:
         self._kmer_cache[key] = result
         return result
 
+    def _get_entry_index(self) -> Optional[CompactKmerIndex]:
+        if not self._entries:
+            return None
+        if self._entry_index is None:
+            for sequence, _ in self._entries:
+                if "\x00" in sequence:
+                    raise ValueError("Germline protein sequence contains NUL byte")
+            haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in self._entries)
+            self._entry_index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+        return self._entry_index
+
     def matching_sources(
         self,
         peptides: Iterable[str],
@@ -817,18 +1044,25 @@ class GermlineProteomeOverlay:
             return GermlineProteomeOverlay(
                 self._variants, max_kmer_length=max_len
             ).matching_sources(unique_peptides, exclude_gene_ids)
+        entry_index = self._get_entry_index()
+        if entry_index is None:
+            return {}
         matches: dict[str, set[SelfReferenceSource]] = {}
-        for sequence, sources in self._entries:
-            retained = (
-                tuple(s for s in sources if s.gene_id not in exclude_gene_ids)
-                if exclude_gene_ids
-                else sources
-            )
-            if not retained:
+        entries = self._entries
+        for peptide in unique_peptides:
+            if not peptide:
                 continue
-            for peptide in unique_peptides:
-                if peptide in sequence:
-                    matches.setdefault(peptide, set()).update(retained)
+            entry_indices = entry_index.matching_entry_indices(peptide)
+            if not entry_indices:
+                continue
+            for idx in entry_indices:
+                sources = entries[idx][1]
+                if exclude_gene_ids:
+                    retained = tuple(s for s in sources if s.gene_id not in exclude_gene_ids)
+                    if retained:
+                        matches.setdefault(peptide, set()).update(retained)
+                else:
+                    matches.setdefault(peptide, set()).update(sources)
         return matches
 
 
@@ -958,9 +1192,19 @@ class ReferenceProteome:
         self.excluded_gene_ids = frozenset()
 
         if genome is not None:
-            self._kmer_set = load_kmer_set_index(
-                genome, min_kmer_length, max_kmer_length
-            )
+            if (
+                load_kmer_set_index is _DEFAULT_LOAD_KMER_SET_INDEX
+                and ensembl_dataset_cache_identity(genome) is not None
+            ):
+                snapshot = _protein_source_snapshot(genome)
+                source_index = _protein_source_index(genome, snapshot)
+                self._kmer_set = SnapshotKmerIndex(
+                    snapshot, source_index, min_kmer_length, max_kmer_length
+                )
+            else:
+                self._kmer_set = load_kmer_set_index(
+                    genome, min_kmer_length, max_kmer_length
+                )
         else:
             self._kmer_set = set()
         overlay = GermlineProteomeOverlay.from_variants(
@@ -1102,6 +1346,22 @@ class ReferenceProteome:
                 )
                 with _filtered_kmer_set_cache_lock:
                     kmer_set = _filtered_kmer_set_cache.get(identity_cache_key)
+                if kmer_set is None and extract_kmers is _DEFAULT_EXTRACT_KMERS:
+                    if exclude_cta_genes:
+                        logger.info(
+                            "Excluding %d oncoref CTA source gene IDs (policy=%s)",
+                            len(cta_gene_ids),
+                            cta_selection_policy,
+                        )
+                    snapshot = _protein_source_snapshot(genome)
+                    source_index = _protein_source_index(genome, snapshot)
+                    kmer_set = SnapshotKmerIndex(
+                        snapshot,
+                        source_index,
+                        min_kmer_length,
+                        max_kmer_length,
+                        frozen_exclude_ids,
+                    )
 
         if kmer_set is None:
             if exclude_cta_genes:
@@ -1201,3 +1461,7 @@ def _read_fasta(path):
     if header is not None:
         records[header.split()[0]] = "".join(chunks)
     return records
+
+
+_DEFAULT_LOAD_KMER_SET_INDEX = load_kmer_set_index
+_DEFAULT_EXTRACT_KMERS = extract_kmers

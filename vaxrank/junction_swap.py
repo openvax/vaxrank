@@ -453,18 +453,42 @@ def optimize_linkers(
     }
     default_total_strong = 0
 
+    # Enumerate all junction-candidate k-mers up front and score every unique
+    # chimeric peptide in one batched MHC predictor call instead of invoking
+    # the predictor once per (junction, candidate) pair.
+    per_junction_kmers: list[list[list[str]]] = []
+    unique_kmers: list[str] = []
+    seen_kmers: set[str] = set()
     for j, (left_aa, right_aa) in enumerate(junctions):
-        best = None
-        per_cand_keys = []
+        cand_lists: list[list[str]] = []
         for cand in candidates:
             kmers = junction_kmers(
                 left_aa, cand.amino_acids, right_aa, k_lengths,
                 reference_proteome=reference_proteome)
+            cand_lists.append(kmers)
             if kmers:
                 prediction_metadata['requests'].append({
                     'junction_index': j, 'linker_name': cand.name, 'peptides': list(kmers)})
-            rows = score_junction_kmers(
-                kmers, alleles, predictor, models=prediction_metadata['models'], rank_kind=rank_kind)
+                for kmer in kmers:
+                    if kmer not in seen_kmers:
+                        seen_kmers.add(kmer)
+                        unique_kmers.append(kmer)
+        per_junction_kmers.append(cand_lists)
+
+    batch_rows = score_junction_kmers(
+        unique_kmers, alleles, predictor,
+        models=prediction_metadata['models'], rank_kind=rank_kind)
+    rows_by_kmer: dict[str, list[tuple[str, str, float]]] = {}
+    for row in batch_rows:
+        rows_by_kmer.setdefault(row[0], []).append(row)
+
+    for j, cand_lists in enumerate(per_junction_kmers):
+        best = None
+        per_cand_keys = []
+        for cand, kmers in zip(candidates, cand_lists):
+            rows = []
+            for kmer in kmers:
+                rows.extend(rows_by_kmer.get(kmer, ()))
             prediction_metadata['scored_prediction_count'] += len(rows)
             key = _burden_key(rows, rank_strong, rank_mild)
             per_cand_keys.append(key)
