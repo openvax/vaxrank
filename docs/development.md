@@ -46,8 +46,8 @@ unpacked PyPI archive.
 
 The [Sid test data](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md)
 contains only the reads the regression suite explicitly selects. They come from
-openvax-v1, the OpenVax libraries' shared Sid test data published by osteosarc;
-the reviewed recipe ships in the package and verifies every selected record.
+`openvax-v3`, the shared Sid data published by Osteosarc. The packaged recipe
+pins the parent manifest and verifies every selected record.
 The first run downloads required reads and reference data. Cached runs can
 reuse them; the full suite also contains explicit download and integration checks.
 

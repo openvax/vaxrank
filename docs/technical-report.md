@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 19, 2026** · **Vaxrank v3.139.3** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 20, 2026** · **Vaxrank v3.139.5** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -52,6 +52,8 @@ A numeric genome argument selects a human Ensembl release. With [patient express
 Vaxrank probes the WeasyPrint text renderer before prediction. Missing libraries stop an explicit PDF request and produce a warning for an automatic PDF. Both native evidence and ranked predictions support [gzip output](outputs.md#analysis-reports). A rank-limited export carries prediction evidence for a subset of occurrences and omits the original product design.
 
 [MHCtools selects the Pepsickle interpreter](mhc-predictors.md#pepsickle-runtime) for processing annotation. MHCtools returns the scores and verified model identity together. Vaxrank compares the software version and weight digest with the initial model check. A mismatch stops annotation. Successful annotations and cleavage audits record the worker package version and the SHA-256 digest of its weights. Replay preserves this evidence even if the original interpreter is unavailable.
+
+The [Sid regression suite](https://github.com/openvax/vaxrank/blob/main/TEST_DATA.md) verifies 67 cohorts against a pinned shared manifest. The 49 indexed retrieval cases have distinct Vaxrank filenames. Five separate selection cohorts use a regenerated NetMHCpan 4.2c cache. All 6,140 scores and percentile ranks matched the previous cache.
 
 The [Sid construct audit](https://github.com/openvax/vaxrank/blob/main/SID_CONSTRUCT_AUDIT.md) compares four documented DYNC1H1 sequences with nine RNA sources from the shared `openvax-v3` test data. Separate replay tests use archived predictions for complete regional inputs. The selected reads support regression testing only. Estimates of allele frequency or clinical benefit require other evidence.
 

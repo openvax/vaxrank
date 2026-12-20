@@ -2,7 +2,7 @@ include LICENSE README.md requirements.txt
 include TEST_DATA.md
 recursive-include notes *.md
 
-# The reviewed Sid recipe is package data; its reads come from openvax-v1.
+# The reviewed Sid recipe is package data; its reads come from openvax-v3.
 # Repository-only tests remain excluded.
 prune tests
 

@@ -11,3 +11,6 @@
 This lives in the package, not in ``tests/``, because the command ships with it
 and ``tests/`` is excluded from the sdist.
 """
+
+RETRIEVAL_VERSION = "vaxrank-retrieval-v1"
+RETRIEVAL_DIRECTORY = "osteosarc/" + RETRIEVAL_VERSION

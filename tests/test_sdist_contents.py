@@ -104,10 +104,10 @@ assert len(audit) == 9
 for path in audit:
     with sid_reads(path.relative_to(root).as_posix()).open() as bam:
         assert bam.check_index() and bam.count() > 0
-m = json.loads((root / "osteosarc/shared-v1/manifest.json").read_text())
+m = json.loads((root / "osteosarc/vaxrank-retrieval-v1/manifest.json").read_text())
 assert len(m["cases"]) == 49
 for case in m["cases"]:
-    with sid_reads("osteosarc/shared-v1/" + case["bam"]).open() as bam:
+    with sid_reads("osteosarc/vaxrank-retrieval-v1/" + case["bam"]).open() as bam:
         assert bam.check_index() and sum(1 for _ in bam) == case["selected_record_count"]
 '''
     result = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env,

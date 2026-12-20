@@ -21,6 +21,8 @@ from osteosarc import ReadSubset, Variant, Variants, digest
 from osteosarc.cohort_bundle import record_digest, select_records, update_manifests, write_cohort, write_json
 from osteosarc.shared import published
 
+from . import RETRIEVAL_DIRECTORY, RETRIEVAL_VERSION
+
 
 READS = "openvax-v3"
 MEMBER_PREFIX = "vaxrank/"
@@ -29,6 +31,30 @@ MEMBER_PREFIX = "vaxrank/"
 def recipe_directory():
     """The reviewed Sid recipe shipped with Vaxrank."""
     return Path(str(files("vaxrank.testdata").joinpath("sid-recipe")))
+
+
+def name_retrieval_files(root, reads):
+    """Give the one-template subsets distinct names after Osteosarc checksums them."""
+    directory = (root / "osteosarc/shared-v1").rename(root / RETRIEVAL_DIRECTORY)
+    receipt = directory / "manifest.json"
+    manifest = json.loads(receipt.read_text())
+    # This is the trusted manifest independently reconstructed for the previous
+    # export format. Old exports may still be verified in place.
+    manifest["previous_manifest_sha256"] = digest(receipt)
+    paths = {}
+    for asset in manifest["assets"]:
+        name = "vaxrank-" + asset["filename"]
+        path = RETRIEVAL_DIRECTORY + "/" + name
+        paths[asset["bundle_path"]] = path
+        (directory / asset["filename"]).rename(root / path)
+        member = MEMBER_PREFIX + asset["bundle_path"].removesuffix(".bai")
+        asset.update(member=member, filename=name, bundle_path=path)
+    for case in manifest["cases"]:
+        case["bam"] = "vaxrank-" + case["bam"]
+    manifest.update(data_version=RETRIEVAL_VERSION, reads=reads,
+                    acquisition="One reviewed template per Vaxrank retrieval case from " + reads["bundle"])
+    write_json(receipt, manifest)
+    return paths
 
 
 def build_sid_test_data(destination):
@@ -42,6 +68,9 @@ def build_sid_test_data(destination):
     if any(root.iterdir()):
         raise ValueError("Sid test data destination must be empty")
     plan = json.loads(gzip.decompress((recipe / "selection.json.gz").read_bytes()))
+    reads = plan["reads"]
+    if reads != dict(bundle=READS, manifest_sha256=published(READS)["manifest_sha256"]):
+        raise ValueError("Sid recipe does not match the published " + READS + " manifest")
     bundle = Path(osteosarc.fetch_bundle(READS))
     members = json.loads((bundle / "manifest.json").read_text())["members"]
     sources = json.loads((bundle / "recipe.json").read_text())["sources"]
@@ -52,6 +81,7 @@ def build_sid_test_data(destination):
     provenance_sources = {}
     for cohort in plan["cohorts"]:
         member = MEMBER_PREFIX + cohort["path"]
+        cohort["member"] = member
         source_id = members[member]["source"]
         identity = sources[source_id]["identity"]
         if identity["url"] != cohort["source"]:
@@ -72,11 +102,17 @@ def build_sid_test_data(destination):
         else:
             write_cohort(root, cohort, select_records(subset, cohort), recipe)
     update_manifests(root)
+    paths = name_retrieval_files(root, reads)
+    for cohort in plan["cohorts"]:
+        cohort["path"] = paths.get(cohort["path"], cohort["path"])
+    predictions = root / "osteosarc/selection_validation/netmhcpan42.tsv.gz"
+    predictions.with_suffix("").write_bytes(gzip.decompress(predictions.read_bytes()))
+    predictions.unlink()
     catalog = json.loads((recipe / "catalog.json").read_text())
     write_json(root / "provenance.json", dict(
         schema_version=2, snapshot_id=plan["snapshot_id"], corrections=False,
         osteosarc_version=osteosarc.__version__,
-        reads=dict(bundle=READS, manifest_sha256=published(READS)["manifest_sha256"]),
+        reads=reads,
         recipe_files={p.relative_to(recipe).as_posix(): digest(p)
                       for p in sorted(recipe.rglob("*")) if p.is_file()},
         variants=catalog["variants"], sources=provenance_sources,
@@ -116,10 +152,13 @@ def sid_variants(ids):
 
 
 def sid_reads(relative_path):
-    """Open a Sid test BAM as an osteosarc ReadSubset with its lineage."""
+    """Open a Sid BAM by its local path or its original recipe path."""
+    relative_path = Path(relative_path).as_posix()
     root = sid_test_data()
     provenance = json.loads((root / "provenance.json").read_text())
-    cohort, = [c for c in provenance["cohorts"] if c["path"] == relative_path and c["format"] == "bam"]
+    cohort, = [c for c in provenance["cohorts"] if c["format"] == "bam"
+               and (c["path"] == relative_path or c["member"] == MEMBER_PREFIX + relative_path)]
+    relative_path = cohort["path"]
     return ReadSubset(root / relative_path, root / (relative_path + ".bai"),
                       dict(cohort=cohort, records=len(cohort["records"]), scope="explicit_test_records",
                            source=provenance["sources"][cohort["source"]], reads=provenance["reads"],
