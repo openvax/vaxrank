@@ -18,8 +18,8 @@ varcode>=15.2.1,<16
 # Matched-normal RNA observations and independent CRAM references.
 isovar>=2.9.0,<3
 mhcgnomes>=3.64.4,<4.0.0
-# Pepsickle runtime selection and model identity from the inference interpreter.
-mhctools>=4.31.0,<5
+# Pepsickle cleavage_batch returns scores and their verified worker metadata together.
+mhctools>=4.32.0,<5
 # 6.17.0+ vectorizes rank_candidates/combine_sources, pairs with isovar>=2.5.0, and supplies fragments_from_fusions, auto-detected reports, reference_fallback, and 8-12mer defaults.
 topiary>=6.17.0,<7.0.0
 # 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.

@@ -5,8 +5,6 @@
 
 """Non-mutating full-context processing through existing mhctools backends."""
 
-import hashlib
-import json
 import math
 from numbers import Real
 
@@ -42,31 +40,32 @@ def pepsickle_audit_model(human_only, version):
         scored_endpoint="site_cleavage")
 
 
-def verified_pepsickle_identity(predictor, status):
-    """Match the earlier model probe to the identity MHCtools checks at inference.
+def verified_pepsickle_batch(predictor, sequences, status):
+    """Return the scores and model metadata verified together by MHCtools.
 
     Parameters
     ----------
     predictor : mhctools.Pepsickle
-        Predictor about to score the batch.
+        Predictor selected for this batch.
+    sequences : iterable of str
+        Unique source sequences.
     status : mhctools.PepsickleRuntimeStatus
         Availability probe for the requested model.
 
     Returns
     -------
-    dict
-        The probed identity if its complete runtime fingerprint matches.
+    tuple
+        Per-sequence scores and the worker's model identity.
     """
     identity = status.identity
     if identity is None:
         raise ValueError("Missing runtime identity for the selected Pepsickle model")
-    # MHCtools embeds the digest of the sorted worker JSON in its public
-    # cleavage model and verifies that same identity against the batch response.
-    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    if f"runtime-sha256:{digest}" not in predictor.cleavage_model().version.split(";"):
+    outputs, metadata = predictor.cleavage_batch(sequences)
+    if (metadata["software_version"] != identity["package_version"]
+            or metadata["weights_sha256"] != identity["weights_sha256"]):
         raise ValueError("Pepsickle runtime changed after the model check. "
                          "Restart the run with a stable Pepsickle environment.")
-    return identity
+    return outputs, metadata
 
 
 def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
@@ -101,14 +100,13 @@ def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
         try:
             predictor = mhctools.Pepsickle(
                 human_only=human_only, threshold=threshold, isolate_subprocess=True)
-            identity = verified_pepsickle_identity(predictor, status)
-            outputs = predictor.cleavage_probs_many(eligible)
+            outputs, identity = verified_pepsickle_batch(predictor, eligible, status)
             if not isinstance(outputs, dict) or set(outputs) != set(eligible):
                 raise ValueError("Processing batch did not return exactly the requested contexts")
         except Exception as error:
             batch_error = str(error) or type(error).__name__
             identity = None
-    model = pepsickle_audit_model(human_only, identity["package_version"] if identity else "unknown")
+    model = pepsickle_audit_model(human_only, identity["software_version"] if identity else "unknown")
     digest = identity["weights_sha256"] if identity else ""
     profiles = []
     for peptide in peptides:
