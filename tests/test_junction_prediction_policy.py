@@ -106,7 +106,10 @@ def test_historical_cli_scores_unchanged_and_only_junctions_are_predicted(
     assert prediction['peptide_lengths'] == [8, 9, 10, 11]
     assert prediction['models'] == [{'predictor_name': 'junction-test',
                                      'predictor_version': '2.0', 'kind': 'pMHC_presentation'}]
-    assert [list(dict.fromkeys(q['peptides'])) for q in prediction['requests']] == model.calls
+    assert len(model.calls) == 1
+    assert model.calls[0] == list(dict.fromkeys(
+        p for q in prediction['requests'] for p in q['peptides']
+    ))
     assert prediction['scored_prediction_count'] == sum(len(q['peptides']) for q in prediction['requests']) * len(ALLELES)
     # Every recorded query is a chimeric junction window, not a candidate rescore.
     from vaxrank.junction_swap import junction_kmers
