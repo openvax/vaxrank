@@ -2875,8 +2875,12 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         full_args.germline_window_bp = "all"
         patient_normal = _lazy("germline_variants_from_args")(full_args, nominated)
     if getattr(args, 'bam', None):
-        sv_inputs = list(sv_variants_from_vcf)
+        # Isovar reads VCF IDs and INFO from the collection for its junction audit.
+        sv_inputs = sv_variants_from_vcf
         isovar_kwargs = {}
+        # Literal indels can also reach junction reconstruction.
+        if getattr(args, "include_sv_exploratory_orfs", False):
+            isovar_kwargs["sv_options"] = {"include_exploratory_orfs": True}
         if sv_inputs:
             sv_genome = (
                 getattr(filtered_variants, "genome", None)
@@ -2892,16 +2896,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                     "SV RNA reconstruction requires a reference genome "
                     "(pass --genome or supply variants with a resolved reference)."
                 )
-            sv_options = (
-                {"include_exploratory_orfs": True}
-                if getattr(args, "include_sv_exploratory_orfs", False)
-                else None
-            )
-            isovar_kwargs = dict(
-                sv_variants=sv_inputs,
-                sv_genome=sv_genome,
-                sv_options=sv_options,
-            )
+            isovar_kwargs.update(sv_variants=sv_inputs, sv_genome=sv_genome)
         with timed_step(
                 logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
                 "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants) + len(sv_inputs)):

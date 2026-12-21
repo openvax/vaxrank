@@ -252,7 +252,53 @@ def test_path_junction_support_and_partner_context_are_visible(family):
         assert displayed['Acceptor compatible transcripts'] == 'acceptor'
 
 
-@pytest.mark.parametrize('family', ['ncorf', 'sv', 'sv_exploratory', 'fusion', 'isoforms', 'viral'])
+def test_junction_evidence_follows_the_oriented_path_across_archives(tmp_path):
+    from isovar import candidates_from_result
+    from topiary import fragments_from_isovar
+    from vaxrank import AntigenDataset
+
+    producer = result('sv')
+    path, = producer['paths']
+    junction, = path['junctions']
+    junction['path_support'] = dict(scope='built_direct_observations', anchor_bases=8,
+        windows=dict(junction=dict(fragments=0), upstream=dict(unassessed='unplaced_flank')))
+    first, second = junction['direct_observations'][:2]
+    path['sequence_evidence'] = dict(splice_overlaps=[dict(
+        junction_interval=junction['query_interval'], side='upstream', overlap_interval=[10, 57],
+        splice_observation=first, junction_observation=second, transcript_ids=['TX1'])])
+    portable = candidates_from_result(producer).to_dict()
+    record, = portable['sv_path_rows']
+    portable['sv_path_rows'] += [dict(record, event_id='reciprocal', direct_fragments=30),
+                                 dict(record, path_id='unrelated', direct_fragments=60)]
+    fragments = fragments_from_isovar(producer, allow_partial=True, allow_ambiguous=True)
+    for source in (producer, portable, fragments):
+        archive = tmp_path / 'antigens.json'
+        antigens_from_isovar(source).save(archive)
+        data = AntigenDataset.load(archive)
+        assert len(data.antigens) == 6
+        for antigen in data.antigens.values():
+            sections = antigen_evidence_sections(antigen, data.source_evidence)
+            evidence, = [s for s in sections if s['title'] == 'Recorded RNA path evidence']
+            displayed = dict(evidence['rows'])
+            assert displayed['Junction 1 direct support — fragments'] == 9
+            assert displayed['Junction 1 exact window (junction) — fragments'] == 0
+            assert displayed['Junction 1 exact window (upstream splice) — unassessed'] == 'unplaced_flank'
+            assert 'Junction 1 exact window (upstream splice) — fragments' not in displayed
+            assert displayed['Junction 1 upstream splice overlap (bases)'] == 47
+            assert displayed['Junction 1 upstream compatible splice transcripts'] == 'TX1'
+            assert displayed['Junction 1 upstream splice read'] == producer['observations'][first]['identity'][1]
+            assert displayed['Junction 1 upstream junction read'] == producer['observations'][second]['identity'][1]
+            assert not any(label.startswith('Junction 2') for label in displayed)
+            assert not antigen.tumor_specificity.admits_construct
+
+    del portable['sv_path_rows']
+    legacy = antigens_from_isovar(portable)
+    antigen = next(iter(legacy.antigens.values()))
+    assert 'Junction 1 direct support — fragments' not in rows(
+        antigen_evidence_sections(antigen, legacy.source_evidence))
+
+
+@pytest.mark.parametrize('family', ['ncorf', 'sv', 'sv_portable', 'sv_exploratory', 'fusion', 'isoforms', 'viral'])
 @pytest.mark.usefixtures('dependencies')
 def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_path, monkeypatch):
     from vaxrank.cli.entry_point import run_cli
@@ -263,6 +309,9 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         producer = reconstruct_fusion(*example())
     elif family == 'sv_exploratory':
         producer = measured_occurrences()
+    elif family == 'sv_portable':
+        from isovar import candidates_from_result
+        producer = candidates_from_result(result('sv')).to_dict()
     else:
         producer = result(family)
     dataset = antigens_from_isovar(producer, tumor_specificity=attestation(),
@@ -270,7 +319,8 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
     # Bind these test records to the deterministic host/predictor fixture.
     dataset.scope = replace(dataset.scope, patient_id='patient', reference_assembly='GRCh38',
         annotation='ensembl:93', mhc_alleles=('HLA-A*02:01', 'HLA-B*07:02'))
-    source, native = tmp_path / 'source.json', tmp_path / 'predictions.tsv'
+    source = tmp_path / 'source.json'
+    native = tmp_path / ('predictions.tsv.gz' if family == 'sv_portable' else 'predictions.tsv')
     dataset.save(source)
     extra = (['--output-csv', str(tmp_path / 'ranked.csv'), '--output-xlsx-report', str(tmp_path / 'ranked.xlsx'),
               '--output-ascii-report', str(tmp_path / 'report.txt')] if family == 'sv_exploratory' else [])
@@ -296,6 +346,8 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
             assert len(table) > 0
             assert all(value in cell for cell in table.biological_evidence)
     for text in (fresh, replay):
+        if family == 'sv_portable':
+            assert 'Junction 1 direct support — fragments' in text
         assert 'Candidate RNA and coding evidence' in text
         assert 'Recorded Isovar source' in text
         assert 'Construct admission' in text
