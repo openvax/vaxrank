@@ -14,6 +14,7 @@ from vaxrank.native_serialization import to_native_json, from_native_json
 from vaxrank.rna_support import RNAFeatureEvidence, rna_support_bindings
 from vaxrank.vaccine_antigen import ANTIGEN_KINDS, VaccineAntigen
 from vaxrank.vaccine_peptide import VaccinePeptide
+from .common import with_source_evidence
 from .test_vaccine_antigen import cta_antigen
 from .test_combined_score_dsl import _make_vp
 
@@ -30,7 +31,9 @@ def support(*, count=4, sample='S', profile=True, scope='window', interval=(0, 1
 
 @pytest.mark.parametrize('kind', sorted(ANTIGEN_KINDS))
 def test_all_categories_use_identical_bindings_and_formula(kind):
-    antigen = replace(cta_antigen(), kind=kind, rna_support=(support(),))
+    antigen = with_source_evidence(replace(
+        cta_antigen(), kind=kind, source_identifier="feature",
+        self_reference_excluded_gene_ids=(), rna_support=(support(),)), sample_id="S")
     vp = VaccinePeptide(antigen=antigen, epitopes=[], combined_score_expr='sqrt(rna_fragments) * target_epitope_score')
     vp.target_epitope_score = 3
     assert vp.combined_score == 6
