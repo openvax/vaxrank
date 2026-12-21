@@ -1,5 +1,7 @@
 """File and CLI regression coverage for evidence-preserving inputs."""
 from dataclasses import replace
+import json
+from itertools import product
 
 import pandas as pd
 import pytest
@@ -35,6 +37,47 @@ def evidence(**columns):
 
 def forbidden(*args, **kwargs):
     raise AssertionError('Original-only input must not instantiate a predictor')
+
+
+def test_window_alternatives_shared_across_assembly_and_cta_replay(tmp_path):
+    from topiary import read_tsv
+
+    dataset = EpitopeDataset.from_topiary(evidence(), sample_name='patient')
+    sequence = 'SIINFEKL' * 32
+    alternatives = [
+        dict(sequence='SIINFEKL', parent_window=dict(sequence=sequence, start=i, end=i + 8),
+             source=dict(gene_id=gene, source_metadata=[['catalog', 'source-' + gene]]),
+             selected=i == 0 and gene == 'A', input_order=index, target_score=0.0)
+        for index, (i, gene) in enumerate(product(range(0, len(sequence), 8), ('A', 'B')))]
+    regions = [dict(window_selection=dict(alternatives=alternatives), name=str(i)) for i in range(6)]
+    products = [dict(components=region) for region in regions]
+    graph = dict(inputs=[dict(candidates=regions)])
+    saved = dict(products=to_native_json(products), source_graph=to_native_json(graph))
+    audit = dict(selected_regions=regions, products=dict(peptide=products))
+    dataset.selection.update(construct_assembly=dict(peptide=saved),
+                             cta_product_audit=dict(payload=to_native_json(audit)))
+    path = tmp_path / 'windows.tsv'
+    dataset.save(path)
+    assert path.stat().st_size < len(json.dumps(dataset.selection)) // 4
+    assert EpitopeDataset.load(path).selection == dataset.selection
+    table = read_tsv(path)
+    metadata = table.extra['vaxrank_epitope_dataset']
+    records = metadata['shared_window_evidence']
+    assert sum(isinstance(value, list) for value in records.values()) == 1
+    assert list(records.values()).count(sequence) == 1
+    key = next(key for key, value in records.items() if value == sequence)
+    records[key] = 'altered'
+    table.to_tsv(path)
+    with pytest.raises(ValueError, match='window evidence checksum'):
+        EpitopeDataset.load(path)
+    del records[key]
+    table.to_tsv(path)
+    with pytest.raises(ValueError, match='Missing or invalid native window evidence'):
+        EpitopeDataset.load(path)
+    del metadata['shared_window_evidence']
+    metadata['selection'] = dataset.selection
+    table.to_tsv(path)
+    assert EpitopeDataset.load(path).selection == dataset.selection
 
 
 @pytest.mark.parametrize('suffix', ['csv', 'tsv', 'tsv.gz', 'legacy.tsv.gz'])

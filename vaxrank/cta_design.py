@@ -1,12 +1,13 @@
 """CTA design decisions and unfiltered measurements of actual final products."""
 
+import json
 from pathlib import Path
 
 import pandas as pd
 from topiary import TopiaryResult
 
 from .cta_expression import load_cta_expression_result
-from .native_serialization import from_native_json, to_native_json
+from .native_serialization import WindowAuditArchive, from_native_json, to_native_json, to_native_repr
 
 
 def selected_regions(ranked, dataset):
@@ -165,9 +166,14 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
                           else 'no_eligible_region' if d.status == 'admitted' else d.status)
                      for d in admission.decisions]
         pd.DataFrame(decisions).to_csv(directory / 'cta_target_decisions.csv', index=False)
-        (directory / 'cta_design.json').write_text(to_native_json(dict(
+        design = to_native_repr(dict(
             admission=admission, final_product_audit=audit,
-            interpretation='Public MS is not a patient measurement. MHC inventories and target masks do not establish processing, immunogenicity or clinical safety.')) + '\n')
+            interpretation='Public MS is not a patient measurement. MHC inventories and target masks do not establish processing, immunogenicity or clinical safety.'))
+        windows = WindowAuditArchive()
+        windows.transform(design['final_product_audit'])
+        if windows.records:
+            design[windows.table] = windows.records
+        (directory / 'cta_design.json').write_text(json.dumps(design, allow_nan=False) + '\n')
         if audit['predictions']:
             TopiaryResult(pd.DataFrame(audit['predictions'])).to_tsv(directory / 'cta_product_predictions.tsv')
     if args.output_epitopes and getattr(args, '_design_dataset', None) is not dataset:

@@ -28,7 +28,7 @@ from .epitope_config import EpitopeConfig
 from .epitope_dsl import epitopes_to_topiary_df
 from .input_scope import InputProvenance
 from .native_references import SHARED_RECORD_FIELD, is_shared_record_ref
-from .native_serialization import _json_loads, from_native_json, to_native_json
+from .native_serialization import WindowAuditArchive, _json_loads, from_native_json, to_native_json
 from .text_io import DATASET_METADATA, is_tsv_path, native_table_separator
 from .vaccine_antigen import VaccineAntigen
 
@@ -71,11 +71,12 @@ def _stage_record_map(records, archive):
     return inline, shared, shared_keys
 
 
-def _transform_selection_rna(selection, transform_tree, transform_json):
+def transform_selection(selection, transform_json, transform_tree=None):
+    """Transform the native assembly and audit records without modifying the live dataset."""
     # Shallow-copy only the sections transformed here so large immutable lists
     # such as ``selection["representatives"]`` are not deep-copied on save/load.
     result = dict(selection)
-    if "antigen_inputs" in result:
+    if transform_tree is not None and "antigen_inputs" in result:
         result["antigen_inputs"] = transform_tree(deepcopy(result["antigen_inputs"]))
     for key in ("construct_assembly", "cta_assembly"):
         if key in result and isinstance(result[key], dict):
@@ -643,8 +644,8 @@ class EpitopeDataset:
             "provenance": [to_native_json(p) for p in self.provenance],
             "config": msgspec.to_builtins(self.config) if self.config is not None else None,
             "antigens": inline_antigens,
-            "selection": _transform_selection_rna(
-                self.selection, archive.encode_tree, archive.encode_json),
+            "selection": transform_selection(
+                self.selection, archive.encode_json, archive.encode_tree),
             "mutation_fragments": inline_fragments,
             "construction_reports": reports,
             "direct_sources": self.direct_sources,
@@ -659,6 +660,10 @@ class EpitopeDataset:
             metadata['host_reference'] = self.host_reference
         from .native_references import NativeReferences
         metadata = NativeReferences(path, self.native_references).transform(metadata)
+        windows = WindowAuditArchive()
+        metadata["selection"] = transform_selection(metadata["selection"], windows.transform_json)
+        if windows.records:
+            metadata[windows.table] = windows.records
         for map_field, shared_field, keys_by_slot in (
             ("antigens", "shared_antigens", antigen_keys),
             ("mutation_fragments", "shared_fragments", fragment_keys),
@@ -689,6 +694,8 @@ class EpitopeDataset:
         if not isinstance(payload, dict) or payload.get("schema") != DATASET_SCHEMA:
             raise ValueError("Expected a native Vaxrank epitope dataset")
         _verify_shared_tables(payload)
+        windows = WindowAuditArchive(payload=payload)
+        payload["selection"] = transform_selection(payload["selection"], windows.transform_json)
         from .native_references import NativeReferences
         references = NativeReferences(path)
         payload = references.transform(payload, decode=True)
@@ -726,8 +733,8 @@ class EpitopeDataset:
             }
             for report in payload.get("construction_reports", [])
         ]
-        selection = _transform_selection_rna(
-            payload["selection"], archive.decode_tree, archive.decode_json)
+        selection = transform_selection(
+            payload["selection"], archive.decode_json, archive.decode_tree)
         # Older datasets already persisted these IDs on the construction
         # antigen. Reuse that recorded provenance only for the same transcripts;
         # do not query an absent annotation to recreate it during replay.
