@@ -3,7 +3,8 @@
 Mutation, fusion, SV, isoform, CTA, ERV, splice and viral antigens can use the same
 `AntigenDataset` API and `--input-antigens` CLI. Each record carries a
 `VaccineAntigen`: sequence, targetable intervals, source identity and an
-admission decision and its evidence.
+admission decision and its evidence. See [ERV and splice evidence](unified-antigen-workflow.md#erv-and-splice-evidence)
+for the required decisions and target coordinates.
 
 Callers supply resolved sequences and admission evidence. Held-out records stay
 in the evidence but cannot enter constructs. [Isovar source inputs](isovar-inputs.md)

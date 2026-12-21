@@ -147,8 +147,8 @@ def allocate_antigens(antigens, policy, audit):
     policy = AntigenAllocation.resolve(policy)
     if policy.mode != 'ranked':
         raise ValueError(
-            'Balanced antigen allocation has been removed. Exact saved products can still be replayed; '
-            'to redesign, set antigen_allocation.mode to ranked in the configuration.')
+            'Balanced antigen allocation has been removed. Replay requires unchanged eligible sources '
+            'and settings. To redesign, set vaccine_peptides.antigen_allocation.mode=ranked.')
     counts = Counter()
     pending = list(enumerate(antigens))
     ordered, decisions = [], []

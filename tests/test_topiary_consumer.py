@@ -42,15 +42,17 @@ class RerankingPredictor(ContextPredictor):
             for a in self.alleles)) for p, n, c in zip(peptides, n_flanks, c_flanks)]
 
 
-def admitted_table(path, kind):
+def admitted_table(path, kind, **columns):
+    from .common import with_source_evidence
+
     antigens = [VaccineAntigen(
         kind=kind, amino_acids=p, source_identifier=p,
         targetable_mask=TargetableMask((AminoAcidInterval(0, len(p)),)),
         tumor_specificity=TumorSpecificityAttestation(
             status='admitted', evidence_kind='synthetic_fixture', evidence_source='test_topiary_consumer',
             patient_specific=True, rationale_code='test_only')) for p in ('SIINFEKL', 'GILGFVFTL')]
-    evidence(n_flank=['', ''], c_flank=['', ''],
-             **{ANTIGEN_COLUMN: [to_native_json(a) for a in antigens]}).to_tsv(path)
+    evidence(n_flank=['', ''], c_flank=['', ''], **columns,
+             **{ANTIGEN_COLUMN: [to_native_json(with_source_evidence(a)) for a in antigens]}).to_tsv(path)
     return path
 
 
@@ -63,6 +65,12 @@ def constructs(report, config):
         antigen_content='minimal_epitope', signal_peptide=None, include_mitd=False, optimize_linkers=False),
         host_taxon_id=9606)
     return [p.sequence for p in peptides], [r.full_nt for r in mrna]
+
+
+def test_topiary_cannot_move_attested_sources_to_another_sample(tmp_path):
+    source = admitted_table(tmp_path / 'source.tsv', 'splice', sample_id=['other', 'other'])
+    with pytest.raises(ValueError, match='splice.*sample_id'):
+        prepare_reports([('topiary', source)])
 
 
 @pytest.mark.parametrize('kind', ['mutation', 'fusion', 'splice', 'CTA', 'ERV', 'viral'])

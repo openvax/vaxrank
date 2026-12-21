@@ -113,7 +113,8 @@ class JunctionOrigin(DataclassSerializable):
     left: GenomicEndpoint
     right: GenomicEndpoint
     # Full source protein coordinates, zero-based half-open. A boundary can
-    # be zero-width; a split codon spans one residue. Display, not admission.
+    # be zero-width. A split codon spans one residue. Coordinates alone
+    # cannot establish that a junction is tumor specific or causal.
     protein_intervals: tuple[tuple[int, int], ...] = ()
     description: str = ''
 

@@ -34,6 +34,7 @@ from vaxrank.vaccine_antigen import (
     VaccineAntigen,
 )
 from vaxrank.vaccine_peptide import VaccinePeptide
+from .common import with_source_evidence
 
 
 def admitted_attestation():
@@ -67,6 +68,74 @@ def test_targetable_interval_validation_and_deletion_parity():
     deletion = AminoAcidInterval(4, 4)
     assert deletion.overlaps(0, 8)
     assert not deletion.overlaps(4, 8)
+
+
+@pytest.mark.parametrize("kind", ["ERV", "splice"])
+@pytest.mark.parametrize("changes,reason", [
+    ({"subject_id": "different-event"}, "missing_tumor_specific_expression"),
+    ({"passed": None, "numeric_value": 1000, "unit": "reads"}, "missing_tumor_specific_expression"),
+    ({"passed": False}, "failed_tumor_specific_expression"),
+    ({"patient_specific": False}, "missing_tumor_specific_expression"),
+    ({"evidence_version": ""}, "missing_tumor_specific_expression"),
+    ({"evidence_source": "NA"}, "missing_tumor_specific_expression"),
+])
+def test_source_decisions_require_a_positive_call_for_this_event(kind, changes, reason):
+    antigen = with_source_evidence(replace(cta_antigen(), kind=kind, source_identifier="event",
+                                         self_reference_excluded_gene_ids=()))
+    decision = antigen.tumor_specificity
+    call, *rest = decision.evidence_records
+    records = (replace(call, **changes), *rest)
+    antigen = replace(antigen, tumor_specificity=replace(
+        decision, status="overridden", override_reason="source opt-in",
+        patient_specific=any(r.patient_specific for r in records), evidence_records=records))
+    assert antigen.tumor_specificity.status == "held_out"
+    assert antigen.tumor_specificity.requires_review
+    assert antigen.tumor_specificity.rationale_code == reason
+    assert antigen.tumor_specificity.evidence_records == records
+    with pytest.raises(ValueError, match="held-out antigen"):
+        VaccinePeptide(antigen=antigen)
+
+
+def test_erv_requires_a_locus_and_region_and_respects_a_negative_call():
+    antigen = with_source_evidence(replace(cta_antigen(), kind="ERV", source_identifier="locus",
+                                         self_reference_excluded_gene_ids=()))
+    assert not replace(antigen, source_identifier="").tumor_specificity.admits_construct
+    assert not replace(antigen, targetable_mask=TargetableMask(())).tumor_specificity.admits_construct
+    decision = antigen.tumor_specificity
+    call, = decision.evidence_records
+    conflicted = replace(antigen, tumor_specificity=replace(
+        decision, evidence_records=(call, replace(call, passed=False))))
+    assert conflicted.tumor_specificity.rationale_code == "failed_tumor_specific_expression"
+
+
+def test_splice_cause_expression_and_target_must_describe_the_same_junction():
+    antigen = with_source_evidence(replace(cta_antigen(), kind="splice", source_identifier="event",
+                                         self_reference_excluded_gene_ids=()))
+    decision = antigen.tumor_specificity
+    expression, cause = decision.evidence_records
+    for records, reason in [
+        ((expression,), "missing_splice_cause"),
+        ((expression, replace(cause, subject_id="other")), "missing_splice_cause"),
+        ((expression, replace(cause, sample_id="other")), "conflicting_evidence_samples"),
+        ((expression, replace(cause, passed=False)), "failed_splice_cause"),
+    ]:
+        held = replace(antigen, tumor_specificity=replace(decision, evidence_records=records))
+        assert not held.tumor_specificity.admits_construct
+        assert held.tumor_specificity.rationale_code == reason
+    assert not replace(antigen, origin=None).tumor_specificity.admits_construct
+    window = antigen.sliced(2, 8)
+    assert window.tumor_specificity.admits_construct
+    assert window.targetable_mask.intervals == (AminoAcidInterval(2, 3),)
+    assert not replace(window, source_protein_offset=0).tumor_specificity.admits_construct
+    junction, = antigen.origin.junctions
+    for start, end, eligible in [(4, 4, True), (0, 0, False), (1, 9, False)]:
+        origin = replace(antigen.origin, junctions=(replace(junction, protein_intervals=((start, end),)),))
+        candidate = replace(antigen, origin=origin,
+                            targetable_mask=TargetableMask((AminoAcidInterval(start, end),)))
+        assert candidate.tumor_specificity.admits_construct == eligible
+        if eligible:
+            assert candidate.interval_is_targetable(3, 6)
+            assert not candidate.interval_is_targetable(4, 6)
 
 
 def test_targetable_mask_rejects_ambiguous_or_out_of_bounds_intervals():
@@ -427,7 +496,8 @@ def test_vaccine_antigen_json_roundtrip_preserves_policy():
 @pytest.mark.parametrize("kind", ["mutation", "fusion", "CTA", "ERV", "splice", "viral", "SV", "isoform"])
 def test_antigen_defaults_follow_available_evidence_not_source_kind(kind):
     from vaxrank.ranking import SOURCE_AGNOSTIC_RANKING_RULES
-    antigen = replace(cta_antigen(), kind=kind)
+    antigen = with_source_evidence(replace(
+        cta_antigen(), kind=kind, source_identifier="fixture", self_reference_excluded_gene_ids=()))
     peptide = VaccinePeptide(antigen=antigen)
     assert peptide.combined_score_expr == "target_epitope_score"
     assert peptide.ranking_rules == SOURCE_AGNOSTIC_RANKING_RULES

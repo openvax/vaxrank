@@ -51,11 +51,8 @@ PROXY_EXPRESSION_COMBINED_SCORE_EXPR = "sqrt(proxy_expression_tpm) * target_epit
 MIXED_EXPRESSION_COMBINED_SCORE_EXPR = "sqrt(effective_expression) * target_epitope_score"
 SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR = "target_epitope_score"
 
-# LENS source categories admitted to construct ranking by default.  The
-# expression-derived self targets need an explicit opt-in: a CTA/SELF or ERV
-# label says where a peptide came from, not that its tumor specificity has
-# been clinically reviewed.  SPLICE likewise remains opt-in until the caller
-# supplies an exact translated junction rather than only a selected peptide.
+# Labels enabled for LENS source evaluation. Admission still depends on
+# the evidence available for each source.
 DEFAULT_INCLUDED_ANTIGEN_SOURCES = ("SNV", "INDEL", "FUSION")
 
 
@@ -110,9 +107,8 @@ class VaccineConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         Default: 1000
 
     included_lens_sources : tuple[str, ...]
-        LENS antigen-source categories admitted to construct ranking. SNV,
-        INDEL, and FUSION are enabled by default; SPLICE, CTA/SELF, and ERV
-        require explicit inclusion.
+        LENS labels to evaluate. SNV, INDEL, and FUSION are enabled by default.
+        CTA/SELF inclusion records an override. SPLICE and ERV remain report-only.
 
     score_fraction_of_best : float
         Keep vaccine peptide candidates whose score is at least this fraction

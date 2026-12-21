@@ -44,7 +44,10 @@ def _antigen_from_dict(value):
         **value['targetable_mask'],
         'intervals': tuple(_typed_record(AminoAcidInterval, i) for i in value['targetable_mask']['intervals']),
     })
-    attestation = dict(value['tumor_specificity'])
+    attestation = dict(value.get('tumor_specificity', {
+        'status': 'held_out', 'evidence_kind': 'missing_tumor_specificity',
+        'evidence_source': 'Antigen input', 'rationale_code': 'missing_tumor_specificity',
+        'requires_review': True}))
     attestation['evidence_records'] = tuple(
         _typed_record(TumorSpecificityEvidence, r) for r in attestation.get('evidence_records', ()))
     value['tumor_specificity'] = _typed_record(TumorSpecificityAttestation, attestation)
@@ -182,6 +185,8 @@ class AntigenDataset:
         if not self.antigens and not self.source_evidence:
             raise ValueError('Antigen input contains no resolved sequences')
         scope = self.scope
+        for antigen in self.antigens.values():
+            antigen.validate_evidence_sample(scope.sample_id)
         if host_reference is not None:
             scope = host_reference.validate(scope, genome=genome)
             for antigen in self.antigens.values():

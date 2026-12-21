@@ -14,7 +14,7 @@
 
 import hashlib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from serializable import DataclassSerializable
@@ -42,6 +42,12 @@ from .config.defaults import (
 ATTESTATION_ADMITTED = "admitted"
 ATTESTATION_HELD_OUT = "held_out"
 ATTESTATION_OVERRIDDEN = "overridden"
+# These source categories need an affirmative decision about the specific
+# locus or junction. A source label or a count alone cannot supply one.
+REQUIRED_SOURCE_EVIDENCE = {
+    ANTIGEN_KIND_ERV: ("tumor_specific_expression",),
+    ANTIGEN_KIND_SPLICE: ("tumor_specific_expression", "splice_cause"),
+}
 ATTESTATION_STATUSES = frozenset({
     ATTESTATION_ADMITTED,
     ATTESTATION_HELD_OUT,
@@ -195,6 +201,38 @@ class TumorSpecificityAttestation(DataclassSerializable):
     def admits_construct(self) -> bool:
         return self.status in {ATTESTATION_ADMITTED, ATTESTATION_OVERRIDDEN}
 
+    def evidence_gap(self, required: dict[str, str], sample_id: str | None = None) -> str:
+        """Return the first reason the source lacks a required decision.
+
+        Parameters
+        ----------
+        required : dict of str to str
+            Map each required decision to the exact subject under review.
+        sample_id : str, optional
+            Declared sample for the input, when known.
+
+        Returns
+        -------
+        str
+            Empty on success. Missing and negative evidence remain distinct.
+        """
+        from .cells import missing
+
+        samples = set() if missing(sample_id) else {sample_id}
+        for kind, subject_id in required.items():
+            if missing(subject_id):
+                return "missing_source_identifier"
+            records = [r for r in self.evidence_records
+                       if r.evidence_kind == kind and r.subject_id == subject_id]
+            if any(r.passed is False for r in records):
+                return "failed_" + kind
+            support = [r for r in records if r.passed is True and r.patient_specific is True
+                       and not missing(r.evidence_source) and not missing(r.evidence_version)]
+            if not support:
+                return "missing_" + kind
+            samples.update(r.sample_id for r in support if not missing(r.sample_id))
+        return "conflicting_evidence_samples" if len(samples) > 1 else ""
+
 
 @dataclass(frozen=True)
 class SelfReferenceSource(DataclassSerializable):
@@ -337,11 +375,6 @@ class VaccineAntigen(DataclassSerializable):
             raise ValueError(
                 "Only complete source proteins carry source_protein_sha256 and source_protein_length"
             )
-        if (
-            self.tumor_specificity.admits_construct
-            and not self.targetable_mask.intervals
-        ):
-            raise ValueError("An admitted antigen requires targetable content")
         self.targetable_mask.validate_for_sequence(self.amino_acids)
         excluded_gene_ids = tuple(sorted({
             normalize_ensembl_gene_id(gene_id)
@@ -362,6 +395,74 @@ class VaccineAntigen(DataclassSerializable):
             if str(name) and str(value)
         }))
         object.__setattr__(self, "source_metadata", source_metadata)
+        decision = self.tumor_specificity
+        required = dict.fromkeys(REQUIRED_SOURCE_EVIDENCE.get(self.kind, ()), self.source_identifier)
+        if required and decision.admits_construct:
+            reason = decision.evidence_gap(required)
+            if not reason and self.kind == ANTIGEN_KIND_ERV and (
+                not self.targetable_mask.intervals or
+                any(i.start == i.end for i in self.targetable_mask.intervals)
+            ):
+                reason = "missing_targetable_region"
+            if not reason and self.kind == ANTIGEN_KIND_SPLICE and not self.targets_junction():
+                reason = "unsupported_splice_target"
+            if reason:
+                decision = replace(decision, status=ATTESTATION_HELD_OUT,
+                                   requires_review=True, rationale_code=reason)
+                object.__setattr__(self, "tumor_specificity", decision)
+        if decision.admits_construct and not self.targetable_mask.intervals:
+            raise ValueError("An admitted antigen requires targetable content")
+        if required and excluded_gene_ids:
+            # Expression of a locus does not authorize removing an entire
+            # overlapping host gene. Require explicit evidence for that gene.
+            if not decision.admits_construct:
+                object.__setattr__(self, "self_reference_excluded_gene_ids", ())
+            elif (excluded_gene_ids != (self.gene_id,) or decision.evidence_gap(
+                    {**required, "self_reference_exclusion": self.gene_id})):
+                raise ValueError("Self-reference exclusion requires evidence for the source gene")
+
+    def validate_evidence_sample(self, sample_id: str | None) -> None:
+        """Check admission evidence against an explicitly declared sample.
+
+        Parameters
+        ----------
+        sample_id : str, optional
+            Sample declared by the input file or manifest.
+
+        Raises
+        ------
+        ValueError
+            If the admitted source relies on another sample's evidence.
+        """
+        if not sample_id or not self.tumor_specificity.admits_construct:
+            return
+        kinds = REQUIRED_SOURCE_EVIDENCE.get(self.kind)
+        if not kinds:
+            return
+        required = dict.fromkeys(kinds, self.source_identifier)
+        if self.self_reference_excluded_gene_ids:
+            required["self_reference_exclusion"] = self.gene_id
+        if self.tumor_specificity.evidence_gap(required, sample_id):
+            raise ValueError(f"{self.kind} {self.source_identifier!r} evidence conflicts with the declared sample_id")
+
+    def targets_junction(self) -> bool:
+        """Check that one recorded junction supports the whole target mask.
+
+        Returns
+        -------
+        bool
+            True when every target maps to a recorded junction interval
+            in full protein coordinates, including zero-width boundaries.
+        """
+        if not self.origin or self.origin.rna_product not in ("", "splice"):
+            return False
+        offset = self.source_protein_offset
+        targets = set()
+        for interval in self.targetable_mask.intervals:
+            if interval.end - interval.start > 1 or not interval.overlaps(0, len(self.amino_acids)):
+                return False
+            targets.add((offset + interval.start, offset + interval.end))
+        return bool(targets) and any(targets.issubset(j.protein_intervals) for j in self.origin.junctions)
 
     def interval_is_targetable(self, start: int, end: int) -> bool:
         return self.targetable_mask.overlaps(start, end)
