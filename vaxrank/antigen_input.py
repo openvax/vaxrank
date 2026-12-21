@@ -185,8 +185,6 @@ class AntigenDataset:
         if not self.antigens and not self.source_evidence:
             raise ValueError('Antigen input contains no resolved sequences')
         scope = self.scope
-        for antigen in self.antigens.values():
-            antigen.validate_evidence_sample(scope.sample_id)
         if host_reference is not None:
             scope = host_reference.validate(scope, genome=genome)
             for antigen in self.antigens.values():
@@ -205,6 +203,9 @@ class AntigenDataset:
             if 'patient_id' in missing:
                 message += '; --output-patient-id only labels the report and does not declare patient_id'
             raise ValueError(message + '.')
+        if scope.sample_id:
+            for antigen in self.antigens.values():
+                antigen.validate_evidence_sample(scope.sample_id)
         if genome is None and host_reference is None:
             raise ValueError('New antigen predictions require a host annotation for exact-self assessment')
         validate_input_scopes([InputProvenance('validation', 'antigens', '', '', scope)],
