@@ -13,14 +13,14 @@ hitlist>=2.151.0,<3
 # 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
 # Genome.transcript_to_gene_map().
 pyensembl>=2.45.0,<3.0.0
-# Shared DNA allele identity and pooled tumor and matched-normal RNA for long deletions.
-varcode>=15.9.0,<16
-isovar>=2.22.0,<3
+# Transcript-ordered exon boundaries and observed RNA path comparisons.
+varcode>=15.10.0,<16
+isovar>=2.24.0,<3
 mhcgnomes>=3.64.4,<4.0.0
 # Pepsickle cleavage_batch returns scores and their verified worker metadata together.
 mhctools>=4.32.0,<5
-# sv_junction_evidence reads native and portable Isovar junction rows.
-topiary>=6.28.1,<7.0.0
+# Mixed transcript and ORF effects with paired baseline and mutant products.
+topiary>=6.28.2,<7.0.0
 # 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.15,<2.0.0
 # InitiationEfficiency carries the reporter estimate, bounds and model.

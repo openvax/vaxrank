@@ -153,6 +153,16 @@ def initiation_comparison(record, *, rna=False):
 def initiation_evidence(candidate, *, details=False):
     """Keep reference-model predictions separate from the candidate's RNA context."""
     rows = []
+    if support := candidate.get('start_support'):
+        rows.append(('Proposed RNA start (0-based)', '%s at %d' % (support['codon'], support['start'])))
+        for name, label in (('codon', 'Start codon'), ('context_11nt', '11-nt start context'),
+                            ('context_203nt', '203-nt start context'), ('through_stop', 'Start through stop')):
+            count = support[name + '_fragments']
+            rows.append((label + ' exact fragments', 'unassessed' if count is None else str(count)))
+        for junction in support['junctions']:
+            label = 'Junction %d' % (junction['index'] + 1)
+            rows.append((label + ' continuous fragments with start', str(junction['fragments'])))
+            rows.append((label + ' crossed by proposed coding interval', 'yes' if junction['crosses'] else 'no'))
     if 'dna_initiation' in candidate:
         rows.append(('Varcode DNA initiation', initiation_comparison(candidate['dna_initiation'])))
     if any(key in candidate for key in ('reference_initiation_efficiency', 'initiation_efficiency_delta',
