@@ -149,6 +149,29 @@ def test_malformed_initiation_evidence_fails_explicitly(change):
         antigen_biology(invalid)
 
 
+def test_dna_and_rna_initiation_keep_distinct_baselines_and_validate_pairing():
+    from vaxrank.coding_context import initiation_evidence
+
+    antigen = next(iter(antigens_from_isovar(measured_occurrences()).antigens.values()))
+    estimate = isovar_candidates(antigen)[0]['initiation_efficiency']
+    candidate = dict(
+        initiation_efficiency=estimate, reference_initiation_efficiency=None,
+        initiation_efficiency_delta=None, initiation_model=estimate['model'],
+        dna_initiation=dict(reference_initiation_efficiency=98, initiation_efficiency=106,
+                            initiation_efficiency_delta=8, initiation_model=estimate['model']))
+    rows = dict(initiation_evidence(candidate))
+    assert 'change +8 (' in rows['Varcode DNA initiation']
+    assert 'change unavailable' in rows['Isovar RNA initiation']
+    with pytest.raises(ValueError, match='initiation_efficiency_delta'):
+        initiation_evidence(dict(candidate, initiation_efficiency_delta=8))
+    with pytest.raises(ValueError, match='Inconsistent RNA initiation model'):
+        initiation_evidence(dict(candidate, initiation_model='other'))
+    with pytest.raises(ValueError, match='Incomplete initiation comparison'):
+        initiation_evidence(dict(dna_initiation={'initiation_efficiency': 1}))
+    assert 'reference_allele_mismatch' in dict(initiation_evidence(
+        dict(dna_initiation={'reason': 'reference_allele_mismatch'})))['Varcode DNA initiation']
+
+
 def test_each_attestation_record_keeps_scope_units_and_provenance():
     antigen = ranked_pair()[0][0]
     records = (TumorSpecificityEvidence('catalog', 'reference-study', subject_id='ORF-A',

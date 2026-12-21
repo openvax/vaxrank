@@ -50,6 +50,13 @@ When WeasyPrint cannot load its native libraries, Vaxrank warns and skips
 the automatic PDF. An explicit `--output-pdf-report` request checks the
 renderer before prediction and stops immediately if it is unavailable.
 
+Vaxrank 3.141.0 stores repeated window alternatives, source records and parent
+protein sequences once per native prediction file or `cta_design.json`.
+Each file carries its own `shared_window_evidence` table when needed.
+`EpitopeDataset.load` and `from_native_json` resolve the references and check
+their contents before replay. They also read earlier inline records. Use
+Vaxrank 3.141.0 or newer for files that contain shared window evidence.
+
 For large runs, set `--output-epitopes candidates.tsv.gz` and
 `--output-neoepitope-report predictions.csv.gz`. Both options accept
 `.csv.gz` and `.tsv.gz`. The native file can be replayed directly.

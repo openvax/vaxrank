@@ -335,6 +335,45 @@ def variant_inputs(tmp_path, request):
     genome.close()
 
 
+def start_region_result(inputs, offset):
+    """Move the fixture's focal substitution to the reference start region."""
+    from isovar import reconstruct_variant_orfs
+
+    reference, = inputs['reference_orfs']
+    sequence = reference.transcript.sequence
+    var = Variant('1', 100 + offset, sequence[offset], 'T', inputs['variant'].genome)
+    reads = [AlleleRead(sequence[:offset], 'T', sequence[offset + 1:], name='read' + str(i),
+                        reference_blocks=[(0, len(sequence), 99, 99 + len(sequence))]) for i in range(2)]
+    return reconstruct_variant_orfs(**dict(
+        inputs, variant=var, read_evidence=ReadEvidence.from_variant_and_allele_reads(var, reads)))
+
+
+def test_paired_initiation_follows_model_and_rna_candidate(variant_inputs, tmp_path):
+    from vaxrank.antigen_biology import antigen_biology
+    from vaxrank.antigen_report import antigen_evidence_sections
+
+    producer = start_region_result(variant_inputs, 18)
+    model, = producer['models']
+    # A distinct reference model must not supply a comparison based on ORF name alone.
+    producer['models'].insert(0, dict(model, model_id='other', candidate_ids=[], state='unresolved',
+                                      dna_initiation={'reason': 'reference_allele_mismatch'}))
+    dataset = antigens_from_isovar(producer)
+    path = tmp_path / 'antigens.json'
+    dataset.save(path)
+    loaded = AntigenDataset.load(path)
+    assert loaded.antigens
+    for antigen in loaded.antigens.values():
+        facts = dict(antigen_biology(antigen)['facts'])
+        assert facts['Varcode DNA initiation'] == 'reference 98, mutant 78, change -20 (relative reporter units, noderer2014)'
+        assert facts['Isovar RNA initiation'].startswith('focal allele restored 98, observed allele 78, change -20')
+        details, = [dict(s['rows']) for s in antigen_evidence_sections(antigen)
+                    if s['title'].startswith('Candidate RNA and coding evidence')]
+        assert '95% bounds 89 to 108' in details['RNA with focal allele restored']
+        assert '95% bounds 71 to 86' in details['RNA with observed allele']
+        assert 'RNA path identity' not in details
+        assert not antigen.tumor_specificity.admits_construct
+
+
 @pytest.mark.parametrize('variant_inputs', ['competing_frames'], indirect=True)
 def test_competing_frames_remain_ambiguous_after_window_rebasing(variant_inputs):
     from isovar import reconstruct_variant_orfs
@@ -362,11 +401,15 @@ def test_competing_frames_remain_ambiguous_after_window_rebasing(variant_inputs)
 
 
 def test_live_python_api_uses_owner_controls_and_records_versions(variant_inputs):
+    from vaxrank.antigen_biology import antigen_biology
     dataset = reconstruct_isovar_antigens('variant_orfs', inputs=variant_inputs,
         options={'protein': {'min_variant_sequence_coverage': 1, 'protein_sequence_preference': 'support'}},
         tumor_specificity=attestation())
     antigen, = dataset.antigens.values()
     assert antigen.tumor_specificity.admits_construct and antigen.amino_acids == 'MAAAAAVAAAA'
+    facts = dict(antigen_biology(antigen)['facts'])
+    assert 'change 0 (' in facts['Isovar RNA initiation']
+    assert 'Varcode DNA initiation' not in facts
     evidence, = dataset.source_evidence.values()
     assert evidence['reconstruction']['controls']['protein']['min_variant_sequence_coverage'] == 1
     assert evidence['reconstruction']['controls']['protein']['max_protein_sequences_per_variant'] == 0
@@ -405,10 +448,11 @@ def test_manifest_yaml_cli_override_contract_and_relative_result(tmp_path):
     assert not any(a.tumor_specificity.admits_construct for a in overridden.antigens.values())
 
 
-@pytest.mark.parametrize('name', ['ncorf', 'unresolved'])
-def test_shared_cli_native_export_report_and_offline_replay(name, tmp_path, dependencies, monkeypatch):
+@pytest.mark.parametrize('name', ['ncorf', 'unresolved', 'start_loss', 'paired'])
+def test_shared_cli_native_export_report_and_offline_replay(name, tmp_path, dependencies, monkeypatch, variant_inputs):
     path = tmp_path / (name + '.json')
-    producer = result(name)
+    offsets = {'start_loss': 15, 'paired': 18}
+    producer = start_region_result(variant_inputs, offsets[name]) if name in offsets else result(name)
     # Bind the synthetic producer to the shared deterministic host fixture.
     producer['variant']['reference_name'] = 'GRCh38'
     path.write_text(json.dumps(dict(schema=ISOVAR_INPUT_SCHEMA, result=producer,
@@ -421,14 +465,14 @@ def test_shared_cli_native_export_report_and_offline_replay(name, tmp_path, depe
              '--vaccine-peptide-length', '10', '--config-text', 'epitopes.score_expr=1.0',
              '--config-text', 'vaccine_peptides.combined_score_expr=target_epitope_score'])
     dataset = AntigenDataset.load(exported)
-    assert len(dataset.antigens) == (1 if name == 'ncorf' else 0)
+    assert len(dataset.antigens) == len(producer['protein_candidates'])
     assert dataset.source_evidence
     saved = EpitopeDataset.load(native)
     assert AntigenDataset.from_epitope_dataset(saved).source_evidence == dataset.source_evidence
     assert ascii_path.exists()
     if name == 'unresolved':
         assert 'no_alt_reads' in ascii_path.read_text()
-    else:
+    elif name == 'ncorf':
         assert 'RNA reconstruction support — fragments: 2' in ascii_path.read_text()
         assert 'Reference ORF: noncoding_orf' in ascii_path.read_text()
         assert 'Construct admission: admitted' in ascii_path.read_text()
@@ -441,6 +485,15 @@ def test_shared_cli_native_export_report_and_offline_replay(name, tmp_path, depe
     run_cli(['--external-input', str(native), '--output-antigens', str(replay),
              '--output-html-report', str(html), '--report-candidate-details', '--no-processing-aware-annotation'])
     assert AntigenDataset.load(replay).source_evidence == dataset.source_evidence
+    if name in offsets:
+        for text in (ascii_path.read_text(), html.read_text()):
+            assert 'Varcode DNA initiation' in text
+            if name == 'start_loss':
+                assert 'reference 98, mutant unavailable, change unavailable' in text
+                assert 'Isovar RNA initiation' not in text
+            else:
+                assert 'reference 98, mutant 78, change -20' in text
+                assert 'focal allele restored 98, observed allele 78, change -20' in text
     if name == 'ncorf':
         assert 'RNA reconstruction support — fragments</th><td>2</td>' in html.read_text()
         assert 'Reference ORF</th><td>noncoding_orf</td>' in html.read_text()

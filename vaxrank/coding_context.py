@@ -69,22 +69,24 @@ def coding_context_label(contexts):
     return '; '.join(labels) or 'coding context not recorded'
 
 
-def initiation_efficiency_label(candidate: dict) -> str | None:
+def initiation_efficiency_label(candidate: dict, field='initiation_efficiency') -> str | None:
     """Format one recorded estimate without predicting from a saved sequence.
 
     Parameters
     ----------
     candidate : dict
         Isovar candidate metadata for a single occurrence.
+    field : str
+        Recorded estimate to display for this allele.
 
     Returns
     -------
     str or None
         Display text, or None for records that predate this evidence.
     """
-    if 'initiation_efficiency' not in candidate:
+    if field not in candidate:
         return None
-    prediction = candidate['initiation_efficiency']
+    prediction = candidate[field]
     if prediction is None:
         return 'Unavailable for this start'
 
@@ -106,6 +108,66 @@ def initiation_efficiency_label(candidate: dict) -> str | None:
     units, bounds = (' relative reporter units', '95% bounds') if estimate.model == 'noderer2014' else ('', 'bounds')
     return (f'{estimate.efficiency}{units} ({bounds} {estimate.lower_bound} to {estimate.upper_bound}, '
             f'{estimate.model}, context {prediction["context"]})')
+
+
+def initiation_comparison(record, *, rna=False):
+    """Describe a producer's paired values, checking the recorded signed change."""
+    from isovar.variant_initiation import INITIATION_COLUMNS, initiation_columns
+
+    if not isinstance(record, dict):
+        raise ValueError('Expected an initiation comparison record')
+    if not rna and set(record) == {'reason'}:
+        reason = record['reason']
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('Missing DNA initiation reason')
+        return f'Unavailable ({reason})'
+    if not all(key in record for key in INITIATION_COLUMNS):
+        raise ValueError('Incomplete initiation comparison')
+    model = record['initiation_model']
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError('Missing initiation model')
+    if rna:
+        for name in ('initiation_efficiency', 'reference_initiation_efficiency'):
+            prediction = record[name]
+            if prediction is not None and (not isinstance(prediction, dict) or prediction.get('model') != model):
+                raise ValueError('Inconsistent RNA initiation model')
+        record = initiation_columns(record)
+    baseline = record['reference_initiation_efficiency']
+    observed = record['initiation_efficiency']
+    delta = record['initiation_efficiency_delta']
+    if any(value is not None and type(value) is not int for value in (baseline, observed, delta)):
+        raise ValueError('Invalid initiation comparison values')
+    expected = None if baseline is None or observed is None else observed - baseline
+    if delta != expected:
+        raise ValueError('Inconsistent initiation_efficiency_delta')
+    before, after = ('focal allele restored', 'observed allele') if rna else ('reference', 'mutant')
+    change = 'unavailable' if delta is None else str(delta)
+    if delta is not None and delta > 0:
+        change = f'+{delta}'
+    units = 'relative reporter units, ' if model == 'noderer2014' else ''
+    return (f'{before} {baseline if baseline is not None else "unavailable"}, '
+            f'{after} {observed if observed is not None else "unavailable"}, '
+            f'change {change} ({units}{model})')
+
+
+def initiation_evidence(candidate, *, details=False):
+    """Keep reference-model predictions separate from the candidate's RNA context."""
+    rows = []
+    if 'dna_initiation' in candidate:
+        rows.append(('Varcode DNA initiation', initiation_comparison(candidate['dna_initiation'])))
+    if any(key in candidate for key in ('reference_initiation_efficiency', 'initiation_efficiency_delta',
+                                        'initiation_model')):
+        observed = initiation_efficiency_label(candidate)
+        baseline = initiation_efficiency_label(candidate, 'reference_initiation_efficiency')
+        rows.append(('Isovar RNA initiation', initiation_comparison(candidate, rna=True)))
+        if details:
+            rows.extend([('RNA with focal allele restored', baseline), ('RNA with observed allele', observed)])
+    elif 'initiation_efficiency' in candidate:
+        if details and ('path_id' in candidate or 'occurrence_index' in candidate):
+            rows.extend([('RNA path identity', candidate.get('path_id')),
+                         ('ORF occurrence index (0-based)', candidate.get('occurrence_index'))])
+        rows.append(('Predicted initiation efficiency', initiation_efficiency_label(candidate)))
+    return rows
 
 
 def source_label(kind, origin=None, contexts=(), *, show_context=False):

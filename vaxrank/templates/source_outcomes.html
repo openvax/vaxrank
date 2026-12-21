@@ -24,7 +24,12 @@ they are not disjoint losses. “No ranked window” does not identify a biologi
 <table class="pure-table pure-table-bordered"><thead><tr><th>Family / sample</th><th>Event</th><th>Reference models</th><th>Resolved coding candidates</th><th>RNA reconstructions</th><th>State</th></tr></thead><tbody>
 {% for producer in input_coverage.producers %}<tr><td>{{ producer.family | e }} / {{ producer.sample or 'Unknown' | e }}</td><td>{{ producer.event_label | e }}</td><td>{{ producer.models if producer.models is not none else 'Unknown' }}</td><td>{{ producer.candidates }}</td><td>{{ producer.rna_reconstructions if producer.rna_reconstructions is not none else 'Unknown' }}</td><td>{{ producer.state or 'Not recorded' | e }}</td></tr>{% endfor %}</tbody></table>
 </details>{% endif %}
-{% for producer in input_coverage.producers %}{% if producer.unresolved %}
+{% for producer in input_coverage.producers %}{% if producer.dna_initiation %}
+<h3>Varcode DNA initiation / {{ (producer.sample or 'Unknown') | e }}</h3>
+<p>Predicted from the reference model. RNA support and translation require separate evidence.</p>
+<ul>{% for model in producer.dna_initiation %}
+<li>{{ model.event | e }} / {% if model.orf_id %}{{ model.orf_id | e }} {% endif %}({{ model.identity | e }}) · {{ model.comparison | e }}</li>
+{% endfor %}</ul>{% endif %}{% if producer.unresolved %}
 <h3>Unresolved reference models: {{ producer.family }} / {{ producer.sample or 'Unknown' }} ({{ producer.event_label | e }})</h3>
 <p>Producer evidence identity: {{ producer.identity | e }}</p><ul>{% for model in producer.unresolved %}
 <li>{{ model.identity | e }} {{ model.context | e }}: {{ model.reason | e }}{% if model.status %} ({{ model.status | e }}){% endif %}</li>{% endfor %}</ul>{% endif %}{% endfor %}

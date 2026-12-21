@@ -7,7 +7,7 @@ import biotite.sequence.align as _biotite_align
 from biotite.sequence import Alphabet, GeneralSequence
 from biotite.sequence.align import SubstitutionMatrix
 
-from .coding_context import antigen_source_label, initiation_efficiency_label, isovar_candidates
+from .coding_context import antigen_source_label, initiation_evidence, isovar_candidates
 from .report_display import (
     _clip_intervals,
     _merge_intervals,
@@ -273,9 +273,7 @@ def antigen_biology(antigen, *, source_evidence=None, peptides=(), protein_conte
         if recorded:
             facts.append(('Reference translation evidence',
                 '%d ribosome-profiling records; %d peptide records' % (len(ribo), len(ms))))
-        initiation = initiation_efficiency_label(candidate)
-        if initiation is not None:
-            label = 'Predicted initiation efficiency'
+        for label, initiation in initiation_evidence(candidate):
             if len(candidates) > 1:
                 label += f' (candidate {index})'
             facts.append((label, initiation))

@@ -171,10 +171,12 @@ def _raw_candidate_enrichment(raw_result: Mapping[str, Any] | None, family: str)
         return {}
     enrichment: dict[str, dict[str, Any]] = {}
     if family == 'variant_orfs':
-        models = {m['model_id']: m['reference'] for m in raw_result.get('models', ())}
+        models = {m['model_id']: m for m in raw_result.get('models', ())}
         for row in raw_result.get('protein_candidates', ()):
-            ref = models.get(row.get('model_id'), {})
+            model = models.get(row.get('model_id'), {})
+            ref = model.get('reference', {})
             extra: dict[str, Any] = {
+                'dna_initiation': model.get('dna_initiation'),
                 'coding_reference': reference_context(ref) if ref else None,
                 'reference_allele_counterfactual_protein': row.get('reference_allele_counterfactual_protein'),
                 'reference_protein_window': row.get('reference_protein_window'),

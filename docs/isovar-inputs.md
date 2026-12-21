@@ -5,7 +5,7 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **2.19.0+**, Topiary **6.17.0+**, ORFdata **0.72.0+**, and their compatible dependencies.
+Requires Isovar **2.20.0+**, Varcode **15.8.0+**, Topiary **6.17.0+**, ORFdata **0.72.0+**, and their compatible dependencies.
 All six Isovar target families and unified `isovar.RNACandidateSet` payloads
 flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
 into `vaxrank.antigens_from_isovar`.
@@ -247,6 +247,20 @@ union. Explicit inconsistent fields fail instead of falling back.
 All ambiguity, partial-sequence and tumor-specificity gates still apply.
 Admission opt-ins do not bypass evidence validation: contradictory source scopes
 or measured counts are input errors even when ambiguous products are allowed.
+
+### Reading initiation estimates
+
+Small variants can have two recorded comparisons. **Varcode DNA initiation**
+compares the mutant and reference sequences for the identified ORF model.
+**Isovar RNA initiation** compares the observed RNA with the same RNA after
+restoring only the focal allele. Other observed edits remain in both RNA
+sequences, so the two baselines can differ.
+
+The change is the alternate estimate minus its own baseline. Zero means the
+estimates agree. If either estimate is missing, the change is unavailable.
+The **Source outcomes** section retains DNA predictions even for a lost start
+with no RNA candidate. Candidate details show the paired RNA contexts and
+bounds when recorded. Replay never reconstructs a missing comparison.
 
 For exploratory SV open reading frames, **Predicted initiation efficiency**
 describes the start on one RNA path. The [Noderer et al. model](https://doi.org/10.15252/msb.20145136)
