@@ -1,7 +1,7 @@
 # Isovar support compatibility
 
-Vaxrank requires Isovar 2.9.0 or later, below 3.0, with Topiary 6.17.0 or
-later, ORFdata 0.63.4 or later, and Osteosarc 0.15.6 or later in the 0.15
+Vaxrank requires Isovar 2.19.0 or later, below 3.0, with Topiary 6.17.0 or
+later, ORFdata 0.72.0 or later, and Osteosarc 0.15.6 or later in the 0.15
 series (the pins in `requirements.txt`). Native
 [Isovar inputs](isovar-inputs.md) cover variant/ncORFs, SV ORFs, fusion,
 viral coding, targeted isoforms, ordinary protein-hypothesis exports, and

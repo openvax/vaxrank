@@ -3,10 +3,13 @@
 from dataclasses import replace
 import json
 
+import pandas as pd
 import pytest
 
 from vaxrank import antigens_from_isovar
+from vaxrank.antigen_biology import antigen_biology
 from vaxrank.antigen_report import antigen_evidence_sections
+from vaxrank.coding_context import isovar_candidates
 from vaxrank.vaccine_antigen import TumorSpecificityEvidence
 
 from .test_isovar_inputs import attestation, measured_occurrences, result
@@ -86,6 +89,64 @@ def test_sv_occurrence_does_not_borrow_union_counts():
         assert displayed['ORF occurrence support — fragments'] == support.get('fragments', 'Not recorded')
         supports.append(displayed['ORF occurrence support — fragments'])
     assert supports == [2, 1]
+
+
+def test_sv_initiation_estimates_survive_import_without_admitting_unreviewed_sources(tmp_path):
+    from isovar import candidates_from_result
+    from vaxrank import AntigenDataset
+
+    producer = result('sv')
+    expected = {c.candidate_id: c.origin['initiation_efficiency']
+                for c in candidates_from_result(producer) if 'initiation_efficiency' in c.origin}
+    assert len(expected) == 5
+    path = tmp_path / 'sv.json'
+    antigens_from_isovar(producer).save(path)
+    data = AntigenDataset.load(path)
+    assert not any(a.tumor_specificity.admits_construct for a in data.antigens.values())
+    for key, antigen in data.antigens.items():
+        candidate, = isovar_candidates(antigen)
+        facts = dict(antigen_biology(antigen)['facts'])
+        if key not in expected:
+            assert 'Predicted initiation efficiency' not in facts
+            continue
+        assert candidate['initiation_efficiency'] == expected[key]
+        assert expected[key]['context'] in facts['Predicted initiation efficiency']
+
+
+def test_sv_initiation_uses_each_recorded_occurrence_including_missing_and_zero():
+    antigen = next(iter(antigens_from_isovar(measured_occurrences()).antigens.values()))
+    candidate, = isovar_candidates(antigen)
+    estimate = candidate.pop('initiation_efficiency')
+    metadata = tuple(pair for pair in antigen.source_metadata if pair[0] != 'isovar_candidate')
+    old = replace(antigen, source_metadata=metadata + (('isovar_candidate', json.dumps(candidate)),))
+    assert 'Predicted initiation efficiency' not in dict(antigen_biology(old)['facts'])
+    occurrences = [
+        dict(candidate, path_id='A', initiation_efficiency=estimate),
+        dict(candidate, path_id='B', initiation_efficiency=None),
+        dict(candidate, path_id='C', initiation_efficiency=dict(estimate, efficiency=0, lower_bound=0)),
+    ]
+    merged = replace(antigen, source_metadata=metadata + tuple(
+        ('isovar_candidate', json.dumps(c)) for c in occurrences))
+    details = [dict(s['rows']) for s in antigen_evidence_sections(merged)
+               if s['title'].startswith('Candidate RNA and coding evidence')]
+    by_path = {d['RNA path identity']: d['Predicted initiation efficiency'] for d in details}
+    assert by_path['A'].startswith('106 relative reporter units')
+    assert by_path['B'] == 'Unavailable for this start'
+    assert by_path['C'].startswith('0 relative reporter units')
+    displayed = [v for k, v in antigen_biology(merged)['facts'] if k.startswith('Predicted initiation')]
+    assert displayed == [d['Predicted initiation efficiency'] for d in details]
+
+
+@pytest.mark.parametrize('change', [
+    {'model': ' '}, {'context': None}, {'context': ['x']}, {'upper_bound': 1}, {'efficiency': '106'},
+])
+def test_malformed_initiation_evidence_fails_explicitly(change):
+    antigen = next(iter(antigens_from_isovar(measured_occurrences()).antigens.values()))
+    candidate, = isovar_candidates(antigen)
+    candidate['initiation_efficiency'].update(change)
+    invalid = replace(antigen, source_metadata=(('isovar_candidate', json.dumps(candidate)),))
+    with pytest.raises(ValueError, match='initiation_efficiency'):
+        antigen_biology(invalid)
 
 
 def test_each_attestation_record_keeps_scope_units_and_provenance():
@@ -168,7 +229,7 @@ def test_path_junction_support_and_partner_context_are_visible(family):
         assert displayed['Acceptor compatible transcripts'] == 'acceptor'
 
 
-@pytest.mark.parametrize('family', ['ncorf', 'sv', 'fusion', 'isoforms', 'viral'])
+@pytest.mark.parametrize('family', ['ncorf', 'sv', 'sv_exploratory', 'fusion', 'isoforms', 'viral'])
 @pytest.mark.usefixtures('dependencies')
 def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_path, monkeypatch):
     from vaxrank.cli.entry_point import run_cli
@@ -177,6 +238,8 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         from isovar import reconstruct_fusion
         from .test_isovar_fusion import example
         producer = reconstruct_fusion(*example())
+    elif family == 'sv_exploratory':
+        producer = measured_occurrences()
     else:
         producer = result(family)
     dataset = antigens_from_isovar(producer, tumor_specificity=attestation(),
@@ -186,7 +249,9 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         annotation='ensembl:93', mhc_alleles=('HLA-A*02:01', 'HLA-B*07:02'))
     source, native = tmp_path / 'source.json', tmp_path / 'predictions.tsv'
     dataset.save(source)
-    run_cli(['--input-antigens', str(source), '--mhc-predictor', 'random', '--ensembl-release', '93',
+    extra = (['--output-csv', str(tmp_path / 'ranked.csv'), '--output-xlsx-report', str(tmp_path / 'ranked.xlsx'),
+              '--output-ascii-report', str(tmp_path / 'report.txt')] if family == 'sv_exploratory' else [])
+    run_cli(['--input-antigens', str(source), '--mhc-predictor', 'random', '--ensembl-release', '93', *extra,
         '--output-epitopes', str(native), '--output-html-report', str(tmp_path / 'fresh.html'),
         '--report-candidate-details', '--no-processing-aware-annotation', '--vaccine-peptide-length', '10',
         '--config-text', 'epitopes.score_expr=1.0',
@@ -199,6 +264,14 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
     run_cli(['--external-input', str(native), '--output-html-report', str(tmp_path / 'replay.html'),
         '--report-candidate-details', '--no-processing-aware-annotation'])
     fresh, replay = ((tmp_path / (name + '.html')).read_text() for name in ('fresh', 'replay'))
+    if family == 'sv_exploratory':
+        value = '106 relative reporter units (95% bounds 97 to 115, noderer2014, context AGGACCATGTT)'
+        for rendered in (fresh, replay, (tmp_path / 'report.txt').read_text()):
+            assert value in rendered
+            assert 'ORF occurrence index (0-based)' in rendered
+        for table in (pd.read_csv(tmp_path / 'ranked.csv'), pd.read_excel(tmp_path / 'ranked.xlsx', sheet_name='All')):
+            assert len(table) > 0
+            assert all(value in cell for cell in table.biological_evidence)
     for text in (fresh, replay):
         assert 'Candidate RNA and coding evidence' in text
         assert 'Recorded Isovar source' in text

@@ -5,7 +5,7 @@ accept saved Isovar evidence or invoke a released Isovar reconstruction API,
 then use the same Topiary prediction, selection, peptide/mRNA design, reports,
 and native replay as [other antigen inputs](antigen-inputs.md).
 
-Requires Isovar **2.9.0+**, Topiary **6.17.0+**, ORFdata **0.63.4+**, and their compatible dependencies.
+Requires Isovar **2.19.0+**, Topiary **6.17.0+**, ORFdata **0.72.0+**, and their compatible dependencies.
 All six Isovar target families and unified `isovar.RNACandidateSet` payloads
 flow through `isovar.candidates_from_result` and `topiary.fragments_from_isovar`
 into `vaxrank.antigens_from_isovar`.
@@ -247,6 +247,18 @@ union. Explicit inconsistent fields fail instead of falling back.
 All ambiguity, partial-sequence and tumor-specificity gates still apply.
 Admission opt-ins do not bypass evidence validation: contradictory source scopes
 or measured counts are input errors even when ambiguous products are allowed.
+
+For exploratory SV open reading frames, **Predicted initiation efficiency**
+describes the start on one RNA path. The [Noderer et al. model](https://doi.org/10.15252/msb.20145136)
+reports relative reporter units with 95% bounds. Values can exceed 100.
+The prediction alone cannot establish translation in the patient and has no
+effect on Vaxrank admission or ranking.
+
+Use `--report-candidate-details` to see the RNA path ID and zero-based
+occurrence index beside each prediction. The ranked CSV and Excel reports
+include the estimate in `biological_evidence`. Replay uses the saved model,
+sequence context, estimate and bounds. An explicit null appears as
+“Unavailable for this start”. Older records without the field omit the row.
 
 ## Reconstruction requests and controls
 

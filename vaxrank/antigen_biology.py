@@ -7,7 +7,7 @@ import biotite.sequence.align as _biotite_align
 from biotite.sequence import Alphabet, GeneralSequence
 from biotite.sequence.align import SubstitutionMatrix
 
-from .coding_context import antigen_source_label, isovar_candidates
+from .coding_context import antigen_source_label, initiation_efficiency_label, isovar_candidates
 from .report_display import (
     _clip_intervals,
     _merge_intervals,
@@ -248,7 +248,7 @@ def antigen_biology(antigen, *, source_evidence=None, peptides=(), protein_conte
             facts.append(('RNA product', origin.rna_product))
             if not origin.variants:
                 facts.append(('Causal DNA variant', 'Not recorded'))
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates, 1):
         original = candidate.get('protein_sequence')
         if original is None and len(candidates) == 1:
             original = next((row.get('protein_sequence') for row in result.get('protein_candidates', [])
@@ -273,6 +273,12 @@ def antigen_biology(antigen, *, source_evidence=None, peptides=(), protein_conte
         if recorded:
             facts.append(('Reference translation evidence',
                 '%d ribosome-profiling records; %d peptide records' % (len(ribo), len(ms))))
+        initiation = initiation_efficiency_label(candidate)
+        if initiation is not None:
+            label = 'Predicted initiation efficiency'
+            if len(candidates) > 1:
+                label += f' (candidate {index})'
+            facts.append((label, initiation))
         if 'translation_observed' in candidate:
             observed = candidate['translation_observed']
             facts.append(('Patient translation', 'Observed in source evidence' if observed is True else
