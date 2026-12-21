@@ -69,6 +69,45 @@ def coding_context_label(contexts):
     return '; '.join(labels) or 'coding context not recorded'
 
 
+def initiation_efficiency_label(candidate: dict) -> str | None:
+    """Format one recorded estimate without predicting from a saved sequence.
+
+    Parameters
+    ----------
+    candidate : dict
+        Isovar candidate metadata for a single occurrence.
+
+    Returns
+    -------
+    str or None
+        Display text, or None for records that predate this evidence.
+    """
+    if 'initiation_efficiency' not in candidate:
+        return None
+    prediction = candidate['initiation_efficiency']
+    if prediction is None:
+        return 'Unavailable for this start'
+
+    import msgspec
+    from orfdata import InitiationEfficiency
+
+    # Require an explicit model even though ORFdata supplies a default for
+    # new predictions. Replay must never attribute a model by inference.
+    if not isinstance(prediction, dict) or any(
+            not isinstance(prediction.get(key), str) or not prediction[key].strip()
+            for key in ('model', 'context')):
+        raise ValueError('Invalid Isovar initiation_efficiency: model and context are required')
+    try:
+        estimate = msgspec.convert(prediction, type=InitiationEfficiency)
+    except msgspec.ValidationError as exc:
+        raise ValueError(f'Invalid Isovar initiation_efficiency: {exc}') from exc
+    if not estimate.lower_bound <= estimate.efficiency <= estimate.upper_bound:
+        raise ValueError('Invalid Isovar initiation_efficiency: estimate outside reported bounds')
+    units, bounds = (' relative reporter units', '95% bounds') if estimate.model == 'noderer2014' else ('', 'bounds')
+    return (f'{estimate.efficiency}{units} ({bounds} {estimate.lower_bound} to {estimate.upper_bound}, '
+            f'{estimate.model}, context {prediction["context"]})')
+
+
 def source_label(kind, origin=None, contexts=(), *, show_context=False):
     from .antigen_origin import variant_labels
     labels = variant_labels(origin)

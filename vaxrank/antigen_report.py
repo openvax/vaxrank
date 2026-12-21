@@ -1,6 +1,6 @@
 """Views of recorded antigen evidence, without inferring biological confidence."""
 
-from .coding_context import coding_contexts, isovar_candidates
+from .coding_context import coding_contexts, initiation_efficiency_label, isovar_candidates
 
 
 UNRECORDED = 'Not recorded'
@@ -322,6 +322,11 @@ def antigen_evidence_sections(antigen, source_evidence=None):
         rows = [('Coding extent', candidate.get('sequence_extent')),
                 ('Partial coding candidate', partial),
                 ('Ambiguous coding interpretation', candidate.get('ambiguous_coding_candidate'))]
+        initiation = initiation_efficiency_label(candidate)
+        if initiation is not None:
+            rows += [('RNA path identity', candidate.get('path_id')),
+                     ('ORF occurrence index (0-based)', candidate.get('occurrence_index')),
+                     ('Predicted initiation efficiency', initiation)]
         if 'occurrence_rna_support' in candidate:
             rows += _support(candidate.get('rna_support'), 'ORF candidate union support')
             rows += _support(candidate.get('occurrence_rna_support'), 'ORF occurrence support')
