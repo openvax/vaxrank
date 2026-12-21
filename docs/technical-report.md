@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 21, 2026** · **Vaxrank v3.143.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 21, 2026** · **Vaxrank v3.144.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -65,21 +65,21 @@ Rather than re-implementing genomics and immunology utilities inside one package
 
 *Figure 1. Overview of the Vaxrank workflow across the OpenVax stack. Primary runs start from somatic variants (VCF), tumor RNA-seq alignments (BAM), patient MHC alleles, and optional germline variants; optional import paths accept precomputed LENS or pVACseq tables, viral ORFs, or CTA expression.*
 
-**Table 1.** OpenVax libraries tested with Vaxrank `v3.143.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
+**Table 1.** OpenVax libraries tested with Vaxrank `v3.144.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
 
-| Layer | Library | Benchmarked (`3.112.0`) | Tested (`3.143.0`) | Responsibility |
+| Layer | Library | Benchmarked (`3.112.0`) | Tested (`3.144.0`) | Responsibility |
 | :--- | :--- | :--- | :--- | :--- |
 | **Reference & Evidence** | [PyEnsembl](https://github.com/openvax/pyensembl) | `2.44.7` | `2.47.0` | Assembly-matched Ensembl GTF/FASTA annotations, `_PAR_Y`-safe IDs, and proteomes (`GRCh38`, `GRCm38`, `CanFam3.1`). |
 | **Reference & Evidence** | [OncoRef](https://github.com/pirl-unc/oncoref) | `1.64.1` | `1.67.35` | Multi-species CTA classifications, verified sequence bundles, and normal-tissue expression profiles across HPA, GTEx, TCGA, TARGET, and Beat AML [18]. |
 | **Reference & Evidence** | [Hitlist](https://github.com/pirl-unc/hitlist) | `2.99.0` | `2.176.0` | Curated mass-spectrometry immunopeptidomics datasets (`ci-corpus-v11`, `samples.parquet` condition provenance, HLA Ligand Atlas [19], MAPTAC Class II). |
 | **Reference & Evidence** | [ORFdata](https://github.com/pirl-unc/orfdata) & [Osteosarc](https://github.com/iskandr/osteosarc) | `0.63.5` / `0.15.15` | `0.72.0` / `0.15.17` | Non-canonical ORF catalogs, initiation estimates and the public CC0 Sid osteosarcoma regional read cohort. |
 | **Reference & Evidence** | [PirlyGenes](https://github.com/openvax/pirlygenes) & [DataCache](https://github.com/openvax/datacache) | `6.4.5` / `1.38+` | `6.5.2` / `2.0.0` | Tumor/normal reference expression matrices and checksummed local file caching. |
-| **Variant & RNA** | [Varcode](https://github.com/openvax/varcode) | `14.7.2` | `15.9.0` | Somatic SNV, indel, and structural-variant consequence modeling, cis-haplotype collapse, and germline context. |
-| **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | `2.22.0` | Tumor RNA-seq local translation into unified `RNACandidateSet` records across SNVs/indels, ncORFs, SVs, fusions, viral ORFs, and isoforms. |
+| **Variant & RNA** | [Varcode](https://github.com/openvax/varcode) | `14.7.2` | `15.10.0` | Somatic SNV, indel, and structural-variant consequence modeling, cis-haplotype collapse, and germline context. |
+| **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | `2.24.0` | Tumor RNA-seq local translation into unified `RNACandidateSet` records across SNVs/indels, ncORFs, SVs, fusions, viral ORFs, and isoforms. |
 | **Immunogenicity** | [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) | `3.103.6` | `3.106.0` | Species-agnostic MHC allele parsing and normalization (`HLA`, `DLA`, `H2`, `Mamu`), separating expressed and null alleles. |
 | **Immunogenicity** | [MHCtools](https://github.com/openvax/mhctools) | `4.14.6` | `4.38.0` | Uniform Python interface to NetMHCpan [16], NetMHCIIpan, MHCflurry [17], MixMHCpred, and Pepsickle. |
-| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | `6.28.1` | Shared `ProteinFragment` target space, external-source ingestion, hybrid expression lookups, OncoRef `SelfProteome`, and declarative epitope scoring. |
-| **Vaccine Design** | **Vaxrank** | `3.112.0` | `3.143.0` | Antigen admission and ranking, germline-aware self-proteome screening, multi-pool SLP formulation, mRNA construct design, and reporting. |
+| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | `6.28.2` | Shared `ProteinFragment` target space, external-source ingestion, hybrid expression lookups, OncoRef `SelfProteome`, and declarative epitope scoring. |
+| **Vaccine Design** | **Vaxrank** | `3.112.0` | `3.144.0` | Antigen admission and ranking, germline-aware self-proteome screening, multi-pool SLP formulation, mRNA construct design, and reporting. |
 
 ## Ranking Antigens, Self-Screening, and Construct Design
 
@@ -118,6 +118,10 @@ Both categories use the [same admission record](unified-antigen-workflow.md#erv-
 Vaxrank passes literal and symbolic insertions and deletions to [Isovar](https://github.com/openvax/isovar/pull/898) with their original VCF identifiers. Isovar can examine the breakpoints of a large deletion without retrieving the intervening reference DNA. For a given event orientation and RNA path, reports distinguish direct fragment support from exact matches across the junction and nearby annotated splices. An unassessed window retains its reason. An observed count of zero remains zero. Overlapping reads can link a splice to the junction without a single read covering the full interval. These observations share a [junction record](https://github.com/openvax/isovar/pull/896) across translations of the path and do not add to candidate scores.
 
 For long deletions, [Isovar 2.22.0](https://github.com/openvax/isovar/pull/901) keeps fragment identities separate across pooled tumor libraries and assesses matched-normal RNA independently. In a 1,200-base deletion test, the literal and symbolic VCF records each yielded six supporting tumor fragments across two libraries. The control had one deletion read, one splice skip and one full-length alignment. Only the deletion read counted as alternate support. Without a resolved reference for the symbolic call, reference and other counts remained blank. Replaying each compressed archive without the input alignments reproduced its variant table byte for byte.
+
+[Structural-variant audit events](isovar-inputs.md#observed-rna-paths-and-modeled-products) link RNA paths to predicted and normal products. A local reading inherits a comparison only when its path, coding start and amino acid sequence agree. Isovar counts fragments supporting a proposed start, its context, the interval through a junction and the interval through a stop. An unavailable context remains unassessed. These measurements describe RNA sequence support and cannot establish translation or somatic causation.
+
+For DNA predictions, Vaxrank records Varcode's ordered exon boundaries by transcript. Topiary keeps additional open reading frames and their paired baseline and mutant products distinct. In a GRCh38 PRAME regression test, two phase assignments encoded the same alternate protein but differed in predicted initiation efficiency. Both assignments survived archive replay.
 
 Vaxrank reports [Noderer et al. (2014, Table S2)](https://doi.org/10.15252/msb.20145136) initiation predictions in relative reporter units, which may exceed 100. Each exploratory structural-variant open reading frame retains its RNA path and occurrence. For small variants, Varcode compares the mutant sequence with the reference model. Isovar compares each eligible RNA sequence with the same sequence after restoring the focal allele. The signed change is the alternate estimate minus its paired baseline. If either estimate is missing, the change is unavailable. These predictions cannot establish translation in the patient and do not enter Vaxrank scoring or admission.
 

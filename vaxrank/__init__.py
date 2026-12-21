@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     )
     from .antigen_input import (
         AntigenDataset as AntigenDataset,
+        antigens_from_variant as antigens_from_variant,
         predict_antigens as predict_antigens,
     )
     from .antigen_origin import (
@@ -257,6 +258,7 @@ _LAZY_EXPORTS = {
     "VaccineAntigen": (".vaccine_antigen", "VaccineAntigen"),
     "VaccinePeptide": (".vaccine_peptide", "VaccinePeptide"),
     "AntigenDataset": (".antigen_input", "AntigenDataset"),
+    "antigens_from_variant": (".antigen_input", "antigens_from_variant"),
     "predict_antigens": (".antigen_input", "predict_antigens"),
     "HostReference": (".host_reference", "HostReference"),
     "antigens_from_fragments": (".isovar_antigens", "antigens_from_fragments"),

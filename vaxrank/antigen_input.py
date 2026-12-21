@@ -249,6 +249,85 @@ class AntigenDataset:
                                 source_evidence=self.source_evidence, patient_backgrounds=patient_backgrounds)
 
 
+def antigens_from_variant(variant, *, extra_orfs=(), germline=None, padding_around_mutation=11,
+                          scope=None, species=''):
+    """Collect transcript and additional ORF predictions for one DNA allele.
+
+    Parameters
+    ----------
+    variant : varcode.Variant
+        Annotated allele with a live genome.
+    extra_orfs : iterable
+        Bound ORFdata models for Varcode to evaluate alongside transcripts.
+    germline : varcode.GermlineContext, optional
+        Patient background for paired baseline and mutant products.
+    padding_around_mutation : int
+        Amino acids of context requested from Topiary on each side.
+    scope : InputScope, optional
+        Sample and reference declarations.
+    species : str
+        Source species.
+
+    Returns
+    -------
+    AntigenDataset
+        Distinct model outcomes for review. Predictions alone supply neither
+        observed RNA support nor a tumor specificity attestation.
+    """
+    from topiary import fragments_from_effects
+    from .antigen_origin import AntigenOrigin, CodingReference, VariantOrigin
+
+    allele = VariantOrigin.from_variant(variant)
+    scope = combine_scopes(scope or InputScope(), InputScope(reference_assembly=allele.reference_assembly),
+                           'Varcode variant')
+    effects = variant.effects(extra_orfs=list(extra_orfs), germline=germline)
+    fragments = fragments_from_effects(effects, padding_around_mutation)
+    transcripts = {f.transcript_id for f in fragments}
+    boundaries = {}
+    for context in variant.exon_contexts():
+        transcript_id = context.transcript.id
+        if transcript_id in transcripts:
+            boundaries.setdefault(transcript_id, []).append({
+                side: [dict(exon_number=b.exon_number, position=b.position, keeps=b.keeps) for b in candidates]
+                for side, candidates in (('upstream', context.upstream_boundaries),
+                                         ('downstream', context.downstream_boundaries))})
+
+    evidence: dict = dict(variant=asdict(allele), exon_boundaries=boundaries, fragments={}, orf_models=[])
+    antigens = {}
+    for fragment in fragments:
+        key = fragment.fragment_id
+        if key in evidence['fragments']:
+            raise ValueError('Duplicate Topiary fragment identity: ' + key)
+        record = fragment.to_dict()
+        info = record['annotations'] = dict(record['annotations'])
+        model = info.pop('varcode_orf_annotation', None)
+        if model is not None:
+            # Several phase outcomes share one complete paired-product archive.
+            if model not in evidence['orf_models']:
+                evidence['orf_models'].append(model)
+            info['orf_model_index'] = evidence['orf_models'].index(model)
+        evidence['fragments'][key] = record
+    identity = 'topiary:' + hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    for fragment in fragments:
+        info = fragment.annotations
+        orf_id = info.get('orf_id')
+        coding = CodingReference(kind='extra_orf' if orf_id else 'annotated', orf_id=orf_id,
+            source_transcript_id=fragment.transcript_id, orf_type=info.get('orf_biotype'), source=info.get('orf_source'))
+        antigens[fragment.fragment_id] = VaccineAntigen(
+            kind='SV' if allele.variant_type == 'SV' else 'mutation', amino_acids=fragment.sequence,
+            origin=AntigenOrigin(variants=(allele,), coding_references=(coding,)),
+            targetable_mask=TargetableMask(tuple(AminoAcidInterval(*i) for i in fragment.target_intervals)),
+            tumor_specificity=TumorSpecificityAttestation(status='held_out', evidence_kind='dna_prediction',
+                evidence_source='Varcode', rationale_code='missing_tumor_specificity', requires_review=True),
+            gene_name=fragment.gene or '', gene_id=fragment.gene_id or '', species=species,
+            transcript_ids=(fragment.transcript_id,) if fragment.transcript_id else (),
+            protein_ids=(orf_id,) if orf_id else (), source_identifier=fragment.fragment_id,
+            source_protein_offset=info.get('_subsequence_offset', 0),
+            source_metadata=(('topiary_fragment_id', fragment.fragment_id),
+                             ('topiary_source_type', fragment.source_type), ('topiary_evidence_id', identity)))
+    return AntigenDataset(antigens, scope=scope, source_evidence={identity: evidence})
+
+
 def _batched_self_matches(frame, antigens, genome):
     """Share exhaustive queries, retaining each source's own match metadata."""
     queries = {name: tuple(dict.fromkeys(rows.peptide))

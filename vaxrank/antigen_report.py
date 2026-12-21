@@ -319,6 +319,79 @@ def junction_window_rows(junction, label):
     return rows
 
 
+def modeled_product_rows(evidence, fragment_id):
+    """Show the selected Topiary outcome and its own ordered reference boundaries."""
+    fragment = evidence['fragments'][fragment_id]
+    transcript = fragment['transcript_id']
+    info = fragment['annotations']
+    rows = [('Modeled transcript', transcript), ('Predicted protein window', fragment['sequence']),
+            ('Reference protein window', fragment['reference_sequence'])]
+    for number, locus in enumerate(evidence['exon_boundaries'].get(transcript, ()), 1):
+        for side, boundaries in locus.items():
+            rows.append(('Locus %d %s exon boundaries (nearest first)' % (number, side),
+                         ['exon {exon_number}, position {position}, keep {keeps}'.format(**b) for b in boundaries]))
+    if 'orf_model_index' in info:
+        index = info['orf_outcome_index']
+        outcome = evidence['orf_models'][info['orf_model_index']]['outcomes'][index]
+        rows += [('ORF outcome (0-based)', index),
+                 ('Germline phase', [' '.join(pair) for pair in info['orf_phase']]),
+                 ('Baseline initiation context', outcome['baseline']['initiation_context']),
+                 ('Mutant initiation context', outcome['mutant']['initiation_context']),
+                 ('Predicted initiation efficiency change', outcome['initiation_efficiency_delta'])]
+    return rows
+
+
+def observed_path_rows(audit, candidate):
+    """Keep RNA placement, protein models and candidate-specific differences separate."""
+    reconciliation = audit['reconciliation']
+    path_id = candidate.get('path_id')
+    path = next((p for p in reconciliation['observed_paths'] if p['path_id'] == path_id), None)
+    if path is None or candidate.get('event_id') != audit['event_id']:
+        return []
+    rows = [('Observed RNA source', audit['source_id']), ('RNA view', audit['view_id']),
+            ('RNA event linkage', (path.get('event_linkage') or {}).get('status')),
+            ('Translation observed', reconciliation['translation_observed']),
+            ('Somatic causation proven', reconciliation['somatic_causation_proven']),
+            ('RNA assessment limitations', reconciliation.get('limitations'))]
+    support = path.get('full_sequence_support')
+    if support is not None:
+        rows.append(('Exact full-path fragments', len(support['complete_fragments'])))
+    comparison = reconciliation.get('product_comparison')
+    if not comparison:
+        return rows
+    rows += [('Product comparison', comparison['status']), ('Comparison scope', comparison['scope'])]
+    for key, label in (('incomplete_normal_proteins', 'Incomplete normal protein indices'),
+                       ('unresolved_normal_cdna', 'Unresolved normal cDNA indices')):
+        if key in comparison:
+            rows.append((label, comparison[key]))
+    placed = next(p for p in comparison['paths'] if p['path_id'] == path_id)
+    for match in placed['matches']:
+        predicted = match['kind'] == 'prediction'
+        models = comparison['predictions' if predicted else 'normal_products']
+        model = models[match['index']]
+        label = ('Prediction' if predicted else 'Normal product') + ' [%d]' % match['index']
+        rows += [(label + ' transcript', model['transcript_id']), (label + ' RNA placement', match['status'])]
+        for key in ('paired_normal_index', 'sample', 'germline_completeness'):
+            if key in model:
+                rows.append((label + ' ' + key.replace('_', ' '), model[key]))
+
+    # Several different starts can share this RNA path. A prediction's
+    # difference is never evidence for one of the path's local readings.
+    readings = [r for r in placed['readings'] if r['coding_start'] == candidate.get('coding_start')
+                and r['amino_acids'] == candidate.get('protein_sequence')]
+    if len(readings) != 1 or 'difference' not in readings[0]:
+        return rows + [('Reading comparison', 'unassessed')]
+    difference = readings[0]['difference']
+    rows.append(('Compared reading start (0-based)', readings[0]['coding_start']))
+    for key in ('novel_junctions', 'ambiguous_junctions', 'novel_residues', 'ambiguous_residues'):
+        rows.append(('Reading ' + key.replace('_', ' '), difference[key]))
+    peptides = difference['peptides']
+    rows.append(('Peptide windows returned', len(peptides)))
+    for status in sorted({p['status'] for p in peptides}):
+        rows.append(('Peptide windows ' + status, sum(p['status'] == status for p in peptides)))
+    return rows
+
+
 def rna_path_rows(result, candidate, source_identifier, family):
     """Render one path with native annotations and portable junction measurements."""
     paths = result.get('paths', ())
@@ -383,6 +456,13 @@ def antigen_evidence_sections(antigen, source_evidence=None):
             'Scope and decisions are supplied by the evidence source; they are not independent validation.'))
 
     metadata = metadata_values(antigen)
+    model_ids = metadata.get('topiary_evidence_id', [])
+    fragments = metadata.get('topiary_fragment_id', [])
+    if source_evidence and len(model_ids) == len(fragments) == 1 and model_ids[0] in source_evidence:
+        sections.append(_section('Modeled DNA products',
+            modeled_product_rows(source_evidence[model_ids[0]], fragments[0]),
+            'Exon boundaries describe possible retained reference sequence. '
+            'They do not establish an RNA junction or expression.'))
     identities = metadata.get('isovar_evidence_id', [])
     sources = [(identity, (source_evidence or {}).get(identity, {})) for identity in identities]
     candidates = isovar_candidates(antigen)
@@ -447,9 +527,12 @@ def antigen_evidence_sections(antigen, source_evidence=None):
                 'Reference attribution is separate from RNA evidence in this sample.'))
 
     for index, (identity, evidence) in enumerate(sources, 1):
-        result = evidence.get('isovar_result', {})
+        from .isovar_antigens import SV_AUDIT_SCHEMA
+        document = evidence.get('isovar_result', {})
+        audit = document if document.get('schema') == SV_AUDIT_SCHEMA else None
+        result = audit['reconstruction'] if audit else document
         controls = evidence.get('options', {}).get('admission', {})
-        rows = [('Evidence identity', identity), ('Producer schema', result.get('schema')),
+        rows = [('Evidence identity', identity), ('Producer schema', document.get('schema')),
                 ('Producer family', evidence.get('family')),
                 ('Sample', result.get('sample_id') or result.get('provenance', {}).get('sample_id')),
                 ('Input source', result.get('source') or result.get('provenance', {}).get('source')),
@@ -484,4 +567,10 @@ def antigen_evidence_sections(antigen, source_evidence=None):
         rows = rna_path_rows(result, candidate, antigen.source_identifier, evidence.get('family'))
         if rows:
             sections.append(_section('Recorded RNA path evidence', rows, SUPPORT_NOTE))
+        if audit:
+            rows = observed_path_rows(audit, candidate)
+            if rows:
+                sections.append(_section('Observed RNA and modeled products', rows,
+                    'Sequence differences are relative to the supplied normal products. '
+                    'RNA compatibility alone cannot establish translation or tumor specificity.'))
     return sections

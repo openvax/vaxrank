@@ -298,7 +298,145 @@ def test_junction_evidence_follows_the_oriented_path_across_archives(tmp_path):
         antigen_evidence_sections(antigen, legacy.source_evidence))
 
 
-@pytest.mark.parametrize('family', ['ncorf', 'sv', 'sv_portable', 'sv_exploratory', 'fusion', 'isoforms', 'viral'])
+def sv_audit(tmp_path, *, panel='matching'):
+    """Assess a saved two-contig path, then compare an exactly matching product."""
+    from types import SimpleNamespace
+
+    import isovar
+    import pysam
+    from isovar.sv_rna_reconciliation import observed_products
+    from pyensembl import Genome
+    from .test_isovar_inputs import _alignment
+
+    producer = result('sv')
+    bam = tmp_path / 'support.bam'
+    _alignment(bam, producer['paths'][0]['sequence'][15:400])
+    with pysam.AlignmentFile(bam) as reads:
+        assessment = isovar.assess_sv_rna_paths(producer, reads, [])
+    path, = assessment['paths']
+    genome = Genome(reference_name=producer['reference_name'], annotation_name='synthetic')
+    transcript = SimpleNamespace(id='D--A', genome=genome)
+    product, = observed_products(path, transcript, ('1', '2'))
+    normals = []
+    if panel == 'matching':
+        normals.append(product)
+    elif panel == 'partial':
+        # Replace the second codon of this incomplete model (Leu to Ala).
+        start = product.evidence['start_codon_offset']
+        seq = product.cdna_sequence
+        normals.append(replace(product, cdna_sequence=seq[:start + 3] + 'GCT' + seq[start + 6:],
+                               protein_sequence='MA' + product.protein_sequence[2:]))
+    reconciliation = isovar.reconcile_sv_rna_hypotheses(
+        assessment, products=[product], normals=normals)
+    return dict(schema='isovar.sv_rna_audit_event.v1', event_id=producer['event_id'],
+                source_id='tumor', view_id='forward', status=producer['status'],
+                reconstruction=producer, assessment=assessment, reconciliation=reconciliation)
+
+
+def test_sv_audit_keeps_evidence_by_reading_and_distinguishes_missing_normals(tmp_path):
+    from vaxrank import load_isovar_input
+
+    for panel in ('matching', 'partial', 'missing'):
+        snapshot = sv_audit(tmp_path, panel=panel)
+        source = tmp_path / 'event.json'
+        source.write_text(json.dumps(snapshot))
+        data = load_isovar_input(source)
+        evidence, = data.source_evidence.values()
+        assert evidence['isovar_result'] == json.loads(source.read_text())
+        assert not any(a.tumor_specificity.admits_construct for a in data.antigens.values())
+        annotated = next(iter(data.antigens.values()))
+        candidate, = isovar_candidates(annotated)
+        assert candidate['translation_observed'] is False
+        assert candidate['support_scope'] == 'minimum_direct_junction_fragments'
+        displayed = rows(antigen_evidence_sections(annotated, data.source_evidence))
+        assert displayed['Prediction [0] RNA placement'] == 'compatible'
+        assert displayed['Start codon exact fragments'] == '2'
+        assert displayed['11-nt start context exact fragments'] == '0'
+        assert displayed['203-nt start context exact fragments'] == 'unassessed'
+        assert displayed['Start through stop exact fragments'] == '2'
+        assert displayed['Junction 1 continuous fragments with start'] == '2'
+        assert displayed['Translation observed'] == displayed['Somatic causation proven'] == 'no'
+        if panel == 'matching':
+            assert displayed['Normal product [0] RNA placement'] == 'compatible'
+            assert displayed['Incomplete normal protein indices'] == '0'
+            assert displayed['Peptide windows returned'] == 0
+            assert displayed['Compared reading start (0-based)'] == 20
+        elif panel == 'partial':
+            assert displayed['Normal product [0] RNA placement'] == 'incompatible'
+            assert displayed['Peptide windows ambiguous'] == 2
+            assert 'Peptide windows novel' not in displayed
+        else:
+            assert displayed['Product comparison'] == 'unassessed'
+            assert 'Peptide windows returned' not in displayed
+        other = next(a for a in data.antigens.values() if isovar_candidates(a)[0]['coding_start'] == 101)
+        alternate = rows(antigen_evidence_sections(other, data.source_evidence))
+        assert alternate['203-nt start context exact fragments'] == '0'
+        assert alternate['11-nt start context exact fragments'] == '2'
+        assert alternate['Reading comparison'] == 'unassessed'
+        assert 'Peptide windows returned' not in alternate
+
+
+def test_sv_audit_rejects_mixed_sources_paths_and_readings(tmp_path):
+    from copy import deepcopy
+
+    audit = sv_audit(tmp_path)
+    for part, key in [('assessment', 'sample_id'), ('reconciliation', 'source'),
+                      ('reconstruction', 'reference_name'), ('reconciliation', 'event_id')]:
+        changed = deepcopy(audit)
+        changed[part][key] = 'different'
+        with pytest.raises(ValueError, match=key):
+            antigens_from_isovar(changed)
+    for key in ('path_id', 'sequence', 'blocks', 'proteins'):
+        changed = deepcopy(audit)
+        changed['assessment']['paths'][0][key] = 'different' if key in ('path_id', 'sequence') else []
+        with pytest.raises(ValueError, match='SV audit path'):
+            antigens_from_isovar(changed)
+    audit['reconciliation']['product_comparison']['paths'][0]['matches'][0]['index'] = -1
+    with pytest.raises(ValueError, match='product identity'):
+        antigens_from_isovar(audit)
+
+
+def test_prame_exon_order_and_paired_orf_products_survive_replay(tmp_path):
+    import orfdata
+    import pyensembl
+    import varcode
+    from vaxrank import antigens_from_variant, AntigenDataset
+
+    genome = pyensembl.cached_release(93)
+    tx = genome.transcript_by_id('ENST00000398741')
+    record = orfdata.ORFRecord(orf_id='PRAME_test', gene_id=tx.gene_id, gene_name='PRAME',
+        transcript_id=tx.id, contig=tx.contig, strand=tx.strand, coding_blocks=((22548390, 22548440),),
+        protein_sequence='MSVGSRMISSLPSCLP', biotype='uORF', ribosome_studies=(), peptides=(),
+        genome_build=genome.reference_name, species='human', taxon_id=9606, source='test_catalog')
+    tumor = varcode.Variant('22', 22548437, 'T', 'C', genome)
+    inherited = varcode.Variant('22', 22548443, 'A', 'C', genome)
+    data = antigens_from_variant(tumor, extra_orfs=[record.bind(tx)], species='human',
+                                 germline=varcode.GermlineContext.from_variants([inherited]))
+    path = tmp_path / 'antigens.json'
+    data.save(path)
+    replay = AntigenDataset.load(path)
+    assert replay == data
+    evidence, = replay.source_evidence.values()
+    model, = evidence['orf_models']
+    transcript, first, second = replay.antigens.values()
+    assert not transcript.protein_ids and first.protein_ids == second.protein_ids == (record.orf_id,)
+    assert first.amino_acids == second.amino_acids and first.source_identifier != second.source_identifier
+    assert all(not a.tumor_specificity.admits_construct for a in replay.antigens.values())
+    locus, = evidence['exon_boundaries'][tx.id]
+    assert locus['upstream'][0]['keeps'] == 'right' and locus['upstream'][0]['position'] == 22548438
+    assert locus['downstream'][0]['keeps'] == 'left' and locus['downstream'][0]['position'] == 22548436
+    changes = {}
+    for antigen in (first, second):
+        assert antigen.to_protein_fragment().source_type == 'variant:ncorf_reference'
+        displayed = rows(antigen_evidence_sections(antigen, replay.source_evidence))
+        outcome = model['outcomes'][displayed['ORF outcome (0-based)']]
+        assert outcome['mutant']['protein_sequence'].startswith(antigen.amino_acids)
+        assert outcome['baseline']['protein_sequence'].startswith(displayed['Reference protein window'])
+        changes[displayed['Germline phase'].split()[-1]] = displayed['Predicted initiation efficiency change']
+    assert changes == {'cis': 19, 'trans': 17}
+
+
+@pytest.mark.parametrize('family', ['ncorf', 'sv', 'sv_audit', 'sv_portable', 'sv_exploratory', 'fusion', 'isoforms', 'viral'])
 @pytest.mark.usefixtures('dependencies')
 def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_path, monkeypatch):
     from vaxrank.cli.entry_point import run_cli
@@ -309,6 +447,8 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         producer = reconstruct_fusion(*example())
     elif family == 'sv_exploratory':
         producer = measured_occurrences()
+    elif family == 'sv_audit':
+        producer = sv_audit(tmp_path)
     elif family == 'sv_portable':
         from isovar import candidates_from_result
         producer = candidates_from_result(result('sv')).to_dict()
@@ -320,7 +460,7 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
     dataset.scope = replace(dataset.scope, patient_id='patient', reference_assembly='GRCh38',
         annotation='ensembl:93', mhc_alleles=('HLA-A*02:01', 'HLA-B*07:02'))
     source = tmp_path / 'source.json'
-    native = tmp_path / ('predictions.tsv.gz' if family == 'sv_portable' else 'predictions.tsv')
+    native = tmp_path / ('predictions.tsv.gz' if family in ('sv_portable', 'sv_audit') else 'predictions.tsv')
     dataset.save(source)
     extra = (['--output-csv', str(tmp_path / 'ranked.csv'), '--output-xlsx-report', str(tmp_path / 'ranked.xlsx'),
               '--output-ascii-report', str(tmp_path / 'report.txt')] if family == 'sv_exploratory' else [])
@@ -334,6 +474,7 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
         raise AssertionError('Native report replay must not reconstruct or predict')
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.isovar_input.reconstruct_isovar_antigens', forbidden)
+    monkeypatch.setattr('isovar.rna_initiation_evidence', forbidden)
     run_cli(['--external-input', str(native), '--output-html-report', str(tmp_path / 'replay.html'),
         '--report-candidate-details', '--no-processing-aware-annotation'])
     fresh, replay = ((tmp_path / (name + '.html')).read_text() for name in ('fresh', 'replay'))
@@ -346,6 +487,10 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
             assert len(table) > 0
             assert all(value in cell for cell in table.biological_evidence)
     for text in (fresh, replay):
+        if family == 'sv_audit':
+            assert 'Normal product [0] RNA placement' in text
+            assert 'Compared reading start (0-based)' in text
+            assert 'Start through stop exact fragments' in text
         if family == 'sv_portable':
             assert 'Junction 1 direct support — fragments' in text
         assert 'Candidate RNA and coding evidence' in text

@@ -87,7 +87,7 @@ establish somatic or germline origin. Use `--germline-vcf` for normal DNA calls.
 | Family | Producer / accepted result | Candidate interpretation |
 | --- | --- | --- |
 | `variant_orfs` | `reconstruct_variant_orfs`; `isovar.variant_rna_orfs.v2` | Every supplied ordinary CDS/ncORF model and RNA alternative. Kind `mutation`; targetable amino-acid change comes from `mutation_interval`. |
-| `sv` | `reconstruct_sv_rna`; `isovar.sv_rna_candidates.v5` | Both annotated-frame translations and exploratory ATG ORFs, kept separately. Kind `SV`; targetable masks cross observed altered junction boundaries. |
+| `sv` | `reconstruct_sv_rna`, `isovar.sv_rna_candidates.v5` or a completed `isovar.sv_rna_audit_event.v1` | Annotated-frame translations and exploratory ATG ORFs stay separate. Kind `SV` targets observed altered junction boundaries. |
 | `fusion` | `reconstruct_fusion`; `isovar.fusion_rna.v3` | All fusion coding hypotheses, with split-codon/junction masks. Kind `fusion`. |
 | `viral` | `reconstruct_viral_sequences`; `isovar.viral_sequences.v1` | Observed, reference-anchored coding predictions. Kind `viral`; source species and protein IDs remain separate from the host reference. |
 | `isoforms` | `reconstruct_antigen_isoforms`; `isovar.antigen_isoforms.v1` | All annotated competitors and observed alternatives. Kind `isoform`; a reference model with unobserved coding bases cannot be admitted. |
@@ -114,6 +114,44 @@ SV targeting is currently **junction-spanning**. It does not label an entire
 host ORF, inserted segment or downstream tail as tumor-specific merely because
 a path crosses an SV. Isovar's supplied-reference peptide comparisons remain
 available in the source evidence, separately from Vaxrank's host-self assessment.
+
+### Observed RNA paths and modeled products
+
+Pass a completed Isovar SV audit event JSON or JSON.gz to `--input-isovar`
+or use it as the envelope's `result`. Vaxrank checks the event, sample,
+assembly, source and path identities across the reconstruction, assessment
+and reconciliation. Incomplete events without a reconstruction cannot supply
+candidates. The archive retains the full input for offline replay.
+
+For a new comparison, use Isovar on the saved assessment. Here `products`
+contains Varcode predictions or paired outcomes and `normals` contains
+normal transcripts or realized products. Retain the original audit separately
+if you need its original hypothesis panel.
+
+```python
+from isovar import reconcile_sv_rna_hypotheses
+from vaxrank import antigens_from_isovar
+
+comparison = reconcile_sv_rna_hypotheses(
+    audit["assessment"], products=products, normals=normals,
+    peptide_lengths=(8, 9, 10, 11),
+)
+antigens = antigens_from_isovar(dict(audit, reconciliation=comparison))
+antigens.save("review.json")
+```
+
+Use `--report-candidate-details` to review each model's RNA placement.
+Vaxrank shows peptide differences only for a matching path, coding start
+and protein sequence. A matching normal can explain an apparent difference.
+An incomplete panel limits the comparison, and a missing panel leaves it
+unassessed. A compatible RNA path alone establishes neither translation nor
+the cause of the junction.
+
+Isovar counts distinct fragments covering the proposed start codon,
+11- and 203-base contexts, start through stop and start through each junction.
+Each count requires continuous exact support on one read end. A clipped
+context is unassessed. A complete context with no exact match has count
+zero. Vaxrank saves these measurements without reopening alignments.
 
 ## Saved result input
 
@@ -394,6 +432,26 @@ that family; ordinary VCF/BAM RNA-context controls remain under their existing
 `isovar` keys.
 
 ## Python and replay
+
+To review a DNA prediction with additional reading frames, pass bound
+ORFdata models to `antigens_from_variant`. Topiary retains the transcript
+and separate phase outcomes. Varcode orders candidate exon boundaries
+nearest first on each side in transcript orientation. The recorded baseline
+and mutant products remain paired even when two outcomes encode the same
+protein. These predictions start held out of construct design.
+
+```python
+from vaxrank import antigens_from_variant
+
+models = antigens_from_variant(
+    variant, extra_orfs=[record.bind(transcript)], germline=germline,
+    scope=patient_scope, species="human",
+)
+models.save("models.json")
+```
+
+Load `models.json` with `--input-antigens`. For RNA-supported candidates
+use the Isovar adapter directly.
 
 ```python
 from vaxrank import (
