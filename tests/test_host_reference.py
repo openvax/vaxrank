@@ -65,6 +65,28 @@ def test_noncanonical_matches_preserve_all_occurrences_and_annotation_exclusions
     assert host.identity != annotated.identity
 
 
+@pytest.mark.parametrize("kind", ["ERV", "splice"])
+def test_self_exclusion_requires_separate_gene_evidence_and_keeps_other_sources(inputs, kind):
+    host = HostReference(reference())
+    antigen = replace(inputs.antigens[kind], gene_id="CTA")
+    decision = antigen.tumor_specificity
+    assert not antigen.self_reference_excluded_gene_ids
+    with pytest.raises(ValueError, match="Self-reference exclusion"):
+        replace(antigen, self_reference_excluded_gene_ids=("CTA",))
+    exclusion = replace(decision.evidence_records[0], evidence_kind="self_reference_exclusion", subject_id="CTA")
+    for change in ({"sample_id": "other"}, {"subject_id": "OTHER"}, {"passed": False}):
+        with pytest.raises(ValueError, match="Self-reference exclusion"):
+            replace(antigen, self_reference_excluded_gene_ids=("CTA",), tumor_specificity=replace(
+                decision, evidence_records=(*decision.evidence_records, replace(exclusion, **change))))
+    reviewed = replace(antigen, self_reference_excluded_gene_ids=("CTA",), tumor_specificity=replace(
+        decision, evidence_records=(*decision.evidence_records, exclusion)))
+    with pytest.raises(ValueError, match="Self-reference exclusion"):
+        replace(reviewed, self_reference_excluded_gene_ids=("OTHER",))
+    match = host.matches(["SIINFEKLA"], reviewed)["SIINFEKLA"]
+    assert match.occurs and "OTHER" in {s.gene_id for s in match.sources}
+    assert not HostReference(reference(extra=False)).matches(["SIINFEKLA"], reviewed)["SIINFEKLA"].occurs
+
+
 def test_viral_layers_never_count_as_host_self(inputs):
     proteome = reference().with_viral(ProteinSet(
         name='fixture virus', taxon_id=1234,

@@ -148,10 +148,9 @@ def add_vaccine_peptide_args(arg_parser : argparse.ArgumentParser) -> None:
         ))
     lens_group = arg_parser.add_argument_group(
         "LENS source labels",
-        "Apply only to LENS reports (--external-input). LENS labels say where a peptide came "
-        "from, not that it is a safe tumor-specific target, so SPLICE, "
-        "CTA/SELF and ERV rows stay in the report but out of constructs "
-        "until opted in.")
+        "Apply only to LENS reports (--external-input). Including CTA/SELF records an override. "
+        "SPLICE and ERV rows remain report-only even when included. Supply reviewed junction "
+        "or locus evidence through --input-antigens for construct selection.")
     lens_group.add_argument(
         "--include-lens-source", "--include-antigen-source",
         dest="included_lens_sources",
@@ -159,9 +158,9 @@ def add_vaccine_peptide_args(arg_parser : argparse.ArgumentParser) -> None:
         choices=sorted(LENS_ANTIGEN_SOURCES), type=str.upper,
         default=None,
         help=(
-            "Add a LENS source label to construct ranking. Repeat for "
-            "multiple sources. SNV, INDEL, and FUSION are included by "
-            "default; SPLICE, CTA/SELF, and ERV require explicit inclusion. "
+            "Include a LENS label in source evaluation. Repeat for multiple labels. "
+            "SNV, INDEL, and FUSION are included by default. "
+            "Including SPLICE or ERV preserves the source for review only. "
             "Older spelling: --include-antigen-source."
         ),
     )

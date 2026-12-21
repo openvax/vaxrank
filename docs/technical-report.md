@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 20, 2026** · **Vaxrank v3.139.6** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 20, 2026** · **Vaxrank v3.140.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 ### Abstract
 
@@ -110,6 +110,10 @@ The eligible set comes from declared patient typing or the configured prediction
 Every candidate peptide is checked against an exact k-mer index built from all translated biotypes of the matching Ensembl release. When a patient germline VCF is supplied, germline-translated peptides are overlaid on the self-reference check without altering shared reference caches. For shared cancer–testis antigens, [OncoRef](https://github.com/pirl-unc/oncoref) CTA genes are excluded from the self index so CTA epitopes are not discarded against themselves, while any peptide matching a non-CTA normal human protein verbatim is still removed.
 
 Non-somatic candidates (viral ORFs, CTAs, endogenous retroviruses, splice isoforms, and externally supplied fusion assemblies) are never admitted from tumor RNA presence alone. Admission requires explicit domain criteria, such as canonical [OncoRef](https://github.com/pirl-unc/oncoref) CTA status plus quantitative tumor TPM for CTAs, or complete-ORF verification for viral RNA assemblies.
+
+For endogenous retroviruses (ERVs), the expression decision must identify the locus, consistent with the mapping of [CT-RCC HERV-E transcripts](https://pmc.ncbi.nlm.nih.gov/articles/PMC4873424/). For splice junctions, Vaxrank requires separate assessments of tumor-specific expression and cause for the same junction. This distinction follows [Lang et al.](https://academic.oup.com/bioinformaticsadvances/article/4/1/vbae080/7684965), who evaluated splice consequences and junction expression in tumor and healthy samples. The target mask must map to the recorded translated boundary or split codon.
+
+Both categories use the [same admission record](unified-antigen-workflow.md#erv-and-splice-evidence). Vaxrank checks the identity, provenance and outcome of supplied decisions. It does not independently establish tumor specificity from expression counts. LENS rows without these decisions remain report-only. Excluding a source gene from the host reference requires separate evidence for that gene.
 
 ### Manufacturability, peptide pooling, and mRNA construct design
 

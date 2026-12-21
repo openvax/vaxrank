@@ -153,6 +153,7 @@ def test_native_candidates_without_predictions_survive_reload(
 
 @pytest.mark.parametrize('kind', ['mutation', 'fusion', 'splice', 'CTA', 'ERV', 'viral'])
 def test_explicit_antigens_survive_file_reload_and_build(kind, tmp_path):
+    from .common import with_source_evidence
     from vaxrank.epitope_dataset import dataset_ranking_result
     from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
     from vaxrank.mrna import RNAConstructConfig, assemble_mrna_constructs
@@ -164,6 +165,7 @@ def test_explicit_antigens_survive_file_reload_and_build(kind, tmp_path):
             evidence_source='test_epitope_dataset', patient_specific=True,
             rationale_code='test_only'), source_identifier=peptide)
         for peptide in ('SIINFEKL', 'GILGFVFTL')]
+    antigens = [with_source_evidence(a) for a in antigens]
     source = tmp_path / 'source.tsv'
     evidence(**{ANTIGEN_COLUMN: [to_native_json(a) for a in antigens]}).to_tsv(source)
     reports, frame, _ = prepare_reports([('topiary', source)],

@@ -847,10 +847,12 @@ class EpitopeDataset:
             aid = id(antigen)
             status = limitation_by_antigen_id.get(aid)
             if status is None:
-                status = (
-                    "" if antigen.tumor_specificity.admits_construct
-                    else "antigen held out by tumor-specificity evidence"
-                )
+                decision = antigen.tumor_specificity
+                status = ""
+                if not decision.admits_construct:
+                    status = "antigen held out by tumor-specificity evidence"
+                    if decision.rationale_code:
+                        status += f" ({decision.rationale_code})"
                 limitation_by_antigen_id[aid] = status
             limitation_map[key] = status
         for key in adapter_ids:
@@ -904,6 +906,8 @@ def read_epitope_report(path, *, source_format, scope_declarations=None, **_):
             json.dumps(scope_dict(scope), sort_keys=True).encode()).hexdigest()
         dataset = EpitopeDataset.from_topiary(
             result, label=label, sample_name=scope.patient_id or label)
+        for antigen in dataset.antigens.values():
+            antigen.validate_evidence_sample(scope.sample_id)
     return ExternalReport(source_format, str(path),
                           report_df=dataset.report_frame(),
                           epitopes=dataset.epitopes, dataset=dataset)

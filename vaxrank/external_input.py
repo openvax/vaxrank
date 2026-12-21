@@ -55,6 +55,7 @@ from .vaccine_antigen import (
     ANTIGEN_KIND_FUSION,
     ANTIGEN_KIND_SPLICE,
     ATTESTATION_ADMITTED,
+    ATTESTATION_HELD_OUT,
     ATTESTATION_OVERRIDDEN,
     AminoAcidInterval,
     TargetableMask,
@@ -1150,10 +1151,8 @@ def lens_source_antigen_vaccine_entry(
         metadata, selection, genome=None, options=None):
     """Build a typed LENS fusion, splice, CTA, or ERV antigen.
 
-    LENS identifies the caller-selected peptide but does not provide an exact
-    amino-acid junction offset for fusion or splice rows.  Consequently only
-    the supplied candidate intervals are marked targetable; this function
-    never infers a junction or expands targetability to the full context.
+    Preserve caller-selected peptides for review. LENS source labels alone
+    leave ERV loci and splice junctions without an admission decision.
     """
     if selection is None:
         return metadata
@@ -1238,33 +1237,30 @@ def lens_source_antigen_vaccine_entry(
         antigen_source,
         sequence_source="caller-supplied LENS pep_context",
     )
-    expression_derived = antigen_source in {"CTA/SELF", "ERV"}
-    evidence_kind = {
-        "FUSION": "caller_curated_fusion_neoantigen",
-        "SPLICE": "caller_curated_aberrant_splice_neoantigen",
-        "CTA/SELF": "caller_curated_CTA_self_expression",
-        "ERV": "caller_curated_ERV_expression",
+    status, evidence_kind = {
+        "FUSION": (ATTESTATION_ADMITTED, "caller_curated_fusion_neoantigen"),
+        "SPLICE": (ATTESTATION_HELD_OUT, "reported_splice_junction"),
+        "CTA/SELF": (ATTESTATION_OVERRIDDEN, "caller_curated_CTA_self_expression"),
+        "ERV": (ATTESTATION_HELD_OUT, "reported_erv_expression"),
     }[antigen_source]
+    report_only = status == ATTESTATION_HELD_OUT
     from .antigen_origin import origin_from_lens, source_class as antigen_source_class
     antigen = VaccineAntigen(
         kind=antigen_kind,
         origin=origin_from_lens(antigen_kind, source_metadata),
         amino_acids=windowed,
-        targetable_mask=TargetableMask(_merged_epitope_intervals(epitopes)),
+        targetable_mask=TargetableMask(() if report_only else _merged_epitope_intervals(epitopes)),
         tumor_specificity=TumorSpecificityAttestation(
-            status=(
-                ATTESTATION_OVERRIDDEN
-                if expression_derived
-                else ATTESTATION_ADMITTED
-            ),
+            status=status,
             evidence_kind=evidence_kind,
             evidence_source="LENS report",
             patient_specific=True,
-            rationale_code="lens_%s_antigen" % antigen_kind,
-            requires_review=expression_derived,
+            rationale_code=("missing_tumor_specific_expression" if report_only
+                            else "lens_%s_antigen" % antigen_kind),
+            requires_review=status != ATTESTATION_ADMITTED,
             override_reason=(
                 "explicit inclusion by antigen-source policy"
-                if expression_derived
+                if status == ATTESTATION_OVERRIDDEN
                 else ""
             ),
             evidence_records=(TumorSpecificityEvidence(
@@ -1272,7 +1268,7 @@ def lens_source_antigen_vaccine_entry(
                 evidence_source="LENS report",
                 subject_id=source_identifier,
                 patient_specific=True,
-                passed=None if expression_derived else True,
+                passed=True if status == ATTESTATION_ADMITTED else None,
                 details=source_metadata,
             ),),
         ),
@@ -1286,6 +1282,9 @@ def lens_source_antigen_vaccine_entry(
         source_identifier=source_identifier,
         source_metadata=source_metadata,
     )
+    metadata.source = antigen
+    if not antigen.tumor_specificity.admits_construct:
+        return metadata
     self_matches = _lens_self_reference_matches(epitopes, antigen, genome)
     source_class = antigen_source_class(antigen)
     epitopes = [
@@ -1303,7 +1302,6 @@ def lens_source_antigen_vaccine_entry(
         )
         for epitope in epitopes
     ]
-    metadata.source = antigen
     metadata.vaccine_peptide = VaccinePeptide(
         antigen=antigen,
         epitopes=epitopes,

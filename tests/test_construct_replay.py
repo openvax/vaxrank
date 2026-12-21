@@ -99,20 +99,23 @@ def balanced_archive(tmp_path):
     return path
 
 
-def test_retired_balanced_design_replays_without_selection(balanced_archive, tmp_path, monkeypatch):
-    saved = EpitopeDataset.load(balanced_archive).selection['construct_assembly']
+def test_retired_design_preserves_audit_but_cannot_emit_unattested_erv(balanced_archive, tmp_path, monkeypatch):
+    dataset = EpitopeDataset.load(balanced_archive)
+    saved = dataset.selection['construct_assembly']
+    assert saved
     for record in saved.values():
         audit = from_native_json(record['source_graph'], dict)['assembly_decisions']['allocation']
         assert audit['policy']['mode'] == 'balanced'
         assert audit['emitted_counts'] == {'CTA': 1, 'ERV': 1, 'viral': 1}
-    monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
-    monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
+    erv = next(a for a in dataset.antigens.values() if a.kind == 'ERV')
+    assert erv.tumor_specificity.status == 'held_out'
+    assert not erv.self_reference_excluded_gene_ids
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     output = tmp_path / 'replayed'
-    replay(balanced_archive, output)
-    restored = EpitopeDataset.load(output / 'candidate_predictions.tsv').selection['construct_assembly']
-    assert restored == saved
-    assert product_files(output)
+    with pytest.raises(ValueError, match='vaccine_peptides.antigen_allocation.mode=ranked'):
+        replay(balanced_archive, output)
+    assert not product_files(output)
+    assert EpitopeDataset.load(balanced_archive).selection['construct_assembly'] == saved
 
 
 def test_retired_balanced_design_cannot_be_reassembled(balanced_archive, tmp_path):

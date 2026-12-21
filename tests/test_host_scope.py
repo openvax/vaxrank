@@ -142,15 +142,33 @@ def test_viral_source_keeps_human_host_through_design_and_offline_replay(
     assert EpitopeDataset.load(replay / 'candidate_predictions.tsv').provenance[0].scope == saved.provenance[0].scope
 
 
-def test_old_scope_and_antigen_identities_are_unchanged(inputs):
+def test_old_scope_and_source_identity_survive_updated_admission(inputs, tmp_path):
     # Recorded from released Vaxrank 3.44.1 (c8822ed), before adding host_taxon_id.
     inputs = replace(inputs, antigens={k: a for k, a in inputs.antigens.items() if a.kind not in ('SV', 'isoform')})
     scope = InputScope(patient_id='patient', reference_assembly='GRCh38', annotation='ensembl:93',
                        mhc_alleles=('HLA-A*02:01',))
     assert hashlib.sha256(json.dumps(scope_dict(scope), sort_keys=True).encode()).hexdigest() == (
         'bafe799ff8798dea6a5cb8df26674633c557838077a4be1354e9067430470ad3')
-    provenance = inputs.prediction_provenance(genome=SimpleNamespace(reference_name='GRCh38', release=93))
-    assert provenance.input_id == 'antigens:7a69f4db79bca347e75581bd918012195000e622781f591f7066f0c9b98b2bb9'
+    # The released fixture used one generic attestation for all six kinds.
+    legacy = inputs.to_dict()
+    for kind in ('ERV', 'splice'):
+        record = legacy['antigens'][kind]
+        record['tumor_specificity'] = legacy['antigens']['CTA']['tumor_specificity']
+        record.pop('origin', None)
+    path = tmp_path / 'legacy.json'
+    path.write_text(json.dumps(legacy, sort_keys=True, allow_nan=False))
+    restored = AntigenDataset.load(path)
+    genome = SimpleNamespace(reference_name='GRCh38', release=93)
+    provenance = restored.prediction_provenance(genome=genome, path=path)
+    assert provenance.content_sha256 == '7a69f4db79bca347e75581bd918012195000e622781f591f7066f0c9b98b2bb9'
+    assert provenance.input_id != 'antigens:' + provenance.content_sha256
+    assert provenance.input_id == restored.prediction_provenance(genome=genome).input_id
+    for name, antigen in restored.antigens.items():
+        if name in ('ERV', 'splice'):
+            assert antigen.tumor_specificity.status == 'held_out'
+            assert antigen.tumor_specificity.rationale_code == 'missing_tumor_specific_expression'
+        else:
+            assert antigen == inputs.antigens[name]
     raw = json.loads(to_native_json(scope))
     del raw['host_taxon_id']
     del raw['mhc_species']

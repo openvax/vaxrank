@@ -17,6 +17,34 @@
 STUB_ONCOREF_VERSION = "0.0.0-test"
 
 
+def with_source_evidence(antigen, sample_id="sample"):
+    """Supply explicit fixture decisions for a locus or splice junction."""
+    from dataclasses import replace
+    from vaxrank import (
+        AminoAcidInterval, AntigenOrigin, GenomicEndpoint, JunctionOrigin,
+        TargetableMask, TumorSpecificityAttestation, TumorSpecificityEvidence,
+    )
+
+    if antigen.kind not in ("ERV", "splice"):
+        return antigen
+    evidence = TumorSpecificityEvidence(
+        evidence_kind="tumor_specific_expression", evidence_source="fixture expression review",
+        evidence_version="fixture-v1", patient_specific=True, passed=True,
+        subject_id=antigen.source_identifier, sample_id=sample_id)
+    records = (evidence,)
+    if antigen.kind == "splice":
+        records += (replace(evidence, evidence_kind="splice_cause",
+                            evidence_source="fixture somatic splice donor variant"),)
+        junction = JunctionOrigin(
+            GenomicEndpoint("12", 49128764, "+"), GenomicEndpoint("12", 49185745, "+"),
+            protein_intervals=((4, 5),))
+        antigen = replace(antigen, origin=AntigenOrigin(rna_product="splice", junctions=(junction,)),
+                          targetable_mask=TargetableMask((AminoAcidInterval(4, 5),)))
+    return replace(antigen, tumor_specificity=TumorSpecificityAttestation(
+        status="admitted", evidence_kind="synthetic_fixture", evidence_source="test",
+        patient_specific=True, evidence_records=records, rationale_code="test_only"))
+
+
 def ok_(a, s=None):
     if s is None:
         assert a

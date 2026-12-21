@@ -16,6 +16,7 @@ from vaxrank.vaccine_config import VaccineConfig
 from vaxrank.window_selection import select_source_windows, optimize_antigen_windows, target_content
 
 from .test_assembly_antigens import candidate
+from .common import with_source_evidence
 from .test_window_selection import vaccine
 
 
@@ -134,7 +135,7 @@ def test_native_rna_scoring_selects_measured_windows_before_ranking_parent():
 
 def typed_candidate(index, kind, sequence):
     antigen, peptides = candidate(index, sequence)
-    antigen = replace(antigen, kind=kind)
+    antigen = with_source_evidence(replace(antigen, kind=kind))
     return antigen, [replace(peptides[0], antigen=antigen)]
 
 
@@ -366,8 +367,9 @@ def mixed_source_table(path):
         sequence = (full.amino_acids if kind == 'CTA' else full.amino_acids.replace('L', 'Y')
                     if kind == 'viral' else full.amino_acids.replace('L', 'W'))
         antigen = replace(full.antigen, kind=kind, amino_acids=sequence,
-                          gene_name='synthetic_' + kind, gene_id='',
+                          gene_name='synthetic_' + kind, gene_id='', self_reference_excluded_gene_ids=(),
                           source_identifier='synthetic-' + kind)
+        antigen = with_source_evidence(antigen, sample_id="synthetic-patient")
         for start, end, value in [(2, 10, 20.), (14, 23, 50.), (26, 35, 100.)]:
             rows.append(dict(peptide=sequence[start:end], allele='HLA-A*02:01',
                 kind='pMHC_affinity', value=scale * value, prediction_method_name='synthetic',

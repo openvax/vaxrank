@@ -37,15 +37,14 @@ required metadata.
 ### LENS source labels
 
 LENS `FUSION` rows can enter constructs using their supplied `pep_context`.
-`SPLICE`, `CTA/SELF` and `ERV` rows remain in reports but need an opt-in for
-construct selection. A LENS label says where a peptide came from, not that it
-is a safe tumor-specific target, so this gate applies only to `--external-input`:
+Including `CTA/SELF` explicitly records an override for construct selection.
+`SPLICE` and `ERV` rows remain report-only even when selected. To nominate those
+sources for constructs, supply [reviewed evidence](unified-antigen-workflow.md#erv-and-splice-evidence)
+in the antigen record with `--input-antigens`.
 
 ```sh
 vaxrank --external-input patient.lens.tsv \
-  --include-lens-source SPLICE \
-  --include-lens-source CTA/SELF \
-  --include-lens-source ERV
+  --include-lens-source CTA/SELF
 ```
 
 `--exclude-lens-source` removes a label. The YAML equivalent is
@@ -53,8 +52,8 @@ vaxrank --external-input patient.lens.tsv \
 `--include-antigen-source`, `--exclude-antigen-source` and
 `included_antigen_sources` still work (saved records
 are read under the new name). Source IDs, transcripts, RNA and normal-tissue
-evidence remain attached to each record. Targetable intervals come from the
-report; CTA/self and ERV opt-ins are recorded as overrides.
+evidence remain attached to each record. The reported peptide alone cannot
+establish a translated splice boundary or tumor-specific expression at an ERV locus.
 
 ### Antigen types, for every input
 

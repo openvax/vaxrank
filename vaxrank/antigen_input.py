@@ -44,7 +44,10 @@ def _antigen_from_dict(value):
         **value['targetable_mask'],
         'intervals': tuple(_typed_record(AminoAcidInterval, i) for i in value['targetable_mask']['intervals']),
     })
-    attestation = dict(value['tumor_specificity'])
+    attestation = dict(value.get('tumor_specificity', {
+        'status': 'held_out', 'evidence_kind': 'missing_tumor_specificity',
+        'evidence_source': 'Antigen input', 'rationale_code': 'missing_tumor_specificity',
+        'requires_review': True}))
     attestation['evidence_records'] = tuple(
         _typed_record(TumorSpecificityEvidence, r) for r in attestation.get('evidence_records', ()))
     value['tumor_specificity'] = _typed_record(TumorSpecificityAttestation, attestation)
@@ -200,6 +203,9 @@ class AntigenDataset:
             if 'patient_id' in missing:
                 message += '; --output-patient-id only labels the report and does not declare patient_id'
             raise ValueError(message + '.')
+        if scope.sample_id:
+            for antigen in self.antigens.values():
+                antigen.validate_evidence_sample(scope.sample_id)
         if genome is None and host_reference is None:
             raise ValueError('New antigen predictions require a host annotation for exact-self assessment')
         validate_input_scopes([InputProvenance('validation', 'antigens', '', '', scope)],

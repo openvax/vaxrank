@@ -391,11 +391,16 @@ def render_report_html(md_text: str) -> str:
         "\n".join(out_md),
         extensions=["tables", "fenced_code", "toc"],
     )
-    return (
+    html = (
         "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
         f"<style>{PRINT_CSS}</style></head><body>"
         f"{title_html}{abstract_html}{body_html}</body></html>"
     )
+    # Keep figure sources local for rendering, but send readers of the
+    # downloaded PDF to the published MkDocs pages and assets.
+    site = "https://openvax.github.io/vaxrank/"
+    html = re.sub(r'href="([\w-]+)\.md(?=["#])', r'href="' + site + r'\1/', html)
+    return html.replace('href="assets/', 'href="' + site + 'assets/')
 
 
 def build_pdf(report_md: Path = REPORT_MD, out_pdf: Path = OUT_REPORT_PDF) -> Path:

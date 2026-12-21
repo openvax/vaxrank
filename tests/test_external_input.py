@@ -437,7 +437,7 @@ def test_lens_noncoordinate_source_identity(antigen_source, fields, prefix):
     assert lens_variant_id(row).startswith(prefix)
 
 
-def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
+def test_lens_source_selection_keeps_unattested_events_for_review():
     from vaxrank.patient_info import PatientInfo
     from vaxrank.report import TemplateDataCreator
     from vaxrank.vaccine_antigen import (
@@ -467,11 +467,7 @@ def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
     ))
     result = lens_ranking_result(
         report, list(report.epitopes), options=options)
-    antigens = [
-        source
-        for source, _ in result.ranked
-        if isinstance(source, VaccineAntigen)
-    ]
+    antigens = [entry.source for entry in result.entries if isinstance(entry.source, VaccineAntigen)]
     assert {antigen.kind for antigen in antigens} >= {
         ANTIGEN_KIND_SPLICE, ANTIGEN_KIND_CTA, ANTIGEN_KIND_ERV,
     }
@@ -484,8 +480,8 @@ def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
     assert splice_metadata["splice_coords"].startswith("chr")
     assert splice_metadata["splice_description"]
     assert splice_metadata["coding_sequence"]
-    assert splice.tumor_specificity.admits_construct
-    assert not splice.tumor_specificity.requires_review
+    assert not splice.tumor_specificity.admits_construct
+    assert splice.tumor_specificity.requires_review
 
     cta = next(
         antigen for antigen in antigens
@@ -513,13 +509,18 @@ def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
     assert erv_metadata["erv_tumor_cpm"]
     assert erv_metadata["rna_reads_supporting_protein_sequence"]
     assert erv.tumor_specificity.requires_review
+    for antigen in (erv, splice):
+        assert antigen.tumor_specificity.status == "held_out"
+        assert antigen.tumor_specificity.rationale_code == "missing_tumor_specific_expression"
+        assert antigen.tumor_specificity.evidence_records[0].passed is None
+        assert not antigen.targetable_mask.intervals
+    assert not any(isinstance(source, VaccineAntigen) and source.kind in {"splice", "ERV"}
+                   for source, _ in result.ranked)
 
     for source, peptides in result.ranked:
         if not isinstance(source, VaccineAntigen):
             continue
-        if source.kind not in {
-            ANTIGEN_KIND_SPLICE, ANTIGEN_KIND_CTA, ANTIGEN_KIND_ERV,
-        }:
+        if source.kind != ANTIGEN_KIND_CTA:
             continue
         assert peptides[0].mutant_protein_fragment is None
         assert peptides[0].target_epitopes
@@ -532,9 +533,7 @@ def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
     report_pairs = [
         pair for pair in result.ranked
         if isinstance(pair[0], VaccineAntigen)
-        and pair[0].kind in {
-            ANTIGEN_KIND_SPLICE, ANTIGEN_KIND_CTA, ANTIGEN_KIND_ERV,
-        }
+        and pair[0].kind == ANTIGEN_KIND_CTA
     ]
     template_data = TemplateDataCreator(
         candidate_details=True,
@@ -550,15 +549,12 @@ def test_lens_nonvariant_antigens_require_opt_in_and_retain_provenance():
     ).compute_template_data()
     assert {section["effect_data"]["Antigen Source"] for section in (
         template_data["variants"]
-    )} == {"SPLICE", "CTA/SELF", "ERV"}
+    )} == {"CTA/SELF"}
     by_kind = {
         section["effect_data"]["Antigen Source"]: section
         for section in template_data["variants"]
     }
     assert by_kind["CTA/SELF"]["variant_data"]["Admission review flag"] == "review requested"
-    assert by_kind["ERV"]["variant_data"]["Admission review flag"] == "review requested"
-    assert by_kind["SPLICE"]["variant_data"]["Admission review flag"] == (
-        "not set; completed scientific review is not recorded by this flag")
 
 
 def test_lens_source_antigens_degrade_explicitly_without_ensembl_database():
@@ -579,13 +575,15 @@ def test_lens_source_antigens_degrade_explicitly_without_ensembl_database():
         list(report.epitopes),
         genome=MissingEnsemblDatabase(),
         options=ExternalConstructOptions(
-            included_lens_sources=("SPLICE",)
+            included_lens_sources=("FUSION", "SPLICE")
         ),
     )
 
     assert result.ranked
+    assert any(entry.source.kind == "splice" and not entry.ranking_peptides
+               for entry in result.entries if hasattr(entry.source, "kind"))
     for antigen, peptides in result.ranked:
-        assert antigen.kind == "splice"
+        assert antigen.kind == "fusion"
         assert all(
             epitope.self_reference_match is not None
             and not epitope.self_reference_match.source_provenance_complete

@@ -233,8 +233,10 @@ prediction has independent model and allele settings; see
 [junction linker optimization](vaccine-designs.md#junction-linker-optimization).
 
 LENS supplies reported context windows. pVACseq generally supplies the epitope
-alone; Vaxrank does not fetch its separate mutant/wild-type FASTAs. LENS splice,
-CTA/self and ERV construction require [source opt-ins](how-it-works.md#lens-source-labels).
+alone. Vaxrank does not fetch its separate mutant/wild-type FASTAs. LENS CTA/self
+construction requires an explicit [source opt-in](how-it-works.md#lens-source-labels).
+LENS splice and ERV rows stay available for review. Construct selection requires
+[evidence in the antigen record](unified-antigen-workflow.md#erv-and-splice-evidence).
 
 Native exports retain source rows, scope, content hashes, producer declarations,
 manifest assertions, comparators and RNA units/derivation. Output directories

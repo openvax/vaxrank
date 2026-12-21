@@ -174,6 +174,9 @@ def test_technical_report_html_renderer():
     assert "Vaxrank: Designing personalized cancer vaccines" in html
     assert "abstract-box" in html
     assert "part-break" in html
+    assert 'href="https://openvax.github.io/vaxrank/unified-antigen-workflow/#erv-and-splice-evidence"' in html
+    assert 'href="https://openvax.github.io/vaxrank/assets/technical-report/' in html
+    assert 'src="assets/technical-report/figures/' in html
     assert "fig5_cta_genome_wide_self.svg" in html
     assert "fig6_construct_design_and_pooling.svg" in html
 

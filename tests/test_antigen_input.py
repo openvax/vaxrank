@@ -5,6 +5,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from topiary import TopiaryPredictor, TopiaryResult
 
@@ -20,6 +21,7 @@ from vaxrank.vaccine_antigen import (
 )
 
 from .test_epitope_dataset import forbidden
+from .common import with_source_evidence
 from .test_external_rescoring import ALLELES, ContextPredictor
 from . import test_isovar_support_contract
 
@@ -45,6 +47,7 @@ def inputs():
                 patient_specific=True, evidence_records=(TumorSpecificityEvidence(
                     evidence_kind='synthetic_fixture', evidence_source=__name__,
                     patient_specific=True, sample_id='sample', passed=True),)))
+        records[kind] = with_source_evidence(records[kind])
     records['held'] = replace(records['viral'], source_identifier='held-virus',
                               tumor_specificity=replace(records['viral'].tumor_specificity, status='held_out'))
     return AntigenDataset(records, InputScope(patient_id='patient', sample_id='sample',
@@ -89,6 +92,43 @@ def test_antigen_json_roundtrip_and_shared_prediction(inputs, tmp_path, dependen
     assert set(exported.antigens.values()) == set(inputs.antigens.values())
     exported.save(path)
     assert AntigenDataset.load(path) == exported
+
+
+def test_reject_admission_evidence_from_another_sample_before_prediction(inputs, dependencies):
+    model, genome = dependencies
+    other = replace(inputs, scope=replace(inputs.scope, sample_id='different-sample'))
+    with pytest.raises(ValueError, match='ERV.*sample_id'):
+        other.predict(TopiaryPredictor(models=[model]), genome=genome)
+    assert not model.calls
+
+
+def test_missing_evidence_keeps_predictions_and_reasons_outside_products(inputs, dependencies, tmp_path):
+    path = tmp_path / 'input.json'
+    document = inputs.to_dict()
+    del document['antigens']['ERV']['tumor_specificity']
+    splice = document['antigens']['splice']['tumor_specificity']
+    splice['evidence_records'] = splice['evidence_records'][:1]
+    path.write_text(json.dumps(document))
+    output = tmp_path / 'design'
+    run_cli(['--input-antigens', str(path), '--mhc-predictor', 'random',
+             '--ensembl-release', '93', '--output-dir', str(output), '--vaccine-type', 'peptide',
+             '--output-neoepitope-report', str(output / 'prediction-evidence.csv'),
+             '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint',
+             '--vaccine-peptide-length', '10', '--config-text', 'epitopes.score_expr=1.0',
+             '--config-text', 'vaccine_peptides.combined_score_expr=target_epitope_score'])
+    products = {p['sequence'] for p in json.loads((output / 'manifest.json').read_text())}
+    assert products == {inputs.antigens[k].amino_acids for k in ANTIGEN_KINDS - {'ERV', 'splice'}}
+    table = pd.read_csv(output / 'prediction-evidence.csv')
+    saved = EpitopeDataset.load(output / 'candidate_predictions.tsv')
+    for kind, reason in [('ERV', 'missing_tumor_specificity'), ('splice', 'missing_splice_cause')]:
+        rows = table.loc[table.vaxrank_antigen_kind == kind]
+        assert set(rows.vaxrank_admission_status) == {'held_out'}
+        assert rows['Construction limitation'].str.contains(reason).all()
+        antigen = next(a for a in saved.antigens.values() if a.kind == kind)
+        assert antigen.tumor_specificity.rationale_code == reason
+        assert antigen.tumor_specificity.requires_review
+        assert antigen.source_metadata == inputs.antigens[kind].source_metadata
+        assert antigen.origin == inputs.antigens[kind].origin
 
 
 @pytest.mark.parametrize('modality', ['peptide', 'mrna'])
@@ -304,8 +344,9 @@ def test_pooled_native_sources_keep_independent_antigen_catalogs(inputs, depende
     model, genome = dependencies
     paths = []
     for sample in ['sample-1', 'sample-2']:
-        inputs.scope = replace(inputs.scope, sample_id=sample)
-        dataset = inputs.predict(TopiaryPredictor(models=[model]), genome=genome,
+        sample_inputs = replace(inputs, scope=replace(inputs.scope, sample_id=sample),
+                                antigens={k: with_source_evidence(a, sample) for k, a in inputs.antigens.items()})
+        dataset = sample_inputs.predict(TopiaryPredictor(models=[model]), genome=genome,
                                  config=EpitopeConfig(score_expr='1.0'))
         path = tmp_path / (sample + '.tsv')
         dataset.save(path)

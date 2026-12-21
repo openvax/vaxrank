@@ -68,19 +68,57 @@ vaccine_peptides:
 | SNV, MNV, indel | Genomic allele changes; direct VCF/Isovar and resolved LENS variant records share allele fields. |
 | SV | A structural genomic event. Preserve its supplied subtype, endpoints and orientation. VCF/Isovar provide supported protein products; different events can have different target intervals and reference comparators. |
 | Fusion | A chimeric RNA/protein product from LENS or Isovar. Partner loci alone do not establish the causal DNA event or an exact translated junction. |
-| Splice | A caller-selected splice product, currently imported from LENS. This label alone does not establish a splice-site DNA mutation. |
+| Splice | A translated junction. Admission requires tumor-specific expression and a supported cause for that junction. |
+| ERV | An endogenous retrovirus. Admission requires tumor-specific expression at the nominated locus and an explicit target region. |
 | Isoform | Targeted RNA reconstruction through Isovar, including annotated competitors and observed alternatives. Vaxrank accepts BAM plus nominated targets or saved results; this is not genome-wide differential-splicing discovery. |
 | ncORF | The coding reference for a variant, including ORFdata uORFs and other extra ORFs. An SNV in a uORF is both an SNV and an ncORF mutation. |
 | CTA | An expression-defined target. Its targetability map retains OncoRef Unsafe-protein containment independently of event classification. |
 
-LENS source inclusion remains an evidence-admission setting: `--include-lens-source
-SPLICE` opts in to caller-curated splice candidates. The general selectors do not
-supply missing tumor specificity or override that admission setting. They also
-do not infer tumor-specific alternative splicing from RNA support alone.
-
 These distinctions follow the [VCF specification](https://samtools.github.io/hts-specs/VCFv4.5.pdf)
 and [Ensembl consequence definitions](https://www.ensembl.org/info/genome/variation/prediction/predicted_data.html):
 a sequence variant and its effects on individual transcripts are separate facts.
+
+## ERV and splice evidence
+
+Use the same `VaccineAntigen` record for both categories in `--input-antigens`.
+Set `source_identifier` to the specific locus or junction. In
+`tumor_specificity.evidence_records`, supply a `tumor_specific_expression`
+decision for that identifier. For a splice junction also supply a `splice_cause`
+decision identifying the causal variant or event in its source or details.
+The following example shows one expression record with fictional identifiers.
+
+```json
+{
+  "evidence_kind": "tumor_specific_expression",
+  "evidence_source": "example locus review",
+  "evidence_version": "1",
+  "subject_id": "example-locus-7",
+  "sample_id": "example-tumor",
+  "patient_specific": true,
+  "passed": true
+}
+```
+
+Each required decision must be patient-specific, pass, name its source and
+version, and match the antigen's `source_identifier` exactly. Supplied sample
+IDs must agree. A failed decision for the same subject takes precedence over
+a passing one. Vaxrank relies on the supplied assessment of tumor specificity.
+It does not set a read-count threshold or infer a cause from a LENS label.
+
+For an ERV, mark the expressed open reading frame or a region within it in
+`targetable_mask.intervals`. For splice targets, record the translated junction
+in `origin.junctions[].protein_intervals`. In zero-based, half-open coordinates,
+`[4, 4]` requires the peptide to span the boundary and `[4, 5]` marks a split
+codon. The mask is local to the supplied sequence. Adding `source_protein_offset`
+must map each interval to the same recorded junction in the full protein.
+Both categories retain the full host reference unless a separate
+`self_reference_exclusion` decision names the antigen's own `gene_id`.
+
+Missing support leaves the source available for review with a reason code,
+even if the caller requested an override. Historical products remain in the
+saved assembly record for audit. When a retired balanced policy cannot replay
+because eligibility changed, redesign with
+`--config-text vaccine_peptides.antigen_allocation.mode=ranked`.
 
 ## Combine inputs
 
