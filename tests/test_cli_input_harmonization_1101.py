@@ -171,18 +171,26 @@ def test_fusions_cli_end_to_end_repeatable_and_manifest(tmp_path):
     assert "EIF3K--CYP39A1" in (manifest_out / "ranked_candidates.csv").read_text()
 
 
-def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
-    """Verify StructuralVariants parsed from --vcf are partitioned and routed to isovar.run_isovar."""
+@pytest.mark.parametrize("symbolic", [False, True])
+def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch, symbolic):
+    """Isovar gets original IDs and junction options even for literal-only input."""
+    from isovar.sv_integration import extract_vcf_record_ids
+    from varcode import allele_key
+
     snv = Variant(contig="17", start=7674220, ref="C", alt="T", genome=ensembl_grch38)
     bam_path = tmp_path / "tumor.bam"
     bam_path.write_bytes(b"BAM")
     mixed_vcf = tmp_path / "mixed.vcf"
-    mixed_vcf.write_text(
-        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
-        "17\t7674220\t.\tC\tT\t.\tPASS\t.\n"
+    symbolic_records = (
         "17\t7674221\tdel\tC\t<DEL>\t.\tPASS\tSVTYPE=DEL;END=7675000\n"
         "17\t7674300\tins\tG\t<INS>\t.\tPASS\tSVTYPE=INS;SVINSSEQ=ACGTTG\n"
         "chr17_KI270730v1_random\t900\tscaffold\tT\t<INS>\t.\tPASS\tSVTYPE=INS;SVINSSEQ=CCAGTC\n"
+    )
+    mixed_vcf.write_text(
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "17\t7674220\t.\tC\tT\t.\tPASS\t.\n"
+        f"17\t7674221\tliteral\tC{'A' * 779}\tC\t.\tPASS\t.\n"
+        + (symbolic_records if symbolic else "")
     )
 
     captured = {}
@@ -210,13 +218,20 @@ def test_sv_routing_from_mixed_vcf_into_run_isovar(tmp_path, monkeypatch):
     ])
     entry_point.run_vaxrank_from_parsed_args(args)
 
-    assert len(captured["variants"]) == 1
-    assert captured["variants"][0] == snv
+    assert len(captured["variants"]) == 2
+    assert snv in captured["variants"]
+    literal, = [v for v in captured["variants"] if v != snv]
+    assert extract_vcf_record_ids(captured["variants"])[literal] == "literal"
+    assert captured["sv_options"] == {"include_exploratory_orfs": True}
+    if not symbolic:
+        assert not captured.get("sv_variants")
+        return
     svs = {sv.sv_type: sv for sv in captured["sv_variants"]}
     assert len(captured["sv_variants"]) == 2
     assert svs["DEL"].end == 7675000
     assert svs["INS"].alt_assembly == "ACGTTG"
-    assert captured["sv_options"] == {"include_exploratory_orfs": True}
+    assert allele_key(literal) == allele_key(svs["DEL"])
+    assert extract_vcf_record_ids(captured["sv_variants"])[svs["DEL"]] == "del"
     assert captured["sv_genome"] is not None
 
 

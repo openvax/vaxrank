@@ -278,6 +278,88 @@ def normal_observation_sections(antigen):
     return [_section("Matched-normal and blood observations", rows, note)]
 
 
+def sv_junctions_for_candidate(result, candidate, source_identifier):
+    """Select the recorded orientation and path, even when reciprocal paths share an ID."""
+    from topiary import sv_junction_evidence
+
+    event, path = candidate.get('event_id'), candidate.get('path_id')
+    if not event or not path:
+        return []
+    junctions = sv_junction_evidence(result)
+    for fragment in result.get('fragments', ()):
+        annotations = fragment.get('annotations') or {}
+        if (annotations.get('isovar_candidate_id') or fragment.get('fragment_id')) == source_identifier:
+            junctions = annotations.get('sv_junctions', ())
+            break
+    return [j for j in junctions if j['event_id'] == event and j['path_id'] == path]
+
+
+def junction_window_rows(junction, label):
+    """Keep exact RNA windows, missing assessments and two-read overlaps distinct."""
+    rows = []
+    for key, subject in (('support_scope', 'window scope'), ('anchor_bases', 'anchor bases')):
+        if junction.get(key) is not None:
+            rows.append((label + subject, junction[key]))
+    for name, subject in (('junction', 'junction'), ('upstream', 'upstream splice'),
+                          ('downstream', 'downstream splice'), ('both', 'both splices')):
+        window = label + 'exact window (' + subject + ')'
+        reason = junction.get(name + '_unassessed')
+        count = junction.get(name + '_fragments')
+        if reason:
+            rows.append((window + ' — unassessed', reason))
+        elif count is not None:
+            rows.append((window + ' — fragments', count))
+    for side in ('upstream', 'downstream'):
+        for key, subject in (('overlap_bases', 'splice overlap (bases)'),
+                             ('splice_transcripts', 'compatible splice transcripts'),
+                             ('splice_read', 'splice read'), ('junction_read', 'junction read')):
+            value = junction.get(side + '_' + key)
+            if value is not None:
+                rows.append((label + side + ' ' + subject, value))
+    return rows
+
+
+def rna_path_rows(result, candidate, source_identifier, family):
+    """Render one path with native annotations and portable junction measurements."""
+    paths = result.get('paths', ())
+    if family == 'sv' and result.get('event_id') and candidate.get('event_id') != result['event_id']:
+        return []
+    path_id = candidate.get('path_id')
+    if family == 'fusion' and len(paths) == 1:
+        path = paths[0]
+    else:
+        path = next((p for p in paths if path_id and p.get('path_id') == path_id), {})
+    junctions = sv_junctions_for_candidate(result, candidate, source_identifier)
+    if not path and not junctions:
+        return []
+
+    frame = path.get('frame_status') if path else junctions[0].get('frame_status')
+    rows = [('RNA path', path.get('path_id', path_id)), ('Path frame status', frame)]
+    for partner, transcripts in path.get('compatible_transcripts', {}).items():
+        rows.append((partner.title() + ' compatible transcripts', transcripts))
+    # A native path has richer endpoint and read details. Index exact-window
+    # measurements by interval so that one junction cannot borrow another's.
+    by_interval = {(j['query_start'], j['query_end']): j for j in junctions}
+    for number, junction in enumerate(path.get('junctions', junctions), 1):
+        label = 'Junction %d ' % number
+        rows.append((label + 'relation', junction.get('relation')))
+        if path:
+            interval = junction.get('query_interval', ())
+            rows.append((label + 'annotated', junction.get('annotated')))
+            for name in ('query_interval', 'left', 'right'):
+                if name in junction:
+                    rows.append((label + name.replace('_', ' '), junction[name]))
+            rows += _support(junction.get('direct_support'), label + 'direct support')
+            measurement = by_interval.get(tuple(interval), {})
+        else:
+            interval = [junction['query_start'], junction['query_end']]
+            rows.append((label + 'query interval', interval))
+            rows.append((label + 'direct support — fragments', junction.get('direct_fragments')))
+            measurement = junction
+        rows += junction_window_rows(measurement, label)
+    return rows
+
+
 def antigen_evidence_sections(antigen, source_evidence=None):
     """Render every recorded attestation and source context without merging counts.
 
@@ -399,19 +481,7 @@ def antigen_evidence_sections(antigen, source_evidence=None):
                 rows += _evidence_rows(value, 'Catalog ' + name.replace('_', ' '))
             sections.append(_section('Reference ORF evidence', rows,
                 'Reference/catalog evidence is not evidence observed in this sample.'))
-        for path in result.get('paths', ()):
-            single_fusion_path = evidence.get('family') == 'fusion' and len(result['paths']) == 1
-            if not single_fusion_path and (not candidate.get('path_id')
-                    or path.get('path_id') != candidate['path_id']):
-                continue
-            rows = [('RNA path', path.get('path_id')), ('Path frame status', path.get('frame_status'))]
-            for partner, transcripts in path.get('compatible_transcripts', {}).items():
-                rows.append((partner.title() + ' compatible transcripts', transcripts))
-            for junction_index, junction in enumerate(path.get('junctions', ()), 1):
-                rows.append(('Junction %d annotated' % junction_index, junction.get('annotated')))
-                for name in ('relation', 'query_interval', 'left', 'right'):
-                    if name in junction:
-                        rows.append(('Junction %d %s' % (junction_index, name.replace('_', ' ')), junction[name]))
-                rows += _support(junction.get('direct_support'), 'Junction %d direct support' % junction_index)
+        rows = rna_path_rows(result, candidate, antigen.source_identifier, evidence.get('family'))
+        if rows:
             sections.append(_section('Recorded RNA path evidence', rows, SUPPORT_NOTE))
     return sections
