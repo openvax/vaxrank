@@ -12,7 +12,7 @@ import pytest
 
 from orfdata import ORFCatalog, ORFRecord, TranscriptORF
 from pyensembl import Genome
-from varcode import Variant, VariantCollection
+from varcode import StructuralVariant, Variant, VariantCollection, allele_key, load_vcf
 import varcode.cli
 
 from vaxrank import load_isovar_input
@@ -24,6 +24,24 @@ from vaxrank.isovar_input import ISOVAR_INPUT_SCHEMA
 
 _REF_CDNA = "ATG" + "GCT" * 4 + "AAA" + "GGC" * 4 + "TAA"
 _MUT_CDNA = "ATG" + "GCT" * 4 + "CAA" + "GGC" * 4 + "TAA"
+
+
+def coding_genome(tmp_path, gtf, transcript, amino_acids):
+    cdna = tmp_path / "cdna.fa"
+    protein = tmp_path / "protein.fa"
+    cdna.write_text(f">t1\n{transcript}\n")
+    protein.write_text(f">p1 transcript:t1\n{amino_acids}\n")
+    genome = Genome(
+        reference_name="GRCm38",
+        annotation_name="test",
+        annotation_version=1,
+        gtf_path_or_url=str(gtf),
+        transcript_fasta_paths_or_urls=[str(cdna)],
+        protein_fasta_paths_or_urls=[str(protein)],
+        cache_directory_path=str(tmp_path / "cache"),
+    )
+    genome.index()
+    return genome
 
 
 def _build_detached_cram_fixture(tmp_path, monkeypatch):
@@ -44,20 +62,7 @@ def _build_detached_cram_fixture(tmp_path, monkeypatch):
         f"1\ttest\tstart_codon\t1001\t1003\t.\t+\t0\t{attrs}\n"
         f"1\ttest\tstop_codon\t1031\t1033\t.\t+\t0\t{attrs}\n"
     )
-    cdna = tmp_path / "cdna.fa"
-    protein = tmp_path / "protein.fa"
-    cdna.write_text(f">t1\n{_REF_CDNA}\n")
-    protein.write_text(">p1 transcript:t1\nMAAAAKGGGG\n")
-    genome = Genome(
-        reference_name="GRCm38",
-        annotation_name="test",
-        annotation_version=1,
-        gtf_path_or_url=str(gtf),
-        transcript_fasta_paths_or_urls=[str(cdna)],
-        protein_fasta_paths_or_urls=[str(protein)],
-        cache_directory_path=str(tmp_path / "cache"),
-    )
-    genome.index()
+    genome = coding_genome(tmp_path, gtf, _REF_CDNA, "MAAAAKGGGG")
 
     chrom_seq = "A" * 1000 + _REF_CDNA + "A" * 1000
     orig_fa = tmp_path / "orig_ref.fa"
@@ -385,6 +390,102 @@ def test_direct_normal_rna_evidence_survives_reload(
     run_cli(["--external-input", str(evidence), "--output-passing-variants-csv", str(replay),
              "--no-processing-aware-annotation"])
     assert replay.read_bytes() == passing.read_bytes()
+
+
+def pooled_deletion_inputs(tmp_path, symbolic):
+    # The deletion removes six bases from each coding exon and the entire intron.
+    left, right = "ATGGCAGAAGGTTCTAAAGTTCTTCGTCCT", "TTTTGGGATTATATTAATCAGAAATAA"
+    reference = left + "C" * 1188 + right
+    joined = left[:24] + right[6:]
+    attrs = ('gene_id "g1"; gene_name "DELGENE"; transcript_id "t1"; transcript_name "T1"; '
+             'protein_id "p1"; gene_biotype "protein_coding"; transcript_biotype "protein_coding";')
+    gtf = tmp_path / "ref.gtf"
+    gtf.write_text(
+        f"1\ttest\tgene\t1001\t2245\t.\t+\t.\t{attrs}\n"
+        f"1\ttest\ttranscript\t1001\t2245\t.\t+\t.\t{attrs}\n"
+        f'1\ttest\texon\t1001\t1030\t.\t+\t.\t{attrs} exon_number "1"; exon_id "e1";\n'
+        f'1\ttest\texon\t2219\t2245\t.\t+\t.\t{attrs} exon_number "2"; exon_id "e2";\n'
+        f"1\ttest\tCDS\t1001\t1030\t.\t+\t0\t{attrs}\n"
+        f"1\ttest\tCDS\t2219\t2242\t.\t+\t0\t{attrs}\n"
+        f"1\ttest\tstart_codon\t1001\t1003\t.\t+\t0\t{attrs}\n"
+        f"1\ttest\tstop_codon\t2243\t2245\t.\t+\t0\t{attrs}\n")
+    genome = coding_genome(tmp_path, gtf, left + right, "MAEGSKVLRPFWDYINQK")
+    vcf = tmp_path / "deletion.vcf"
+    ref, alt, info = ((left[23], "<DEL>", "SVTYPE=DEL;END=2224") if symbolic
+                      else (reference[23:1224], left[23], "."))
+    vcf.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+                   f"1\t1024\tdel\t{ref}\t{alt}\t.\tPASS\t{info}\n")
+    variants = load_vcf(str(vcf), genome=genome, parse_structural_variants=True)
+
+    tumor_a, tumor_b, normal = (tmp_path / name for name in ("a.bam", "b.bam", "normal.bam"))
+    deletion = ("24M1200D21M", joined)
+    for bam in (tumor_a, tumor_b, normal):
+        records = [deletion] * 3 if bam != normal else [
+            deletion, ("24M1200N21M", joined), ("1245M", reference)]
+        header = dict(SQ=[dict(SN="1", LN=3000)], RG=[dict(ID="rg")])
+        with pysam.AlignmentFile(str(bam), "wb", header=header) as out:
+            for i, (cigar, sequence) in enumerate(records):
+                read = pysam.AlignedSegment(out.header)
+                read.query_name = f"r{i}"
+                read.reference_id = 0
+                read.reference_start = 1000
+                read.mapping_quality = 60
+                read.cigarstring = cigar
+                read.query_sequence = sequence
+                read.query_qualities = pysam.qualitystring_to_array("I" * len(sequence))
+                read.set_tag("RG", "rg")
+                out.write(read)
+        pysam.index(str(bam))
+
+    return vcf, variants, tumor_a, tumor_b, normal
+
+
+@pytest.mark.parametrize("symbolic", [False, True], ids=["literal", "symbolic"])
+def test_pooled_long_deletion_and_matched_normal_replay(tmp_path, monkeypatch, symbolic):
+    """Two technical libraries share read names. Only the normal has a competing allele."""
+    vcf, variants, tumor_a, tumor_b, normal = pooled_deletion_inputs(tmp_path, symbolic)
+    monkeypatch.setattr(varcode.cli, "variant_collection_from_args", lambda args: variants)
+    evidence, passing = tmp_path / "evidence.tsv.gz", tmp_path / "passing.csv"
+    run_cli([
+        "--vcf", str(vcf), "--bam", str(tumor_a), "--bam", str(tumor_b),
+        "--rna-combine-alignment-files", "--pooled-sample-id", "tumor", "--normal-bam", str(normal),
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
+        "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1",
+        "--no-processing-aware-annotation", "--output-epitopes", str(evidence),
+        "--output-passing-variants-csv", str(passing),
+    ])
+    for path in (vcf, tumor_a, tumor_b, normal):
+        path.unlink()
+    loaded = EpitopeDataset.load(evidence)
+    assert loaded.mutation_fragments
+    for fragment in loaded.mutation_fragments.values():
+        # The archive relocates the custom GTF and FASTAs. Compare DNA identity
+        # independently of local paths and verify the input encoding separately.
+        assert allele_key(fragment.variant) == allele_key(variants[0])
+        assert isinstance(fragment.variant, StructuralVariant) == symbolic
+        assert fragment.amino_acids == "MAEGSKVLDYINQK"
+        assert fragment.n_alt_reads == fragment.n_alt_fragments == 6
+        assert fragment.n_alt_fragments_supporting_protein_sequence == 6
+    source, = loaded.provenance
+    assert source.scope.sample_id == "tumor"
+    assert source.report_declarations["rna_libraries"] == {"a": str(tumor_a), "b": str(tumor_b)}
+    assert source.report_declarations["normal_rna"] == {"normal_bam": str(normal)}
+    direct, = loaded.direct_sources
+    props = direct["properties"]
+    assert props["normal_rna_source"] == normal.name
+    assert props["normal_rna_status"] == "alt_observed"
+    assert props["num_normal_alt_reads"] == 1
+    assert props["num_normal_ref_reads"] == (None if symbolic else 1)
+    assert props["num_normal_other_reads"] == (None if symbolic else 0)
+    replay = tmp_path / "replayed.csv"
+    run_cli(["--external-input", str(evidence), "--output-passing-variants-csv", str(replay),
+             "--no-processing-aware-annotation"])
+    assert replay.read_bytes() == passing.read_bytes()
+    with replay.open() as stream:
+        row, = csv.DictReader(stream)
+    assert row["num_normal_alt_reads"] == "1"
+    assert row["num_normal_ref_reads"] == ("" if symbolic else "1")
+    assert row["num_normal_other_reads"] == ("" if symbolic else "0")
 
 
 def test_normal_rna_pairs_every_sample_before_processing(tmp_path):

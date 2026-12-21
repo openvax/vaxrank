@@ -43,9 +43,8 @@ def _grch38():
 
 def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     """HCC1395/BL SEQC2 chr11:64320895 T>C (PRDX5 p.F157L):
-    - ONT cDNA SRR23456710 reconstructs local mutant protein GKVRLLADPTGALGKETDLLLDDSL
-      (L at [12, 13), 22 alt reads / 22 alt fragments, 6 supporting fragments) and produces ranked peptide windows
-      containing the somatic L substitution.
+    - ONT cDNA SRR23456710 yields 22 alt fragments, 15 supporting the
+      reconstructed protein. Each selected window must retain the somatic L.
     - ONT direct RNA SRR23456709 has 18 alt reads but 0 default translations,
       exercising the explicit no-RNA-protein path (0 ranked vaccine peptides).
     """
@@ -88,7 +87,15 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     assert frag is not None
     assert frag.gene_name == "PRDX5"
     assert len(frag.amino_acids) == 25
-    assert frag.amino_acids in "GRAHKAEGKVRLLADPTGALGKETDLLLDDSLV"
+    protein = next(r.top_protein_sequence for r in cdna_isovar if r.variant == prdx5_var)
+    assert protein.amino_acids == "GRAHKAEGKVRLLADPTGALGKETDLLLDDSLVSIF"
+    parent = top_vp.window_selection_audit["parent_window"]
+    assert parent["sequence"] == protein.amino_acids
+    start, end = parent["start"], parent["end"]
+    assert 0 <= start < end <= len(protein.amino_acids)
+    assert frag.amino_acids == protein.amino_acids[start:end]
+    assert start + frag.mutant_amino_acid_start_offset == protein.mutation_start_idx == 19
+    assert start + frag.mutant_amino_acid_end_offset == protein.mutation_end_idx == 20
     assert frag.amino_acids[frag.mutant_amino_acid_start_offset : frag.mutant_amino_acid_end_offset] == "L"
     assert frag.n_alt_reads == 22
     assert frag.n_alt_fragments == 22
@@ -96,7 +103,7 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     assert frag.annotated_effect is not None
     assert frag.annotated_effect.short_description == "p.F157L"
     # Selected peptide window must carry the somatic L residue from the observed RNA protein
-    assert "L" in top_vp.amino_acids
+    assert top_vp.amino_acids == frag.amino_acids
     assert top_vp.contains_target_epitopes() or top_vp.target_epitopes
 
     # 2) ONT direct RNA (SRR23456709): 18 alt reads on PRDX5 but 0 default translations

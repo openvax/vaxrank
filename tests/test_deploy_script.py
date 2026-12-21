@@ -20,6 +20,12 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolate_pytest_options(monkeypatch):
+    """Each nested test.sh invocation controls its own worker settings."""
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+
 def _write_fake_python(path):
     path.write_text(
         "#!" + sys.executable + "\n"
@@ -250,7 +256,8 @@ def test_test_script_refuses_unsafe_xdist_worker_overrides(tmp_path, bad_args):
     assert "refusing -n" in result.stderr
 
 
-def test_test_script_disables_worker_restarts_for_safe_xdist_run(tmp_path):
+@pytest.mark.parametrize("via_environment", [False, True])
+def test_test_script_disables_worker_restarts_for_safe_xdist_run(tmp_path, via_environment):
     repo_root = Path(__file__).resolve().parents[1]
     fake_python = tmp_path / "release-python"
     log_path = tmp_path / "python-args"
@@ -263,11 +270,15 @@ def test_test_script_disables_worker_restarts_for_safe_xdist_run(tmp_path):
         TEST_SH_MIN="1",
         TEST_SH_ALLOW_CONCURRENT="1",
     )
+    worker_args = ["-n", "1"]
+    if via_environment:
+        env["PYTEST_ADDOPTS"] = " ".join(worker_args)
+        worker_args = []
     subprocess.run(
-        ["bash", "test.sh", "-n", "1", "-q"],
+        ["bash", "test.sh", *worker_args, "-q"],
         cwd=repo_root,
         env=env,
         check=True,
     )
     calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert calls == [["-m", "pytest", "tests", "--max-worker-restart=0", "-n", "1", "-q"]]
+    assert calls == [["-m", "pytest", "tests", "--max-worker-restart=0", *worker_args, "-q"]]
