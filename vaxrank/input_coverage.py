@@ -10,7 +10,7 @@ from typing import Any
 from varcode import StructuralVariant, Variant
 
 from .antigen_report import metadata_values
-from .coding_context import coding_context_label, coding_contexts
+from .coding_context import coding_context_label, coding_contexts, initiation_comparison
 from .config.defaults import (
     DEFAULT_MIN_FLANK_WARNING_AA,
     DEFAULT_MIN_PEPTIDE_LENGTH,
@@ -353,6 +353,9 @@ def coverage_view(coverage, source_evidence, ranked_candidates, products):
             supplied.add(family)
             models = result.get('models', ())
             event = result.get('variant') or result.get('event_id')
+            # Unified candidate sets retain reference-only calls on unresolved
+            # records. They have no candidate to attach to, including start loss.
+            model_calls = models if 'models' in result else result.get('unresolved', ())
             producer_rows.append(dict(identity=evidence_id, family=FAMILIES.get(family, family),
                 sample=result.get('sample_id') or result.get('provenance', {}).get('sample_id'),
                 candidates=len(evidence.get('decisions', ())), models=len(models) if 'models' in result else None,
@@ -360,6 +363,11 @@ def coverage_view(coverage, source_evidence, ranked_candidates, products):
                 event=event,
                 event_label=_format_event_label(event),
                 state=result.get('assembly_state') or result.get('status'),
+                dna_initiation=[dict(identity=m['model_id'],
+                    orf_id=m.get('reference', {}).get('orf_id') or m.get('orf_id'),
+                    event=_format_event_label(m.get('variant') or event),
+                    comparison=initiation_comparison(m['dna_initiation']))
+                    for m in model_calls if 'dna_initiation' in m],
                 model_outcomes=[dict(identity=m.get('model_id') or m.get('id') or str(i),
                     reference=m.get('reference', {}).get('orf_id') or m.get('reference', {}).get('kind'),
                     candidates=len(m['candidate_ids']) if 'candidate_ids' in m else None,

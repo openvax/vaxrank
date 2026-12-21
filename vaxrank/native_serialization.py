@@ -22,6 +22,8 @@ from functools import lru_cache
 
 from serializable.helpers import to_serializable_repr
 
+from .file_digest import canonical_json_sha256
+
 
 # Resolve ``serializable`` type metadata through a static schema so native
 # files have a deterministic, constrained object graph. Adding a new non-
@@ -273,6 +275,94 @@ def _json_loads(payload):
         return result
 
     return json.loads(payload, object_pairs_hook=unique_object)
+
+
+class WindowAuditArchive:
+    """Share repeated window decisions within one native file.
+
+    Operate only on serialized window audits. A selected region, its product
+    and the assembly inputs can all cite the same ordered alternatives. Each
+    row keeps its own scores, coordinates and source, even for identical peptides.
+    """
+
+    table = "shared_window_evidence"
+    marker = "__vaxrank_window_ref__"
+
+    def __init__(self, *, payload=None):
+        self.reading = payload is not None
+        self.records = {} if payload is None else payload.pop(self.table, {})
+        if not isinstance(self.records, dict):
+            raise ValueError("Expected a native window evidence table")
+        for digest, value in self.records.items():
+            if canonical_json_sha256(value) != digest:
+                raise ValueError("Native window evidence checksum mismatch")
+
+    def reference(self, value):
+        digest = canonical_json_sha256(value)
+        self.records.setdefault(digest, value)
+        return {self.marker: digest}
+
+    def resolve(self, pointer, expected):
+        if not isinstance(pointer, dict) or set(pointer) != {self.marker}:
+            raise ValueError("Malformed native window evidence reference")
+        digest = pointer[self.marker]
+        value = self.records.get(digest) if isinstance(digest, str) else None
+        if not isinstance(value, expected) or (isinstance(value, dict) and self.marker in value):
+            raise ValueError("Missing or invalid native window evidence")
+        return value
+
+    def alternatives(self, rows):
+        if self.reading:
+            if isinstance(rows, list):  # Inline records, including historical archives.
+                return rows
+            rows = self.resolve(rows, list)
+        elif not isinstance(rows, list):
+            raise ValueError("Expected a list of window alternatives")
+        elif len(rows) < 2:
+            return rows
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid window alternative")
+            item = dict(row)
+            if isinstance(row.get("source"), dict):
+                source = row["source"]
+                if not self.reading and self.marker in source:
+                    raise ValueError("Reserved window reference in source")
+                item["source"] = self.resolve(source, dict) if self.reading else self.reference(source)
+            parent = row.get("parent_window")
+            if isinstance(parent, dict) and "sequence" in parent:
+                sequence = parent["sequence"]
+                if self.reading:
+                    sequence = self.resolve(sequence, str)
+                elif isinstance(sequence, str):
+                    sequence = self.reference(sequence)
+                else:
+                    raise ValueError("Expected a parent window sequence")
+                item["parent_window"] = dict(parent, sequence=sequence)
+            result.append(item)
+        return result if self.reading else self.reference(result)
+
+    def transform(self, node):
+        """Visit only the window-bearing parts of a native product or source graph."""
+        if isinstance(node, list):
+            for item in node:
+                self.transform(item)
+        elif isinstance(node, dict):
+            audit = node.get("window_selection")
+            if isinstance(audit, dict) and "alternatives" in audit:
+                audit["alternatives"] = self.alternatives(audit["alternatives"])
+            for key in ("inputs", "candidates", "products", "peptide", "mrna", "components", "selected_regions"):
+                if key in node:
+                    self.transform(node[key])
+
+    def transform_json(self, payload):
+        """Transform an embedded native JSON string without touching unrelated records."""
+        if (self.marker if self.reading else '"alternatives"') not in payload:
+            return payload
+        node = _json_loads(payload)
+        self.transform(node)
+        return json.dumps(node, allow_nan=False)
 
 
 def _class_from_metadata(metadata, registry):
@@ -682,8 +772,12 @@ def to_native_json(value):
 
 def from_native_json(payload, expected_type):
     """Decode one allowlisted native object and enforce its root type."""
+    node = _json_loads(payload)
+    if isinstance(node, dict) and "final_product_audit" in node:
+        archive = WindowAuditArchive(payload=node)
+        archive.transform(node["final_product_audit"])
     value = _decode_native_repr(
-        _json_loads(payload), _native_serializable_classes(), native_graph_node_classes())
+        node, _native_serializable_classes(), native_graph_node_classes())
     expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
     if type(value) not in expected_types:
         raise ValueError(
