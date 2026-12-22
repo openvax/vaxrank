@@ -895,7 +895,9 @@ def test_live_isoform_request(tmp_path):
 
 
 def test_live_viral_request_uses_exact_synthetic_reference(tmp_path, monkeypatch):
-    from orfdata import ReferenceContext, SourceRNA
+    from orfdata import ReferenceContext
+    from orfdata.rna import SourceRNA
+
     # A synthetic foreign taxon exercises reference-qualified coding without
     # downloading a viral genome or changing a biological viral sequence.
     dna = 'ATG' + 'GCT' * 20 + 'TAA'
