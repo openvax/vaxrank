@@ -105,7 +105,7 @@ def test_unacquired_sources_are_not_reported_as_zero_reads(tmp_path, sequences, 
 
 
 @pytest.mark.parametrize("platform", ["ILMN", "ONT", "PacBio"])
-def test_acquisition_preserves_multiplicity_and_fetches_off_region_mate(tmp_path, platform):
+def test_acquisition_preserves_multiplicity_and_fetches_off_region_mate(tmp_path, platform, monkeypatch):
     """Fetch a complete pair, overlap regions once, and retain duplicate records."""
     header = {"HD": {"SO": "coordinate"}, "SQ": [
         {"SN": "chr1", "LN": 248956422}, {"SN": "chr2", "LN": 242193529}]}
@@ -139,6 +139,7 @@ def test_acquisition_preserves_multiplicity_and_fetches_off_region_mate(tmp_path
     corpus.write_json(tmp_path / "events.json", events)
 
     cache = Cache(tmp_path / "cache", offline=True)
+    monkeypatch.setenv("PATH", str(tmp_path))
     result = corpus.acquire_one(source, events, tmp_path, 5, cache=cache)
     assert result["status"] == "ok", result
     with pysam.AlignmentFile(tmp_path / "alignments/fixture/reads.bam") as bam:
