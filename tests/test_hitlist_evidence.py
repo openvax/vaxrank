@@ -95,6 +95,36 @@ def test_exact_species_queries_preserve_scope_and_restriction_evidence(installed
     assert before == {p.name: p.read_bytes() for p in installed_data.iterdir()}
 
 
+def test_hitlist_class_ii_prediction_does_not_turn_donor_chains_into_a_restriction(installed_data):
+    from vaxrank.ms_lookup import normalize_observation
+
+    # Solleder et al., PMID 35494241, IEDB 21531059. The parent reports
+    # one predicted chain. MixMHC2pred assigns a pair in sample BP455.
+    peptide = 'ADLSAETLQARREWG'
+    pair = 'HLA-DPA1*01:03/DPB1*02:01'
+    fact = dict(peptide=peptide, peptide_modifications='PHOS:S4', has_ptm=True,
+                source='iedb', reference_iri='http://www.iedb.org/reference/1041438',
+                assay_iri='http://www.iedb.org/assay/21531059', pmid=35494241,
+                mhc_class='II', mhc_species='Homo sapiens', mhc_restriction='HLA-DPA1*01:03',
+                mhc_allele_set='HLA-DPA1*01:03;HLA-DPB1*02:01',
+                mhc_allele_provenance='sample_allele_match', restriction_evidence='predicted',
+                assay_method='cellular MHC/mass spectrometry', qualitative_measurement='Positive')
+    pd.DataFrame([fact]).to_parquet(installed_data / 'observations.parquet', index=False)
+    capture = capture_local_hitlist_evidence([peptide], [pair])
+    replay = json.loads(json.dumps(capture))
+    parent, = replay['species_observations']['Homo sapiens']['rows']
+    assert parent['mhc_restriction'] == 'HLA-DPA1*01:03'
+    assert parent['peptide_modifications'] == 'PHOS:S4'
+    observation = normalize_observation(parent)
+    assert observation['restriction_basis'] == 'predicted'
+    assert not observation['eligible'] and not observation['monoallelic_verified']
+    assert 'modified_or_unknown_chemical_form' in observation['exclusion_reasons']
+    row = hitlist_annotations([peptide], None, [pair], local_evidence=replay).iloc[0]
+    assert row.hitlist_ms_observations == 1
+    assert row.hitlist_ms_predicted_restriction == row.hitlist_ms_experimental_restriction == 0
+    assert row.hitlist_ms_monoallelic == row.hitlist_ms_donor_hla_candidate == 0
+
+
 def test_changed_index_is_rejected(installed_data, monkeypatch):
     from hitlist.observations import load_ms_observations
     def mutate(**kwargs):

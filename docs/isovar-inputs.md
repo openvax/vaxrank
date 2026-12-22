@@ -312,6 +312,44 @@ include the estimate in `biological_evidence`. Replay uses the saved model,
 sequence context, estimate and bounds. An explicit null appears as
 “Unavailable for this start”. Older records without the field omit the row.
 
+### Competing translation starts
+
+For a completed SV audit, `--input-isovar` assesses each observed RNA path
+once. For DNA, `antigens_from_variant` uses the paired products selected by
+[Topiary](https://github.com/openvax/topiary) for each transcript and ORF
+outcome. The candidate report keeps three conclusions separate.
+
+- **Leading start** identifies the best-supported site when the model can
+  choose one. An unresolved choice retains the alternatives.
+- **Frame-preserving start** identifies a site that retains the reference
+  reading frame. It can differ from the leading start.
+- **Predicted canonical output** describes the direction of change relative
+  to a paired baseline. An RNA path alone supplies no such baseline.
+
+Offsets count from zero on each oriented sequence. A reported site rank
+applies to the whole path. Only a matching coding offset receives that rank.
+Read counts describe coverage and do not select a start. Missing or truncated
+searches leave start support unavailable.
+
+The archive retains selection reasons, model disagreements and scores for
+the selected sites and alternatives. To include the optional
+[TITER](https://pmc.ncbi.nlm.nih.gov/articles/PMC5870772/) model, install
+`orfdata[titer]` and supply verified local weights through ORFdata.
+
+```python
+from orfdata.models import titer_site_scorer
+from vaxrank import antigens_from_isovar, antigens_from_variant
+
+scorers = (titer_site_scorer(weights_dir=weights_dir, download=False),)
+dna = antigens_from_variant(variant, germline=germline, extra_scorers=scorers)
+rna = antigens_from_isovar(audit, extra_scorers=scorers)
+```
+
+Replaying saved antigens or native epitope tables requires no weights or
+alignment files. Historical records without an assessment omit this section.
+Initiation assessments do not alter the selected proteins, construct
+admission or vaccine ranking.
+
 ## Reconstruction requests and controls
 
 Replace `result` with exactly one `reconstruct` object:

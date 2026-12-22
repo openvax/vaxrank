@@ -350,6 +350,9 @@ def test_sv_audit_keeps_evidence_by_reading_and_distinguishes_missing_normals(tm
         assert candidate['support_scope'] == 'minimum_direct_junction_fragments'
         displayed = rows(antigen_evidence_sections(annotated, data.source_evidence))
         assert displayed['Prediction [0] RNA placement'] == 'compatible'
+        assert displayed['Assessment scope'] == 'path_only'
+        assert displayed['Leading start'] == 20 and displayed['Access uncertain'] == 'yes'
+        assert displayed['Start rank on this RNA path'] == 1
         assert displayed['Start codon exact fragments'] == '2'
         assert displayed['11-nt start context exact fragments'] == '0'
         assert displayed['203-nt start context exact fragments'] == 'unassessed'
@@ -370,10 +373,56 @@ def test_sv_audit_keeps_evidence_by_reading_and_distinguishes_missing_normals(tm
             assert 'Peptide windows returned' not in displayed
         other = next(a for a in data.antigens.values() if isovar_candidates(a)[0]['coding_start'] == 101)
         alternate = rows(antigen_evidence_sections(other, data.source_evidence))
+        assert alternate['Leading start'] == 20
+        assert alternate['Candidate coding offset'] == 101
+        assert alternate['Start rank on this RNA path'] == 6
         assert alternate['203-nt start context exact fragments'] == '0'
         assert alternate['11-nt start context exact fragments'] == '2'
         assert alternate['Reading comparison'] == 'unassessed'
         assert 'Peptide windows returned' not in alternate
+
+
+@pytest.mark.parametrize('missing', ['missing_exact_matches', 'path_match_timeout', 'path_match_limit_reached'])
+def test_sv_audit_incomplete_matches_keep_selection_without_claiming_fragment_counts(tmp_path, missing):
+    audit = sv_audit(tmp_path)
+    path, = audit['assessment']['paths']
+    if missing == 'missing_exact_matches':
+        del path['exact_matches']
+    else:
+        path[missing] = True
+    data = antigens_from_isovar(audit)
+    annotated = next(iter(data.antigens.values()))
+    displayed = rows(antigen_evidence_sections(annotated, data.source_evidence))
+    assert displayed['RNA support unavailable'] == missing
+    assert displayed['Leading start'] == 20
+    assert 'Start codon exact fragments' not in displayed
+
+
+def test_sv_audit_optional_scorer_is_recorded_once_without_changing_candidate_decisions(tmp_path):
+    from orfdata.models import SiteScore
+
+    def local_score(sequence, start, codon, table):
+        return SiteScore(model='test_model', value=0.25, units='test_units', provenance='fixture')
+
+    audit = sv_audit(tmp_path)
+    default = antigens_from_isovar(audit)
+    scored = antigens_from_isovar(audit, extra_scorers=(local_score,))
+    before, = default.source_evidence.values()
+    after, = scored.source_evidence.values()
+    assert default.source_evidence.keys() != scored.source_evidence.keys()
+    assert before['decisions'] == after['decisions']
+    assert list(default.antigens) == list(scored.antigens)
+    record, = after['initiation_assessments']
+    scores = next(s['scores'] for s in record['sites'] if s['start_offset'] == 20)
+    extra, = [s for s in scores if s['model'] == 'test_model']
+    assert (extra['value'], extra['units'], extra['provenance']) == (0.25, 'test_units', 'fixture')
+    del after['initiation_assessments']
+    original = next(iter(scored.antigens.values()))
+    historical = rows(antigen_evidence_sections(original, scored.source_evidence))
+    assert 'Leading start status' not in historical
+    assert historical['Start codon exact fragments'] == '2'
+    with pytest.raises(ValueError, match='completed Isovar SV audit'):
+        antigens_from_isovar(result('sv'), extra_scorers=(local_score,))
 
 
 def test_sv_audit_rejects_mixed_sources_paths_and_readings(tmp_path):
@@ -419,6 +468,10 @@ def test_prame_exon_order_and_paired_orf_products_survive_replay(tmp_path):
     evidence, = replay.source_evidence.values()
     model, = evidence['orf_models']
     transcript, first, second = replay.antigens.values()
+    canonical = rows(antigen_evidence_sections(transcript, replay.source_evidence))
+    assert canonical['Leading start'] == 250
+    assert canonical['Frame-preserving start'] == 863
+    assert canonical['Predicted canonical output'] == 'unknown'
     assert not transcript.protein_ids and first.protein_ids == second.protein_ids == (record.orf_id,)
     assert first.amino_acids == second.amino_acids and first.source_identifier != second.source_identifier
     assert all(not a.tumor_specificity.admits_construct for a in replay.antigens.values())
@@ -429,6 +482,16 @@ def test_prame_exon_order_and_paired_orf_products_survive_replay(tmp_path):
     for antigen in (first, second):
         assert antigen.to_protein_fragment().source_type == 'variant:ncorf_reference'
         displayed = rows(antigen_evidence_sections(antigen, replay.source_evidence))
+        assert displayed['Leading start status'] == 'unresolved_alternatives'
+        assert displayed['Leading start'] == 'none selected'
+        assert displayed['Access uncertain'] == 'yes'
+        assert displayed['Frame-preserving start'] == 1463
+        assert displayed['Product phase'] == displayed['Germline phase']
+        assessment, = evidence['fragments'][antigen.source_identifier]['annotations']['initiation_assessments']
+        assert assessment['leading_initiation']['alternative_offsets'] == [1, 57, 105, 307]
+        site, = [p for p in assessment['paired_sites'] if p['alt_offset'] == 1463]
+        reporter, = [d for d in site['score_deltas'] if d['model'] == 'noderer2014']
+        assert reporter['delta'] == displayed['Predicted initiation efficiency change']
         outcome = model['outcomes'][displayed['ORF outcome (0-based)']]
         assert outcome['mutant']['protein_sequence'].startswith(antigen.amino_acids)
         assert outcome['baseline']['protein_sequence'].startswith(displayed['Reference protein window'])
@@ -475,6 +538,7 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.isovar_input.reconstruct_isovar_antigens', forbidden)
     monkeypatch.setattr('isovar.rna_initiation_evidence', forbidden)
+    monkeypatch.setattr('isovar.assess_rna_initiation', forbidden)
     run_cli(['--external-input', str(native), '--output-html-report', str(tmp_path / 'replay.html'),
         '--report-candidate-details', '--no-processing-aware-annotation'])
     fresh, replay = ((tmp_path / (name + '.html')).read_text() for name in ('fresh', 'replay'))
@@ -491,6 +555,8 @@ def test_source_evidence_survives_fresh_and_replayed_full_report(family, tmp_pat
             assert 'Normal product [0] RNA placement' in text
             assert 'Compared reading start (0-based)' in text
             assert 'Start through stop exact fragments' in text
+            assert 'Observed RNA path initiation assessment' in text
+            assert 'Frame-preserving start' in text and 'Predicted canonical output' in text
         if family == 'sv_portable':
             assert 'Junction 1 direct support — fragments' in text
         assert 'Candidate RNA and coding evidence' in text

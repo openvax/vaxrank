@@ -250,7 +250,7 @@ class AntigenDataset:
 
 
 def antigens_from_variant(variant, *, extra_orfs=(), germline=None, padding_around_mutation=11,
-                          scope=None, species=''):
+                          scope=None, species='', extra_scorers=()):
     """Collect transcript and additional ORF predictions for one DNA allele.
 
     Parameters
@@ -267,6 +267,8 @@ def antigens_from_variant(variant, *, extra_orfs=(), germline=None, padding_arou
         Sample and reference declarations.
     species : str
         Source species.
+    extra_scorers : sequence of orfdata.models.SiteScorer, optional
+        Reusable local initiation scorers for both products, such as TITER.
 
     Returns
     -------
@@ -274,14 +276,15 @@ def antigens_from_variant(variant, *, extra_orfs=(), germline=None, padding_arou
         Distinct model outcomes for review. Predictions alone supply neither
         observed RNA support nor a tumor specificity attestation.
     """
-    from topiary import fragments_from_effects
+    from topiary import VariantReport, fragments_from_effects
     from .antigen_origin import AntigenOrigin, CodingReference, VariantOrigin
 
     allele = VariantOrigin.from_variant(variant)
     scope = combine_scopes(scope or InputScope(), InputScope(reference_assembly=allele.reference_assembly),
                            'Varcode variant')
     effects = variant.effects(extra_orfs=list(extra_orfs), germline=germline)
-    fragments = fragments_from_effects(effects, padding_around_mutation)
+    report = VariantReport(assess_initiation=True, initiation_scorers=extra_scorers)
+    fragments = fragments_from_effects(effects, padding_around_mutation, variant_report=report)
     transcripts = {f.transcript_id for f in fragments}
     boundaries = {}
     for context in variant.exon_contexts():
