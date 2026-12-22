@@ -13,18 +13,18 @@ hitlist>=2.151.0,<3
 # 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
 # Genome.transcript_to_gene_map().
 pyensembl>=2.45.0,<3.0.0
-# Transcript-ordered exon boundaries and observed RNA path comparisons.
-varcode>=15.10.0,<16
-isovar>=2.24.0,<3
+# Paired initiation comparisons and observed RNA path assessments.
+varcode>=15.13.0,<16
+isovar>=2.26.0,<3
 mhcgnomes>=3.64.4,<4.0.0
 # Pepsickle cleavage_batch returns scores and their verified worker metadata together.
 mhctools>=4.32.0,<5
-# Mixed transcript and ORF effects with paired baseline and mutant products.
-topiary>=6.28.2,<7.0.0
+# Selected transcript and ORF outcomes and per-path RNA initiation records.
+topiary>=6.29.0,<7.0.0
 # 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.15,<2.0.0
-# InitiationEfficiency carries the reporter estimate, bounds and model.
-orfdata>=0.72.0,<1.0.0
+# Competing starts and stable comparisons of identical TITER windows.
+orfdata>=0.76.1,<1.0.0
 serializable>=1.1.0,<2.0.0
 jinja2>=3.1
 weasyprint>=62.0

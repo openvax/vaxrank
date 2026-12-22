@@ -224,12 +224,19 @@ def sv_audit_reconstruction(snapshot):
     return result
 
 
-def rna_start_support(assessment):
-    """Count distinct fragments once per assessed path and proposed start."""
+def rna_start_support(assessment, *, extra_scorers=()):
+    """Keep each path's initiation assessment and counts for all retained readings."""
     from isovar import rna_initiation_evidence
+    from topiary import rna_initiation_assessment
 
-    support = {}
+    support, records = {}, []
     for path in assessment['paths']:
+        record = rna_initiation_assessment(path, extra_scorers=extra_scorers)
+        records.append(record)
+        # A truncated search cannot supply measured zeroes. A model's length
+        # limit, however, does not invalidate existing exact read matches.
+        if path.get('exact_matches') is None or path.get('path_match_timeout') or path.get('path_match_limit_reached'):
+            continue
         for site in rna_initiation_evidence(path):
             counts = {key: None if site[key] is None else len(site[key]) for key in (
                 'codon_fragments', 'context_11nt_fragments', 'context_203nt_fragments', 'through_stop_fragments')}
@@ -237,7 +244,7 @@ def rna_start_support(assessment):
                 codon=site['codon'], start=site['start'], **counts,
                 junctions=[dict(index=j['junction_index'], fragments=len(j['with_start']), crosses=j['crosses'])
                            for j in site['junctions']])
-    return support
+    return support, records
 
 
 def _raw_candidate_enrichment(raw_result: Mapping[str, Any] | None, family: str) -> dict[str, dict[str, Any]]:
@@ -435,6 +442,7 @@ def antigens_from_fragments(
     source_result: Mapping[str, Any] | None = None,
     source_family: str | None = None,
     evidence_identity: str | None = None,
+    extra_scorers=(),
 ) -> AntigenDataset:
     """Adapt Topiary :class:`~topiary.ProteinFragment` records into an :class:`AntigenDataset`.
 
@@ -498,9 +506,12 @@ def antigens_from_fragments(
 
     original_result = source_result
     starts = {}
+    initiation = []
     if isinstance(source_result, Mapping) and source_result.get('schema') == SV_AUDIT_SCHEMA:
-        starts = rna_start_support(source_result['assessment'])
+        starts, initiation = rna_start_support(source_result['assessment'], extra_scorers=extra_scorers)
         source_result = source_result['reconstruction']
+    elif extra_scorers:
+        raise ValueError('RNA initiation scorers require a completed Isovar SV audit event')
     sample = (
         (source_result.get('sample_id') or (source_result.get('provenance') or {}).get('sample_id')
          if isinstance(source_result, Mapping) else None)
@@ -528,7 +539,8 @@ def antigens_from_fragments(
     if evidence_identity is not None:
         identity = evidence_identity
     elif original_result is not None:
-        identity = 'isovar:' + sha256(_json(original_result).encode()).hexdigest()
+        content = (original_result, initiation) if initiation else original_result
+        identity = 'isovar:' + sha256(_json(content).encode()).hexdigest()
     else:
         identity = 'isovar:' + sha256(
             _json([f.to_dict() for f in fragments]).encode()
@@ -685,6 +697,8 @@ def antigens_from_fragments(
         decisions=decisions,
         topiary_fragment_ids=[str(f.fragment_id) for f in fragments],
     )
+    if initiation:
+        evidence['initiation_assessments'] = initiation
     return AntigenDataset(antigens, scope=resolved_scope, source_evidence={identity: evidence})
 
 
@@ -700,13 +714,15 @@ def antigens_from_isovar(
     normal_observations=(),
     candidate_normal_observations=None,
     normal_conflict_policy='hold_for_review',
+    extra_scorers=(),
 ):
     """Adapt any Isovar output into a native :class:`AntigenDataset` via Topiary.
 
     Accepts ``isovar.RNACandidateSet``, serialized candidate-set dicts, live
     ``isovar.IsovarResult`` objects, or per-family Isovar JSON exports across
-    all six families, including completed SV audit events. Delegate normalization to
-    ``isovar.candidates_from_result`` and ``topiary.fragments_from_isovar``.
+    all six families, including completed SV audit events. Isovar and Topiary
+    own sequence normalization. For an SV audit, ``extra_scorers`` supplies
+    optional local ORFdata models such as TITER for each assessed path.
     """
     from isovar import RNACandidateSet, candidates_from_result
     from topiary import ProteinFragment, fragments_from_isovar
@@ -725,6 +741,7 @@ def antigens_from_isovar(
             normal_observations=normal_observations,
             candidate_normal_observations=candidate_normal_observations,
             normal_conflict_policy=normal_conflict_policy,
+            extra_scorers=extra_scorers,
         )
 
     raw_dict: dict[str, Any] | None = None
@@ -772,6 +789,7 @@ def antigens_from_isovar(
         normal_conflict_policy=normal_conflict_policy,
         source_result=raw_dict,
         source_family=source_family,
+        extra_scorers=extra_scorers,
     )
 
 

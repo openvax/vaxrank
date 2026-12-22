@@ -319,6 +319,47 @@ def junction_window_rows(junction, label):
     return rows
 
 
+def initiation_section(record, subject, coding_start=None):
+    """Show the upstream selection, frame and output without selecting a new antigen."""
+    rows = [('Assessment scope', record['status'])]
+    for field, label in (('path_id', 'RNA path'), ('path_index', 'DNA path index'),
+                         ('reason', 'Assessment unavailable'), ('support_unavailable', 'RNA support unavailable')):
+        if field in record:
+            rows.append((label, record[field]))
+    if record.get('phase'):
+        rows.append(('Product phase', [' '.join(pair) for pair in record['phase']]))
+    if 'leading_initiation' in record:
+        lead = record['leading_initiation']
+        frame = record['frame_preserving']
+        output = record['canonical_output']
+        sites = record['sites']
+        rows += [('Initiation models', record['model_versions']),
+                 ('Leading start status', lead['status']),
+                 ('Leading start', lead['primary_offset'] if lead['primary_offset'] is not None else 'none selected'),
+                 ('Competing starts', lead['alternative_offsets']),
+                 ('Access uncertain', lead['uncertain_access']),
+                 ('Model conflicts', lead['model_conflicts']),
+                 ('Selection reasons', lead['reasons']),
+                 ('Frame preservation', frame['status']),
+                 ('Frame-preserving start', frame['best_offset'] if frame['best_offset'] is not None else 'none selected'),
+                 ('Alternative frame-preserving starts', frame['alternative_offsets']),
+                 ('Frame assessment reasons', frame['reasons']),
+                 ('Predicted canonical output', output['direction']),
+                 ('Output confidence', output['confidence']),
+                 ('Output mechanisms', output['mechanisms']),
+                 ('Output assessment reasons', output['reasons']),
+                 ('Candidate start sites', record['candidate_count'])]
+        if coding_start is not None:
+            rows.append(('Candidate coding offset', coding_start))
+            site = next((s for s in sites if s['start_offset'] == coding_start), None)
+            if site:
+                rows += [('Start rank on this RNA path', site['rank']), ('Start tier', site['tier']),
+                         ('Start-specific conflicts', site['conflicts'])]
+    return _section(subject + ' initiation assessment', rows,
+        'Offsets are zero-based on this sequence. These predictions do not establish translation '
+        'or change antigen admission or ranking.')
+
+
 def modeled_product_rows(evidence, fragment_id):
     """Show the selected Topiary outcome and its own ordered reference boundaries."""
     fragment = evidence['fragments'][fragment_id]
@@ -459,10 +500,14 @@ def antigen_evidence_sections(antigen, source_evidence=None):
     model_ids = metadata.get('topiary_evidence_id', [])
     fragments = metadata.get('topiary_fragment_id', [])
     if source_evidence and len(model_ids) == len(fragments) == 1 and model_ids[0] in source_evidence:
+        evidence = source_evidence[model_ids[0]]
         sections.append(_section('Modeled DNA products',
-            modeled_product_rows(source_evidence[model_ids[0]], fragments[0]),
+            modeled_product_rows(evidence, fragments[0]),
             'Exon boundaries describe possible retained reference sequence. '
             'They do not establish an RNA junction or expression.'))
+        annotations = evidence['fragments'][fragments[0]]['annotations']
+        for record in annotations.get('initiation_assessments', ()):
+            sections.append(initiation_section(record, 'DNA product'))
     identities = metadata.get('isovar_evidence_id', [])
     sources = [(identity, (source_evidence or {}).get(identity, {})) for identity in identities]
     candidates = isovar_candidates(antigen)
@@ -573,4 +618,7 @@ def antigen_evidence_sections(antigen, source_evidence=None):
                 sections.append(_section('Observed RNA and modeled products', rows,
                     'Sequence differences are relative to the supplied normal products. '
                     'RNA compatibility alone cannot establish translation or tumor specificity.'))
+                for record in evidence.get('initiation_assessments', ()):
+                    if record['path_id'] == candidate['path_id']:
+                        sections.append(initiation_section(record, 'Observed RNA path', candidate.get('coding_start')))
     return sections
