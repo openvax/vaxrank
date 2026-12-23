@@ -110,7 +110,10 @@ def test_pinned_predictions_are_complete_real_model_outputs():
     assert metadata["reads"] == provenance["reads"]
     assert metadata["snapshot_id"] == provenance["snapshot_id"]
     assert metadata["input_manifest_sha256"] == metadata["bundled_input_manifest_sha256"]
-    assert metadata["vaccine_config"] == json.loads(json.dumps(msgspec.to_builtins(VaccineConfig())))
+    expected_vaccine_config = json.loads(json.dumps(msgspec.to_builtins(VaccineConfig())))
+    # Historical fixture predates optional bulk-RNA DNA-only proxy TPM threshold.
+    assert expected_vaccine_config.pop("min_proxy_expression_tpm") is None
+    assert metadata["vaccine_config"] == expected_vaccine_config
     assert metadata["epitope_config"] == json.loads(json.dumps(msgspec.to_builtins(EpitopeConfig())))
     cache = CachedPredictor.from_topiary_output(str(DATA / "netmhcpan42.tsv"))
     assert cache.fallback is None

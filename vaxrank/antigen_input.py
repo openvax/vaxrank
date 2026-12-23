@@ -456,12 +456,24 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         ms_lookup = MSLookup(config.ms_evidence)
         ms_lookup(frame)
 
-    def occurrence_id(name, peptide, offset):
-        return provenance.input_id + ':' + hashlib.sha256(
-            json.dumps([name, peptide, int(offset)]).encode()).hexdigest()
+    occurrence_id_cache: dict[tuple[str, str, int], str] = {}
 
-    frame['prediction_id'] = [occurrence_id(r.source_sequence_name, r.peptide, r.peptide_offset)
-                              for r in frame.itertuples()]
+    def occurrence_id(name, peptide, offset):
+        key = (name, peptide, int(offset))
+        cached = occurrence_id_cache.get(key)
+        if cached is None:
+            cached = provenance.input_id + ':' + hashlib.sha256(
+                json.dumps([name, peptide, key[2]]).encode()).hexdigest()
+            occurrence_id_cache[key] = cached
+        return cached
+
+    src_names = frame['source_sequence_name'].tolist()
+    peptides_col = frame['peptide'].tolist()
+    offsets_col = frame['peptide_offset'].tolist()
+    frame['prediction_id'] = [
+        occurrence_id(name, pep, off)
+        for name, pep, off in zip(src_names, peptides_col, offsets_col)
+    ]
     candidates = tuple(replace(e, prediction_id=occurrence_id(e.source_name, e.sequence, e.offset))
                        for e in adapted.epitopes)
     dataset = EpitopeDataset.from_predictions(candidates, result=TopiaryResult(frame))
@@ -504,12 +516,12 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         host_reference_match=(host_matches[e.source_name][e.sequence]
                               if host_reference is not None else None)) for e in dataset.epitopes)
     dataset.result.df['occurs_in_reference'] = [
-        host_matches[str(r.source_sequence_name)][str(r.peptide)].occurs
-        for r in frame.itertuples()
+        host_matches[str(name)][str(pep)].occurs
+        for name, pep in zip(src_names, peptides_col)
     ]
     dataset.result.df['occurs_in_non_CTA_reference'] = [
-        matches[str(r.source_sequence_name)][str(r.peptide)].occurs
-        for r in frame.itertuples()
+        matches[str(name)][str(pep)].occurs
+        for name, pep in zip(src_names, peptides_col)
     ]
     dataset.provenance = (provenance,)
     dataset.host_reference = host_reference

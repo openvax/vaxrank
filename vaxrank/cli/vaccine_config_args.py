@@ -239,6 +239,9 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
         )
     if args.num_epitopes_per_vaccine_peptide is not None:
         vaccine_config_kwargs["num_target_epitopes_to_keep"] = args.num_epitopes_per_vaccine_peptide
+    min_proxy_expression_tpm = getattr(args, "min_proxy_expression_tpm", None)
+    if min_proxy_expression_tpm is not None:
+        vaccine_config_kwargs["min_proxy_expression_tpm"] = min_proxy_expression_tpm
     included_lens_sources = getattr(args, "included_lens_sources", None)
     excluded_lens_sources = getattr(args, "excluded_lens_sources", None)
     if included_lens_sources or excluded_lens_sources:

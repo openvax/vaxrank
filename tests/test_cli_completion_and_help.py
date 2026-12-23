@@ -194,7 +194,8 @@ def test_top_level_package_lazy_exports_preserve_public_api():
         ("vaxrank --vaccine-type ", {"peptide", "mrna"}),
         ("vaxrank --scoring-mode ", {"affinity", "percentile_rank"}),
         ("vaxrank run --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir"}),
-        ("vaxrank data ", {"dirs", "status", "path", "prune", "test-data"}),
+        ("vaxrank data ", {"dirs", "status", "path", "prebake", "prune", "test-data"}),
+        ("vaxrank data prebake --", {"--genome", "--ensembl-release", "--species", "--no-cta", "--force", "--json"}),
         ("vaxrank data prune --", {"--keep", "--kmer-indexes", "--yes", "--json"}),
         (
             "vaxrank data test-data --",

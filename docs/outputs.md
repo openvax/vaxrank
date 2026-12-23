@@ -257,12 +257,13 @@ evidence without modifying biological candidate ranking.
 
 ## Local caches and test data
 
-Inspect or prune local reference caches and verify or export the shared Sid
-regression dataset with `vaxrank data`:
+Inspect, prebake, or prune local reference caches and verify or export the
+shared Sid regression dataset with `vaxrank data`:
 
 ```sh
 vaxrank data dirs
 vaxrank data status
+vaxrank data prebake --genome GRCh38 --ensembl-release 112
 vaxrank data test-data --output /tmp/sid-retrieval-tests --offline
 ```
 

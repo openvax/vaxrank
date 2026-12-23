@@ -254,6 +254,13 @@ vaccine_peptides:
   # report itself is downstream input to an independent predictor.
   require_target_epitopes_in_variant: true
 
+  # Minimum bulk-RNA or cohort-proxy TPM for 0-RNA-alt-read DNA-only fallback
+  # loci. Null (default) skips 0.0-TPM DNA-only loci when a patient
+  # --gene-expression table is supplied under multiplicative expression
+  # scoring; set 0.0 to retain 0.0-TPM DNA-only loci or a positive number
+  # (e.g. 1.0) to enforce an explicit TPM floor. Never filters RNA-backed loci.
+  min_proxy_expression_tpm: null
+
   # ---- Cross-modality antigen-design defaults ----
   # Inherited by every active modality section unless overridden there.
   antigen_content: mutation_spanning

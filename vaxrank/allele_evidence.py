@@ -461,11 +461,25 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
     # dicts to discover that costs real time on every scoring pass.
     if "kind" not in df.columns:
         return {}
+    from topiary import KIND_MHC_DEPENDENCE
+
+    # Fast check on unique kinds before touching individual rows: typical MHC
+    # affinity/presentation frames carry no peptide-level kinds at all.
+    peptide_level_kinds = {
+        kind for kind in df["kind"].unique()
+        if KIND_MHC_DEPENDENCE.get(kind) == "none"
+    }
+    if not peptide_level_kinds:
+        return {}
     from .candidate_epitope import stated_or_blank
-    allele_free = df["allele"].map(lambda a: not stated_or_blank(a)) if (
-        "allele" in df.columns) else True
-    peptide_level = df["kind"].map(is_peptide_level_kind)
-    if not bool((peptide_level & allele_free).any()):
+    peptide_level = df["kind"].isin(peptide_level_kinds)
+    if "allele" in df.columns:
+        allele_free = df.loc[peptide_level, "allele"].map(
+            lambda a: not stated_or_blank(a)
+        )
+        if not bool(allele_free.any()):
+            return {}
+    elif not bool(peptide_level.any()):
         return {}
     group_columns = list(group_columns or ())
     identity = _identity_columns(group_columns)

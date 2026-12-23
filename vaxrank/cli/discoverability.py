@@ -44,7 +44,7 @@ Examples:
 
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
 Other activities start with a word:
-    vaxrank data COMMAND           inspect/prune caches or export test data (dirs, status, path, prune, test-data)
+    vaxrank data COMMAND           inspect/prebake/prune caches or export test data (dirs, status, path, prebake, prune, test-data)
     vaxrank audit FILE -o OUT.json audit final constructs (whole-peptide half-life, site cleavage profiles)
     vaxrank compare RUN_A RUN_B    diff two runs (ranks, Top-K attribution, constructs)
     vaxrank mhc-status -o FILE ... build cross-species MHC/APM status & scRNA tumor nTPM

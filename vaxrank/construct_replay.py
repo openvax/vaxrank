@@ -432,6 +432,8 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
                 vaccine['antigen_allocation'].pop(key, None)
     if vaccine.get('shared_sequence_rna_policy', 'source') == 'source':
         vaccine.pop('shared_sequence_rna_policy', None)
+    if vaccine.get('min_proxy_expression_tpm') is None:
+        vaccine.pop('min_proxy_expression_tpm', None)
     # The LENS source gate was recorded as ``included_antigen_sources`` in
     # every design saved before it was renamed. Hash it under that spelling
     # so those designs keep their identity and replay offline.

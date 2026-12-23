@@ -160,9 +160,14 @@ if TYPE_CHECKING:
         resolve_purity_evidence as resolve_purity_evidence,
     )
     from .reference_proteome import (
+        DiskProteinSourceSnapshot as DiskProteinSourceSnapshot,
         clear_reference_proteome_caches as clear_reference_proteome_caches,
         ensembl_dataset_cache_identity as ensembl_dataset_cache_identity,
+        load_source_proteome_cache as load_source_proteome_cache,
+        prebake_reference_proteome as prebake_reference_proteome,
+        save_source_proteome_cache as save_source_proteome_cache,
         self_reference_matches as self_reference_matches,
+        source_proteome_cache_dir as source_proteome_cache_dir,
     )
     from .risk_ligand import (
         PROTEIN_RESOLUTION_ALL_ISOFORMS as PROTEIN_RESOLUTION_ALL_ISOFORMS,
@@ -386,6 +391,7 @@ _LAZY_EXPORTS = {
     "resolve_cta_reference_evidence": (".cta_admission", "resolve_cta_reference_evidence"),
     "cta_fragments_from_bundle": (".cta_targeting", "cta_fragments_from_bundle"),
     "self_proteome_from_bundle": (".cta_targeting", "self_proteome_from_bundle"),
+    "DiskProteinSourceSnapshot": (".reference_proteome", "DiskProteinSourceSnapshot"),
     "clear_reference_proteome_caches": (
         ".reference_proteome",
         "clear_reference_proteome_caches",
@@ -394,7 +400,11 @@ _LAZY_EXPORTS = {
         ".reference_proteome",
         "ensembl_dataset_cache_identity",
     ),
+    "load_source_proteome_cache": (".reference_proteome", "load_source_proteome_cache"),
+    "prebake_reference_proteome": (".reference_proteome", "prebake_reference_proteome"),
+    "save_source_proteome_cache": (".reference_proteome", "save_source_proteome_cache"),
     "self_reference_matches": (".reference_proteome", "self_reference_matches"),
+    "source_proteome_cache_dir": (".reference_proteome", "source_proteome_cache_dir"),
     "to_proteome": (".proteome", "to_proteome"),
     "PURITY_EVIDENCE_SCHEMA": (".purity_evidence", "PURITY_EVIDENCE_SCHEMA"),
     "ResolvedPurityEvidence": (".purity_evidence", "ResolvedPurityEvidence"),

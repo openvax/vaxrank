@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 
 import argcomplete
 
@@ -74,10 +75,42 @@ def _build_parser(prog: str = "vaxrank data") -> argparse.ArgumentParser:
     p_prune.add_argument(
         "--kmer-indexes",
         action="store_true",
-        help="Also remove cached reference-proteome k-mer index files (.pkl / .pkl.gz)",
+        help="Also remove cached reference-proteome k-mer/mmap indexes and CTA caches",
     )
     p_prune.add_argument("--yes", action="store_true", help="Actually delete selected files (default is dry-run)")
     p_prune.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
+    p_prebake = sub.add_parser(
+        "prebake",
+        help="Pre-build and persist mmap reference-proteome and CTA caches for fast cold startup",
+    )
+    p_prebake.add_argument(
+        "--genome",
+        default=None,
+        help="Reference genome name (e.g. GRCh38, GRCh37, GRCm38) or integer Ensembl release",
+    )
+    p_prebake.add_argument(
+        "--ensembl-release",
+        type=int,
+        default=None,
+        help="Explicit Ensembl release number (e.g. 93, 112); overrides --genome release",
+    )
+    p_prebake.add_argument(
+        "--species",
+        default=None,
+        help="Ensembl species name when using --ensembl-release (inferred from --genome when given, else homo_sapiens)",
+    )
+    p_prebake.add_argument(
+        "--no-cta",
+        action="store_true",
+        help="Skip pre-building the OncoRef CTA exclusion gene-ID cache",
+    )
+    p_prebake.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild cached mmap index and CTA metadata even if already present",
+    )
+    p_prebake.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     from ..testdata.download import add_cli_arguments as add_test_data_arguments
 
@@ -96,25 +129,74 @@ def _kmer_index_files(cache_dir: str | Path) -> list[dict]:
         return []
     files = []
     for entry in sorted(os.scandir(root), key=lambda e: e.name):
+        if entry.is_dir(follow_symlinks=False) and entry.name.startswith("source_proteome_v1_"):
+            _, dir_bytes, _ = _dir_stats(entry.path)
+            try:
+                st = os.lstat(entry.path)
+            except OSError:
+                continue
+            files.append(dict(
+                name=entry.name,
+                path=entry.path,
+                kind="source_proteome_mmap",
+                size_bytes=dir_bytes,
+                mtime=st.st_mtime,
+            ))
+            continue
         if not entry.is_file(follow_symlinks=False):
             continue
-        if not (entry.name.endswith(".pkl.gz") or entry.name.endswith(".pkl")):
+        if not (
+            entry.name.endswith(".pkl.gz")
+            or entry.name.endswith(".pkl")
+            or (entry.name.startswith("cta_genes_v1_") and entry.name.endswith(".json"))
+            or entry.name == "source_file_digests_v1.json"
+        ):
             continue
         try:
             st = os.lstat(entry.path)
         except OSError:
             continue
+        kind = (
+            "cta_genes_cache"
+            if entry.name.startswith("cta_genes_v1_")
+            else "source_file_digests"
+            if entry.name == "source_file_digests_v1.json"
+            else "kmer_index"
+        )
         files.append(dict(
             name=entry.name,
             path=entry.path,
+            kind=kind,
             size_bytes=st.st_size,
             mtime=st.st_mtime,
         ))
     return files
 
 
+def _resolve_prebake_genome(args):
+    from pyensembl import EnsemblRelease, genome_for_reference_name
+
+    species = args.species
+    if args.ensembl_release is not None:
+        if species is None and args.genome is not None:
+            raw = str(args.genome).strip()
+            if not raw.isdigit():
+                ref_genome = genome_for_reference_name(raw)
+                species = getattr(getattr(ref_genome, "species", None), "latin_name", None)
+        return EnsemblRelease(
+            release=int(args.ensembl_release),
+            species=species or "homo_sapiens",
+        )
+    if args.genome is not None:
+        raw = str(args.genome).strip()
+        if raw.isdigit():
+            return EnsemblRelease(release=int(raw), species=species or "homo_sapiens")
+        return genome_for_reference_name(raw)
+    raise ValueError("Specify --genome (e.g. GRCh38) or --ensembl-release (e.g. 112).")
+
+
 def run(argv: list[str] | None = None, prog: str = "vaxrank data") -> int:
-    """Execute ``vaxrank data <dirs|status|path|prune|test-data>``."""
+    """Execute ``vaxrank data <dirs|status|path|prebake|prune|test-data>``."""
     parser = _build_parser(prog=prog)
     argcomplete.autocomplete(parser)
     args = parser.parse_args(argv)
@@ -190,6 +272,35 @@ def run(argv: list[str] | None = None, prog: str = "vaxrank data") -> int:
         print(f"\nTotal: {datacache.format_bytes(total_bytes)} across {len(indexes)} index file(s).")
         return 0
 
+    if args.data_command == "prebake":
+        from ..reference_proteome import prebake_reference_proteome
+
+        try:
+            genome = _resolve_prebake_genome(args)
+        except ValueError as error:
+            parser.error(str(error))
+        summary = prebake_reference_proteome(
+            genome,
+            include_cta=not args.no_cta,
+            force=args.force,
+        )
+        if args.json:
+            print(json.dumps(summary, indent=2))
+            return 0
+        print(f"Prebaked source proteome cache: {summary['source_proteome_dir']}")
+        print(
+            f"  Entries: {summary['n_entries']:,} proteins "
+            f"({datacache.format_bytes(summary['haystack_bytes'])} haystack, "
+            f"{datacache.format_bytes(summary['total_bytes'])} on disk)"
+        )
+        if summary["cta_cache_path"]:
+            print(
+                f"  CTA cache: {summary['cta_cache_path']} "
+                f"({summary['cta_gene_count']} genes)"
+            )
+        print(f"  Elapsed: {summary['elapsed_seconds']:.2f}s")
+        return 0
+
     if args.data_command == "prune":
         store_results = prune_root(loc.path, keep=args.keep, apply=args.yes)
         removed_bundles = sum(r["removed_count"] for r in store_results)
@@ -203,7 +314,10 @@ def run(argv: list[str] | None = None, prog: str = "vaxrank data") -> int:
                 kmer_removed.append(item["path"])
                 if args.yes:
                     try:
-                        os.unlink(item["path"])
+                        if os.path.isdir(item["path"]):
+                            shutil.rmtree(item["path"])
+                        else:
+                            os.unlink(item["path"])
                     except FileNotFoundError:
                         pass
 

@@ -39,7 +39,10 @@ vaxrank --vcf somatic.vcf --genome 115 --bam tumor.bam \
 For direct variant inputs, supplying patient TPM enables
 `--reference-fallback always` by default. Measured alternate RNA support
 takes precedence. A fallback sequence with zero alternate reads uses
-patient gene TPM while the recorded read count stays zero. Use
+patient gene TPM while the recorded read count stays zero; under default
+multiplicative expression scoring, zero-read DNA-only loci at `0.0` TPM
+are skipped before MHC prediction (pass `--min-proxy-expression-tpm 0`
+to retain them, or a positive floor such as `1.0`). Use
 `--reference-fallback rna_alt` to require measured alternate support for
 fallback. An explicit `never` conflicts with the patient fallback table.
 

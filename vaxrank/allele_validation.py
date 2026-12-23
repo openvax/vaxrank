@@ -88,18 +88,79 @@ def validate_peptide_alleles(peptide, location, *, kind_support=None):
         )
 
 
+def _hashable_validation_token(value):
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        return None if value != value else value
+    return None
+
+
 def validate_prediction_frame(frame, location, *, kind_support=None):
     """Validate normalized predictor output, preserving its row provenance."""
-    for row_number, (_, row) in enumerate(frame.iterrows(), start=2):
-        validate_prediction_allele(
-            row.get("kind"),
-            row.get("allele"),
-            f"{location}, normalized row {row_number}, "
-            f"variant {cells.text(row.get('variant'))!r}, peptide {row.get('peptide')!r}",
-            predictor_name=row.get("prediction_method_name"),
-            kind_support=kind_support,
-            mhc_dependence=row.get("source_prediction_mhc_dependence") or row.get("mhc_dependence"),
+    n_rows = len(frame)
+    if n_rows == 0:
+        return
+    cols = frame.columns
+    kinds = frame["kind"].tolist() if "kind" in cols else [None] * n_rows
+    alleles = frame["allele"].tolist() if "allele" in cols else [None] * n_rows
+    methods = (
+        frame["prediction_method_name"].tolist()
+        if "prediction_method_name" in cols
+        else [None] * n_rows
+    )
+    src_deps = (
+        frame["source_prediction_mhc_dependence"].tolist()
+        if "source_prediction_mhc_dependence" in cols
+        else None
+    )
+    raw_deps = (
+        frame["mhc_dependence"].tolist()
+        if "mhc_dependence" in cols
+        else None
+    )
+    variants = frame["variant"].tolist() if "variant" in cols else None
+    peptides = frame["peptide"].tolist() if "peptide" in cols else None
+
+    validated_keys: set[tuple] = set()
+    for idx in range(n_rows):
+        kind = kinds[idx]
+        allele = alleles[idx]
+        method = methods[idx]
+        dep = (src_deps[idx] if src_deps is not None else None) or (
+            raw_deps[idx] if raw_deps is not None else None
         )
+        raw_key = (kind, allele, method, dep)
+        try:
+            if raw_key in validated_keys:
+                continue
+        except TypeError:
+            cache_key = None
+        else:
+            cache_key = (
+                _hashable_validation_token(kind),
+                _hashable_validation_token(allele),
+                _hashable_validation_token(method),
+                _hashable_validation_token(dep),
+            )
+            if cache_key in validated_keys:
+                continue
+        row_number = idx + 2
+        variant = variants[idx] if variants is not None else None
+        peptide = peptides[idx] if peptides is not None else None
+        validate_prediction_allele(
+            kind,
+            allele,
+            f"{location}, normalized row {row_number}, "
+            f"variant {cells.text(variant)!r}, peptide {peptide!r}",
+            predictor_name=method,
+            kind_support=kind_support,
+            mhc_dependence=dep,
+        )
+        if cache_key is not None:
+            validated_keys.add(cache_key)
+            if raw_key == cache_key:
+                validated_keys.add(raw_key)
 
 
 def validate_allele_arguments(args):

@@ -137,15 +137,15 @@ def test_concurrent_readers_and_writers_see_consistent_index(tmp_path):
 
     def worker(_):
         clear_reference_proteome_caches()
-        with patch("vaxrank.reference_proteome.get_cache_dir", return_value=str(tmp_path)):
-            idx = load_kmer_set_index(genome, 8, 9)
-            assert "ACDEFGHI" in idx
-            assert "SIINFEKL" in idx
-            assert "WWWWWWWW" not in idx
-            return idx
+        idx = load_kmer_set_index(genome, 8, 9)
+        assert "ACDEFGHI" in idx
+        assert "SIINFEKL" in idx
+        assert "WWWWWWWW" not in idx
+        return idx
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(worker, range(6)))
+    with patch("vaxrank.reference_proteome.get_cache_dir", return_value=str(tmp_path)):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(worker, range(6)))
     assert all(r == results[0] for r in results)
     # No lingering .part temp files left behind
     assert list(tmp_path.glob("*.part")) == []

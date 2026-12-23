@@ -515,7 +515,7 @@ _ARG_GROUPS = (
         'vcf', 'bam', 'normal_bam', 'normal_cram_reference', 'sample_manifest', 'fusions', 'min_fusion_reads', 'fusion_padding',
         'external_input', 'input_manifest', 'input_isovar', 'input_antigens',
         'external_policy', 'external_prediction_prefix', 'external_peptide_only',
-        'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_flank_aa',
+        'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_proxy_expression_tpm', 'min_flank_aa',
         'ensembl_release', 'genome', 'tumor_sample_name',
         'input_json_file', 'selection_overrides',
     )),

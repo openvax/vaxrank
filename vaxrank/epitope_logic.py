@@ -278,12 +278,16 @@ class ScoredPredictionFrame:
     predictions_df: Any
     allele_attributions: Mapping[Any, Any]
     score_series: Any
-    reference_proteome: ReferenceProteome
-    non_cta_reference_proteome: ReferenceProteome
+    reference_proteome: Optional[ReferenceProteome]
+    non_cta_reference_proteome: Optional[ReferenceProteome]
     antigen_self_matches: Mapping[str, Any]
     min_peptide_length: int
     wt_peptides: dict[str, str]
     valid_wt_peptides: dict[str, str]
+    occurs_in_reference_map: Optional[Mapping[str, bool]] = None
+    occurs_in_non_cta_reference_map: Optional[Mapping[str, bool]] = None
+    total_prediction_rows: Optional[int] = None
+    prefiltered_low_scoring_rows: int = 0
 
 
 def resolve_topiary_predictor(mhc_predictor) -> TopiaryPredictor:
@@ -319,6 +323,196 @@ def resolve_antigen_and_source_name(
     return antigen, source_name
 
 
+def _filter_frame_by_min_score(
+    predictions_df,
+    score_series,
+    min_score: float,
+) -> tuple[Any, int, int]:
+    """Filter rows below ``min_score`` while retaining allele-free companions of surviving occurrences."""
+    total_rows = len(predictions_df)
+    if total_rows == 0:
+        return predictions_df, 0, 0
+    score_map = score_series.to_dict()
+    src_col = predictions_df["source_sequence_name"].tolist()
+    pep_col = predictions_df["peptide"].tolist()
+    off_col = predictions_df["peptide_offset"].tolist()
+    allele_col = predictions_df["allele"].tolist()
+    surviving_occurrences: set[tuple[Any, Any, Any]] = set()
+    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
+        raw_score = score_map.get((src, pep, off, allele))
+        if raw_score is not None and float(raw_score) >= min_score:
+            surviving_occurrences.add((src, pep, off))
+    keep_mask: list[bool] = []
+    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
+        raw_score = score_map.get((src, pep, off, allele))
+        if raw_score is None:
+            keep_mask.append(False)
+            continue
+        if float(raw_score) >= min_score:
+            keep_mask.append(True)
+        elif not allele and (src, pep, off) in surviving_occurrences:
+            keep_mask.append(True)
+        else:
+            keep_mask.append(False)
+    n_kept = sum(keep_mask)
+    dropped = total_rows - n_kept
+    if n_kept == 0:
+        return predictions_df.iloc[0:0], total_rows, dropped
+    if n_kept < total_rows:
+        return predictions_df.loc[keep_mask], total_rows, dropped
+    return predictions_df, total_rows, 0
+
+
+def _resolve_reference_membership(
+    surviving_unique_peptides: tuple[str, ...],
+    antigen: VaccineAntigen,
+    genome: Optional[Genome],
+    *,
+    min_peptide_length: int,
+    max_peptide_length: int,
+    germline_kwargs: dict[str, Any],
+    precomputed_self_matches: Optional[Mapping[str, Any]] = None,
+) -> tuple[
+    Mapping[str, Any],
+    Optional[ReferenceProteome],
+    Optional[ReferenceProteome],
+    Optional[dict[str, bool]],
+    Optional[dict[str, bool]],
+]:
+    """Resolve exact-self provenance and full/non-CTA membership flags in one proteome pass."""
+    if precomputed_self_matches is not None:
+        antigen_self_matches = {
+            pep: precomputed_self_matches[pep]
+            for pep in surviving_unique_peptides
+        }
+    else:
+        antigen_self_matches = self_reference_matches(
+            surviving_unique_peptides,
+            antigen,
+            genome,
+            **germline_kwargs,
+        )
+
+    from . import reference_proteome as _ref_mod
+
+    can_derive_ref_flags = (
+        genome is not None
+        and not antigen.self_reference_excluded_gene_ids
+        and ReferenceProteome is _DEFAULT_REFERENCE_PROTEOME
+        and _ref_mod.load_kmer_set_index is _ref_mod._DEFAULT_LOAD_KMER_SET_INDEX
+        and _ref_mod.extract_kmers is _ref_mod._DEFAULT_EXTRACT_KMERS
+        and all(
+            m.source_provenance_complete for m in antigen_self_matches.values()
+        )
+    )
+    if can_derive_ref_flags:
+        occurs_in_reference_map = {
+            pep: antigen_self_matches[pep].occurs
+            for pep in surviving_unique_peptides
+        }
+        if not any(occurs_in_reference_map.values()):
+            return (
+                antigen_self_matches,
+                None,
+                None,
+                occurs_in_reference_map,
+                dict(occurs_in_reference_map),
+            )
+        from .identifiers import normalize_ensembl_gene_id
+        from .input_scope import InputScope, resolve_host_scope
+
+        if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
+            cta_gene_ids = _ref_mod.cta_source_gene_ids_for_genome(genome)
+            occurs_in_non_cta_reference_map = {
+                pep: any(
+                    normalize_ensembl_gene_id(src.gene_id) not in cta_gene_ids
+                    for src in antigen_self_matches[pep].sources
+                )
+                if occurs_in_reference_map[pep]
+                else False
+                for pep in surviving_unique_peptides
+            }
+        else:
+            occurs_in_non_cta_reference_map = dict(occurs_in_reference_map)
+        return (
+            antigen_self_matches,
+            None,
+            None,
+            occurs_in_reference_map,
+            occurs_in_non_cta_reference_map,
+        )
+
+    reference_proteome = ReferenceProteome(
+        genome,
+        min_kmer_length=min_peptide_length,
+        max_kmer_length=max_peptide_length,
+        **germline_kwargs,
+    )
+    from .input_scope import InputScope, resolve_host_scope
+
+    if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
+        non_cta_reference_proteome = ReferenceProteome.from_genome(
+            genome,
+            exclude_cta_genes=True,
+            min_kmer_length=min_peptide_length,
+            max_kmer_length=max_peptide_length,
+            **germline_kwargs,
+        )
+    else:
+        logger.info(
+            "Human CTA exclusions do not apply to this host; "
+            "retaining the full reference for the non-CTA comparison."
+        )
+        non_cta_reference_proteome = reference_proteome
+    return (
+        antigen_self_matches,
+        reference_proteome,
+        non_cta_reference_proteome,
+        None,
+        None,
+    )
+
+
+def _collect_wt_comparators(
+    predictions_df,
+    *,
+    antigen: VaccineAntigen,
+    protein_fragment: Optional[MutantProteinFragment],
+    comparison_reference: str,
+    min_peptide_length: int,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Collect position-aligned WT comparators for surviving target-overlapping peptides."""
+    from .antigen_origin import has_variant
+
+    wt_peptides: dict[str, str] = {}
+    if (
+        comparison_reference == "annotation_reference"
+        and protein_fragment is not None
+        and has_variant(antigen)
+    ):
+        for peptide, peptide_start_offset, peptide_length in zip(
+            predictions_df["peptide"].tolist(),
+            predictions_df["peptide_offset"].tolist(),
+            predictions_df["peptide_length"].tolist(),
+        ):
+            if peptide in wt_peptides:
+                continue
+            peptide_end_offset = peptide_start_offset + peptide_length
+            if antigen.interval_is_targetable(peptide_start_offset, peptide_end_offset):
+                wt_peptide = protein_fragment.wildtype_peptide_at(
+                    peptide_start_offset, peptide_length
+                )
+                if wt_peptide is not None:
+                    wt_peptides[peptide] = wt_peptide
+
+    valid_wt_peptides = {
+        mutant_pep: wt_pep
+        for mutant_pep, wt_pep in wt_peptides.items()
+        if len(wt_pep) >= min_peptide_length
+    }
+    return wt_peptides, valid_wt_peptides
+
+
 def score_prediction_frame(
     predictions_df,
     *,
@@ -333,7 +527,7 @@ def score_prediction_frame(
     germline_variants=None,
 ) -> Optional[ScoredPredictionFrame]:
     """Validate, attribute, filter, score, and collect WT comparators for one source frame."""
-    from .antigen_origin import has_variant, source_class as antigen_source_class
+    from .antigen_origin import source_class as antigen_source_class
 
     source_class = antigen_source_class(antigen)
 
@@ -361,11 +555,8 @@ def score_prediction_frame(
     if annotate is not None:
         annotate(predictions_df)
 
-    # ``default_methods`` / ``default_versions`` (per-kind canonical defaults
-    # for unqualified DSL refs) are required when multi-predictor or
-    # multi-version data is in play — without them, ``affinity.value`` is
-    # ambiguous and topiary raises.
     from .epitope_dsl import (
+        effective_kind_support,
         resolve_default_methods,
         resolve_default_versions,
         validate_default_methods,
@@ -374,46 +565,29 @@ def score_prediction_frame(
     validate_default_methods(epitope_config, predictions_df)
     default_methods = resolve_default_methods(epitope_config, predictions_df) or None
     default_versions = resolve_default_versions(epitope_config, predictions_df) or None
-
-    # Apply the configured filter (default: affinity or percentile-rank cutoff)
-    # so that rows dropped by the filter are never scored or WT-predicted.
-    # ``kind_support`` is per-(model, kind) MHC context — which kinds are
-    # allele-dependent, and for which class. topiary's DSL uses it to guard
-    # mhc_dependence, and without it those guards resolve by scanning rows,
-    # which is a guess. We are holding the predictor that knows the answer,
-    # so forward it rather than making topiary infer it (openvax/topiary#178).
-    from .epitope_dsl import effective_kind_support
     kind_support = effective_kind_support(
         predictions_df, getattr(topiary_predictor, "kind_support", None)
     )
 
-    # Attribute peptide-level evidence to alleles before filtering, so the
-    # policy ranks on the evidence the predictor produced rather than on
-    # whatever survived a cutoff. This is the same call the external report
-    # path makes: the two share a topiary frame, which is why attribution
-    # lives at the frame layer rather than on CandidateEpitope, where it
-    # applied to LENS runs and silently did nothing here (#349).
-    #
-    # A predictor can return partial coverage. Use its configured panel
-    # even when a particular peptide has fewer allele-specific results.
     genotype = tuple(sorted({
         parse_prediction_allele(allele)
         for model in getattr(topiary_predictor, "models", ()) or ()
         for allele in getattr(model, "alleles", ()) or () if allele
     }))
     policy = epitope_config.allele_policy
+    group_cols = prediction_group_columns(predictions_df)
     allele_attributions = attribute_frame(
         predictions_df,
         policy,
         genotype=genotype,
         default_methods=default_methods,
-        group_columns=prediction_group_columns(predictions_df),
+        group_columns=group_cols,
     )
     predictions_df = apply_attribution(
         predictions_df,
         allele_attributions,
         policy,
-        group_columns=prediction_group_columns(predictions_df),
+        group_columns=group_cols,
     )
     if predictions_df.empty:
         return None
@@ -427,7 +601,7 @@ def score_prediction_frame(
         predictions_df = apply_filter(
             predictions_df,
             filter_node,
-            group_keys=prediction_group_columns(predictions_df),
+            group_keys=group_cols,
             default_methods=default_methods,
             default_versions=default_versions,
             kind_support=kind_support,
@@ -435,62 +609,27 @@ def score_prediction_frame(
         if predictions_df.empty:
             return None
 
-    # Index only peptide lengths that survived prediction and filtering.
-    # The legacy constructor default spans 8-15 aa; loading that full range
-    # for an ordinary 9-mer MHC-I run can consume more than 10 GB even though
-    # no other lengths are queried.
+    # Preserve pre-threshold peptide length floor so WT comparator length
+    # checks match the full predictor panel even after score pre-filtering.
     peptide_lengths = tuple(
-        sorted({len(str(peptide)) for peptide in predictions_df["peptide"]})
+        sorted({len(str(peptide)) for peptide in predictions_df["peptide"].tolist()})
     )
     min_peptide_length = peptide_lengths[0]
     max_peptide_length = peptide_lengths[-1]
-    germline_kwargs = (
-        {"germline_variants": germline_variants}
-        if germline_variants is not None
-        else {}
-    )
-    reference_proteome = ReferenceProteome(
-        genome,
-        min_kmer_length=min_peptide_length,
-        max_kmer_length=max_peptide_length,
-        **germline_kwargs,
-    )
-    from .input_scope import InputScope, resolve_host_scope
 
-    if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
-        non_cta_reference_proteome = ReferenceProteome.from_genome(
-            genome,
-            exclude_cta_genes=True,
-            min_kmer_length=min_peptide_length,
-            max_kmer_length=max_peptide_length,
-            **germline_kwargs,
-        )
-    else:
-        logger.info(
-            "Human CTA exclusions do not apply to this host; "
-            "retaining the full reference for the non-CTA comparison."
-        )
-        non_cta_reference_proteome = reference_proteome
-
-    antigen_self_matches = self_reference_matches(
-        predictions_df["peptide"],
-        antigen,
-        genome,
-        **germline_kwargs,
-    )
-
-    # Evaluate the score expression once; indexed by
-    # (source_sequence_name, peptide, peptide_offset, allele) group tuple.
+    # Evaluate the score expression BEFORE self-proteome and WT comparator
+    # lookups so non-binders below min_epitope_score never incur proteome
+    # queries or WT MHC predictions.
     if epitope_config.ms_evidence is not None:
         from .ms_evidence import score_frame
 
         score_series = score_frame(
             predictions_df,
             epitope_config,
-            group_keys=prediction_group_columns(predictions_df),
+            group_keys=group_cols,
             kind_support=kind_support,
-            default_methods=resolve_default_methods(epitope_config, predictions_df),
-            default_versions=resolve_default_versions(epitope_config, predictions_df),
+            default_methods=default_methods or {},
+            default_versions=default_versions or {},
         )
         if policy_evaluations is not None and "policy_evaluation" in score_series.attrs:
             policy_evaluations.append(score_series.attrs["policy_evaluation"])
@@ -500,10 +639,10 @@ def score_prediction_frame(
         score_series = evaluate_frame(
             predictions_df,
             epitope_config,
-            group_keys=prediction_group_columns(predictions_df),
+            group_keys=group_cols,
             kind_support=kind_support,
-            default_methods=resolve_default_methods(epitope_config, predictions_df),
-            default_versions=resolve_default_versions(epitope_config, predictions_df),
+            default_methods=default_methods or {},
+            default_versions=default_versions or {},
         )
         if policy_evaluations is not None:
             policy_evaluations.append(score_series.attrs["policy_evaluation"])
@@ -511,45 +650,59 @@ def score_prediction_frame(
         score_node = build_score_node(epitope_config)
         score_ctx = EvalContext(
             predictions_df,
-            group_keys=prediction_group_columns(predictions_df),
+            group_keys=group_cols,
             default_methods=default_methods,
             kind_support=kind_support,
         )
         score_series = score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
 
-    # Compute WT epitopes for peptides that overlap the mutation
-    wt_peptides: dict[str, str] = {}
-    if (
-        epitope_config.comparison_reference == "annotation_reference"
-        and protein_fragment is not None
-        and has_variant(antigen)
-    ):
-        for peptide, peptide_start_offset, peptide_length in zip(
-            predictions_df["peptide"],
-            predictions_df["peptide_offset"],
-            predictions_df["peptide_length"],
-        ):
-            if peptide in wt_peptides:
-                continue
-            peptide_end_offset = peptide_start_offset + peptide_length
-            if antigen.interval_is_targetable(peptide_start_offset, peptide_end_offset):
-                # Only records a comparator the reference actually supports at
-                # these positions. An indel shifts downstream reference
-                # coordinates, so slicing at the mutant's own offsets used to
-                # yield an unrelated reference peptide and label it wild type.
-                # None means no length-matched comparator exists; the mutant
-                # peptide then simply carries no WT entry.
-                wt_peptide = protein_fragment.wildtype_peptide_at(
-                    peptide_start_offset, peptide_length
-                )
-                if wt_peptide is not None:
-                    wt_peptides[peptide] = wt_peptide
+    total_prediction_rows = len(predictions_df)
+    prefiltered_low_scoring_rows = 0
+    enforce_min_score = (
+        epitope_config.selection_policy is None
+        and epitope_config.ms_evidence is None
+    )
+    if enforce_min_score and total_prediction_rows > 0:
+        predictions_df, total_prediction_rows, prefiltered_low_scoring_rows = (
+            _filter_frame_by_min_score(
+                predictions_df, score_series, epitope_config.min_epitope_score
+            )
+        )
+        if predictions_df.empty:
+            logger.info(
+                "%d total peptides: 0 occur in reference, %d failed score threshold",
+                total_prediction_rows,
+                prefiltered_low_scoring_rows,
+            )
+            return None
 
-    valid_wt_peptides = {
-        mutant_pep: wt_pep
-        for mutant_pep, wt_pep in wt_peptides.items()
-        if len(wt_pep) >= min_peptide_length
-    }
+    germline_kwargs = (
+        {"germline_variants": germline_variants}
+        if germline_variants is not None
+        else {}
+    )
+    surviving_unique_peptides = tuple(dict.fromkeys(predictions_df["peptide"].tolist()))
+    (
+        antigen_self_matches,
+        reference_proteome,
+        non_cta_reference_proteome,
+        occurs_in_reference_map,
+        occurs_in_non_cta_reference_map,
+    ) = _resolve_reference_membership(
+        surviving_unique_peptides,
+        antigen,
+        genome,
+        min_peptide_length=min_peptide_length,
+        max_peptide_length=max_peptide_length,
+        germline_kwargs=germline_kwargs,
+    )
+    wt_peptides, valid_wt_peptides = _collect_wt_comparators(
+        predictions_df,
+        antigen=antigen,
+        protein_fragment=protein_fragment,
+        comparison_reference=epitope_config.comparison_reference,
+        min_peptide_length=min_peptide_length,
+    )
     return ScoredPredictionFrame(
         antigen=antigen,
         source_name=source_name,
@@ -564,6 +717,10 @@ def score_prediction_frame(
         min_peptide_length=min_peptide_length,
         wt_peptides=wt_peptides,
         valid_wt_peptides=valid_wt_peptides,
+        occurs_in_reference_map=occurs_in_reference_map,
+        occurs_in_non_cta_reference_map=occurs_in_non_cta_reference_map,
+        total_prediction_rows=total_prediction_rows,
+        prefiltered_low_scoring_rows=prefiltered_low_scoring_rows,
     )
 
 
@@ -705,20 +862,32 @@ def assemble_candidate_epitopes(
 
     # Deduplicate proteome membership lookups per unique peptide instead of per (allele, predictor) row.
     unique_peptides = dict.fromkeys(pep_col)
-    occurs_in_ref_map = {
-        pep: scored.reference_proteome.contains(pep) for pep in unique_peptides
-    }
-    occurs_in_non_cta_map = {
-        pep: scored.non_cta_reference_proteome.contains(pep) for pep in unique_peptides
-    }
+    if scored.occurs_in_reference_map is not None:
+        occurs_in_ref_map = scored.occurs_in_reference_map
+    else:
+        assert scored.reference_proteome is not None
+        occurs_in_ref_map = {
+            pep: scored.reference_proteome.contains(pep) for pep in unique_peptides
+        }
+    if scored.occurs_in_non_cta_reference_map is not None:
+        occurs_in_non_cta_map = scored.occurs_in_non_cta_reference_map
+    else:
+        assert scored.non_cta_reference_proteome is not None
+        occurs_in_non_cta_map = {
+            pep: scored.non_cta_reference_proteome.contains(pep) for pep in unique_peptides
+        }
     has_var = has_variant(antigen)
     logged_missing_wt: set[str] = set()
 
     rows = []
     peptide_evidence: dict[tuple[Any, ...], Any] = {}
-    num_total = n_rows
+    num_total = (
+        scored.total_prediction_rows
+        if scored.total_prediction_rows is not None
+        else n_rows
+    )
     num_occurs_in_reference = 0
-    num_low_scoring = 0
+    num_low_scoring = scored.prefiltered_low_scoring_rows
     for (
         src,
         peptide,
@@ -1173,11 +1342,6 @@ def predict_epitopes_batch(
             for req, antigen, _source_name in resolved_items
         ]
 
-    grouped_frames: dict[str, Any] = {}
-    if not batch_df.empty:
-        for batch_key, grp in batch_df.groupby("source_sequence_name", sort=False):
-            grouped_frames[str(batch_key)] = grp
-
     shared_annotate = annotate
     if epitope_config.ms_evidence is not None and shared_annotate is None:
         from .ms_lookup import MSLookup
@@ -1186,33 +1350,271 @@ def predict_epitopes_batch(
 
     scored_items: list[Optional[ScoredPredictionFrame]] = []
     unique_wt_peptides: dict[str, str] = {}
-    for (req, antigen, source_name), batch_key in zip(resolved_items, request_batch_keys):
-        grp = grouped_frames.get(batch_key)
-        if grp is None:
-            if epitope_config.ms_evidence is None:
-                scored_items.append(None)
-                continue
-            item_df = batch_df.iloc[0:0].copy()
-        else:
-            item_df = grp.copy()
-            item_df["source_sequence_name"] = source_name
 
-        scored = score_prediction_frame(
-            item_df,
-            topiary_predictor=topiary_predictor,
-            antigen=antigen,
-            source_name=source_name,
-            epitope_config=epitope_config,
-            protein_fragment=req.protein_fragment,
-            genome=req.genome,
-            policy_evaluations=policy_evaluations,
-            annotate=shared_annotate,
-            germline_variants=req.germline_variants,
+    use_vectorized_batch_scoring = (
+        not batch_df.empty
+        and epitope_config.selection_policy is None
+        and epitope_config.ms_evidence is None
+        and shared_annotate is None
+        and score_prediction_frame is _DEFAULT_SCORE_PREDICTION_FRAME
+    )
+    if use_vectorized_batch_scoring:
+        import pandas as pd
+        from .allele_validation import parse_prediction_allele, validate_prediction_frame
+        from .antigen_origin import source_class as antigen_source_class
+        from .epitope_dsl import (
+            effective_kind_support,
+            resolve_default_methods,
+            resolve_default_versions,
+            validate_default_methods,
         )
-        scored_items.append(scored)
-        if scored is not None:
-            for wt_pep in scored.valid_wt_peptides.values():
-                unique_wt_peptides[wt_pep] = wt_pep
+
+        validate_prediction_frame(
+            batch_df,
+            "MHC batch output",
+            kind_support=getattr(topiary_predictor, "kind_support", None),
+        )
+        validate_default_methods(epitope_config, batch_df)
+        default_methods = resolve_default_methods(epitope_config, batch_df) or None
+        default_versions = resolve_default_versions(epitope_config, batch_df) or None
+        kind_support = effective_kind_support(
+            batch_df, getattr(topiary_predictor, "kind_support", None)
+        )
+        genotype = tuple(sorted({
+            parse_prediction_allele(allele)
+            for model in getattr(topiary_predictor, "models", ()) or ()
+            for allele in getattr(model, "alleles", ()) or () if allele
+        }))
+        policy = epitope_config.allele_policy
+        group_cols = prediction_group_columns(batch_df)
+        batch_attributions = attribute_frame(
+            batch_df,
+            policy,
+            genotype=genotype,
+            default_methods=default_methods,
+            group_columns=group_cols,
+        )
+        batch_df = apply_attribution(
+            batch_df,
+            batch_attributions,
+            policy,
+            group_columns=group_cols,
+        )
+        filter_node = build_filter_node(epitope_config)
+        if filter_node is not None and not batch_df.empty:
+            batch_df = apply_filter(
+                batch_df,
+                filter_node,
+                group_keys=group_cols,
+                default_methods=default_methods,
+                default_versions=default_versions,
+                kind_support=kind_support,
+            )
+
+        if batch_df.empty:
+            scored_items = [None] * len(resolved_items)
+        else:
+            # Record per-batch-key pre-threshold counts and length bounds before dropping non-binders.
+            key_total_rows: dict[str, int] = {}
+            key_min_len: dict[str, int] = {}
+            key_max_len: dict[str, int] = {}
+            for bk, pep in zip(
+                batch_df["source_sequence_name"].tolist(),
+                batch_df["peptide"].tolist(),
+            ):
+                bk_str = str(bk)
+                plen = len(str(pep))
+                key_total_rows[bk_str] = key_total_rows.get(bk_str, 0) + 1
+                prev_min = key_min_len.get(bk_str)
+                if prev_min is None or plen < prev_min:
+                    key_min_len[bk_str] = plen
+                prev_max = key_max_len.get(bk_str)
+                if prev_max is None or plen > prev_max:
+                    key_max_len[bk_str] = plen
+
+            score_node = build_score_node(epitope_config)
+            score_ctx = EvalContext(
+                batch_df,
+                group_keys=group_cols,
+                default_methods=default_methods,
+                kind_support=kind_support,
+            )
+            batch_score_series = (
+                score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
+            )
+            surviving_df, _tot, _drop = _filter_frame_by_min_score(
+                batch_df, batch_score_series, epitope_config.min_epitope_score
+            )
+            grouped_surviving: dict[str, Any] = {}
+            if not surviving_df.empty:
+                for bk, grp in surviving_df.groupby("source_sequence_name", sort=False):
+                    grouped_surviving[str(bk)] = grp
+
+            batch_score_map = batch_score_series.to_dict()
+            # Group surviving unique peptides by (genome_id, germline_id, excluded_genes, kind)
+            # so self_reference_matches runs once per distinct self-reference context.
+            self_match_groups: dict[tuple[Any, ...], tuple[Any, Any, VaccineAntigen, dict[str, None]]] = {}
+            for (req, antigen, _source_name), batch_key in zip(resolved_items, request_batch_keys):
+                grp = grouped_surviving.get(batch_key)
+                if grp is None:
+                    continue
+                gkey = (
+                    id(req.genome),
+                    id(req.germline_variants),
+                    antigen.kind,
+                    antigen.self_reference_excluded_gene_ids,
+                )
+                entry = self_match_groups.get(gkey)
+                if entry is None:
+                    entry = (req.genome, req.germline_variants, antigen, {})
+                    self_match_groups[gkey] = entry
+                for pep in grp["peptide"].tolist():
+                    entry[3][pep] = None
+
+            self_match_answers: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+            for gkey, (g_obj, germ_obj, rep_antigen, pep_dict) in self_match_groups.items():
+                gk = {"germline_variants": germ_obj} if germ_obj is not None else {}
+                self_match_answers[gkey] = self_reference_matches(
+                    tuple(pep_dict.keys()),
+                    rep_antigen,
+                    g_obj,
+                    **gk,
+                )
+
+            attrs_by_key: dict[str, dict[tuple[Any, ...], Any]] = {}
+            for attr_key, attr_val in batch_attributions.items():
+                bk_str = str(attr_key[0])
+                attrs_by_key.setdefault(bk_str, {})[attr_key[1:]] = attr_val
+
+            for (req, antigen, source_name), batch_key in zip(resolved_items, request_batch_keys):
+                grp = grouped_surviving.get(batch_key)
+                total_rows_for_key = key_total_rows.get(batch_key, 0)
+                if grp is None:
+                    if total_rows_for_key > 0:
+                        logger.info(
+                            "%d total peptides: 0 occur in reference, %d failed score threshold",
+                            total_rows_for_key,
+                            total_rows_for_key,
+                        )
+                    scored_items.append(None)
+                    continue
+
+                item_df = grp.copy()
+                item_df["source_sequence_name"] = source_name
+                n_kept = len(item_df)
+                prefiltered_dropped = max(0, total_rows_for_key - n_kept)
+
+                # Re-key score_series & allele_attributions from batch_key -> source_name
+                item_score_dict = {}
+                for pep, off, al in zip(
+                    item_df["peptide"].tolist(),
+                    item_df["peptide_offset"].tolist(),
+                    item_df["allele"].tolist(),
+                ):
+                    raw_s = batch_score_map.get((batch_key, pep, off, al))
+                    if raw_s is not None:
+                        item_score_dict[(source_name, pep, off, al)] = raw_s
+                item_score_series = pd.Series(item_score_dict, dtype=float)
+                raw_attrs = attrs_by_key.get(batch_key)
+                item_attributions = (
+                    {(source_name, *rest): val for rest, val in raw_attrs.items()}
+                    if raw_attrs
+                    else {}
+                )
+
+                min_peptide_length = key_min_len[batch_key]
+                max_peptide_length = key_max_len[batch_key]
+                germline_kwargs = (
+                    {"germline_variants": req.germline_variants}
+                    if req.germline_variants is not None
+                    else {}
+                )
+                surviving_unique_peptides = tuple(
+                    dict.fromkeys(item_df["peptide"].tolist())
+                )
+                gkey = (
+                    id(req.genome),
+                    id(req.germline_variants),
+                    antigen.kind,
+                    antigen.self_reference_excluded_gene_ids,
+                )
+                (
+                    antigen_self_matches,
+                    reference_proteome,
+                    non_cta_reference_proteome,
+                    occurs_in_reference_map,
+                    occurs_in_non_cta_reference_map,
+                ) = _resolve_reference_membership(
+                    surviving_unique_peptides,
+                    antigen,
+                    req.genome,
+                    min_peptide_length=min_peptide_length,
+                    max_peptide_length=max_peptide_length,
+                    germline_kwargs=germline_kwargs,
+                    precomputed_self_matches=self_match_answers[gkey],
+                )
+                wt_peptides, valid_wt_peptides = _collect_wt_comparators(
+                    item_df,
+                    antigen=antigen,
+                    protein_fragment=req.protein_fragment,
+                    comparison_reference=epitope_config.comparison_reference,
+                    min_peptide_length=min_peptide_length,
+                )
+                scored = ScoredPredictionFrame(
+                    antigen=antigen,
+                    source_name=source_name,
+                    source_class=antigen_source_class(antigen),
+                    protein_fragment=req.protein_fragment,
+                    predictions_df=item_df,
+                    allele_attributions=item_attributions,
+                    score_series=item_score_series,
+                    reference_proteome=reference_proteome,
+                    non_cta_reference_proteome=non_cta_reference_proteome,
+                    antigen_self_matches=antigen_self_matches,
+                    min_peptide_length=min_peptide_length,
+                    wt_peptides=wt_peptides,
+                    valid_wt_peptides=valid_wt_peptides,
+                    occurs_in_reference_map=occurs_in_reference_map,
+                    occurs_in_non_cta_reference_map=occurs_in_non_cta_reference_map,
+                    total_prediction_rows=total_rows_for_key,
+                    prefiltered_low_scoring_rows=prefiltered_dropped,
+                )
+                scored_items.append(scored)
+                for wt_pep in valid_wt_peptides.values():
+                    unique_wt_peptides[wt_pep] = wt_pep
+    else:
+        grouped_frames: dict[str, Any] = {}
+        if not batch_df.empty:
+            for batch_key, grp in batch_df.groupby("source_sequence_name", sort=False):
+                grouped_frames[str(batch_key)] = grp
+
+        for (req, antigen, source_name), batch_key in zip(resolved_items, request_batch_keys):
+            grp = grouped_frames.get(batch_key)
+            if grp is None:
+                if epitope_config.ms_evidence is None:
+                    scored_items.append(None)
+                    continue
+                item_df = batch_df.iloc[0:0].copy()
+            else:
+                item_df = grp.copy()
+                item_df["source_sequence_name"] = source_name
+
+            scored = score_prediction_frame(
+                item_df,
+                topiary_predictor=topiary_predictor,
+                antigen=antigen,
+                source_name=source_name,
+                epitope_config=epitope_config,
+                protein_fragment=req.protein_fragment,
+                genome=req.genome,
+                policy_evaluations=policy_evaluations,
+                annotate=shared_annotate,
+                germline_variants=req.germline_variants,
+            )
+            scored_items.append(scored)
+            if scored is not None:
+                for wt_pep in scored.valid_wt_peptides.values():
+                    unique_wt_peptides[wt_pep] = wt_pep
 
     wt_rows_by_wt_seq: Optional[dict[str, list[tuple[tuple[str, str, str, str], Any]]]] = None
     if unique_wt_peptides:
@@ -1275,3 +1677,7 @@ def predict_epitopes_batch(
             )
         )
     return results
+
+
+_DEFAULT_REFERENCE_PROTEOME = ReferenceProteome
+_DEFAULT_SCORE_PREDICTION_FRAME = score_prediction_frame
