@@ -637,7 +637,7 @@ def test_cli_applies_external_score_config_before_ranking(
     csv_path = tmp_path / "neoepitopes.csv"
     captured = {}
 
-    def capture_ranked(_args, ranked, source):
+    def capture_ranked(_args, ranked, source, **_kwargs):
         captured["ranked"] = ranked
         captured["source"] = source
         return {}

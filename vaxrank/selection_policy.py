@@ -126,16 +126,17 @@ def decode_evaluations(encoded):
         return evaluations
 
 
-def write_run_policy(args, evaluations, epitope_config, vaccine_config):
+def write_run_policy(args, evaluations, epitope_config, vaccine_config, *, state=None):
     """Record resolved settings, CLI overrides and predictor decision context."""
     import msgspec
+    from .modalities import resolve_vaccine_types
     from .version import __version__
     from .config.loader import configuration_provenance
-    resolved = configuration_provenance(args)
+    resolved = configuration_provenance(args, state=state)
     resolved["effective_epitopes"] = msgspec.to_builtins(epitope_config)
-    args._effective_epitope_configuration = resolved['effective_epitopes']
+    if state is not None:
+        state.effective_epitope_configuration = resolved['effective_epitopes']
     resolved["effective_vaccine_peptides"] = msgspec.to_builtins(vaccine_config)
-    from .cli.entry_point import resolve_vaccine_types
     resolved["effective_design"] = dict(max_ranked_sources=getattr(args, 'max_sources', None),
                                       vaccine_types=resolve_vaccine_types(args))
     resolved["vaxrank_version"] = __version__
@@ -168,9 +169,13 @@ def modality_configuration(modality, options):
     return options
 
 
-def record_prediction_configuration(args, configuration):
+def record_prediction_configuration(args, configuration, *, state=None):
     """Keep the effective stages in the existing native policy record."""
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
     record = dataset.selection.get('run_configuration') if dataset is not None else None
     if record is None:
         return
@@ -181,11 +186,15 @@ def record_prediction_configuration(args, configuration):
         (Path(directory) / 'selection_policy.json').write_text(json.dumps(record, indent=2) + '\n')
 
 
-def record_construct_configuration(args, modality, options):
+def record_construct_configuration(args, modality, options, *, state=None):
     """Include actual CLI-resolved construct settings in the run identity."""
     from dataclasses import asdict
     directory = getattr(args, 'output_policy_dir', None)
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
     record = dataset.selection.get('run_configuration') if dataset is not None else None
     path = Path(directory) / 'selection_policy.json' if directory else None
     if record is None:

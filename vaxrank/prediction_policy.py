@@ -49,7 +49,7 @@ def apply_default_class1_peptide_lengths(
     return models
 
 
-def configured_prediction_models(args, alleles):
+def configured_prediction_models(args, alleles, *, state=None):
     """Build the candidate models requested by one CLI prediction stage.
 
     A prediction cache is a model adapter, not a separate inference path. The
@@ -93,20 +93,23 @@ def configured_prediction_models(args, alleles):
         models = [cached]
         logger.info("Loaded contextual prediction cache from %s for %d selected allele(s)",
                     cache_path, len(cached.alleles))
-    record_candidate_models(args, models)
+    record_candidate_models(args, models, state=state)
     return models
 
 
-def record_candidate_models(args, models):
+def record_candidate_models(args, models, *, state=None):
     """Retain Topiary's configured model facts separately from observed rows."""
     from topiary import TopiaryPredictor, describe_prediction_models
     predictor = (models if isinstance(models, TopiaryPredictor) else
                  TopiaryPredictor(models=models if isinstance(models, (list, tuple)) else [models]))
     inventory = describe_prediction_models(predictor)
-    runs = getattr(args, '_candidate_model_runs', [])
-    if inventory not in runs:
+    if state is not None:
+        if inventory not in state.candidate_model_runs:
+            state.candidate_model_runs.append(inventory)
+        return
+    runs = getattr(args, '_candidate_model_runs', None)
+    if runs is not None and inventory not in runs:
         runs.append(inventory)
-    args._candidate_model_runs = runs
 
 
 def retained_processing(datasets):
@@ -131,17 +134,49 @@ def _models(predictions):
     return records
 
 
-def effective_prediction_configuration(args, ranked, predictions, products, processing):
+def effective_prediction_configuration(args, ranked, predictions, products, processing, *, state=None):
     """Record actual evidence and execution status, keeping stage semantics apart."""
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
     epitopes = (dataset.epitopes if dataset is not None else predictions) or tuple(
         epitope for _, peptides in ranked for peptide in peptides for epitope in peptide.epitopes)
     leaves = [prediction for epitope in epitopes for prediction in epitope.predictions_flat()]
-    executed = getattr(args, '_candidate_prediction_mode', None)
+    executed = (
+        state.candidate_prediction_mode
+        if state is not None
+        else getattr(args, '_candidate_prediction_mode', None)
+    )
     from .epitope_config import EpitopeConfig
     from .epitope_dsl import default_score_expr, resolve_default_methods, resolve_default_versions
+    effective_ep_cfg = (
+        state.effective_epitope_configuration
+        if state is not None
+        else getattr(args, '_effective_epitope_configuration', {})
+    )
     cfg = (dataset.config if dataset is not None and dataset.config is not None
-           else EpitopeConfig(**getattr(args, '_effective_epitope_configuration', {})))
+           else EpitopeConfig(**(effective_ep_cfg or {})))
+    recorded_pred_cfg = (
+        state.recorded_prediction_configuration
+        if state is not None
+        else getattr(args, '_recorded_prediction_configuration', {})
+    )
+    configured_runs = (
+        list(state.candidate_model_runs)
+        if state is not None and state.candidate_model_runs
+        else getattr(
+            args,
+            '_candidate_model_runs',
+            (recorded_pred_cfg or {}).get('candidate', {}).get('configured_model_runs', []),
+        )
+    )
+    junction_replayed = (
+        state.junction_replayed
+        if state is not None
+        else getattr(args, '_junction_replayed', False)
+    )
     policy = (dict(mode='selection_policy', definition=cfg.selection_policy)
               if cfg.selection_policy else dict(
                   mode='legacy DSL translation', filter=cfg.filter_expr,
@@ -156,9 +191,7 @@ def effective_prediction_configuration(args, ranked, predictions, products, proc
                                            for (kind, model), version in resolve_default_versions(cfg, identities).items()]
     candidate: dict[str, Any] = dict(
         status=executed or 'recorded evidence; no new inference', models=_models(leaves),
-        configured_model_runs=getattr(args, '_candidate_model_runs', getattr(
-            args, '_recorded_prediction_configuration', {}).get('candidate', {}).get(
-                'configured_model_runs', [])),
+        configured_model_runs=configured_runs,
         alleles=sorted({p.allele for p in leaves if p.allele}),
         lengths=sorted({len(e.sequence) for e in epitopes}),
         context=('peptide_only' if getattr(args, 'external_peptide_only', False)
@@ -184,7 +217,7 @@ def effective_prediction_configuration(args, ranked, predictions, products, proc
                         for construct in products.get('mrna', ())]
     evidence = [record['prediction'] for record in junction_records if record.get('prediction')]
     junction = dict(
-        status=('replayed evidence; no new inference' if evidence and getattr(args, '_junction_replayed', False)
+        status=('replayed evidence; no new inference' if evidence and junction_replayed
                 else 'executed' if evidence else 'skipped'),
         reason=None if evidence else 'no enabled junction queries in emitted products',
         context='peptide_only', cache=None, runs=[{
@@ -212,8 +245,8 @@ def effective_prediction_configuration(args, ranked, predictions, products, proc
         scoring='annotation only: sqrt(c_term * (1 - max_internal)); not a calibrated probability',
         configuration=(dict(human_only=getattr(args, 'pepsickle_human_only', False),
                             threshold=getattr(args, 'pepsickle_threshold', 0.5))
-                       if getattr(args, 'processing_aware_annotation', False) else getattr(
-                           args, '_recorded_prediction_configuration', {}).get(
+                       if getattr(args, 'processing_aware_annotation', False) else (
+                           recorded_pred_cfg or {}).get(
                                'processing', {}).get('configuration')),
         cache='retained native annotations' if processing else None)
     configuration = dict(candidate=candidate, junction=junction, processing=annotation)

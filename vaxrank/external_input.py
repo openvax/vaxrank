@@ -2118,8 +2118,37 @@ def patient_info_from_external(ranked, source_path, patient_id,
     )
 
 
+def load_ranked_run(args, epitope_config=None, vaccine_config=None,
+                    manufacturability_config=None, *, state=None, direct_runner=None):
+    """Rank direct, imported, and saved evidence into an explicit :class:`RankedRun`."""
+    from .external_rescoring import cta_gene_expression_path, external_inputs, load_unified_run
+
+    from .direct_input import has_direct_input
+    if (
+        not has_direct_input(args)
+        and not external_inputs(args)
+        and not cta_gene_expression_path(args)
+        and not getattr(args, 'fusions', None)
+        and not getattr(args, 'input_antigens', None)
+        and not getattr(args, 'input_isovar', None)
+    ):
+        return None
+    options = ExternalConstructOptions.from_configs(
+        vaccine_config=vaccine_config,
+        manufacturability_config=manufacturability_config,
+        vaccine_peptide_length=getattr(args, 'vaccine_peptide_length', None),
+        num_target_epitopes_to_keep=getattr(
+            args, 'num_epitopes_per_vaccine_peptide', None),
+    )
+    genome = getattr(args, 'genome', None)
+
+    return load_unified_run(
+        args, epitope_config, options, genome, state=state, direct_runner=direct_runner
+    )
+
+
 def load_ranked_inputs(args, epitope_config=None, vaccine_config=None,
-                         manufacturability_config=None):
+                         manufacturability_config=None, *, state=None, direct_runner=None):
     """Rank direct, imported and saved evidence through one policy.
 
     Return ``(ranked, report_df, predictions, patient_info, dna_vaf)`` or
@@ -2144,28 +2173,15 @@ def load_ranked_inputs(args, epitope_config=None, vaccine_config=None,
     separate copies narrowed to groups retained by the Topiary filter and
     meeting the configured minimum epitope score.
     """
-    from .external_rescoring import cta_gene_expression_path, external_inputs, load_unified_external
-
-    from .direct_input import has_direct_input
-    if (
-        not has_direct_input(args)
-        and not external_inputs(args)
-        and not cta_gene_expression_path(args)
-        and not getattr(args, 'fusions', None)
-        and not getattr(args, 'input_antigens', None)
-        and not getattr(args, 'input_isovar', None)
-    ):
-        return None
-    options = ExternalConstructOptions.from_configs(
+    run = load_ranked_run(
+        args,
+        epitope_config=epitope_config,
         vaccine_config=vaccine_config,
         manufacturability_config=manufacturability_config,
-        vaccine_peptide_length=getattr(args, 'vaccine_peptide_length', None),
-        num_target_epitopes_to_keep=getattr(
-            args, 'num_epitopes_per_vaccine_peptide', None),
+        state=state,
+        direct_runner=direct_runner,
     )
-    genome = getattr(args, 'genome', None)
-
-    return load_unified_external(args, epitope_config, options, genome)
+    return None if run is None else run.as_legacy_tuple()
 
 
 # Compatibility for callers using the former import-only name.

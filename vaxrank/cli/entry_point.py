@@ -14,7 +14,6 @@
 
 
 from contextlib import contextmanager, nullcontext
-from copy import copy
 from importlib import import_module
 from importlib.resources import files
 import json
@@ -25,8 +24,8 @@ import sys
 import threading
 
 from ..config.defaults import PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS
-from ..modalities import known_modalities
-from ..progress import timed_step
+from ..modalities import known_modalities, resolve_vaccine_types
+from ..run_state import RunState
 from .discoverability import (
     format_outputs_block,
     print_bare_summary,
@@ -83,6 +82,10 @@ _LAZY_IMPORTS = {
     "normalize_json_value": ("..proteome", "normalize_json_value"),
     "extract_dna_vaf_by_variant": ("..vaf", "extract_dna_vaf_by_variant"),
     "extract_dna_allele_depths_by_variant": ("..vaf", "extract_dna_allele_depths_by_variant"),
+    "filter_unannotatable_variants": ("..direct_input", "filter_unannotatable_variants"),
+    "maybe_combine_cis_snvs": ("..direct_input", "maybe_combine_cis_snvs"),
+    "run_direct_variants": ("..direct_input", "run_direct_variants"),
+    "_dna_only_isovar_results": ("..direct_input", "dna_only_isovar_results"),
 }
 
 
@@ -113,87 +116,6 @@ def serialize_json_nan_tolerant(obj):
     also normalizes them so one bad float cannot lose the report (#289).
     """
     return json.dumps(_lazy("normalize_json_value")(obj), allow_nan=False)
-
-
-def filter_unannotatable_variants(variants):
-    """
-    Filter out variants whose contigs cannot be resolved by varcode/pyensembl.
-
-    Some VCF files include variants on alt/decoy contigs (e.g.
-    chr14_GL000194v1_random) that varcode cannot normalize to a contig
-    in the pyensembl annotation database. These variants crash during
-    gene annotation lookups and cannot contribute vaccine peptides
-    since no gene annotations are available for them.
-
-    We use varcode's own contig validation (via variant.gene_names)
-    rather than comparing raw contig names, since varcode normalizes
-    names (e.g. chr1 -> 1) before checking.
-
-    See: https://github.com/openvax/vaxrank/issues/193
-    """
-    if len(variants) == 0:
-        return variants
-
-    valid = []
-    skipped_contigs = set()
-    for v in variants:
-        try:
-            # Triggers varcode's contig validation and normalization.
-            # Raises ValueError if the contig can't be resolved.
-            v.gene_names
-            valid.append(v)
-        except ValueError:
-            skipped_contigs.add(v.contig)
-
-    if skipped_contigs:
-        logger.warning(
-            "Skipping %d variant(s) on contigs not recognized by %s: %s. "
-            "These cannot be annotated with gene information.",
-            len(variants) - len(valid),
-            variants[0].genome.reference_name,
-            ", ".join(sorted(skipped_contigs)),
-        )
-        variant_collection_cls = _lazy("VariantCollection")
-        if isinstance(variant_collection_cls, type) and isinstance(variants, variant_collection_cls):
-            valid_set = set(valid)
-            return variants.filter(lambda v: v in valid_set)
-        return variant_collection_cls(valid)
-    return variants
-
-
-def maybe_combine_cis_snvs(variants, args):
-    """Optionally combine phased cis in-codon SNVs into MNVs via varcode (#898)."""
-    if not getattr(args, "combine_cis_snvs", False) or len(variants) == 0:
-        return variants
-    from varcode.transforms import combine_cis_snvs
-
-    sample = getattr(args, "tumor_sample_name", None)
-    if sample is None:
-        samples = list(getattr(variants, "samples", ()))
-        if len(samples) == 1:
-            sample = samples[0]
-        elif len(samples) == 0:
-            raise ValueError(
-                "--combine-cis-snvs requires --tumor-sample-name with phased VCF "
-                "genotypes (GT/PS/PGT), but the input has 0 VCF sample(s) (site-only "
-                "VCF). Pre-merge cis MNV records or supply a tumor RNA --bam for "
-                "read-backed phasing."
-            )
-        else:
-            raise ValueError(
-                "--combine-cis-snvs requires --tumor-sample-name when the "
-                "input has %d VCF sample(s) (found: %s)"
-                % (len(samples), ", ".join(samples))
-            )
-    combined = combine_cis_snvs(variants, sample=sample)
-    if len(combined) != len(variants):
-        logger.info(
-            "Combined cis in-codon SNVs into MNVs for sample %s: %d -> %d variants",
-            sample,
-            len(variants),
-            len(combined),
-        )
-    return combined
 
 
 def annotate_predictions_with_processing(ranked_vaccine_peptides,
@@ -255,42 +177,6 @@ def annotate_predictions_with_processing(ranked_vaccine_peptides,
         all_epitopes, human_only=human_only, threshold=threshold, runtime_status=runtime_status)
 
 
-_DEFAULT_VACCINE_TYPES = list(known_modalities())
-
-
-def resolve_vaccine_types(args):
-    """Return the ordered, deduplicated list of active vaccine types.
-
-    ``--vaccine-type`` is multi-valued (default
-    ``['peptide', 'mrna']`` — both modalities by default since they
-    share ranking and pepsickle annotation work and only differ in
-    construct assembly). Argparse validates each entry against the
-    choice set; we deduplicate while preserving first-occurrence
-    order so the rendered output (and any logged dispatch line) is
-    stable.
-
-    Known types come from ``_VACCINE_TYPE_DISPATCH`` so adding a new
-    vaccine writer is a single registration there. Tolerate a bare
-    string (one of the choices) for callers that bypass argparse in
-    tests.
-    """
-    raw = getattr(args, 'vaccine_type', None) or _DEFAULT_VACCINE_TYPES
-    if isinstance(raw, str):
-        raw = [raw]
-    seen = set()
-    types = []
-    for t in raw:
-        if t in seen:
-            continue
-        seen.add(t)
-        if t not in _VACCINE_TYPE_DISPATCH:
-            raise ValueError(
-                "Unknown vaccine type %r. Known: %s." % (
-                    t, sorted(_VACCINE_TYPE_DISPATCH)))
-        types.append(t)
-    return types
-
-
 def coalesce_config_value(args, cli_attr, config_kwargs, config_key):
     """Resolve a single construct knob across CLI flag, YAML config,
     and built-in default. Precedence (highest first):
@@ -316,7 +202,7 @@ def coalesce_config_value(args, cli_attr, config_kwargs, config_key):
     return cli_val       # built-in default
 
 
-def construct_config_for_modality(args, modality):
+def construct_config_for_modality(args, modality, *, state=None):
     """Return ``extract_construct_kwargs(merged_config, modality)``
     or ``{}`` if the YAML config can't be loaded (e.g. tests that
     bypass the CLI and don't supply a --config attribute, or a path
@@ -331,8 +217,13 @@ def construct_config_for_modality(args, modality):
     """
     try:
         from ..config.loader import load_vaxrank_config, extract_construct_kwargs
-        merged = load_vaxrank_config(args)
-        saved = getattr(args, '_saved_modality_config', {}).get(modality, {})
+        merged = load_vaxrank_config(args, state=state)
+        saved_map = (
+            state.saved_modality_config
+            if state is not None
+            else getattr(args, '_saved_modality_config', {})
+        )
+        saved = (saved_map or {}).get(modality, {})
         result = {**saved, **extract_construct_kwargs(merged, modality)}
         from .vaccine_config_args import antigen_allocation_from_args
         result['antigen_allocation'] = antigen_allocation_from_args(args, result.get('antigen_allocation'))
@@ -359,7 +250,7 @@ def vaccine_target_dir(output_dir, vaccine_type, all_active_types):
 
 
 def emit_external_neoepitope_report(
-        args, report_df, epitopes, epitope_config):
+        args, report_df, epitopes, epitope_config, *, state=None):
     """LENS / pVACseq specific report path: writes the per-(peptide,
     allele) neoepitope CSV / XLSX. Independent from the modality
     dispatch — these are *report* outputs, not vaccine-design outputs.
@@ -367,7 +258,11 @@ def emit_external_neoepitope_report(
     dataset = report_df.attrs.get('epitope_dataset') if report_df is not None else None
     if dataset is not None:
         epitope_config = dataset.config
-    design_dataset = getattr(args, '_design_dataset', None)
+    design_dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
     if design_dataset is not None and design_dataset is dataset:
         design_dataset.epitopes = tuple(epitopes)
     elif getattr(args, 'output_epitopes', ''):
@@ -400,10 +295,10 @@ def _resolve_axis(args, per_type_attr, shared_attr, fallback):
     return fallback
 
 
-def _peptide_construct_options(args):
+def _peptide_construct_options(args, *, state=None):
     """Resolve one set of peptide settings for assembly and its reports."""
     # YAML overrides for any knob not explicitly passed on the CLI.
-    yaml_kwargs = construct_config_for_modality(args, 'peptide')
+    yaml_kwargs = construct_config_for_modality(args, 'peptide', state=state)
 
     def cfg(cli_attr, yaml_key):
         return coalesce_config_value(args, cli_attr, yaml_kwargs, yaml_key)
@@ -426,7 +321,7 @@ def _peptide_construct_options(args):
     peptide_section_content = None
     try:
         from ..config.loader import load_vaxrank_config
-        merged_cfg = load_vaxrank_config(args)
+        merged_cfg = load_vaxrank_config(args, state=state)
         peptide_section = merged_cfg.get('peptide')
         if isinstance(peptide_section, dict) and peptide_section.get('antigen_content') is not None:
             peptide_section_content = peptide_section['antigen_content']
@@ -483,35 +378,44 @@ def _peptide_construct_options(args):
     return _lazy("PeptideConstructConfig")(**config_kwargs)
 
 
-def _emit_peptide_constructs(args, ranked, target_dir):
+def _emit_peptide_constructs(args, ranked, target_dir, *, state=None):
     """Build + write peptide-vaccine constructs. Modality-specific."""
-    peptide_options = _peptide_construct_options(args)
+    peptide_options = _peptide_construct_options(args, state=state)
     from ..selection_policy import record_construct_configuration
-    record_construct_configuration(args, 'peptide', peptide_options)
+    record_construct_configuration(args, 'peptide', peptide_options, state=state)
     # Coverage-aware antigen selection (#269): when patient alleles
     # are known, the selector reorders ``ranked`` greedily by
     # coverage tier before bin-packing. No-op when alleles aren't
     # available (e.g. external arg parser without
     # ``--mhc-alleles`` and no LENS-inferred set).
-    target_alleles = resolve_target_alleles(args)
+    target_alleles = resolve_target_alleles(args, state=state)
     window_audit = []
     from ..input_scope import normalize_alleles
     context = dict(target_alleles=list(normalize_alleles(target_alleles, 'Assembly genotype'))
                    if target_alleles else [])
     from ..construct_replay import restore_products, record_products
-    constructs = restore_products(args, ranked, 'peptide', peptide_options, context)
+    constructs = restore_products(args, ranked, 'peptide', peptide_options, context, state=state)
     selection_audit = {}
     if constructs is None:
-        dataset = getattr(args, '_design_dataset', None)
+        dataset = (
+            state.dataset
+            if state is not None and state.dataset is not None
+            else getattr(args, '_design_dataset', None)
+        )
         constructs = _lazy("assemble_peptide_constructs")(
             ranked, options=peptide_options, target_alleles=target_alleles,
             source_evidence=dataset.selection.get('source_evidence') if dataset else None,
             **({'selection_audit': selection_audit} if dataset is not None else {}),
             **({'window_audit': window_audit} if peptide_options.window_selection else {}))
         record_products(args, ranked, 'peptide', peptide_options, constructs, context,
-                        window_audit=window_audit, selection_audit=selection_audit)
+                        window_audit=window_audit, selection_audit=selection_audit, state=state)
     else:
-        window_audit = args._construct_assembly['peptide'].get('window_audit') or []
+        assembly = (
+            state.construct_assembly
+            if state is not None
+            else getattr(args, '_construct_assembly', None)
+        )
+        window_audit = (assembly or {}).get('peptide', {}).get('window_audit') or []
     # Canonical filenames inside the per-modality target directory:
     # vaccine.fasta + manifest.json + order_form.csv. Single-mode
     # runs land directly in args.output_dir; multi-mode runs land in
@@ -702,18 +606,17 @@ def log_args_summary(args):
     logger.info("\n".join(lines))
 
 
-def resolve_target_alleles(args):
+def resolve_target_alleles(args, *, state=None):
     """Return the list of active (non-masked) patient MHC alleles for
     coverage-aware antigen selection, SLP pool partitioning, and report display.
 
     Resolution mirrors :func:`resolve_mhc_for_linker_optimizer`:
 
     * Pipeline path: from ``--mhc-alleles`` on the CLI.
-    * External path (LENS / pVACseq): the loader stashes inferred
-      alleles on ``args._inferred_mhc_alleles_from_lens``.
+    * External path (LENS / pVACseq): from ``state.inferred_mhc_alleles``.
 
-    Alleles masked by ``--mhc-allele-status`` / ``--mhc-loh-alleles`` (stashed on
-    ``args._masked_mhc_alleles``) are excluded after ``mhcgnomes`` normalization
+    Alleles masked by ``--mhc-allele-status`` / ``--mhc-loh-alleles``
+    (``state.masked_mhc_alleles``) are excluded after ``mhcgnomes`` normalization
     so lost or silenced alleles cannot be promoted by coverage selection or
     distort multi-pool competition.
 
@@ -723,7 +626,11 @@ def resolve_target_alleles(args):
     SLA all flow through here.
     """
     def _filter_masked(raw_alleles):
-        masked = getattr(args, '_masked_mhc_alleles', None)
+        masked = (
+            state.masked_mhc_alleles
+            if state is not None
+            else getattr(args, '_masked_mhc_alleles', None)
+        )
         if not masked:
             return list(raw_alleles or [])
         from ..mhc_allele_status import normalize_mhc_allele_name
@@ -733,10 +640,15 @@ def resolve_target_alleles(args):
             if normalize_mhc_allele_name(a) not in masked_norm
         ]
 
-    if getattr(args, 'vcf', None) and getattr(args, '_declared_mhc_alleles', None):
+    declared = (
+        state.declared_mhc_alleles
+        if state is not None and state.declared_mhc_alleles is not None
+        else getattr(args, '_declared_mhc_alleles', None)
+    )
+    if getattr(args, 'vcf', None) and declared:
         # Direct prediction can target a subset; pooled vaccine coverage uses
         # the complete declared genotype, including table-only alleles.
-        return _filter_masked(args._declared_mhc_alleles)
+        return _filter_masked(declared)
     _ARG_LOAD_ERRORS = (AttributeError, ValueError, KeyError)
     alleles = None
     try:
@@ -745,11 +657,14 @@ def resolve_target_alleles(args):
         pass
     if not alleles:
         alleles = (
-            getattr(args, '_inferred_mhc_alleles_from_lens', None) or [])
+            state.inferred_mhc_alleles
+            if state is not None and state.inferred_mhc_alleles
+            else (getattr(args, '_inferred_mhc_alleles_from_lens', None) or [])
+        )
     return _filter_masked(alleles)
 
 
-def _linker_prediction_configuration(args, config_kwargs=None):
+def _linker_prediction_configuration(args, config_kwargs=None, *, state=None):
     """Resolve junction-only prediction without altering candidate settings.
 
     Automatic mode reuses a single configured VCF/BAM predictor. With multiple
@@ -761,7 +676,7 @@ def _linker_prediction_configuration(args, config_kwargs=None):
     from copy import copy
     from ..input_scope import normalize_alleles
 
-    config_kwargs = (construct_config_for_modality(args, 'mrna')
+    config_kwargs = (construct_config_for_modality(args, 'mrna', state=state)
                      if config_kwargs is None else config_kwargs)
 
     def cfg(name):
@@ -807,7 +722,11 @@ def _linker_prediction_configuration(args, config_kwargs=None):
                 'using the shared linker. Select --mrna-junction-predictor to optimize.',
                 ', '.join(candidate_models))
             return None, None
-    declared = getattr(args, '_declared_mhc_alleles', None)
+    declared = (
+        state.declared_mhc_alleles
+        if state is not None and state.declared_mhc_alleles is not None
+        else getattr(args, '_declared_mhc_alleles', None)
+    )
     if not external and not getattr(args, 'input_json_file', None):
         declared = _lazy("mhc_alleles_from_args")(args)
     if query:
@@ -827,7 +746,9 @@ def _linker_prediction_configuration(args, config_kwargs=None):
             raise ValueError('Junction prediction alleles outside declared genotype: %s'
                              % sorted(outside))
     from ..input_scope import validate_prediction_species
-    validate_prediction_species(args, [getattr(args, 'genome', None)], alleles, 'Junction prediction')
+    validate_prediction_species(
+        args, [getattr(args, 'genome', None)], alleles, 'Junction prediction', state=state
+    )
     prediction_args.mhc_alleles = ','.join(alleles)
     prediction_args.mhc_alleles_file = None
     prediction_args.mhc_peptide_lengths = list(_lazy("RNAConstructConfig")().junction_kmer_lengths)
@@ -835,9 +756,11 @@ def _linker_prediction_configuration(args, config_kwargs=None):
     return prediction_args, alleles
 
 
-def resolve_mhc_for_linker_optimizer(args, config_kwargs=None):
+def resolve_mhc_for_linker_optimizer(args, config_kwargs=None, *, state=None):
     """Initialize the planned junction model only when a new assembly needs it."""
-    prediction_args, alleles = _linker_prediction_configuration(args, config_kwargs)
+    prediction_args, alleles = _linker_prediction_configuration(
+        args, config_kwargs, state=state
+    )
     if prediction_args is None:
         return None, None
     try:
@@ -850,20 +773,24 @@ def resolve_mhc_for_linker_optimizer(args, config_kwargs=None):
     return predictor, alleles
 
 
-def _emit_mrna_constructs(args, ranked, target_dir):
+def _emit_mrna_constructs(args, ranked, target_dir, *, state=None):
     """Build + write mRNA-vaccine constructs. Modality-specific."""
     from ..selection_policy import record_construct_configuration
-    yaml_kwargs = construct_config_for_modality(args, 'mrna')
+    yaml_kwargs = construct_config_for_modality(args, 'mrna', state=state)
     from ..input_scope import host_scope_from_args
     from ..mrna import resolve_codon_species
-    host = host_scope_from_args(args, [getattr(source, 'genome', None) for source, _ in ranked])
+    host = host_scope_from_args(
+        args, [getattr(source, 'genome', None) for source, _ in ranked], state=state
+    )
 
     def cfg(cli_attr, yaml_key):
         return coalesce_config_value(args, cli_attr, yaml_kwargs, yaml_key)
 
-    prediction_args, mhc_alleles = _linker_prediction_configuration(args, yaml_kwargs)
+    prediction_args, mhc_alleles = _linker_prediction_configuration(
+        args, yaml_kwargs, state=state
+    )
     from ..input_scope import normalize_alleles
-    target_alleles = resolve_target_alleles(args)
+    target_alleles = resolve_target_alleles(args, state=state)
     junction_context = dict(
         junction_predictor=prediction_args.mhc_predictor[0][0] if prediction_args else None,
         junction_alleles=','.join(mhc_alleles) if mhc_alleles else None,
@@ -956,15 +883,22 @@ def _emit_mrna_constructs(args, ranked, target_dir):
         poly_a_segment_linker=cfg(
             'mrna_poly_a_segment_linker', 'poly_a_segment_linker'),
     )
-    record_construct_configuration(args, 'mrna', options)
-    target_alleles = resolve_target_alleles(args)
+    record_construct_configuration(args, 'mrna', options, state=state)
+    target_alleles = resolve_target_alleles(args, state=state)
     from ..construct_replay import restore_products, record_products
-    constructs = restore_products(args, ranked, 'mrna', options, junction_context)
-    args._junction_replayed = constructs is not None
+    constructs = restore_products(args, ranked, 'mrna', options, junction_context, state=state)
+    if state is not None:
+        state.junction_replayed = constructs is not None
     selection_audit = {}
     if constructs is None:
-        mhc_predictor, mhc_alleles = resolve_mhc_for_linker_optimizer(args, yaml_kwargs)
-        dataset = getattr(args, '_design_dataset', None)
+        mhc_predictor, mhc_alleles = resolve_mhc_for_linker_optimizer(
+            args, yaml_kwargs, state=state
+        )
+        dataset = (
+            state.dataset
+            if state is not None and state.dataset is not None
+            else getattr(args, '_design_dataset', None)
+        )
         constructs = _lazy("assemble_mrna_constructs")(
             ranked, options=options,
             mhc_predictor=mhc_predictor, mhc_alleles=mhc_alleles,
@@ -978,7 +912,7 @@ def _emit_mrna_constructs(args, ranked, target_dir):
         for construct in constructs:
             construct.elements['junction_swap']['policy'] = policy
         record_products(args, ranked, 'mrna', options, constructs, junction_context,
-                        selection_audit=selection_audit)
+                        selection_audit=selection_audit, state=state)
     # Canonical filenames inside the per-modality target directory:
     # cds.fasta + no_polyA.fasta + full.fasta + manifest.json +
     # mrna-sequence-parts.csv. The cds/no_polyA/full FASTAs are
@@ -1018,7 +952,7 @@ if tuple(_VACCINE_TYPE_DISPATCH) != known_modalities():
     )
 
 
-def emit_outputs(args, ranked, source):
+def emit_outputs(args, ranked, source, *, state=None):
     """Single fan-out point for everything downstream of ranking.
 
     ``ranked`` is the shared ``[(Variant, [VaccinePeptide])]``
@@ -1034,12 +968,17 @@ def emit_outputs(args, ranked, source):
     don't collide.
     """
     vaccine_types = resolve_vaccine_types(args)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
 
     if args.output_csv or args.output_xlsx_report:
         _lazy("make_csv_report")(ranked, excel_report_path=args.output_xlsx_report,
                         csv_report_path=args.output_csv,
-                        source_evidence=(getattr(args, '_design_dataset').selection.get('source_evidence', {})
-                            if getattr(args, '_design_dataset', None) is not None else None))
+                        source_evidence=(dataset.selection.get('source_evidence', {})
+                            if dataset is not None else None))
 
     if args.output_neoepitope_report and source == 'pipeline':
         num_epitopes = getattr(args, 'num_epitopes_per_vaccine_peptide', None)
@@ -1076,7 +1015,7 @@ def emit_outputs(args, ranked, source):
         # writer may have left partial files behind in ``target_dir``
         # that the operator needs to find and clean up.
         try:
-            products[vtype] = writer(args, ranked, target_dir)
+            products[vtype] = writer(args, ranked, target_dir, state=state)
         except Exception:
             written = [
                 (t, vaccine_target_dir(output_dir, t, vaccine_types))
@@ -1649,7 +1588,9 @@ def validate_input_paths(args):
         load_oncovirus_catalog(viral_fasta)
 
 
-def write_run_summary(args, patient_info, source, products=None, oncovirus_classification=None):
+def write_run_summary(
+    args, patient_info, source, products=None, oncovirus_classification=None, *, state=None
+):
     """Write a top-level ``run_summary.txt`` in --output-dir.
 
     In multi-vaccine-type runs the constructs live in per-modality
@@ -1668,7 +1609,12 @@ def write_run_summary(args, patient_info, source, products=None, oncovirus_class
         if getattr(args, 'cancer_lineage', None):
             lines.append(f"Lineage: {args.cancer_lineage}")
     from ..reference_coverage import coverage_lines
-    host = getattr(getattr(args, '_design_dataset', None), 'host_reference', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
+    host = getattr(dataset, 'host_reference', None)
     lines.extend(coverage_lines(host.coverage if host is not None else None))
     lines.append('')
     provenance = getattr(patient_info, 'input_provenance', ())
@@ -1703,7 +1649,11 @@ def write_run_summary(args, patient_info, source, products=None, oncovirus_class
             lines.append("New prediction context: peptide only (flanks excluded)")
         is_cta_expr = bool(cta_gene_expression_path(args))
         if getattr(args, 'gene_expression', None) and not is_cta_expr:
-            proxy_summary = getattr(args, '_proxy_expression_summary', None)
+            proxy_summary = (
+                state.proxy_expression_summary
+                if state is not None and state.proxy_expression_summary is not None
+                else getattr(args, '_proxy_expression_summary', None)
+            )
             label = (
                 proxy_summary['source_label']
                 if proxy_summary
@@ -1720,7 +1670,11 @@ def write_run_summary(args, patient_info, source, products=None, oncovirus_class
                     % label
                 )
         elif getattr(args, 'cancer_type', None) and not is_cta_expr and has_direct_input(args):
-            proxy_summary = getattr(args, '_proxy_expression_summary', None)
+            proxy_summary = (
+                state.proxy_expression_summary
+                if state is not None and state.proxy_expression_summary is not None
+                else getattr(args, '_proxy_expression_summary', None)
+            )
             if proxy_summary:
                 lines.append(
                     "Expression proxy: OncoRef whole-gene cohort median TPM — %s (%s; not patient RNA)"
@@ -1752,9 +1706,13 @@ def write_run_summary(args, patient_info, source, products=None, oncovirus_class
                 formatted = ", ".join(str(item) for item in val) if isinstance(val, (list, tuple)) else str(val)
                 lines.append("  %s: %s" % (label, formatted))
 
-    alleles = resolve_target_alleles(args)
+    alleles = resolve_target_alleles(args, state=state)
     if alleles:
-        inferred = getattr(args, '_inferred_mhc_alleles_from_lens', None)
+        inferred = (
+            state.inferred_mhc_alleles
+            if state is not None and state.inferred_mhc_alleles
+            else getattr(args, '_inferred_mhc_alleles_from_lens', None)
+        )
         declared = any(p.scope.mhc_alleles is not None for p in provenance)
         from ..external_rescoring import normalize_external_prediction_mode
         raw_policy_for_note = getattr(args, 'external_policy', None)
@@ -1850,7 +1808,12 @@ def write_run_summary(args, patient_info, source, products=None, oncovirus_class
                 )
             )
     from ..prediction_policy import prediction_summary
-    stages = prediction_summary(getattr(args, '_effective_prediction_configuration', {}))
+    effective_pred_cfg = (
+        state.effective_prediction_configuration
+        if state is not None and state.effective_prediction_configuration
+        else getattr(args, '_effective_prediction_configuration', {})
+    )
+    stages = prediction_summary(effective_pred_cfg)
     if stages:
         lines += ['', 'Effective prediction configuration:']
         for stage in stages:
@@ -2228,10 +2191,14 @@ def write_ranked_json_report(args, data):
     logger.info('Wrote JSON report data to %s', output_json)
 
 
-def _load_ranked_input_data(args):
+def _load_ranked_input_data(args, *, state=None):
     """Resolve one policy and rank all direct, imported or saved evidence."""
-    from ..external_input import load_ranked_inputs
-    merged_config = _lazy("load_vaxrank_config")(args)
+    from types import SimpleNamespace
+    from ..external_input import load_ranked_run
+
+    if state is None:
+        state = RunState()
+    merged_config = _lazy("load_vaxrank_config")(args, state=state)
     epitope_config = epitope_config_from_args(
         args, merged_config=merged_config)
     if not has_epitope_config_overrides(args, merged_config):
@@ -2240,8 +2207,7 @@ def _load_ranked_input_data(args):
         args, merged_config=merged_config)
     # Keep actual CLI choices before resolved defaults are materialized on
     # args. Native replay restores its construct defaults underneath them.
-    from argparse import Namespace
-    args._external_vaccine_args = Namespace(**vars(args))
+    state.external_vaccine_overrides = SimpleNamespace(**vars(args))
     if 'peptide' in resolve_vaccine_types(args):
         manufacturability_config = manufacturability_config_from_args(
             args, merged_config=merged_config)
@@ -2255,15 +2221,18 @@ def _load_ranked_input_data(args):
     args.included_lens_sources = list(
         vaccine_config.included_lens_sources
     )
-    loaded = load_ranked_inputs(
+
+    run = load_ranked_run(
         args,
         epitope_config=epitope_config,
         vaccine_config=vaccine_config,
-        manufacturability_config=manufacturability_config)
-    if loaded is None:
+        manufacturability_config=manufacturability_config,
+        state=state,
+        direct_runner=_invoke_entry_direct_runner,
+    )
+    if run is None:
         raise ValueError('No antigen input supplied; provide direct variants, an antigen input or a saved report')
-    ranked, report_df, predictions, patient_info, dna_vaf = loaded
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = run.dataset
     if dataset is not None:
         if getattr(args, 'cancer_type', None):
             dataset.selection['cancer_context'] = {
@@ -2273,12 +2242,28 @@ def _load_ranked_input_data(args):
             args.cancer_type = context['cancer_type']
             args.cancer_lineage = context.get('cancer_lineage')
     data = dict(
-        variants=ranked,
-        patient_info=patient_info,
+        variants=run.ranked,
+        patient_info=run.patient_info,
         args=public_serializable_args(args),
-        dna_vaf_by_variant=dna_vaf,
+        dna_vaf_by_variant=run.dna_vaf_by_variant,
     )
-    return data, report_df, predictions, epitope_config
+    return data, run
+
+
+def _invoke_entry_direct_runner(args, *, state=None, **kwargs):
+    """Call module-level ``run_vaxrank_from_parsed_args`` respecting test patches."""
+    import inspect
+
+    fn = globals()['run_vaxrank_from_parsed_args']
+    if state is not None:
+        try:
+            sig = inspect.signature(fn)
+            accepts_state = 'state' in sig.parameters
+        except (TypeError, ValueError):
+            accepts_state = False
+        if accepts_state:
+            kwargs['state'] = state
+    return fn(args, **kwargs)
 
 
 def _run_parsed_cli(args, args_list):
@@ -2404,6 +2389,7 @@ def _run_parsed_cli(args, args_list):
 
     # Every producer enters the same evidence scoring, selection and output
     # path. Historical report JSON remains an explicit compatibility reader.
+    state = RunState()
     patient_info = None
     args_for_report = args
     report_df = None
@@ -2412,7 +2398,10 @@ def _run_parsed_cli(args, args_list):
     data = {}
 
     if not getattr(args, 'input_json_file', None):
-        data, report_df, predictions, epitope_config = _load_ranked_input_data(args)
+        data, run = _load_ranked_input_data(args, state=state)
+        report_df = run.report_df
+        predictions = run.predictions
+        epitope_config = run.epitope_config
         ranked_variants_with_vaccine_peptides = data['variants']
         patient_info = data['patient_info']
         if (report_df.attrs.get('saved_evidence_input')
@@ -2430,17 +2419,17 @@ def _run_parsed_cli(args, args_list):
         # declaration can supply default alleles for new junction queries.
         if patient_info is not None:
             from ..external_input import LENS_PROVENANCE_MARKER
-            args._declared_mhc_alleles = next((
+            state.declared_mhc_alleles = next((
                 p.scope.mhc_alleles for p in patient_info.input_provenance
                 if p.scope.mhc_alleles is not None), None)
-            args._inferred_mhc_alleles_from_lens = [
+            state.inferred_mhc_alleles = [
                 a for a in (patient_info.mhc_alleles or [])
                 if a and a != LENS_PROVENANCE_MARKER
             ]
             # Coverage selection and reporting can still use the observed
             # allele set when no complete genotype was declared.
-            if args._inferred_mhc_alleles_from_lens:
-                alleles = args._inferred_mhc_alleles_from_lens
+            if state.inferred_mhc_alleles:
+                alleles = state.inferred_mhc_alleles
                 logger.info(
                     "%s %d MHC allele(s): %s",
                     "Declared genotype" if any(
@@ -2451,7 +2440,7 @@ def _run_parsed_cli(args, args_list):
         # Emit the same per-(peptide, allele) report for every input producer.
         prepare_output_destinations(args)
         export_keys = emit_external_neoepitope_report(
-            args, report_df, predictions, epitope_config)
+            args, report_df, predictions, epitope_config, state=state)
         # Template reports want a dict here, not a Namespace —
         # ``public_serializable_args(args)`` matches the pipeline path's
         # ``data['args']`` shape without leaking private runtime fields.
@@ -2459,7 +2448,7 @@ def _run_parsed_cli(args, args_list):
         data['args'] = dict(args_for_report)
         source = 'external'
     else:
-        data = ranked_vaccine_peptides_with_metadata_from_parsed_args(args)
+        data = ranked_vaccine_peptides_with_metadata_from_parsed_args(args, state=state)
         ranked_variants_with_vaccine_peptides = data['variants']
         patient_info = data['patient_info']
         args_for_report = data['args']
@@ -2472,11 +2461,11 @@ def _run_parsed_cli(args, args_list):
     # at render time by ``(peptide, source, peptide_offset, predictor_name)``. On by
     # default; opt-out via --no-processing-aware-annotation.
     from ..prediction_policy import retained_processing, effective_prediction_configuration
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = state.dataset
     processing_predictions_by_key = retained_processing([dataset]) if dataset is not None else {}
     from ..input_scope import validate_processing_host
     validate_processing_host(args, [getattr(source, 'genome', None)
-                                    for source, _ in ranked_variants_with_vaccine_peptides])
+                                    for source, _ in ranked_variants_with_vaccine_peptides], state=state)
     if getattr(args, 'processing_aware_annotation', True):
         _, processing_predictions_by_key = annotate_predictions_with_processing(
             ranked_variants_with_vaccine_peptides, predictions,
@@ -2487,7 +2476,7 @@ def _run_parsed_cli(args, args_list):
     mhc_status_audit = None
     mhc_status_path = getattr(args, 'mhc_allele_status', None)
     mhc_loh_alleles = getattr(args, 'mhc_loh_alleles', None)
-    detected_mhc_apm_bundle = getattr(args, '_detected_dna_mhc_apm_bundle', None)
+    detected_mhc_apm_bundle = state.detected_dna_mhc_apm_bundle
     saved_mhc_bundle_dict = (
         dataset.selection.get('mhc_allele_status_bundle')
         if dataset is not None else None
@@ -2507,12 +2496,12 @@ def _run_parsed_cli(args, args_list):
             status_bundle = merge_mhc_allele_status_bundles(
                 detected_mhc_apm_bundle, user_bundle
             )
-            mhc_policy = _lazy("load_vaxrank_config")(args).get('mhc_allele_status')
+            mhc_policy = _lazy("load_vaxrank_config")(args, state=state).get('mhc_allele_status')
         elif saved_mhc_bundle_dict is not None:
             status_bundle = bundle_from_dict(saved_mhc_bundle_dict)
             mhc_policy = (
                 (dataset.selection.get('mhc_allele_status_policy') if dataset is not None else None)
-                or _lazy("load_vaxrank_config")(args).get('mhc_allele_status')
+                or _lazy("load_vaxrank_config")(args, state=state).get('mhc_allele_status')
             )
         else:
             status_bundle = None
@@ -2526,7 +2515,7 @@ def _run_parsed_cli(args, args_list):
                 )
             )
             data['variants'] = ranked_variants_with_vaccine_peptides
-            args._masked_mhc_alleles = list(mhc_status_audit['masked_alleles'])
+            state.masked_mhc_alleles = list(mhc_status_audit['masked_alleles'])
             if dataset is not None:
                 dataset.selection['mhc_allele_status'] = mhc_status_audit
                 dataset.selection['mhc_allele_status_bundle'] = status_bundle.to_dict()
@@ -2634,7 +2623,7 @@ def _run_parsed_cli(args, args_list):
                             "--cn-segments requires --tumor-purity or --purity-evidence "
                             "(unless cellularity is provided in a companion Sequenza *_confints_CP.txt)."
                         )
-            dna_depths = getattr(args, '_dna_allele_depths_by_variant', None) or {}
+            dna_depths = state.dna_allele_depths_by_variant or {}
             direct_records, direct_summary = build_direct_dna_clonality_records(
                 ranked_variants_with_vaccine_peptides,
                 dna_depths,
@@ -2913,7 +2902,7 @@ def _run_parsed_cli(args, args_list):
     data.setdefault('selection', {})['oncovirus_classification'] = oncovirus_classification
     write_ranked_json_report(args, data)
 
-    products = emit_outputs(args, ranked_variants_with_vaccine_peptides, source)
+    products = emit_outputs(args, ranked_variants_with_vaccine_peptides, source, state=state)
     if need_dossier:
         from ..tumor_board import build_tumor_board_dossier, write_tumor_board_dossier
         if not (overrides_path or saved_overrides_dict):
@@ -2938,38 +2927,27 @@ def _run_parsed_cli(args, args_list):
             logger.info("Wrote tumor board dossier to %s", dossier_path)
     prediction_configuration = effective_prediction_configuration(
         args, ranked_variants_with_vaccine_peptides, predictions, products,
-        processing_predictions_by_key)
-    args._effective_prediction_configuration = prediction_configuration
-    args_for_report['_effective_prediction_configuration'] = prediction_configuration
-    for _report_key in (
-        '_declared_mhc_alleles',
-        '_inferred_mhc_alleles_from_lens',
-        '_input_species_scope',
-        '_proxy_expression_summary',
-    ):
-        _report_val = getattr(args, _report_key, None)
-        if _report_val is not None:
-            args_for_report[_report_key] = _report_val
+        processing_predictions_by_key, state=state)
+    state.effective_prediction_configuration = prediction_configuration
     from ..selection_policy import record_prediction_configuration
-    record_prediction_configuration(args, prediction_configuration)
+    record_prediction_configuration(args, prediction_configuration, state=state)
     if report_df is not None and report_df.attrs.get('epitope_dataset') is not None:
         from ..cta_design import write_cta_design
         write_cta_design(args, ranked_variants_with_vaccine_peptides,
                          report_df.attrs['epitope_dataset'], products,
-                         predictor=report_df.attrs.get('cta_predictor'))
-    if getattr(args, '_design_dataset', None) is not None and args.output_epitopes:
+                         predictor=report_df.attrs.get('cta_predictor'), state=state)
+    if dataset is not None and args.output_epitopes:
         from ..report import recorded_source_ranking
-        dataset = args._design_dataset
-        dataset.selection['source_ranking'] = recorded_source_ranking(
-            ranked_variants_with_vaccine_peptides, dataset.selection.get('source_evidence', {}))
+        export_dataset = dataset
+        export_dataset.selection['source_ranking'] = recorded_source_ranking(
+            ranked_variants_with_vaccine_peptides, export_dataset.selection.get('source_evidence', {}))
         if export_keys is not None:
             logger.info("Writing a ranked prediction subset without full design replay to %s",
                         args.output_epitopes)
-            dataset = dataset.prediction_subset(export_keys)
-        dataset.save(args.output_epitopes)
+            export_dataset = export_dataset.prediction_subset(export_keys)
+        export_dataset.save(args.output_epitopes)
     if getattr(args, 'output_antigens', None):
         from ..antigen_input import AntigenDataset
-        dataset = getattr(args, '_design_dataset', None)
         if dataset is None:
             raise ValueError('Antigen export requires resolved native input evidence')
         AntigenDataset.from_epitope_dataset(dataset).save(args.output_antigens)
@@ -2979,6 +2957,7 @@ def _run_parsed_cli(args, args_list):
         source,
         products=products,
         oncovirus_classification=oncovirus_classification,
+        state=state,
     )
     warn_if_no_vaccine_peptides(patient_info)
 
@@ -3018,15 +2997,18 @@ def _run_parsed_cli(args, args_list):
         processing_predictions_by_key=processing_predictions_by_key,
         products=products, product_files=product_files,
         candidate_details=getattr(args, 'report_candidate_details', False),
-        source_evidence=(getattr(args, '_design_dataset').selection.get('source_evidence', {})
-                         if getattr(args, '_design_dataset', None) is not None else {}),
-        selection=(getattr(args, '_design_dataset').selection
-                   if getattr(args, '_design_dataset', None) is not None else {}),
-        host_reference=getattr(getattr(args, '_design_dataset', None), 'host_reference', None),
+        source_evidence=(dataset.selection.get('source_evidence', {})
+                         if dataset is not None else {}),
+        selection=(dataset.selection
+                   if dataset is not None else {}),
+        host_reference=getattr(dataset, 'host_reference', None),
         mhc_allele_status=mhc_status_audit,
         tumor_board_dossier=tumor_board_dossier,
         tumor_board_overrides_audit=tumor_board_overrides_audit,
         interactive_review_html=interactive_review,
+        prediction_configuration=state.effective_prediction_configuration,
+        proxy_expression_summary=state.proxy_expression_summary,
+        run_provenance=state.provenance_arguments(),
     ).compute_template_data()
     if args.output_ascii_report:
         _lazy("make_ascii_report")(template_data=template_data, ascii_report_path=args.output_ascii_report)
@@ -3056,424 +3038,48 @@ def main(args_list=None):
             _LOGGING_SCOPE_LOCAL.in_main = previous
 
 
-def _dna_only_isovar_results(variants, germline_variants=None, phase_resolver=None):
-    """Build RNA-free IsovarResult shells for DNA-only direct runs without a BAM."""
-    from isovar import IsovarResult, ReadEvidence
-    from ..mutant_protein_fragment import resolve_germline_context
-
-    germline_context = resolve_germline_context(germline_variants)
-    phased_effects_by_variant = {}
-    if phase_resolver is not None and len(variants) > 0:
-        from varcode import VariantCollection
-
-        collection = VariantCollection(list(variants))
-        all_effects = collection.effects(
-            raise_on_error=False,
-            phase_resolver=phase_resolver,
-            germline=germline_context,
-            collapse_cis=True,
-        )
-        phased_effects_by_variant = dict(
-            all_effects.top_priority_effect_per_variant(
-                include_haplotype_members=True,
-            )
-        )
-
-    results = []
-    for variant in variants:
-        if variant in phased_effects_by_variant:
-            predicted_effect = phased_effects_by_variant[variant]
-        else:
-            effects = (
-                variant.effects(germline=germline_context)
-                if germline_context is not None
-                else variant.effects()
-            )
-            predicted_effect = effects.top_priority_effect() if effects else None
-        read_evidence = ReadEvidence(
-            trimmed_base1_start=variant.start,
-            trimmed_ref=getattr(variant, 'ref', '') or '',
-            trimmed_alt=getattr(variant, 'alt', '') or '',
-            ref_reads=[],
-            alt_reads=[],
-            other_reads=[],
-        )
-        results.append(
-            IsovarResult(
-                variant=variant,
-                read_evidence=read_evidence,
-                predicted_effect=predicted_effect,
-                sorted_protein_sequences=[],
-                filter_values={"rna_support": False},
-            )
-        )
-    return results
-
-
-def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_override=None,
-                                 loaded_variants=None, variants_already_filtered=False):
-    from .isovar_config_args import resolve_isovar_args
-
-    if getattr(args, 'rna_samples', None):
-        raise ValueError("Use rna_sample_runs(args) to rank separate RNA samples independently.")
-
-    merged_config = _lazy("load_vaxrank_config")(args)
-    epitope_config = epitope_config_override or epitope_config_from_args(args, merged_config=merged_config)
-    from ..patient_background import direct_patient_background
-    prepared_background = direct_patient_background(args, epitope_config)
-    vaccine_config = vaccine_config_from_args(args, merged_config=merged_config)
-    # Resolve before syncing args: the built-in DNA fallback padding is not
-    # an explicit RNA reconstruction request. Isovar owns context derivation.
-    resolve_isovar_args(args, vaccine_config, merged_config)
-    protein_sequence_creator = _lazy("protein_sequence_creator_from_args")(args)
-    args.protein_sequence_length = protein_sequence_creator.protein_sequence_length
-    logger.info(
-        "RNA context target: %d aa for %d-aa peptides; selection=%s, "
-        "compatible read-name support fraction=%s, minimum coverage=%d read objects/base",
-        args.protein_sequence_length, args.protein_context_peptide_length,
-        args.protein_sequence_preference, args.min_protein_sequence_support_fraction,
-        args.min_variant_sequence_coverage)
-    # Manufacturability config rides separately. We pass it to the
-    # ranker only when peptide is an active vaccine modality —
-    # otherwise the ``manufacturability`` sentinel inside
-    # ``vaccine_peptides.ranking_rules`` should be a no-op tie-break
-    # against ManufacturabilityConfig() defaults rather than against
-    # user-overridden thresholds that don't apply to mRNA.
-    if 'peptide' in resolve_vaccine_types(args):
-        manufacturability_config = manufacturability_config_from_args(
-            args, merged_config=merged_config)
-    else:
-        manufacturability_config = None
-
-    # Sync args with merged config values so downstream consumers (Isovar,
-    # reports, etc.) see the effective configuration.
-    args.vaccine_peptide_length = vaccine_config.preferred_peptide_length
-    args.padding_around_mutation = vaccine_config.padding_around_mutation
-    args.max_vaccine_peptides_per_variant = vaccine_config.max_vaccine_peptides_per_variant
-    # Keep legacy key for backward compatibility in JSON/report args.
-    args.max_vaccine_peptides_per_mutation = vaccine_config.max_vaccine_peptides_per_variant
-    args.num_epitopes_per_vaccine_peptide = vaccine_config.num_target_epitopes_to_keep
-
-    # Multi-predictor support (#261): mhctools' ``--mhc-predictor`` is
-    # nargs='+', so the user can configure
-    # ``--mhc-predictor mhcflurry netmhcpan`` and we run both, emitting
-    # one flat record per (peptide, allele, predictor). Single-
-    # predictor runs unchanged (use the bare predictor; topiary wraps
-    # it inside ``predict_epitopes``). Multi-predictor runs use
-    # ``topiary.TopiaryPredictor(models=[...])`` so the per-row
-    # ``prediction_method_name`` ends up on every flat record.
-    # Resolve actual VCF references before models or RNA processing. An explicit
-    # MHC repertoire permits HLA mice without changing the host reference.
-    if loaded_variants is None:
-        has_variant_args = any(
-            getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
-        )
-        if has_variant_args:
-            loaded_variants = _lazy("variant_collection_from_args")(args)
-        else:
-            loaded_variants = _lazy("VariantCollection")([])
-    if variants_already_filtered:
-        filtered_variants = loaded_variants
-    else:
-        filtered_variants = filter_unannotatable_variants(loaded_variants)
-    variant_collection_cls = _lazy("VariantCollection")
-    if isinstance(variant_collection_cls, type) and isinstance(filtered_variants, variant_collection_cls):
-        small_variants, sv_variants_from_vcf = filtered_variants.partition_structural_variants()
-    else:
-        small_variants = filtered_variants
-        sv_variants_from_vcf = variant_collection_cls([])
-    if not variants_already_filtered:
-        small_variants = maybe_combine_cis_snvs(small_variants, args)
-    variants = (
-        filtered_variants
-        if (len(sv_variants_from_vcf) > 0 and not getattr(args, 'bam', None))
-        else small_variants
-    )
-    if getattr(args, 'host_reference', None):
-        raise ValueError('Use --host-reference with native antigen inputs or saved --external-input epitopes')
-    from ..input_scope import validate_prediction_species, scope_dict
-    references = list({id(v.genome): v.genome for v in loaded_variants}.values())
-    if getattr(args, 'genome', None) is not None:
-        references.append(args.genome)
-    args._input_species_scope = scope_dict(validate_prediction_species(
-        args, references, _lazy("mhc_alleles_from_args")(args), 'Direct prediction'))
-    proxy_expression_lookup = None
-    proxy_cancer = getattr(args, 'cancer_type', None)
-    from ..external_rescoring import cta_gene_expression_path
-    gene_expr_table = None if cta_gene_expression_path(args) else getattr(args, 'gene_expression', None)
-    if gene_expr_table:
-        from ..proxy_expression import PatientBulkExpressionLookup
-
-        proxy_expression_lookup = PatientBulkExpressionLookup(
-            gene_expr_table,
-            id_column=getattr(args, 'gene_expression_id_column', None),
-            value_column=getattr(args, 'gene_expression_value_column', None),
-            genome=(references[0] if references else None),
-        )
-        args._proxy_expression_summary = {
-            'requested': str(gene_expr_table),
-            'cancer_code': proxy_expression_lookup.cancer_code,
-            'source_cohort': proxy_expression_lookup.source_cohort,
-            'source_label': proxy_expression_lookup.source_label,
-            'n_reference_samples': 1,
-        }
-        logger.info(
-            "Loaded patient bulk-RNA gene expression table %s (%s; id=%s, value=%s) "
-            "for 0-read DNA-only fallback loci.",
-            gene_expr_table,
-            proxy_expression_lookup.source_label,
-            proxy_expression_lookup.id_column,
-            proxy_expression_lookup.value_column,
-        )
-    elif proxy_cancer and not getattr(args, 'gene_expression', None):
-        from ..proxy_expression import (
-            OncoRefProxyExpressionLookup,
-            validate_human_host_for_proxy_expression,
-        )
-        validate_human_host_for_proxy_expression(
-            args._input_species_scope.get('host_taxon_id'),
-            proxy_cancer,
-        )
-        proxy_expression_lookup = OncoRefProxyExpressionLookup(proxy_cancer)
-        args._proxy_expression_summary = {
-            'requested': proxy_cancer,
-            'cancer_code': proxy_expression_lookup.cancer_code,
-            'source_cohort': proxy_expression_lookup.source_cohort,
-            'source_label': proxy_expression_lookup.source_label,
-            'n_reference_samples': proxy_expression_lookup.n_reference_samples,
-        }
-        logger.info(
-            "Loaded OncoRef whole-gene cohort proxy expression for %s (%s); "
-            "clearly labeled as cohort proxy expression, never patient RNA.",
-            proxy_expression_lookup.cancer_code,
-            proxy_expression_lookup.source_label,
-        )
-    from ..prediction_policy import configured_prediction_models
-    predictors_list = configured_prediction_models(args, _lazy("mhc_alleles_from_args")(args))
-    args._candidate_prediction_mode = 'direct inference'
-    if len(predictors_list) == 1:
-        mhc_predictor = predictors_list[0]
-    else:
-        from topiary import TopiaryPredictor
-        mhc_predictor = TopiaryPredictor(models=predictors_list)
-        logger.info(
-            "Running %d MHC/epitope predictors: %s. Combine scores opt-in via "
-            "``epitopes.score_expr`` (e.g. "
-            "``affinity[mhcflurry] * 0.5 + affinity[netmhcpan] * 0.5``, "
-            "``peptide_view(immunogenicity[calis].score)``, or "
-            "``peptide_view(foreignness[weirdo].score)``).",
-            len(predictors_list),
-            [getattr(p, '__class__', type(p)).__name__
-             for p in predictors_list])
-
-    from ..epitope_logic import validate_candidate_models
-    from ..input_scope import InputScope, resolve_host_scope
-
-    host_taxon_id = (
-        resolve_host_scope(InputScope(), variants.genome).host_taxon_id
-        if getattr(variants, 'genome', None) is not None
-        else None
-    )
-    validate_candidate_models(mhc_predictor, host_taxon_id=host_taxon_id)
-
-    capture_native = epitope_dataset is None and any(getattr(args, name, None) for name in (
-        'output_epitopes', 'output_antigens', 'output_ascii_report', 'output_html_report', 'output_pdf_report'))
-    if capture_native:
-        from ..construct_replay import pipeline_native_dataset
-        epitope_dataset = pipeline_native_dataset(args, variants, epitope_config,
-                                                 patient_background=prepared_background)
-    # Restrict read phasing to nominated loci (including SV mates). The
-    # reference proteome screen must still see distant patient alleles.
-    nominated = [*variants, *sv_variants_from_vcf] if getattr(args, "bam", None) else variants
-    germline_variants = _lazy("germline_variants_from_args")(args, nominated)
-    patient_normal = germline_variants
-    if germline_variants is not None and getattr(args, "germline_window_bp", None) != "all":
-        full_args = copy(args)
-        full_args.germline_window_bp = "all"
-        patient_normal = _lazy("germline_variants_from_args")(full_args, nominated)
-    if getattr(args, 'bam', None):
-        # Isovar reads VCF IDs and INFO from the collection for its junction audit.
-        sv_inputs = sv_variants_from_vcf
-        isovar_kwargs = {}
-        # Literal indels can also reach junction reconstruction.
-        if getattr(args, "include_sv_exploratory_orfs", False):
-            isovar_kwargs["sv_options"] = {"include_exploratory_orfs": True}
-        if sv_inputs:
-            sv_genome = (
-                getattr(filtered_variants, "genome", None)
-                if len(filtered_variants) > 0
-                else None
-            )
-            if sv_genome is None and references:
-                sv_genome = references[0]
-            if sv_genome is None:
-                sv_genome = getattr(args, "genome", None)
-            if sv_genome is None:
-                raise ValueError(
-                    "SV RNA reconstruction requires a reference genome "
-                    "(pass --genome or supply variants with a resolved reference)."
-                )
-            isovar_kwargs.update(sv_variants=sv_inputs, sv_genome=sv_genome)
-        with timed_step(
-                logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
-                "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants) + len(sv_inputs)):
-            nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
-            if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
-                nc_orf_catalog_arg = None
-            from isovar.cli.rna_args import (
-                alignment_file_from_args as isovar_alignment_file_from_args,
-                cram_reference_from_args as isovar_cram_reference_from_args,
-                normal_rna_kwargs_from_args,
-            )
-
-            variant_genome = (
-                variants[0].genome
-                if len(variants) > 0
-                else (sv_inputs[0].genome if sv_inputs else None)
-            )
-            open_alignment = _lazy("alignment_file_from_args")
-            if getattr(args, 'rna_sample', None) is not None:
-                alignment_file = args.rna_sample
-                isovar_kwargs['decompression_threads'] = args.num_rna_decompression_threads
-            elif open_alignment is isovar_alignment_file_from_args:
-                alignment_file = open_alignment(args, genome=variant_genome)
-            else:
-                alignment_file = open_alignment(args)
-            cram_ref = isovar_cram_reference_from_args(args, genome=variant_genome)
-            num_workers = getattr(args, "num_workers", 1)
-            if num_workers != 1:
-                isovar_kwargs["num_workers"] = num_workers
-            isovar_results = _lazy("run_isovar")(
-                variants=variants,
-                germline_variants=germline_variants,
-                alignment_file=alignment_file,
-                read_collector=_lazy("read_collector_from_args")(args),
-                protein_sequence_creator=protein_sequence_creator,
-                filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
-                nc_orf_catalog=nc_orf_catalog_arg,
-                **({"reference_filename": cram_ref} if cram_ref is not None else {}),
-                **normal_rna_kwargs_from_args(args),
-                **_lazy("phasing_parameters_from_args")(args, variants),
-                **isovar_kwargs,
-            )
-    else:
-        with timed_step(
-                logger, "Annotating %d somatic variant(s) in DNA-only mode (no --bam supplied)",
-                "Annotated %d somatic variant(s) in DNA-only mode in %.0fs", len(variants)):
-            isovar_results = _dna_only_isovar_results(
-                variants, germline_variants=germline_variants,
-            )
-
-    if args.output_isovar_csv:
-        df = _lazy("isovar_results_to_dataframe")(isovar_results)
-        _lazy("ensure_parent_dir")(args.output_isovar_csv)
-        df.to_csv(args.output_isovar_csv, index=False)
-
-    # Capture matched tumor DNA allele depths for direct DNA CCF estimation (#991)
-    args._dna_allele_depths_by_variant = _lazy("extract_dna_allele_depths_by_variant")(
-        loaded_variants,
-        tumor_sample_name=getattr(args, 'tumor_sample_name', None),
+def run_vaxrank_from_parsed_args(
+    args,
+    *,
+    epitope_dataset=None,
+    epitope_config_override=None,
+    loaded_variants=None,
+    variants_already_filtered=False,
+    state=None,
+):
+    """CLI wrapper around :func:`vaxrank.direct_input.run_direct_variants`."""
+    hooks = {
+        "load_vaxrank_config": _lazy("load_vaxrank_config"),
+        "protein_sequence_creator_from_args": _lazy("protein_sequence_creator_from_args"),
+        "variant_collection_from_args": _lazy("variant_collection_from_args"),
+        "VariantCollection": _lazy("VariantCollection"),
+        "filter_unannotatable_variants": _lazy("filter_unannotatable_variants"),
+        "maybe_combine_cis_snvs": _lazy("maybe_combine_cis_snvs"),
+        "mhc_alleles_from_args": _lazy("mhc_alleles_from_args"),
+        "germline_variants_from_args": _lazy("germline_variants_from_args"),
+        "alignment_file_from_args": _lazy("alignment_file_from_args"),
+        "read_collector_from_args": _lazy("read_collector_from_args"),
+        "filter_threshold_dict_from_args": _lazy("filter_threshold_dict_from_args"),
+        "phasing_parameters_from_args": _lazy("phasing_parameters_from_args"),
+        "run_isovar": _lazy("run_isovar"),
+        "isovar_results_to_dataframe": _lazy("isovar_results_to_dataframe"),
+        "ensure_parent_dir": _lazy("ensure_parent_dir"),
+        "extract_dna_allele_depths_by_variant": _lazy("extract_dna_allele_depths_by_variant"),
+        "extract_dna_vaf_by_variant": _lazy("extract_dna_vaf_by_variant"),
+        "run_vaxrank": _lazy("run_vaxrank"),
+    }
+    return _lazy("run_direct_variants")(
+        args,
+        epitope_dataset=epitope_dataset,
+        epitope_config_override=epitope_config_override,
+        loaded_variants=loaded_variants,
+        variants_already_filtered=variants_already_filtered,
+        state=state,
+        hooks=hooks,
     )
 
-    # Cross-species DNA somatic MHC & APM variant / LoF detection (#935)
-    if getattr(args, 'detect_apm_variants', True):
-        from ..apm_variants import detect_dna_mhc_and_apm_variants
-        apm_pol = _lazy("load_vaxrank_config")(args).get('apm_variants')
-        dna_vaf_map = _lazy("extract_dna_vaf_by_variant")(
-            loaded_variants,
-            tumor_sample_name=getattr(args, 'tumor_sample_name', None),
-        )
-        apm_detection = detect_dna_mhc_and_apm_variants(
-            loaded_variants,
-            isovar_results=isovar_results,
-            patient_mhc_alleles=resolve_target_alleles(args),
-            dna_vaf_by_variant=dna_vaf_map,
-            policy=apm_pol,
-        )
-        if apm_detection.has_findings:
-            args._detected_dna_mhc_apm_bundle = apm_detection.to_mhc_allele_status_bundle()
-            logger.info(
-                "Detected %d DNA somatic MHC/APM variant(s) (%s).",
-                len(apm_detection.variants),
-                ", ".join(sorted({f"{v.gene}:{v.impact_class}" for v in apm_detection.variants})),
-            )
 
-    from ..hitlist_evidence import LocalHitlistLookup
-    # Pooled direct inputs are enriched later by the shared scorer.
-    hitlist_lookup = (LocalHitlistLookup() if getattr(args, 'hitlist_local_evidence', False)
-                      and (epitope_dataset is None or capture_native) else None)
-    if epitope_config.ms_evidence is not None and (epitope_dataset is None or capture_native):
-        from ..ms_lookup import MSLookup
-        hitlist_lookup = MSLookup(epitope_config.ms_evidence)
-    prediction_config = epitope_config
-    if epitope_dataset is not None and not capture_native:
-        # Preserve every predicted occurrence for shared scoring against the
-        # enriched evidence frame. No vaccine window has been selected yet.
-        from msgspec.structs import replace
-        prediction_config = replace(epitope_config, selection_policy=None, filter_expr=None,
-                                    score_expr='1.0', min_epitope_score=0, ms_evidence=None)
-    policy_evaluations = []
-    patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
-    from ..core_logic import resolve_reference_fallback
-    ref_fallback_arg = getattr(args, 'reference_fallback', None)
-    legacy_fallback_arg = getattr(args, 'allow_dna_only_fallback', None)
-    effective_fallback = resolve_reference_fallback(ref_fallback_arg, legacy_fallback_arg)
-    min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
-    min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
-    vaxrank_results = _lazy("run_vaxrank")(
-        isovar_results=isovar_results,
-        mhc_predictor=mhc_predictor,
-        vaccine_peptide_length=args.vaccine_peptide_length,
-        max_vaccine_peptides_per_variant=args.max_vaccine_peptides_per_variant,
-        num_target_epitopes_to_keep=args.num_epitopes_per_vaccine_peptide,
-        epitope_config=prediction_config,
-        vaccine_config=vaccine_config,
-        manufacturability_config=manufacturability_config,
-        reference_fallback=effective_fallback,
-        **({'min_rna_alt_reads': int(min_rna_alt_arg)} if min_rna_alt_arg is not None else {}),
-        **({'min_flank_aa': int(min_flank_aa_arg)} if min_flank_aa_arg is not None else {}),
-        proxy_expression_lookup=proxy_expression_lookup,
-        **({'epitope_dataset': epitope_dataset} if epitope_dataset is not None else {}),
-        **({'defer_window_selection': False} if capture_native else {}),
-        **({'policy_evaluations': policy_evaluations} if epitope_config.selection_policy else {}),
-        **({'patient_background': patient_background} if patient_background is not None else {}),
-        **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
-        **({'germline_variants': patient_normal} if patient_normal is not None else {}),
-    )
-
-    from ..selection_policy import write_run_policy
-    run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config)
-    if epitope_dataset is not None:
-        from ..input_coverage import record_direct_coverage
-        record_direct_coverage(
-            epitope_dataset, vaxrank_results, loaded_variants,
-            window_selection_performed=capture_native,
-            filter_thresholds=_lazy("filter_threshold_dict_from_args")(args),
-            min_peptide_length=vaccine_config.min_peptide_length,
-            preferred_peptide_length=vaccine_config.preferred_peptide_length,
-        )
-    if capture_native and epitope_dataset is not None:
-        from ..construct_replay import initialize_construct_replay, capture_direct_sources
-        from ..epitope_dataset import EpitopeDataset
-        epitope_dataset.result = EpitopeDataset.from_predictions(epitope_dataset.epitopes).result
-        if hitlist_lookup is not None:
-            hitlist_lookup.annotate_captured(epitope_dataset.result.df)
-            epitope_dataset.selection['hitlist_local_queries'] = hitlist_lookup.queries
-            evidence = epitope_dataset.selection.setdefault('source_evidence', {})
-            for provenance in epitope_dataset.provenance:
-                evidence.setdefault(provenance.input_id, {})['hitlist_local_queries'] = hitlist_lookup.queries
-        capture_direct_sources(epitope_dataset, vaxrank_results,
-            dna_vaf_by_variant=_lazy("extract_dna_vaf_by_variant")(
-                loaded_variants, tumor_sample_name=getattr(args, 'tumor_sample_name', None)))
-        epitope_dataset.policy_evaluations = policy_evaluations
-        if run_policy is not None:
-            epitope_dataset.selection['run_configuration'] = run_policy
-        initialize_construct_replay(args, epitope_dataset, vaccine_config, manufacturability_config)
-        if args.output_epitopes:
-            epitope_dataset.save(args.output_epitopes)
-    return vaxrank_results
-
-def ranked_vaccine_peptides_with_metadata_from_parsed_args(args):
+def ranked_vaccine_peptides_with_metadata_from_parsed_args(args, *, state=None):
     """
     Computes all the data needed for report generation.
 
@@ -3527,8 +3133,10 @@ def ranked_vaccine_peptides_with_metadata_from_parsed_args(args):
                 ][:max_sources]
             sync_selected_candidate_counts(data.get('patient_info'), data['variants'])
             return data
-    data = _load_ranked_input_data(args)[0]
+    if state is None:
+        state = RunState()
+    data, run = _load_ranked_input_data(args, state=state)
     write_ranked_json_report(args, data)
-    if getattr(args, 'output_epitopes', None):
-        args._design_dataset.save(args.output_epitopes)
+    if getattr(args, 'output_epitopes', None) and run.dataset is not None:
+        run.dataset.save(args.output_epitopes)
     return data

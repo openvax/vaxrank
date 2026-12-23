@@ -282,7 +282,10 @@ class TemplateDataCreator(object):
             mhc_allele_status=None,
             tumor_board_dossier=None,
             tumor_board_overrides_audit=None,
-            interactive_review_html=False):
+            interactive_review_html=False,
+            prediction_configuration=None,
+            proxy_expression_summary=None,
+            run_provenance=None):
         """
         Build a report from ranked candidates and actual assembly products.
 
@@ -328,9 +331,17 @@ class TemplateDataCreator(object):
             tumor_board_overrides_audit or self.selection.get('tumor_board_overrides')
         )
         self.interactive_review_html = bool(interactive_review_html)
-        self.prediction_configuration = args_for_report.get('_effective_prediction_configuration', {})
+        self.prediction_configuration = (
+            prediction_configuration
+            if prediction_configuration is not None
+            else args_for_report.get('_effective_prediction_configuration', {})
+        )
         self.processing_enabled = args_for_report.get('processing_aware_annotation')
-        self.proxy_expression_summary = args_for_report.get('_proxy_expression_summary')
+        self.proxy_expression_summary = (
+            proxy_expression_summary
+            if proxy_expression_summary is not None
+            else args_for_report.get('_proxy_expression_summary')
+        )
         self.cancer_type = args_for_report.get('cancer_type')
         self.cancer_lineage = args_for_report.get('cancer_lineage')
         self.proxy_expression_cancer_type = args_for_report.get('proxy_expression_cancer_type')
@@ -370,6 +381,8 @@ class TemplateDataCreator(object):
         # Retain resolved biological scope, while assembly graphs, policy
         # internals and future runtime fields stay in their native artifacts.
         provenance_arguments = run_provenance_arguments(args_for_report)
+        if run_provenance:
+            provenance_arguments = {**provenance_arguments, **run_provenance_arguments(run_provenance)}
         args_to_display_in_report = {
             k: v for k, v in args_for_report.items()
             if not k.startswith("output")
@@ -379,6 +392,8 @@ class TemplateDataCreator(object):
             and v != '==SUPPRESS=='
             and (not k.startswith("_") or k in provenance_arguments)
         }
+        for k, v in provenance_arguments.items():
+            args_to_display_in_report.setdefault(k, v)
 
         self.template_data: dict[str, Any] = {
             'args': sorted(args_to_display_in_report.items()),

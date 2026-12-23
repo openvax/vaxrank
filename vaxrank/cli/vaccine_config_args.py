@@ -221,13 +221,15 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
     vaccine_config_kwargs['antigen_allocation'] = antigen_allocation_from_args(
         args, vaccine_config_kwargs.get('antigen_allocation'))
 
-    if args.vaccine_peptide_length is not None:
-        vaccine_config_kwargs["preferred_peptide_length"] = args.vaccine_peptide_length
+    vaccine_peptide_length = getattr(args, "vaccine_peptide_length", None)
+    if vaccine_peptide_length is not None:
+        vaccine_config_kwargs["preferred_peptide_length"] = vaccine_peptide_length
         # When user specifies a single length via CLI, pin min/max to match
-        vaccine_config_kwargs["min_peptide_length"] = args.vaccine_peptide_length
-        vaccine_config_kwargs["max_peptide_length"] = args.vaccine_peptide_length
-    if args.padding_around_mutation is not None:
-        vaccine_config_kwargs["padding_around_mutation"] = args.padding_around_mutation
+        vaccine_config_kwargs["min_peptide_length"] = vaccine_peptide_length
+        vaccine_config_kwargs["max_peptide_length"] = vaccine_peptide_length
+    padding_around_mutation = getattr(args, "padding_around_mutation", None)
+    if padding_around_mutation is not None:
+        vaccine_config_kwargs["padding_around_mutation"] = padding_around_mutation
     max_vaccine_peptides_per_variant = getattr(
         args, "max_vaccine_peptides_per_variant", None)
     if max_vaccine_peptides_per_variant is None:
@@ -237,8 +239,13 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
         vaccine_config_kwargs["max_vaccine_peptides_per_variant"] = (
             max_vaccine_peptides_per_variant
         )
-    if args.num_epitopes_per_vaccine_peptide is not None:
-        vaccine_config_kwargs["num_target_epitopes_to_keep"] = args.num_epitopes_per_vaccine_peptide
+    num_epitopes_per_vaccine_peptide = getattr(
+        args, "num_epitopes_per_vaccine_peptide", None
+    )
+    if num_epitopes_per_vaccine_peptide is not None:
+        vaccine_config_kwargs["num_target_epitopes_to_keep"] = (
+            num_epitopes_per_vaccine_peptide
+        )
     min_proxy_expression_tpm = getattr(args, "min_proxy_expression_tpm", None)
     if min_proxy_expression_tpm is not None:
         vaccine_config_kwargs["min_proxy_expression_tpm"] = min_proxy_expression_tpm
