@@ -538,3 +538,114 @@ def test_cli_purity_evidence_validation_and_end_to_end(tmp_path):
     assert rna_purity_prov["quantity"] == "rna_tumor_content_estimate"
     assert rna_purity_prov["ci"] == [0.35, 0.75]
     assert "trufflepig@0.12.0:trufflepig-b16-only" in rna_txt.read_text(encoding="utf-8")
+
+
+def test_rna_purity_proxy_preserves_explicit_region_timepoint_and_fraction_constraints():
+    """RNA purity proxy fallback must never bypass target_region, target_timepoint, or target_fraction (#1181)."""
+    rna_est = _rna_estimate(
+        specimen_id="PT010-T1",
+        aliquot_id="RNA-T1-A",
+        point=0.54,
+        lower=0.38,
+        upper=0.70,
+        fraction="unsorted_bulk",
+    )
+    rna_est["specimen"]["collection_timepoint"] = "baseline"
+    rna_est["specimen"]["anatomic_region"] = "primary_lung"
+    payload = _record("PT010-T1", [rna_est])
+
+    # Incompatible timepoint -> rejected
+    with pytest.raises(ValueError, match="specimen scope constraints"):
+        resolve_purity_evidence(
+            payload,
+            target_timepoint="relapse",
+            allow_rna_purity_proxy=True,
+        )
+
+    # Incompatible region -> rejected
+    with pytest.raises(ValueError, match="specimen scope constraints"):
+        resolve_purity_evidence(
+            payload,
+            target_region="metastasis",
+            allow_rna_purity_proxy=True,
+        )
+
+    # Combined incompatible timepoint + region -> rejected
+    with pytest.raises(ValueError, match="specimen scope constraints"):
+        resolve_purity_evidence(
+            payload,
+            target_timepoint="relapse",
+            target_region="metastasis",
+            allow_rna_purity_proxy=True,
+        )
+
+    # Incompatible enrichment fraction -> rejected even when sole RNA estimate
+    with pytest.raises(ValueError, match="specimen scope constraints"):
+        resolve_purity_evidence(
+            payload,
+            target_fraction="sorted_tumor",
+            allow_rna_purity_proxy=True,
+        )
+
+    # Legitimate distinct DNA vs RNA aliquot ID within MATCHED (fraction, timepoint, region) succeeds with warning
+    matched_diff_aliquot = resolve_purity_evidence(
+        payload,
+        target_aliquot_id="DNA-T1-A",
+        target_fraction="unsorted_bulk",
+        target_timepoint="baseline",
+        target_region="primary_lung",
+        allow_rna_purity_proxy=True,
+    )
+    assert matched_diff_aliquot.status == "rna_proxy_fallback"
+    assert matched_diff_aliquot.tumor_purity == pytest.approx(0.54)
+    assert any("distinct from requested target aliquot" in w for w in matched_diff_aliquot.warnings)
+
+    # Distinct aliquot ID WITH mismatched region/timepoint/fraction still rejected
+    with pytest.raises(ValueError, match="specimen scope constraints"):
+        resolve_purity_evidence(
+            payload,
+            target_aliquot_id="DNA-T1-A",
+            target_fraction="sorted_tumor",
+            target_timepoint="baseline",
+            target_region="primary_lung",
+            allow_rna_purity_proxy=True,
+        )
+
+
+@pytest.mark.parametrize("bad_bool", ["false", "true", "0", 0, 1])
+def test_purity_evidence_rejects_non_boolean_is_calibrated_ci(bad_bool):
+    """Non-boolean is_calibrated_ci values such as string 'false' must be rejected (#1183)."""
+    est = _dna_estimate(
+        specimen_id="PT011-T1",
+        point=0.60,
+        lower=0.52,
+        upper=0.68,
+        interval_type="bootstrap_interval",
+        is_calibrated_ci=bad_bool,
+    )
+    payload = _record("PT011-T1", [est])
+    with pytest.raises(TypeError, match="is_calibrated_ci must be a JSON boolean"):
+        resolve_purity_evidence(payload)
+
+    # Literal booleans remain accepted with exact semantics
+    est_false = _dna_estimate(
+        specimen_id="PT011-T1",
+        point=0.60,
+        lower=0.52,
+        upper=0.68,
+        interval_type="bootstrap_interval",
+        is_calibrated_ci=False,
+    )
+    resolved_false = resolve_purity_evidence(_record("PT011-T1", [est_false]))
+    assert resolved_false.is_calibrated_ci is False
+
+    est_true = _dna_estimate(
+        specimen_id="PT011-T1",
+        point=0.60,
+        lower=0.52,
+        upper=0.68,
+        interval_type="bootstrap_interval",
+        is_calibrated_ci=True,
+    )
+    resolved_true = resolve_purity_evidence(_record("PT011-T1", [est_true]))
+    assert resolved_true.is_calibrated_ci is True
