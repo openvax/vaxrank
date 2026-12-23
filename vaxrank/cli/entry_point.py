@@ -2912,6 +2912,15 @@ def _run_parsed_cli(args, args_list):
         processing_predictions_by_key)
     args._effective_prediction_configuration = prediction_configuration
     args_for_report['_effective_prediction_configuration'] = prediction_configuration
+    for _report_key in (
+        '_declared_mhc_alleles',
+        '_inferred_mhc_alleles_from_lens',
+        '_input_species_scope',
+        '_proxy_expression_summary',
+    ):
+        _report_val = getattr(args, _report_key, None)
+        if _report_val is not None:
+            args_for_report[_report_key] = _report_val
     from ..selection_policy import record_prediction_configuration
     record_prediction_configuration(args, prediction_configuration)
     if report_df is not None and report_df.attrs.get('epitope_dataset') is not None:
