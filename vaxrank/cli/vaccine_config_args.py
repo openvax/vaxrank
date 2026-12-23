@@ -79,6 +79,16 @@ def add_vaccine_peptide_args(arg_parser : argparse.ArgumentParser) -> None:
             '--max-%s-antigens' % kind.lower(), type=int, default=None, metavar='COUNT',
             help='Maximum %s antigen count (default: no type-specific cap). '
                  'Set to 0 to exclude this type from the vaccine.' % kind)
+    allocation_group.add_argument(
+        '--viral-antigens-fasta',
+        default=None,
+        metavar='FASTA',
+        help=(
+            'Optional FASTA of trial-specific viral antigen proteins overriding '
+            'the bundled canonical oncovirus reference set (HPV16/18, EBV, HBV, MCPyV) '
+            'for viral ligand source classification.'
+        ),
+    )
     vaccine_peptide_group.add_argument(
         "--vaccine-peptide-length",
         default=None,

@@ -137,6 +137,11 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
         help="Optional destination JSON path to save a risk ligand index built "
              "from --tissue-risk-predictions for reuse in subsequent audits.",
     )
+    parser.add_argument(
+        "--viral-antigens-fasta", default=None, metavar="FASTA",
+        help="Optional FASTA of trial-specific viral antigen proteins overriding "
+             "the bundled canonical oncovirus catalog (HPV16/18, EBV, HBV, MCPyV).",
+    )
     return parser
 
 
@@ -327,6 +332,11 @@ def run(args_list: Sequence[str] | None = None) -> int:
 
     if args.genome and args.host_reference:
         raise ValueError("Pass --genome or --host-reference, not both")
+
+    if args.viral_antigens_fasta:
+        from ..oncovirus import load_oncovirus_catalog
+
+        load_oncovirus_catalog(args.viral_antigens_fasta)
 
     alleles = parse_allele_list(args.mhc_alleles)
     peptide_lengths = (

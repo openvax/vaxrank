@@ -136,6 +136,17 @@ if TYPE_CHECKING:
         assess_near_self as assess_near_self,
         assess_near_self_queries as assess_near_self_queries,
     )
+    from .oncovirus import (
+        LigandSourceClassification as LigandSourceClassification,
+        OncovirusCatalog as OncovirusCatalog,
+        OncovirusMatch as OncovirusMatch,
+        OncovirusProtein as OncovirusProtein,
+        bundled_oncovirus_fasta_path as bundled_oncovirus_fasta_path,
+        bundled_oncovirus_metadata as bundled_oncovirus_metadata,
+        ligand_source as ligand_source,
+        load_oncovirus_catalog as load_oncovirus_catalog,
+        parse_viral_fasta as parse_viral_fasta,
+    )
     from .patient_background import PatientBackgroundPairs as PatientBackgroundPairs
     from .prediction_input import (
         finite_prediction_value as finite_prediction_value,
@@ -394,6 +405,15 @@ _LAZY_EXPORTS = {
     "antigens_from_fusions": (".fusion_input", "antigens_from_fusions"),
     "load_fusion_input": (".fusion_input", "load_fusion_input"),
     "detect_external_input_format": (".external_rescoring", "detect_external_input_format"),
+    "LigandSourceClassification": (".oncovirus", "LigandSourceClassification"),
+    "OncovirusCatalog": (".oncovirus", "OncovirusCatalog"),
+    "OncovirusMatch": (".oncovirus", "OncovirusMatch"),
+    "OncovirusProtein": (".oncovirus", "OncovirusProtein"),
+    "bundled_oncovirus_fasta_path": (".oncovirus", "bundled_oncovirus_fasta_path"),
+    "bundled_oncovirus_metadata": (".oncovirus", "bundled_oncovirus_metadata"),
+    "ligand_source": (".oncovirus", "ligand_source"),
+    "load_oncovirus_catalog": (".oncovirus", "load_oncovirus_catalog"),
+    "parse_viral_fasta": (".oncovirus", "parse_viral_fasta"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]
