@@ -151,17 +151,37 @@ def variant_is_unexpressed_in_bulk_rna(
 
 def resolve_reference_fallback(
     reference_fallback: Optional[str] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
 ) -> str:
-    """Resolve effective DNA reference-fallback policy (``never``, ``rna_alt``, or ``always``)."""
+    """Resolve effective DNA reference-fallback policy (``never``, ``rna_alt``, or ``always``).
+
+    When ``reference_fallback`` is omitted (``None``), translates the legacy
+    ``allow_dna_only_fallback`` boolean (``True`` -> ``'always'``,
+    ``False``/``None`` -> ``'never'``). Explicit contradictory pairs (such as
+    ``reference_fallback='never'`` with ``allow_dna_only_fallback=True``, or
+    ``reference_fallback='always'`` with ``allow_dna_only_fallback=False``)
+    raise ``ValueError`` rather than silently reversing the explicit choice (#1176).
+    """
+    if allow_dna_only_fallback is not None and not isinstance(allow_dna_only_fallback, bool):
+        raise ValueError(
+            f"allow_dna_only_fallback must be a bool or None; got {allow_dna_only_fallback!r}."
+        )
     if reference_fallback is None:
         return "always" if allow_dna_only_fallback else "never"
     if not isinstance(reference_fallback, str) or reference_fallback not in REFERENCE_FALLBACK_MODES:
         raise ValueError(
             f"reference_fallback must be one of {REFERENCE_FALLBACK_MODES}; got {reference_fallback!r}."
         )
-    if allow_dna_only_fallback and reference_fallback == "never":
-        return "always"
+    if allow_dna_only_fallback is True and reference_fallback == "never":
+        raise ValueError(
+            "Contradictory fallback settings: reference_fallback='never' cannot be combined "
+            "with allow_dna_only_fallback=True. Pass only reference_fallback."
+        )
+    if allow_dna_only_fallback is False and reference_fallback != "never":
+        raise ValueError(
+            f"Contradictory fallback settings: reference_fallback={reference_fallback!r} cannot be "
+            "combined with allow_dna_only_fallback=False. Pass only reference_fallback."
+        )
     return reference_fallback
 
 
@@ -174,7 +194,7 @@ def run_vaxrank(
     epitope_config: Optional[EpitopeConfig] = None,
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
     min_rna_alt_reads: int = 1,
     min_flank_aa: Optional[int] = None,
@@ -255,6 +275,9 @@ def run_vaxrank(
         comparison_contexts = patient_background.contexts_for_results(isovar_results)
         if epitope_dataset is not None:
             epitope_dataset.selection.setdefault('source_evidence', {}).update(patient_background.source_evidence)
+    effective_fallback = resolve_reference_fallback(
+        reference_fallback, allow_dna_only_fallback
+    )
     variant_to_vaccine_peptides_dict = create_vaccine_peptides_dict(
         isovar_results=isovar_results,
         mhc_predictor=mhc_predictor,
@@ -264,8 +287,7 @@ def run_vaxrank(
         epitope_config=epitope_config,
         vaccine_config=vaccine_config,
         manufacturability_config=manufacturability_config,
-        allow_dna_only_fallback=allow_dna_only_fallback,
-        reference_fallback=reference_fallback,
+        reference_fallback=effective_fallback,
         min_rna_alt_reads=min_rna_alt_reads,
         min_flank_aa=min_flank_aa,
         proxy_expression_lookup=proxy_expression_lookup,
@@ -298,7 +320,7 @@ def create_vaccine_peptides_dict(
     epitope_config: Optional[EpitopeConfig] = None,
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
     min_rna_alt_reads: int = 1,
     min_flank_aa: Optional[int] = None,
@@ -387,8 +409,7 @@ def create_vaccine_peptides_dict(
                     epitope_config=epitope_config,
                     vaccine_config=vaccine_config,
                     manufacturability_config=manufacturability_config,
-                    allow_dna_only_fallback=allow_dna_only_fallback,
-                    reference_fallback=reference_fallback,
+                    reference_fallback=effective_fallback,
                     min_rna_alt_reads=min_rna_alt_reads,
                     min_flank_aa=min_flank_aa,
                     proxy_expression_lookup=proxy_expression_lookup,
@@ -425,8 +446,7 @@ def create_vaccine_peptides_dict(
                     isovar_result=isovar_result,
                     vaccine_peptide_length=vaccine_peptide_length,
                     vaccine_config=vaccine_config,
-                    allow_dna_only_fallback=allow_dna_only_fallback,
-                    reference_fallback=reference_fallback,
+                    reference_fallback=effective_fallback,
                     min_rna_alt_reads=min_rna_alt_reads,
                     min_flank_aa=min_flank_aa,
                     proxy_expression_lookup=proxy_expression_lookup,
@@ -613,7 +633,7 @@ def build_protein_fragments_for_variant(
     isovar_result: IsovarResult,
     vaccine_peptide_length: int = 25,
     vaccine_config: Optional[VaccineConfig] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
     min_rna_alt_reads: int = 1,
     min_flank_aa: Optional[int] = None,
@@ -982,7 +1002,7 @@ def build_protein_fragment_for_variant(
     isovar_result: IsovarResult,
     vaccine_peptide_length: int = 25,
     vaccine_config: Optional[VaccineConfig] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
     min_rna_alt_reads: int = 1,
     min_flank_aa: Optional[int] = None,
@@ -1017,7 +1037,7 @@ def vaccine_peptides_for_variant(
     epitope_config: Optional[EpitopeConfig] = None,
     vaccine_config: Optional[VaccineConfig] = None,
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
-    allow_dna_only_fallback: bool = False,
+    allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
     min_rna_alt_reads: int = 1,
     min_flank_aa: Optional[int] = None,

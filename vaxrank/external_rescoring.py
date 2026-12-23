@@ -1110,7 +1110,7 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         if any(r.dataset is not None for r in reports):
             raise ValueError(
                 "Add predictions to generalized inputs with Topiary's additive rescore_candidates "
-                "API before loading; --external-predictions fresh replaces legacy report predictions")
+                "API before loading; --external-policy rescore replaces legacy report predictions")
         if model_factory is not None:
             models = model_factory()
         epitopes, fresh_frame = _predict_selected_occurrences(original, models, alleles, use_flanks=use_flanks)

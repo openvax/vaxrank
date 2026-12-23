@@ -806,3 +806,36 @@ def test_dna_only_cli_and_rna_fallback_honor_germline_vcf_colo829_prc1(tmp_path)
     top_vp = res.ranked_vaccine_peptides[0][1][0]
     assert "FEGTVCHSP" in top_vp.amino_acids
     assert "FEGTVYHSP" not in top_vp.amino_acids
+
+
+def test_resolve_reference_fallback_rejects_contradictions_and_handles_omission():
+    """Explicit reference_fallback is never silently reversed by allow_dna_only_fallback (#1176)."""
+    from vaxrank.core_logic import resolve_reference_fallback
+
+    # Omission and legacy boolean-only translation
+    assert resolve_reference_fallback() == "never"
+    assert resolve_reference_fallback(None, None) == "never"
+    assert resolve_reference_fallback(None, False) == "never"
+    assert resolve_reference_fallback(None, True) == "always"
+
+    # Explicit mode without legacy boolean
+    assert resolve_reference_fallback("never") == "never"
+    assert resolve_reference_fallback("rna_alt") == "rna_alt"
+    assert resolve_reference_fallback("always") == "always"
+
+    # Explicit mode with consistent boolean
+    assert resolve_reference_fallback("never", False) == "never"
+    assert resolve_reference_fallback("always", True) == "always"
+    assert resolve_reference_fallback("rna_alt", True) == "rna_alt"
+
+    # Contradictory explicit combinations raise ValueError loudly
+    with pytest.raises(ValueError, match="Contradictory fallback settings"):
+        resolve_reference_fallback("never", allow_dna_only_fallback=True)
+    with pytest.raises(ValueError, match="Contradictory fallback settings"):
+        resolve_reference_fallback("always", allow_dna_only_fallback=False)
+    with pytest.raises(ValueError, match="Contradictory fallback settings"):
+        resolve_reference_fallback("rna_alt", allow_dna_only_fallback=False)
+    with pytest.raises(ValueError, match="reference_fallback must be one of"):
+        resolve_reference_fallback("bogus")
+    with pytest.raises(ValueError, match="allow_dna_only_fallback must be a bool or None"):
+        resolve_reference_fallback(None, allow_dna_only_fallback="yes")  # type: ignore[arg-type]
