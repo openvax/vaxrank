@@ -1154,15 +1154,9 @@ def check_args(args):
         if not (getattr(args, 'output_epitopes', None) or getattr(args, 'output_neoepitope_report', None)
                 or (getattr(args, 'output_dir', None) and not getattr(args, 'no_output_epitopes', False))):
             raise ValueError('--output-epitopes-max-rank requires --output-epitopes or --output-neoepitope-report')
-    output_files = {}
-    for flag, attr, _ in _PRIMARY_OUTPUT_FLAGS:
-        value = getattr(args, attr, None)
-        if not value or attr in ('output_dir', 'output_policy_dir'):
-            continue
-        path = os.path.realpath(value)
-        if path in output_files:
-            raise ValueError('%s and %s must use different output files' % (output_files[path], flag))
-        output_files[path] = flag
+    from .entry_point import validate_output_path_collisions
+
+    validate_output_path_collisions(args)
     policy_dir = getattr(args, 'output_policy_dir', None)
     if policy_dir and os.path.isfile(policy_dir):
         raise ValueError('--output-policy-dir must be a directory, not an existing file')

@@ -606,3 +606,126 @@ def test_resolve_effect_for_protein_sequence_forwards_germline_context():
     resolved = resolve_effect_for_protein_sequence(res, prot2, germline=gc)
     assert resolved.transcript.id == "T2"
     assert calls == [("T2", gc)]
+
+
+def test_transparent_method_wrappers_preserve_ordered_results(tmp_path, monkeypatch):
+    """Transparent tracing wrappers must never change fragment or ranking results (#1168)."""
+    import functools
+    import vaxrank.core_logic as core_logic
+    import vaxrank.reference_proteome as ref_mod
+
+    genome = _build_multi_isoform_adar_like_genome(tmp_path)
+    variant = Variant("1", 1056, "A", "T", genome=genome)
+    top_eff = variant.effects().top_priority_effect()
+    empty_isovar = SimpleNamespace(
+        variant=variant,
+        passes_all_filters=False,
+        predicted_effect=top_eff,
+        read_evidence=None,
+        num_total_reads=0,
+        num_alt_reads=0,
+        num_ref_reads=0,
+    )
+
+    baseline_frags = core_logic.build_protein_fragments_for_variant(
+        empty_isovar, reference_fallback="always"
+    )
+    assert len(baseline_frags) == 2
+
+    orig_dna = MutantProteinFragment.from_variant_dna.__func__
+    orig_dna_all = MutantProteinFragment.from_variant_dna_all.__func__
+
+    @functools.wraps(orig_dna)
+    def traced_dna(cls, *args, **kwargs):
+        return orig_dna(cls, *args, **kwargs)
+
+    @functools.wraps(orig_dna_all)
+    def traced_dna_all(cls, *args, **kwargs):
+        return orig_dna_all(cls, *args, **kwargs)
+
+    monkeypatch.setattr(MutantProteinFragment, "from_variant_dna", classmethod(traced_dna))
+    traced_frags = core_logic.build_protein_fragments_for_variant(
+        empty_isovar, reference_fallback="always"
+    )
+    assert [f.amino_acids for f in traced_frags] == [f.amino_acids for f in baseline_frags]
+
+    monkeypatch.setattr(
+        MutantProteinFragment, "from_variant_dna_all", classmethod(traced_dna_all)
+    )
+    traced_all_frags = core_logic.build_protein_fragments_for_variant(
+        empty_isovar, reference_fallback="always"
+    )
+    assert [f.amino_acids for f in traced_all_frags] == [f.amino_acids for f in baseline_frags]
+
+    # Verify transparent wrappers on batching and reference-index hooks keep
+    # identical ordered vaccine peptides across multi-variant runs.
+    ep_cfg = EpitopeConfig(binding_affinity_cutoff=500.0, min_epitope_score=0.05)
+    vc = VaccineConfig(preferred_peptide_length=25, min_peptide_length=15)
+    pred = _TargetedClassIPredictor(
+        alleles=["HLA-B*45:01"],
+        strong_peptides={"AERMGFTVVT"},
+        default_peptide_lengths=(10,),
+    )
+    v2 = Variant("1", 1056, "A", "G", genome=genome)
+    isovar_list = [
+        empty_isovar,
+        SimpleNamespace(
+            variant=v2,
+            passes_all_filters=False,
+            predicted_effect=v2.effects().top_priority_effect(),
+            read_evidence=None,
+            num_total_reads=0,
+            num_alt_reads=0,
+            num_ref_reads=0,
+        ),
+    ]
+    baseline_run = run_vaxrank(
+        isovar_results=isovar_list,
+        mhc_predictor=pred,
+        vaccine_peptide_length=25,
+        epitope_config=ep_cfg,
+        vaccine_config=vc,
+        reference_fallback="always",
+    )
+
+    orig_vp_for_var = core_logic.vaccine_peptides_for_variant
+    orig_pred_ep = core_logic.predict_epitopes
+    orig_load_kmer = ref_mod.load_kmer_set_index
+    orig_extract = ref_mod.extract_kmers
+
+    @functools.wraps(orig_vp_for_var)
+    def traced_vp_for_var(*args, **kwargs):
+        return orig_vp_for_var(*args, **kwargs)
+
+    @functools.wraps(orig_pred_ep)
+    def traced_pred_ep(*args, **kwargs):
+        return orig_pred_ep(*args, **kwargs)
+
+    @functools.wraps(orig_load_kmer)
+    def traced_load_kmer(*args, **kwargs):
+        return orig_load_kmer(*args, **kwargs)
+
+    @functools.wraps(orig_extract)
+    def traced_extract(*args, **kwargs):
+        return orig_extract(*args, **kwargs)
+
+    monkeypatch.setattr(core_logic, "vaccine_peptides_for_variant", traced_vp_for_var)
+    monkeypatch.setattr(core_logic, "predict_epitopes", traced_pred_ep)
+    monkeypatch.setattr(ref_mod, "load_kmer_set_index", traced_load_kmer)
+    monkeypatch.setattr(ref_mod, "extract_kmers", traced_extract)
+
+    traced_run = run_vaxrank(
+        isovar_results=isovar_list,
+        mhc_predictor=pred,
+        vaccine_peptide_length=25,
+        epitope_config=ep_cfg,
+        vaccine_config=vc,
+        reference_fallback="always",
+    )
+    assert [
+        (v.short_description, [p.amino_acids for p in ps])
+        for v, ps in traced_run.ranked_vaccine_peptides
+    ] == [
+        (v.short_description, [p.amino_acids for p in ps])
+        for v, ps in baseline_run.ranked_vaccine_peptides
+    ]

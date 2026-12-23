@@ -662,3 +662,173 @@ def ligand_source(
         source=LIGAND_SOURCE_UNMATCHED,
         target_class=TARGET_CLASS_UNMATCHED,
     )
+
+
+def classify_ranked_ligands(
+    ranked_variants_with_vaccine_peptides,
+    *,
+    viral_catalog: Optional[OncovirusCatalog] = None,
+    viral_fasta: str | Path | None = None,
+) -> dict[str, Any]:
+    """Classify candidate ligands across ranked vaccine peptides against an oncovirus catalog.
+
+    Uses batch Aho-Corasick matching over the catalog and reuses each
+    ``CandidateEpitope``'s existing self-proteome flags and source
+    ``VaccineAntigen`` context without re-loading a reference genome.
+
+    Parameters
+    ----------
+    ranked_variants_with_vaccine_peptides : iterable
+        Ranked ``(source, [VaccinePeptide, ...])`` pairs.
+    viral_catalog : OncovirusCatalog, optional
+        Preloaded catalog (defaults to bundled catalog unless *viral_fasta* is
+        supplied).
+    viral_fasta : str or Path, optional
+        Custom viral protein FASTA overriding the bundled catalog.
+
+    Returns
+    -------
+    dict[str, Any]
+        JSON-serializable summary carrying catalog provenance, source counts,
+        matched viral ligands, and per-peptide classifications.
+    """
+    if viral_catalog is not None and viral_fasta is not None:
+        raise ValueError("Pass viral_catalog or viral_fasta, not both")
+    catalog = viral_catalog if viral_catalog is not None else load_oncovirus_catalog(viral_fasta)
+
+    # Collect unique candidate ligands in deterministic ranked order.
+    # For each peptide keep its first-seen antigen context and aggregated
+    # host-self flags across occurrences.
+    order: list[str] = []
+    meta_by_peptide: dict[str, dict[str, Any]] = {}
+    for _, peptides in ranked_variants_with_vaccine_peptides:
+        for vp in peptides or ():
+            antigen = getattr(vp, "antigen", None)
+            epitopes = list(getattr(vp, "epitopes", ()) or ())
+            if epitopes:
+                for ep in epitopes:
+                    raw = getattr(ep, "sequence", None)
+                    if not isinstance(raw, str) or not raw.strip():
+                        continue
+                    pep = raw.strip().upper()
+                    try:
+                        validate_amino_acid_sequence(pep, "Peptide")
+                    except ValueError:
+                        continue
+                    occurs_self = bool(getattr(ep, "occurs_in_reference", False))
+                    occurs_non_cta = bool(
+                        getattr(ep, "occurs_in_non_cta_reference", occurs_self)
+                    )
+                    if pep not in meta_by_peptide:
+                        order.append(pep)
+                        meta_by_peptide[pep] = {
+                            "antigen": antigen,
+                            "occurs_self": occurs_self,
+                            "occurs_non_cta": occurs_non_cta,
+                        }
+                    else:
+                        meta_by_peptide[pep]["occurs_self"] |= occurs_self
+                        meta_by_peptide[pep]["occurs_non_cta"] |= occurs_non_cta
+            else:
+                raw = getattr(vp, "amino_acids", None)
+                if isinstance(raw, str) and raw.strip():
+                    pep = raw.strip().upper()
+                    try:
+                        validate_amino_acid_sequence(pep, "Peptide")
+                    except ValueError:
+                        continue
+                    if pep not in meta_by_peptide:
+                        order.append(pep)
+                        meta_by_peptide[pep] = {
+                            "antigen": antigen,
+                            "occurs_self": False,
+                            "occurs_non_cta": False,
+                        }
+
+    viral_matches_by_pep = catalog.match_peptides(order)
+    counts_by_source: dict[str, int] = {}
+    ligands_out: dict[str, dict[str, Any]] = {}
+    viral_ligands: list[dict[str, Any]] = []
+
+    for pep in order:
+        info = meta_by_peptide[pep]
+        antigen = info["antigen"]
+        occurs_self = info["occurs_self"]
+        occurs_non_cta = info["occurs_non_cta"]
+        vmatches = viral_matches_by_pep.get(pep, ())
+
+        if vmatches:
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_VIRAL,
+                target_class=TARGET_CLASS_ON_TARGET_VIRAL,
+                viral_matches=vmatches,
+                also_matches_host_self=occurs_non_cta,
+            )
+        elif occurs_non_cta:
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_WILDTYPE_SELF,
+                target_class=TARGET_CLASS_OFF_TARGET_WILDTYPE_SELF,
+                also_matches_host_self=True,
+            )
+        elif occurs_self or (antigen is not None and antigen.kind == ANTIGEN_KIND_CTA):
+            cta_ids = (
+                (normalize_ensembl_gene_id(antigen.gene_id),)
+                if antigen is not None and getattr(antigen, "gene_id", None)
+                else ()
+            )
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_CTA,
+                target_class=TARGET_CLASS_ON_TARGET_CTA,
+                cta_gene_ids=cta_ids,
+            )
+        elif antigen is not None and antigen.kind == ANTIGEN_KIND_VIRAL:
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_VIRAL,
+                target_class=TARGET_CLASS_ON_TARGET_VIRAL,
+            )
+        elif antigen is not None and antigen.kind in (
+            ANTIGEN_KIND_MUTATION,
+            ANTIGEN_KIND_FUSION,
+            ANTIGEN_KIND_SV,
+        ):
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_MUTANT,
+                target_class=TARGET_CLASS_ON_TARGET_MUTANT,
+            )
+        else:
+            classification = LigandSourceClassification(
+                peptide=pep,
+                source=LIGAND_SOURCE_UNMATCHED,
+                target_class=TARGET_CLASS_UNMATCHED,
+            )
+
+        counts_by_source[classification.source] = (
+            counts_by_source.get(classification.source, 0) + 1
+        )
+        entry = {
+            "source": classification.source,
+            "target_class": classification.target_class,
+            "virus": classification.virus,
+            "protein": classification.protein,
+            "also_matches_host_self": classification.also_matches_host_self,
+            "viral_matches": [m.to_dict() for m in classification.viral_matches],
+        }
+        ligands_out[pep] = entry
+        if classification.source == LIGAND_SOURCE_VIRAL:
+            viral_ligands.append({"peptide": pep, **entry})
+
+    return {
+        "catalog_source": catalog.source,
+        "catalog_fasta_sha256": catalog.fasta_sha256,
+        "catalog_protein_count": len(catalog.proteins),
+        "classified_ligand_count": len(order),
+        "viral_ligand_count": len(viral_ligands),
+        "counts_by_source": counts_by_source,
+        "viral_ligands": viral_ligands,
+        "ligands": ligands_out,
+    }

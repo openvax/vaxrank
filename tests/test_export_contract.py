@@ -110,3 +110,145 @@ def test_conflicting_output_paths_fail_before_loading_input(tmp_path):
     with pytest.raises(ValueError, match='different output files'):
         run_cli(['--external-input', str(tmp_path / 'missing.tsv'),
                  '--output-csv', str(path), '--output-neoepitope-report', str(path)])
+
+
+def test_output_path_collisions_with_derived_bundles_and_inputs_fail_fast(tmp_path):
+    """Writers cannot silently clobber derived bundle files, policy exports, or inputs (#1162)."""
+    lens_copy = tmp_path / 'lens_copy.tsv'
+    original_bytes = (DATA / 'lens_example.tsv').read_bytes()
+    lens_copy.write_bytes(original_bytes)
+    lens_alias = tmp_path / 'lens_alias.tsv'
+    lens_alias.symlink_to(lens_copy)
+
+    # 1. Explicit CSV colliding with peptide writer's order_form.csv (even with --force-overwrite)
+    out_single = tmp_path / 'out_single'
+    with pytest.raises(ValueError, match=r'--output-csv.*order_form\.csv.*different output files'):
+        run_cli([
+            '--external-input', str(lens_copy),
+            '--output-dir', str(out_single),
+            '--vaccine-type', 'peptide',
+            '--output-csv', str(out_single / 'order_form.csv'),
+            '--force-overwrite',
+            '--no-processing-aware-annotation',
+            '--log-path', str(tmp_path / 'case1.log'),
+        ])
+    assert not out_single.exists()
+    assert not (tmp_path / 'case1.log').exists()
+
+    # 2. Multi-modality derived destination collision (mrna/manifest.json)
+    out_multi = tmp_path / 'out_multi'
+    with pytest.raises(ValueError, match=r'--output-json-file.*mrna/manifest\.json.*different output files'):
+        run_cli([
+            '--external-input', str(lens_copy),
+            '--output-dir', str(out_multi),
+            '--vaccine-type', 'peptide', 'mrna',
+            '--output-json-file', str(out_multi / 'mrna' / 'manifest.json'),
+            '--force-overwrite',
+            '--no-processing-aware-annotation',
+            '--log-path', str(tmp_path / 'case2.log'),
+        ])
+    assert not out_multi.exists()
+
+    # 3. --output-policy-dir selection_policy.json collision
+    policy_dir = tmp_path / 'policy'
+    with pytest.raises(ValueError, match=r'--output-json-file.*selection_policy\.json.*different output files'):
+        run_cli([
+            '--external-input', str(lens_copy),
+            '--output-policy-dir', str(policy_dir),
+            '--output-json-file', str(policy_dir / 'selection_policy.json'),
+            '--no-processing-aware-annotation',
+            '--log-path', str(tmp_path / 'case3.log'),
+        ])
+    assert not policy_dir.exists()
+
+    # 4. Output colliding with local input via direct path, format= prefix, and symlink alias
+    for ext_arg, out_arg in (
+        (str(lens_copy), str(lens_copy)),
+        (f'lens={lens_copy}', str(lens_alias)),
+        (str(lens_alias), str(lens_copy)),
+    ):
+        with pytest.raises(ValueError, match=r'--output-csv.*must not overwrite input.*--external-input'):
+            run_cli([
+                '--external-input', ext_arg,
+                '--output-csv', out_arg,
+                '--force-overwrite',
+                '--no-processing-aware-annotation',
+                '--log-path', str(tmp_path / 'case4.log'),
+            ])
+        assert lens_copy.read_bytes() == original_bytes
+        assert not (tmp_path / 'case4.log').exists()
+
+    # 5. --log-path colliding with input file must fail before opening the log
+    with pytest.raises(ValueError, match=r'--log-path.*must not overwrite input.*--external-input'):
+        run_cli([
+            '--external-input', str(lens_copy),
+            '--output-csv', str(tmp_path / 'ok.csv'),
+            '--log-path', str(lens_alias),
+            '--no-processing-aware-annotation',
+        ])
+    assert lens_copy.read_bytes() == original_bytes
+
+
+def test_legacy_json_export_and_replay_roundtrip(tmp_path, monkeypatch):
+    """Exported legacy JSON replays cleanly via --input-json-file (#1163)."""
+    import serializable
+
+    monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
+    ranked_json = tmp_path / 'ranked.json'
+    first_csv = tmp_path / 'first.csv'
+    replay_csv = tmp_path / 'replay.csv'
+    replay_pred = tmp_path / 'replay_predictions.csv'
+    limited_csv = tmp_path / 'limited.csv'
+
+    run_cli([
+        '--external-input', str(DATA / 'lens_example.tsv'),
+        '--output-json-file', str(ranked_json),
+        '--output-csv', str(first_csv),
+        '--no-processing-aware-annotation',
+        '--log-path', str(tmp_path / 'first.log'),
+    ])
+    assert ranked_json.is_file()
+    raw_json = json.loads(ranked_json.read_text())
+    assert not any(k.startswith('_') for k in raw_json.get('args', {}))
+
+    # Replay into ranked CSV and prediction report
+    run_cli([
+        '--input-json-file', str(ranked_json),
+        '--output-csv', str(replay_csv),
+        '--output-neoepitope-report', str(replay_pred),
+        '--no-processing-aware-annotation',
+        '--log-path', str(tmp_path / 'replay.log'),
+    ])
+    first_df = pd.read_csv(first_csv)
+    replay_df = pd.read_csv(replay_csv)
+    assert list(replay_df['source_identifier']) == list(first_df['source_identifier'])
+    assert list(replay_df['amino_acids']) == list(first_df['amino_acids'])
+    assert replay_pred.is_file()
+    assert not pd.read_csv(replay_pred).empty
+
+    # Replay with --max-sources 1 limits ranked sources without needing design args
+    run_cli([
+        '--input-json-file', str(ranked_json),
+        '--max-sources', '1',
+        '--output-csv', str(limited_csv),
+        '--no-processing-aware-annotation',
+        '--log-path', str(tmp_path / 'limited.log'),
+    ])
+    limited_df = pd.read_csv(limited_csv)
+    assert len(limited_df) == 1
+    assert list(limited_df['source_identifier']) == list(first_df['source_identifier'][:1])
+
+    # Older legacy JSON file lacking newer config/args fields still replays cleanly
+    older_data = serializable.from_json(ranked_json.read_text())
+    older_data['args'] = {'vcf': ['old.vcf'], 'output_patient_id': 'LEGACY-PT'}
+    older_json = tmp_path / 'older.json'
+    older_json.write_text(serializable.to_json(older_data))
+    older_csv = tmp_path / 'older.csv'
+    run_cli([
+        '--input-json-file', str(older_json),
+        '--output-csv', str(older_csv),
+        '--no-processing-aware-annotation',
+        '--log-path', str(tmp_path / 'older.log'),
+    ])
+    older_df = pd.read_csv(older_csv)
+    assert list(older_df['source_identifier']) == list(first_df['source_identifier'])

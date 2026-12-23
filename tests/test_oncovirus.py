@@ -329,3 +329,123 @@ def test_viral_antigens_fasta_cli_flag_and_validation(tmp_path):
     )
     assert from_native_json(to_native_json(match), OncovirusMatch) == match
     assert Path(bundled_oncovirus_fasta_path()).name == "oncovirus_antigens.fa"
+
+
+def test_viral_antigens_fasta_changes_reported_source_in_both_clis(tmp_path):
+    """--viral-antigens-fasta demonstrably changes reported ligand source in audit and main CLI (#1171)."""
+    import json
+    from vaxrank.cli import audit_cli
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.construct_audit import save_construct_sequences
+    from vaxrank.construct_sequence import ConstructEvidence, ConstructSequence
+    from vaxrank.epitope_dataset import EpitopeDataset
+
+    # SiHa HPV16 E7 strain substitution L28F is absent from the bundled canonical HPV16 E7.
+    bundled_e7 = next(p for p in load_oncovirus_catalog().proteins if p.record_id == "HPV16_E7")
+    siha_e7_seq = bundled_e7.sequence[:27] + "F" + bundled_e7.sequence[28:]
+    l28f_epitope = siha_e7_seq[23:32]
+    l28f_window = siha_e7_seq[16:36]
+    assert l28f_epitope not in bundled_e7.sequence
+
+    custom_fasta = tmp_path / "siha_e7.fa"
+    custom_fasta.write_text(
+        ">sp|CUSTOM01|E7_HPV16SIHA HPV16 SiHa E7 L28F strain\n"
+        f"{siha_e7_seq}\n",
+        encoding="utf-8",
+    )
+
+    # 1. vaxrank audit CLI: custom FASTA changes reported source from unmatched -> viral
+    construct = ConstructSequence(
+        name="siha_e7_slp",
+        sequence=l28f_window,
+        modality="peptide",
+        evidence=ConstructEvidence("test", "documented", "SiHa E7 L28F test construct"),
+        mapping_status="unresolved",
+        mapping_reason="synthetic_siha_e7_slp",
+    )
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([construct], constructs_path)
+
+    default_audit_json = tmp_path / "default_audit.json"
+    custom_audit_json = tmp_path / "custom_audit.json"
+    custom_audit_html = tmp_path / "custom_audit.html"
+    assert audit_cli.run([str(constructs_path), "-o", str(default_audit_json)]) == 0
+    assert audit_cli.run([
+        str(constructs_path),
+        "-o", str(custom_audit_json),
+        "--output-html", str(custom_audit_html),
+        "--viral-antigens-fasta", str(custom_fasta),
+    ]) == 0
+    assert default_audit_json.read_bytes() != custom_audit_json.read_bytes()
+
+    (default_audit,) = from_native_json(default_audit_json.read_text(), list)
+    (custom_audit,) = from_native_json(custom_audit_json.read_text(), list)
+    assert default_audit.oncovirus_catalog_source == load_oncovirus_catalog().source
+    assert default_audit.ligand_source_classifications[0].source == "unmatched"
+    assert custom_audit.oncovirus_catalog_source == f"user_viral_fasta:{custom_fasta.name}"
+    assert custom_audit.ligand_source_classifications[0].source == "viral"
+    assert custom_audit.ligand_source_classifications[0].virus == "HPV16SIHA"
+    assert custom_audit.ligand_source_classifications[0].protein == "E7"
+    assert "HPV16SIHA" in custom_audit_html.read_text()
+
+    # 2. Main vaxrank CLI: custom FASTA changes reported viral classification across outputs
+    lens_tsv = tmp_path / "siha_lens.tsv"
+    lens_tsv.write_text(
+        "allele\tpeptide\tnetmhcpan_4.1b.score_el\tnetmhcpan_4.1b.perc_rank_el\t"
+        "netmhcpan_4.1b.score_ba\tnetmhcpan_4.1b.perc_rank_ba\tnetmhcpan_4.1b.aff_nm\t"
+        "mhcflurry_2.1.1.aff\tmhcflurry_2.1.1.aff_perc\tmhcflurry_2.1.1.pres_score\t"
+        "mhcflurry_2.1.1.pres_perc\tantigen_source\tmut_aa_pos\tvariant_coords\t"
+        "gene_name\ttpm\tpep_context\tsnv_ref_allele\tsnv_alt_allele\t"
+        "indel_ref_allele\tindel_alt_allele\n"
+        f"HLA-A02:01\t{l28f_epitope}\t0.92\t0.3\t0.85\t0.5\t45.0\t"
+        f"55.0\t0.4\t0.9\t0.2\tSNV\t28\tchr17:7675088:C:T\t"
+        f"E7\t50.0\t{l28f_window}\tC\t[T]\t\t\n",
+        encoding="utf-8",
+    )
+
+    out_default = tmp_path / "run_default"
+    out_custom = tmp_path / "run_custom"
+    dossier_default = tmp_path / "dossier_default.json"
+    dossier_custom = tmp_path / "dossier_custom.json"
+    json_default = tmp_path / "ranked_default.json"
+    json_custom = tmp_path / "ranked_custom.json"
+
+    run_cli([
+        "--external-input", str(lens_tsv),
+        "--output-dir", str(out_default),
+        "--vaccine-type", "peptide",
+        "--output-json-file", str(json_default),
+        "--output-tumor-board-dossier", str(dossier_default),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "run_default.log"),
+    ])
+    run_cli([
+        "--external-input", str(lens_tsv),
+        "--viral-antigens-fasta", str(custom_fasta),
+        "--output-dir", str(out_custom),
+        "--vaccine-type", "peptide",
+        "--output-json-file", str(json_custom),
+        "--output-tumor-board-dossier", str(dossier_custom),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "run_custom.log"),
+    ])
+
+    ds_default = EpitopeDataset.load(out_default / "candidate_predictions.tsv")
+    ds_custom = EpitopeDataset.load(out_custom / "candidate_predictions.tsv")
+    cls_default = ds_default.selection["oncovirus_classification"]
+    cls_custom = ds_custom.selection["oncovirus_classification"]
+    assert cls_default["viral_ligand_count"] == 0
+    assert cls_default["ligands"][l28f_epitope]["source"] != "viral"
+    assert cls_custom["catalog_source"] == f"user_viral_fasta:{custom_fasta.name}"
+    assert cls_custom["viral_ligand_count"] == 1
+    assert cls_custom["ligands"][l28f_epitope]["source"] == "viral"
+    assert cls_custom["ligands"][l28f_epitope]["virus"] == "HPV16SIHA"
+    assert cls_custom["ligands"][l28f_epitope]["protein"] == "E7"
+
+    d_def = json.loads(dossier_default.read_text())
+    d_cus = json.loads(dossier_custom.read_text())
+    assert d_def["candidates"][0]["immunogenicity_and_geometry"]["top_epitopes"][0]["ligand_source"] != "viral"
+    assert d_cus["candidates"][0]["immunogenicity_and_geometry"]["top_epitopes"][0]["ligand_source"] == "viral"
+    assert d_cus["candidates"][0]["immunogenicity_and_geometry"]["top_epitopes"][0]["viral_source"] == "HPV16SIHA:E7"
+    assert "HPV16SIHA E7" in (out_custom / "run_summary.txt").read_text()
+    assert json.loads(json_custom.read_text())["selection"]["oncovirus_classification"]["viral_ligand_count"] == 1

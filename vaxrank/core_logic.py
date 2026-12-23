@@ -866,23 +866,13 @@ def build_protein_fragments_for_variant(
                         ]
                     else:
                         dna_effects = [supplied_effect]
-        if getattr(MutantProteinFragment.from_variant_dna, "__func__", None) is not _DEFAULT_FROM_VARIANT_DNA:
-            single_dna = MutantProteinFragment.from_variant_dna(
-                variant,
-                protein_sequence_length,
-                effects=dna_effects,
-                germline=germline_context,
-                **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
-            )
-            raw_dna_fragments = [single_dna] if single_dna is not None else []
-        else:
-            raw_dna_fragments = MutantProteinFragment.from_variant_dna_all(
-                variant,
-                protein_sequence_length,
-                effects=dna_effects,
-                germline=germline_context,
-                **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
-            )
+        raw_dna_fragments = MutantProteinFragment.from_variant_dna_all(
+            variant,
+            protein_sequence_length,
+            effects=dna_effects,
+            germline=germline_context,
+            **({"co_somatic_variants": co_somatic_variants} if co_somatic_variants else {}),
+        )
         if not raw_dna_fragments:
             logger.info(
                 "DNA-only fallback produced no protein fragment for %s",
@@ -1466,4 +1456,3 @@ def ranked_vaccine_peptides(variant_to_vaccine_peptides_dict):
 
 _DEFAULT_VACCINE_PEPTIDES_FOR_VARIANT = vaccine_peptides_for_variant
 _DEFAULT_PREDICT_EPITOPES = predict_epitopes
-_DEFAULT_FROM_VARIANT_DNA = MutantProteinFragment.from_variant_dna.__func__

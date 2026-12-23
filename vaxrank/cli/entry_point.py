@@ -1160,8 +1160,260 @@ def _require_creatable_directory(path, flag, *, warned_parents=None):
                 warned_parents.add(top_missing)
 
 
+_MODALITY_OUTPUT_FILENAMES = {
+    'peptide': ('vaccine.fasta', 'manifest.json', 'order_form.csv', 'window_selection.json'),
+    'mrna': ('full.fasta', 'cds.fasta', 'no_polyA.fasta', 'manifest.json', 'mrna-sequence-parts.csv'),
+}
+
+
+def _canonical_path(path):
+    """Resolve symlinks, user-home expansion and relative segments for path comparison."""
+    return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+
+
+def _same_resolved_path(path_a, canon_a, path_b, canon_b):
+    if canon_a == canon_b:
+        return True
+    if os.path.exists(path_a) and os.path.exists(path_b):
+        try:
+            return os.path.samefile(path_a, path_b)
+        except OSError:
+            return False
+    return False
+
+
+def _path_is_within_dir(canon_file, canon_dir):
+    return canon_file == canon_dir or canon_file.startswith(canon_dir + os.sep)
+
+
+def collect_planned_output_files(args):
+    """Return ``(file_owners, managed_dirs)`` for every file/subdir this run may write.
+
+    Includes explicit and auto-populated report flags, ``--log-path``, derived
+    ``--output-dir`` files (``run_summary.txt``, active modality bundle files,
+    CTA design / single-cell / interactive-review files), and
+    ``--output-policy-dir`` files (``selection_policy.json`` and
+    ``policy_evidence/``).
+    """
+    file_owners = []
+    managed_dirs = []
+
+    for attr in _OUTPUT_FILE_FLAGS:
+        path = getattr(args, attr, None)
+        if path and isinstance(path, str):
+            file_owners.append(('--' + attr.replace('_', '-'), path))
+
+    log_path = getattr(args, 'log_path', None)
+    if log_path and isinstance(log_path, str):
+        file_owners.append(('--log-path', log_path))
+
+    output_dir = getattr(args, 'output_dir', '') or ''
+    if output_dir and isinstance(output_dir, str):
+        # Include effective auto-populated defaults even when called before
+        # populate_default_output_paths(args) (e.g. direct check_args() callers).
+        auto_paths = dict(_AUTO_OUTPUT_FILENAMES)
+        if getattr(args, 'input_json_file', None) or getattr(args, 'no_output_epitopes', False):
+            auto_paths.pop('output_epitopes', None)
+        for attr, filename in auto_paths.items():
+            if not getattr(args, attr, ''):
+                flag = '--' + attr.replace('_', '-')
+                file_owners.append((f"{flag} (default in --output-dir)", os.path.join(output_dir, filename)))
+
+        from ..external_rescoring import cta_gene_expression_path
+        if cta_gene_expression_path(args):
+            if not getattr(args, 'output_cta_admission', None):
+                file_owners.append((
+                    '--output-cta-admission (default in --output-dir)',
+                    os.path.join(output_dir, 'cta_admission.json'),
+                ))
+            for cta_file in (
+                'cta_target_decisions.csv',
+                'cta_design.json',
+                'cta_product_predictions.tsv',
+            ):
+                file_owners.append((
+                    f"--output-dir CTA design ({cta_file})",
+                    os.path.join(output_dir, cta_file),
+                ))
+
+        if getattr(args, 'interactive_review_html', False):
+            if not getattr(args, 'output_tumor_board_dossier', None):
+                file_owners.append((
+                    '--output-tumor-board-dossier (default for --interactive-review-html)',
+                    os.path.join(output_dir, 'tumor_board_dossier.json'),
+                ))
+            if not getattr(args, 'output_html_report', None):
+                file_owners.append((
+                    '--output-html-report (default for --interactive-review-html)',
+                    os.path.join(output_dir, 'vaccine_report.html'),
+                ))
+
+        if (
+            getattr(args, 'tumor_single_cell_evidence', None)
+            or getattr(args, 'require_tumor_single_cell', False)
+        ):
+            file_owners.append((
+                '--output-dir tumor single-cell audit (tumor_single_cell_audit.json)',
+                os.path.join(output_dir, 'tumor_single_cell_audit.json'),
+            ))
+
+        file_owners.append((
+            '--output-dir (run_summary.txt)',
+            os.path.join(output_dir, 'run_summary.txt'),
+        ))
+        vaccine_types = resolve_vaccine_types(args)
+        for vtype in vaccine_types:
+            target_dir = vaccine_target_dir(output_dir, vtype, vaccine_types)
+            if not target_dir:
+                continue
+            for filename in _MODALITY_OUTPUT_FILENAMES.get(vtype, ()):
+                full_path = os.path.join(target_dir, filename)
+                rel_name = os.path.relpath(full_path, output_dir)
+                file_owners.append((f"--output-dir {vtype} writer ({rel_name})", full_path))
+
+    policy_dir = getattr(args, 'output_policy_dir', '') or ''
+    if policy_dir and isinstance(policy_dir, str):
+        file_owners.append((
+            '--output-policy-dir (selection_policy.json)',
+            os.path.join(policy_dir, 'selection_policy.json'),
+        ))
+        managed_dirs.append((
+            '--output-policy-dir (policy_evidence/)',
+            os.path.join(policy_dir, 'policy_evidence'),
+        ))
+
+    return file_owners, managed_dirs
+
+
+def collect_local_input_paths(args):
+    """Return ``(input_files, input_dirs)`` as ``(flag, path)`` pairs for local inputs."""
+    explicit_flags = getattr(args, '_explicit_cli_flags', None) or {}
+    input_files = []
+    input_dirs = []
+
+    def _iter_strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str):
+                    yield item
+
+    file_attrs = _INPUT_FILE_FLAGS + (
+        'cram_reference',
+        'tumor_single_cell_evidence',
+        'longitudinal_observations',
+        'exclude_fasta',
+    )
+    for attr in file_attrs:
+        flag = explicit_flags.get(attr) or ('--' + attr.replace('_', '-'))
+        for path in _iter_strings(getattr(args, attr, None)):
+            if path and '://' not in path:
+                input_files.append((flag, path))
+
+    for path in _iter_strings(getattr(args, 'config', None)):
+        if not path or '://' in path or path.startswith('builtin:'):
+            continue
+        if os.path.exists(path) or os.sep in path or path.endswith(('.yaml', '.yml', '.json')):
+            input_files.append(('--config', path))
+
+    for attr in ('host_reference', 'reference_context'):
+        flag = explicit_flags.get(attr) or ('--' + attr.replace('_', '-'))
+        for path in _iter_strings(getattr(args, attr, None)):
+            if not path or '://' in path:
+                continue
+            if os.path.exists(path) or os.sep in path or path.endswith(('.json', '.yaml', '.yml')):
+                input_files.append((flag, path))
+
+    for value in getattr(args, 'external_input', None) or ():
+        if not isinstance(value, str):
+            continue
+        _, sep, maybe_path = value.partition('=')
+        path = maybe_path if sep else value
+        if path and '://' not in path:
+            input_files.append(('--external-input', path))
+
+    for attr in _INPUT_DIRECTORY_FLAGS:
+        flag = explicit_flags.get(attr) or ('--' + attr.replace('_', '-'))
+        for path in _iter_strings(getattr(args, attr, None)):
+            if path and '://' not in path:
+                input_dirs.append((flag, path))
+
+    for attr in _INPUT_FILE_OR_DIRECTORY_FLAGS:
+        flag = explicit_flags.get(attr) or ('--' + attr.replace('_', '-'))
+        for path in _iter_strings(getattr(args, attr, None)):
+            if not path or '://' in path:
+                continue
+            if os.path.isdir(path):
+                input_dirs.append((flag, path))
+            else:
+                input_files.append((flag, path))
+
+    return input_files, input_dirs
+
+
+def validate_output_path_collisions(args):
+    """Reject writer-vs-writer and writer-vs-input path collisions before opening files (#1162).
+
+    ``--force-overwrite`` never permits two writers in the same run to share a
+    file or any writer to overwrite a local input file.
+    """
+    file_owners, managed_dirs = collect_planned_output_files(args)
+    input_files, input_dirs = collect_local_input_paths(args)
+
+    resolved_managed_dirs = [
+        (owner, _canonical_path(raw_dir)) for owner, raw_dir in managed_dirs
+    ]
+    seen_by_canon = {}
+    seen_entries = []
+
+    for owner, raw_path in file_owners:
+        canon = _canonical_path(raw_path)
+        prev_owner = seen_by_canon.get(canon)
+        if prev_owner is None and os.path.exists(raw_path):
+            for existing_owner, existing_raw, existing_canon in seen_entries:
+                if _same_resolved_path(raw_path, canon, existing_raw, existing_canon):
+                    prev_owner = existing_owner
+                    break
+        if prev_owner is not None:
+            raise ValueError(
+                "%s and %s must use different output files (both resolve to %r)"
+                % (prev_owner, owner, canon)
+            )
+        for dir_owner, canon_dir in resolved_managed_dirs:
+            if _path_is_within_dir(canon, canon_dir):
+                raise ValueError(
+                    "%s and %s must use different output files (%r collides with %r)"
+                    % (dir_owner, owner, canon, canon_dir)
+                )
+        seen_by_canon[canon] = owner
+        seen_entries.append((owner, raw_path, canon))
+
+    resolved_input_files = [
+        (in_owner, in_raw, _canonical_path(in_raw)) for in_owner, in_raw in input_files
+    ]
+    resolved_input_dirs = [
+        (in_owner, _canonical_path(in_raw)) for in_owner, in_raw in input_dirs
+    ]
+
+    for out_owner, out_raw, out_canon in seen_entries:
+        for in_owner, in_raw, in_canon in resolved_input_files:
+            if _same_resolved_path(out_raw, out_canon, in_raw, in_canon):
+                raise ValueError(
+                    "%s must not overwrite input %s (both resolve to %r)"
+                    % (out_owner, in_owner, out_canon)
+                )
+        for in_dir_owner, in_dir_canon in resolved_input_dirs:
+            if _path_is_within_dir(out_canon, in_dir_canon):
+                raise ValueError(
+                    "%s must not write inside input directory %s (%r is inside %r)"
+                    % (out_owner, in_dir_owner, out_canon, in_dir_canon)
+                )
+
+
 def validate_output_destinations(args):
-    """Check every output destination is writable before any work starts (#465)."""
+    """Check every output destination is unique and writable before any work starts (#465, #1162)."""
+    validate_output_path_collisions(args)
     dir_targets, file_targets = _collect_output_destinations(args)
     warned_parents = set()
     # Directories first: defaults filled in from --output-dir must not take the blame.
@@ -1174,6 +1426,14 @@ def validate_output_destinations(args):
             )
         _require_creatable_directory(
             os.path.dirname(os.path.abspath(path)), flag, warned_parents=warned_parents)
+    log_path = getattr(args, 'log_path', None)
+    if log_path and isinstance(log_path, str):
+        if os.path.isdir(log_path):
+            raise ValueError(
+                "--log-path: %r is an existing directory, expected a file path" % (log_path,)
+            )
+        _require_creatable_directory(
+            os.path.dirname(os.path.abspath(log_path)), '--log-path', warned_parents=warned_parents)
 
 
 def prepare_output_destinations(args):
@@ -1212,6 +1472,15 @@ def populate_default_output_paths(args):
             path = os.path.join(output_dir, filename)
             setattr(args, attr, path)
             filled.append((attr, path))
+    if getattr(args, 'interactive_review_html', False):
+        if not getattr(args, 'output_tumor_board_dossier', ''):
+            path = os.path.join(output_dir, 'tumor_board_dossier.json')
+            setattr(args, 'output_tumor_board_dossier', path)
+            filled.append(('output_tumor_board_dossier', path))
+        if not getattr(args, 'output_html_report', ''):
+            path = os.path.join(output_dir, 'vaccine_report.html')
+            setattr(args, 'output_html_report', path)
+            filled.append(('output_html_report', path))
     if filled:
         logger.info(
             "Auto-populating output paths inside --output-dir (%s): %s. "
@@ -1351,7 +1620,7 @@ def validate_input_paths(args):
         load_oncovirus_catalog(viral_fasta)
 
 
-def write_run_summary(args, patient_info, source, products=None):
+def write_run_summary(args, patient_info, source, products=None, oncovirus_classification=None):
     """Write a top-level ``run_summary.txt`` in --output-dir.
 
     In multi-vaccine-type runs the constructs live in per-modality
@@ -1528,6 +1797,29 @@ def write_run_summary(args, patient_info, source, products=None):
                                  counts['evidence_groups']))
         lines.append('  Related alternative sequences do not establish independent target coverage.')
 
+    if oncovirus_classification is not None and (
+        getattr(args, 'viral_antigens_fasta', None)
+        or oncovirus_classification.get('viral_ligand_count', 0) > 0
+    ):
+        lines += [
+            '',
+            'Oncovirus catalog: %s (%d viral ligand(s) matched out of %d classified)'
+            % (
+                oncovirus_classification.get('catalog_source', 'unknown'),
+                oncovirus_classification.get('viral_ligand_count', 0),
+                oncovirus_classification.get('classified_ligand_count', 0),
+            ),
+        ]
+        for match in oncovirus_classification.get('viral_ligands', ()):
+            lines.append(
+                '  %s -> %s %s (%s)'
+                % (
+                    match['peptide'],
+                    match.get('virus', '') or 'viral',
+                    match.get('protein', ''),
+                    match.get('target_class', 'on_target_viral'),
+                )
+            )
     from ..prediction_policy import prediction_summary
     stages = prediction_summary(getattr(args, '_effective_prediction_configuration', {}))
     if stages:
@@ -1841,6 +2133,19 @@ def rna_sample_runs(args):
         validate_input_paths(run)
         validate_output_destinations(run)
         runs.append(run)
+    # Reject cross-sample output collisions before launching any sample.
+    cross_sample_owners = {}
+    for sample, run in zip(samples, runs):
+        file_owners, _ = collect_planned_output_files(run)
+        for owner, raw_path in file_owners:
+            canon = _canonical_path(raw_path)
+            labeled = f"{sample.sample_id}:{owner}"
+            if canon in cross_sample_owners:
+                raise ValueError(
+                    "%s and %s must use different output files (both resolve to %r)"
+                    % (cross_sample_owners[canon], labeled, canon)
+                )
+            cross_sample_owners[canon] = labeled
     return runs
 
 
@@ -1853,6 +2158,45 @@ def print_outputs_written(args):
     block = format_outputs_block(written_outputs(args, constructs))
     if block:
         print("\n" + block, end="", file=sys.stderr)
+
+
+def public_serializable_args(args_or_dict):
+    """Return a clean dict of public CLI arguments, excluding internal runtime state."""
+    mapping = vars(args_or_dict) if not isinstance(args_or_dict, dict) else args_or_dict
+    return {
+        key: value
+        for key, value in mapping.items()
+        if not key.startswith('_') and key != 'rna_sample'
+    }
+
+
+def sync_selected_candidate_counts(patient_info, ranked):
+    """Synchronize selected-candidate counts on *patient_info* with *ranked*."""
+    if patient_info is None:
+        return
+    selected_count = sum(bool(peptides) for _, peptides in ranked)
+    patient_info.num_variants_with_vaccine_peptides = selected_count
+    if isinstance(getattr(patient_info, 'antigen_summary', None), dict):
+        patient_info.antigen_summary = {
+            **patient_info.antigen_summary,
+            'ranked_sources': selected_count,
+        }
+
+
+def write_ranked_json_report(args, data):
+    """Serialize final post-selection ranked JSON using public args only (#1164)."""
+    output_json = getattr(args, 'output_json_file', None)
+    if not output_json:
+        return
+    payload = dict(data)
+    raw_args = payload.get('args')
+    payload['args'] = public_serializable_args(
+        raw_args if isinstance(raw_args, dict) else args
+    )
+    _lazy("ensure_parent_dir")(output_json)
+    with open(output_json, 'w') as stream:
+        stream.write(serialize_json_nan_tolerant(payload))
+    logger.info('Wrote JSON report data to %s', output_json)
 
 
 def _load_ranked_input_data(args):
@@ -1899,15 +2243,12 @@ def _load_ranked_input_data(args):
             context = dataset.selection['cancer_context']
             args.cancer_type = context['cancer_type']
             args.cancer_lineage = context.get('cancer_lineage')
-    data = dict(variants=ranked, patient_info=patient_info,
-                args={key: value for key, value in vars(args).items()
-                      if key not in ('_design_dataset', '_dna_allele_depths_by_variant', 'rna_sample')},
-                dna_vaf_by_variant=dna_vaf)
-    if getattr(args, 'output_json_file', None):
-        _lazy("ensure_parent_dir")(args.output_json_file)
-        with open(args.output_json_file, 'w') as stream:
-            stream.write(serialize_json_nan_tolerant(data))
-        logger.info('Wrote JSON report data to %s', args.output_json_file)
+    data = dict(
+        variants=ranked,
+        patient_info=patient_info,
+        args=public_serializable_args(args),
+        dna_vaf_by_variant=dna_vaf,
+    )
     return data, report_df, predictions, epitope_config
 
 
@@ -1964,8 +2305,6 @@ def _run_parsed_cli(args, args_list):
             "--clonality-mode requires --clonality-input, --tumor-purity, "
             "--purity-evidence (with optional --cn-segments), or saved native clonality evidence."
         )
-    configure_logging(args)
-    resolve_ensembl_release(args)
     # Manufacturability default depends on whether peptide is one of
     # the active vaccine types: those metrics (GRAVY / Cys content /
     # N-terminal Q / Asp-Pro bonds) apply to peptide synthesis but
@@ -1984,6 +2323,15 @@ def _run_parsed_cli(args, args_list):
     # ``--output-csv`` / ``--output-json-file`` paths win.
     explicit_pdf = bool(getattr(args, 'output_pdf_report', None))
     populate_default_output_paths(args)
+    from ..external_rescoring import cta_gene_expression_path
+    if (cta_gene_expression_path(args)
+            and getattr(args, 'output_dir', None)
+            and not getattr(args, 'output_cta_admission', None)):
+        args.output_cta_admission = os.path.join(args.output_dir, 'cta_admission.json')
+    # Validate output collisions and destination writability BEFORE opening
+    # the log file or any input/output files (#1162).
+    validate_output_destinations(args)
+    configure_logging(args)
     if getattr(args, 'output_pdf_report', None) and args.pdf_backend == 'weasyprint':
         from ..report import WeasyPrintUnavailable, require_weasyprint
         try:
@@ -1993,21 +2341,18 @@ def _run_parsed_cli(args, args_list):
                 raise ValueError(f"--output-pdf-report: {error}") from error
             logger.warning("Skipping automatic PDF %s. %s", args.output_pdf_report, error)
             args.output_pdf_report = ''
-    from ..external_rescoring import cta_gene_expression_path
-    if (cta_gene_expression_path(args)
-            and getattr(args, 'output_dir', None)
-            and not getattr(args, 'output_cta_admission', None)):
-        args.output_cta_admission = os.path.join(args.output_dir, 'cta_admission.json')
-    validate_output_destinations(args)
+    resolve_ensembl_release(args)
 
     # Fail fast when no output path is set, *before* loading inputs or
-    # running predictions. Otherwise a long --input-lens run silently
+    # running predictions. Otherwise a long --external-input run silently
     # produces nothing on disk (every output is opt-in via its own
     # --output-* flag, with no default destination). Applies to both
     # the VCF/BAM pipeline path and the external-input path.
     _lazy("check_args")(args)
     log_args_summary(args)
     validate_input_paths(args)
+    from ..oncovirus import classify_ranked_ligands, load_oncovirus_catalog
+    viral_catalog = load_oncovirus_catalog(getattr(args, 'viral_antigens_fasta', None))
     resolved_purity_evidence = None
     if getattr(args, 'purity_evidence', None) is not None:
         from ..purity_evidence import resolve_purity_evidence
@@ -2079,10 +2424,10 @@ def _run_parsed_cli(args, args_list):
         export_keys = emit_external_neoepitope_report(
             args, report_df, predictions, epitope_config)
         # Template reports want a dict here, not a Namespace —
-        # ``vars(args)`` matches the pipeline path's
-        # ``data['args']`` shape.
-        args_for_report = {key: value for key, value in vars(args).items()
-                           if key not in ('_design_dataset', '_dna_allele_depths_by_variant', 'rna_sample')}
+        # ``public_serializable_args(args)`` matches the pipeline path's
+        # ``data['args']`` shape without leaking private runtime fields.
+        args_for_report = public_serializable_args(args)
+        data['args'] = dict(args_for_report)
         source = 'external'
     else:
         data = ranked_vaccine_peptides_with_metadata_from_parsed_args(args)
@@ -2440,6 +2785,10 @@ def _run_parsed_cli(args, args_list):
     tb_cfg = None
     tb_alleles = None
     tb_patient_id = ''
+    pre_override_oncovirus = classify_ranked_ligands(
+        ranked_variants_with_vaccine_peptides,
+        viral_catalog=viral_catalog,
+    )
     need_dossier = bool(
         dossier_path or interactive_review or overrides_path or saved_overrides_dict
     )
@@ -2482,6 +2831,7 @@ def _run_parsed_cli(args, args_list):
             dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
             clonality_bundle=clonality_bundle,
             longitudinal_observations=observations,
+            oncovirus_classification=pre_override_oncovirus,
             policy=tb_cfg,
         )
         if overrides_path or saved_overrides_dict is not None:
@@ -2502,6 +2852,8 @@ def _run_parsed_cli(args, args_list):
                 )
             )
             data['variants'] = ranked_variants_with_vaccine_peptides
+            data['tumor_board_overrides'] = tumor_board_overrides_audit
+            data.setdefault('selection', {})['tumor_board_overrides'] = tumor_board_overrides_audit
             if dataset is not None:
                 dataset.selection['tumor_board_overrides'] = tumor_board_overrides_audit
                 dataset.selection['tumor_board_overrides_bundle'] = loaded_overrides.to_dict()
@@ -2516,6 +2868,21 @@ def _run_parsed_cli(args, args_list):
                 len(tumor_board_overrides_audit['review_ids']),
                 len(tumor_board_overrides_audit['rejected_ids']),
             )
+
+    sync_selected_candidate_counts(patient_info, ranked_variants_with_vaccine_peptides)
+    data['variants'] = ranked_variants_with_vaccine_peptides
+    oncovirus_classification = (
+        classify_ranked_ligands(
+            ranked_variants_with_vaccine_peptides,
+            viral_catalog=viral_catalog,
+        )
+        if tumor_board_overrides_audit is not None
+        else pre_override_oncovirus
+    )
+    if dataset is not None:
+        dataset.selection['oncovirus_classification'] = oncovirus_classification
+    data.setdefault('selection', {})['oncovirus_classification'] = oncovirus_classification
+    write_ranked_json_report(args, data)
 
     products = emit_outputs(args, ranked_variants_with_vaccine_peptides, source)
     if need_dossier:
@@ -2534,6 +2901,7 @@ def _run_parsed_cli(args, args_list):
                 products=products,
                 clonality_bundle=clonality_bundle,
                 longitudinal_observations=observations,
+                oncovirus_classification=oncovirus_classification,
                 policy=tb_cfg,
             )
         if dossier_path and tumor_board_dossier is not None:
@@ -2544,6 +2912,15 @@ def _run_parsed_cli(args, args_list):
         processing_predictions_by_key)
     args._effective_prediction_configuration = prediction_configuration
     args_for_report['_effective_prediction_configuration'] = prediction_configuration
+    for _report_key in (
+        '_declared_mhc_alleles',
+        '_inferred_mhc_alleles_from_lens',
+        '_input_species_scope',
+        '_proxy_expression_summary',
+    ):
+        _report_val = getattr(args, _report_key, None)
+        if _report_val is not None:
+            args_for_report[_report_key] = _report_val
     from ..selection_policy import record_prediction_configuration
     record_prediction_configuration(args, prediction_configuration)
     if report_df is not None and report_df.attrs.get('epitope_dataset') is not None:
@@ -2567,7 +2944,13 @@ def _run_parsed_cli(args, args_list):
         if dataset is None:
             raise ValueError('Antigen export requires resolved native input evidence')
         AntigenDataset.from_epitope_dataset(dataset).save(args.output_antigens)
-    write_run_summary(args, patient_info, source, products=products)
+    write_run_summary(
+        args,
+        patient_info,
+        source,
+        products=products,
+        oncovirus_classification=oncovirus_classification,
+    )
     warn_if_no_vaccine_peptides(patient_info)
 
     ########################
@@ -3087,17 +3470,34 @@ def ranked_vaccine_peptides_with_metadata_from_parsed_args(args):
                         validate_peptide_alleles(
                             epitope, f"{args.input_json_file}, variant {variant_index}, "
                             f"vaccine peptide {peptide_index}")
-            # the JSON data from the previous run will have the older args saved, which may need to
-            # be overridden with args from this run (which all be output related)
-            data['args'].update(vars(args))
+            # Merge only public output/report options from this replay run onto
+            # the saved args dict, stripping any private runtime keys (#1163, #1164).
+            saved_args = data.get('args')
+            if isinstance(saved_args, dict):
+                merged_args = public_serializable_args(saved_args)
+            else:
+                merged_args = {}
+            merged_args.update(public_serializable_args(args))
+            data['args'] = merged_args
 
-            from ..antigen_allocation import select_ranked_sources
-            data['variants'] = select_ranked_sources(data['variants'],
-                vaccine_config_from_args(args).antigen_allocation, args.max_sources)
-            data['patient_info'].num_variants_with_vaccine_peptides = sum(
-                bool(peptides) for _, peptides in data['variants'])
+            max_sources = getattr(args, 'max_sources', None)
+            if max_sources is not None:
+                if max_sources < 0:
+                    raise ValueError(
+                        f"--max-sources must be a non-negative integer, got {max_sources!r}"
+                    )
+                # Apply --max-sources directly to saved rankings without
+                # reconstructing a full design VaccineConfig on the report-only
+                # replay parser (#1163).
+                data['variants'] = [
+                    (source, peptides)
+                    for source, peptides in data['variants']
+                    if peptides
+                ][:max_sources]
+            sync_selected_candidate_counts(data.get('patient_info'), data['variants'])
             return data
     data = _load_ranked_input_data(args)[0]
+    write_ranked_json_report(args, data)
     if getattr(args, 'output_epitopes', None):
         args._design_dataset.save(args.output_epitopes)
     return data
