@@ -22,12 +22,6 @@ from .discoverability import ACTIVITIES, HELP_TOPICS
 from .help import HelpArgumentParser
 
 
-def is_completing(environ=None):
-    """Return whether this process is answering a shell completion request."""
-    environ = os.environ if environ is None else environ
-    return "_ARGCOMPLETE" in environ
-
-
 def _split_completion_line(environ=None):
     """Return ``(words, current_prefix)`` from argcomplete environment variables."""
     environ = os.environ if environ is None else environ

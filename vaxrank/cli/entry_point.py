@@ -61,7 +61,6 @@ _LAZY_IMPORTS = {
         ".arg_parser",
         "require_annotations_for_template_reports",
     ),
-    "USER_ERRORS": (".errors", "USER_ERRORS"),
     "load_vaxrank_config": ("..config", "load_vaxrank_config"),
     "validate_allele_arguments": ("..allele_validation", "validate_allele_arguments"),
     "run_vaxrank": ("..core_logic", "run_vaxrank"),
@@ -409,14 +408,45 @@ def _peptide_construct_options(args):
     def cfg(cli_attr, yaml_key):
         return coalesce_config_value(args, cli_attr, yaml_kwargs, yaml_key)
 
-    # Resolve the orthogonal antigen-design axes:
-    # per-type override > shared default > config default. The legacy
-    # --peptide-mode is consumed by PeptideConstructConfig.__post_init__
-    # when no explicit axis flag is set.
-    antigen_content = _resolve_axis(
+    # Resolve the orthogonal antigen-design axes once at input time (#1167):
+    # explicit CLI antigen_content > explicit CLI --peptide-mode >
+    # YAML peptide.antigen_content > YAML peptide.mode shorthand >
+    # YAML vaccine_peptides.antigen_content > built-in default.
+    explicit_cli = set(getattr(args, '_explicit_cli_args', ()))
+    parser_defaults = getattr(args, '_parser_defaults', None) or {}
+    cli_content = _resolve_axis(
         args, 'peptide_antigen_content', 'antigen_content', None)
-    if antigen_content is None:
-        antigen_content = yaml_kwargs.get('antigen_content')
+    cli_mode = getattr(args, 'peptide_mode', None)
+    cli_mode_explicit = (
+        'peptide_mode' in explicit_cli
+        or (cli_mode is not None and cli_mode != parser_defaults.get('peptide_mode', 'slp'))
+    )
+    yaml_mode = yaml_kwargs.get('mode')
+    yaml_content = yaml_kwargs.get('antigen_content')
+    peptide_section_content = None
+    try:
+        from ..config.loader import load_vaxrank_config
+        merged_cfg = load_vaxrank_config(args)
+        peptide_section = merged_cfg.get('peptide')
+        if isinstance(peptide_section, dict) and peptide_section.get('antigen_content') is not None:
+            peptide_section_content = peptide_section['antigen_content']
+    except (FileNotFoundError, OSError, AttributeError):
+        pass
+
+    resolved_mode = cli_mode if cli_mode_explicit else (yaml_mode or "")
+    if cli_content is not None:
+        antigen_content = cli_content
+    elif cli_mode_explicit and cli_mode:
+        antigen_content = ""
+    elif peptide_section_content is not None:
+        antigen_content = peptide_section_content
+    elif yaml_mode is not None and str(yaml_mode).lower() != 'slp':
+        antigen_content = ""
+    elif yaml_content is not None:
+        antigen_content = yaml_content
+    else:
+        antigen_content = ""
+
     epitopes_per_antigen = _resolve_axis(
         args, 'peptide_epitopes_per_antigen', 'epitopes_per_antigen', None)
     if epitopes_per_antigen is None:
@@ -425,7 +455,8 @@ def _peptide_construct_options(args):
     if num_pools is None:
         num_pools = 1
     config_kwargs = dict(
-        mode=cfg('peptide_mode', 'mode'),
+        mode=resolved_mode,
+        antigen_content=antigen_content,
         linker=cfg('peptide_linker', 'linker'),
         min_antigen_length_aa=cfg(
             'peptide_min_antigen_length_aa', 'min_antigen_length_aa'),
@@ -449,8 +480,6 @@ def _peptide_construct_options(args):
         window_selection=yaml_kwargs.get('window_selection'),
         antigen_allocation=yaml_kwargs.get('antigen_allocation'),
     )
-    if antigen_content is not None:
-        config_kwargs['antigen_content'] = antigen_content
     return _lazy("PeptideConstructConfig")(**config_kwargs)
 
 
@@ -2026,8 +2055,8 @@ def run_cli(args_list=None):
     Inputs (one of):
       - --vcf + --bam: full pipeline (variant calling → Isovar
         transcript assembly → MHC prediction → ranking)
-      - --input-lens / --input-pvacseq: external neoepitope report,
-        skipping the predict-from-genome stages
+      - --external-input: external neoepitope report (LENS, pVACseq,
+        Exacto, Topiary, or native dataset), skipping genome stages
 
     Vaccine-type dispatch is multi-valued (``--vaccine-type``;
     default ``[peptide, mrna]``). Each active type's writer fires when
@@ -2057,7 +2086,7 @@ def run_cli(args_list=None):
     Example (LENS-driven mRNA design):
 
         vaxrank \\
-            --input-lens patient.lens.tsv \\
+            --external-input patient.lens.tsv \\
             --vaccine-type mrna \\
             --output-dir mrna_out/
     """
@@ -3385,7 +3414,10 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
                                     score_expr='1.0', min_epitope_score=0, ms_evidence=None)
     policy_evaluations = []
     patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
+    from ..core_logic import resolve_reference_fallback
     ref_fallback_arg = getattr(args, 'reference_fallback', None)
+    legacy_fallback_arg = getattr(args, 'allow_dna_only_fallback', None)
+    effective_fallback = resolve_reference_fallback(ref_fallback_arg, legacy_fallback_arg)
     min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
     min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
     vaxrank_results = _lazy("run_vaxrank")(
@@ -3397,8 +3429,7 @@ def run_vaxrank_from_parsed_args(args, *, epitope_dataset=None, epitope_config_o
         epitope_config=prediction_config,
         vaccine_config=vaccine_config,
         manufacturability_config=manufacturability_config,
-        allow_dna_only_fallback=(ref_fallback_arg == 'always') or getattr(args, 'allow_dna_only_fallback', False),
-        **({'reference_fallback': ref_fallback_arg} if ref_fallback_arg is not None else {}),
+        reference_fallback=effective_fallback,
         **({'min_rna_alt_reads': int(min_rna_alt_arg)} if min_rna_alt_arg is not None else {}),
         **({'min_flank_aa': int(min_flank_aa_arg)} if min_flank_aa_arg is not None else {}),
         proxy_expression_lookup=proxy_expression_lookup,

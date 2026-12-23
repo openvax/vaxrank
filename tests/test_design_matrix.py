@@ -371,3 +371,74 @@ def test_mrna_invalid_antigen_content_raises():
         optimize_linkers=False)
     with pytest.raises(ValueError, match="antigen_content"):
         assemble_mrna_constructs(_ranked_three_variants(), options)
+
+
+def test_explicit_peptide_antigen_content_beats_legacy_mode_and_matches_manifest(tmp_path):
+    """Explicit antigen_content always wins over legacy peptide.mode and stays synced in manifest (#1167)."""
+    import json
+    from pathlib import Path
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+    from vaxrank.cli.entry_point import _peptide_construct_options, run_cli
+
+    # 1. Direct Python API: both conflict directions
+    cfg_a = PeptideConstructConfig(mode="minimal_epitope", antigen_content="mutation_spanning")
+    assert cfg_a.antigen_content == "mutation_spanning"
+    assert cfg_a.mode == "slp"
+
+    cfg_b = PeptideConstructConfig(mode="multi_epitope", antigen_content="minimal_epitope")
+    assert cfg_b.antigen_content == "minimal_epitope"
+    assert cfg_b.mode == "minimal_epitope"
+
+    # 2. Mode-only historical construction still translates once
+    cfg_hist = PeptideConstructConfig(mode="minimal_epitope")
+    assert cfg_hist.antigen_content == "minimal_epitope"
+    assert cfg_hist.mode == "minimal_epitope"
+
+    # 3. CLI conflict direction 1: YAML peptide.mode=minimal_epitope + --peptide-antigen-content mutation_spanning
+    args_1 = parse_vaxrank_args([
+        "--external-input", "example.tsv",
+        "--config-value", "peptide.mode=minimal_epitope",
+        "--peptide-antigen-content", "mutation_spanning",
+    ])
+    opts_1 = _peptide_construct_options(args_1)
+    assert opts_1.antigen_content == "mutation_spanning"
+    assert opts_1.mode == "slp"
+
+    # 4. CLI conflict direction 2: --peptide-mode multi_epitope + --peptide-antigen-content minimal_epitope
+    args_2 = parse_vaxrank_args([
+        "--external-input", "example.tsv",
+        "--peptide-mode", "multi_epitope",
+        "--peptide-antigen-content", "minimal_epitope",
+    ])
+    opts_2 = _peptide_construct_options(args_2)
+    assert opts_2.antigen_content == "minimal_epitope"
+    assert opts_2.mode == "minimal_epitope"
+
+    # 5. Mode-only historical YAML config without explicit antigen_content
+    hist_yaml = tmp_path / "historical_mode_only.yaml"
+    hist_yaml.write_text("peptide:\n  mode: minimal_epitope\n", encoding="utf-8")
+    args_hist = parse_vaxrank_args([
+        "--external-input", "example.tsv",
+        "--config", str(hist_yaml),
+    ])
+    opts_hist = _peptide_construct_options(args_hist)
+    assert opts_hist.antigen_content == "minimal_epitope"
+    assert opts_hist.mode == "minimal_epitope"
+
+    # 6. End-to-end emitted manifest agrees with resolved options on conflict
+    fixture = Path(__file__).parent / "data" / "epitope_fixtures" / "lens_example.tsv"
+    out_dir = tmp_path / "out_conflict"
+    run_cli([
+        "--external-input", str(fixture),
+        "--config", str(hist_yaml),
+        "--peptide-antigen-content", "mutation_spanning",
+        "--vaccine-type", "peptide",
+        "--output-dir", str(out_dir),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "conflict.log"),
+    ])
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert manifest
+    for item in manifest:
+        assert item["components"]["antigen_content"] == "mutation_spanning"
+        assert item["components"]["mode"] == "slp"

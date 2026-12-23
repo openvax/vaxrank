@@ -13,41 +13,17 @@
 """Readable argparse help and table styling via ``datacache.cli_help``."""
 
 from datacache.cli_help import (
-    ANSI_BOLD,
-    ANSI_BOLD_CYAN,
-    ANSI_CYAN,
-    ANSI_DIM,
-    ANSI_RESET,
-    ANSI_YELLOW,
-    DIM_STATUS_VALUES,
-    OPTION_PATTERN,
-    WARNING_STATUS_VALUES,
     HelpArgumentParser,
     HelpFormatter,
-    classify_status,
     color_enabled,
-    enable_argcomplete,
     style_help,
-    style_status,
     style_table_header,
 )
 
 __all__ = [
-    "ANSI_BOLD",
-    "ANSI_BOLD_CYAN",
-    "ANSI_CYAN",
-    "ANSI_DIM",
-    "ANSI_RESET",
-    "ANSI_YELLOW",
-    "DIM_STATUS_VALUES",
     "HelpArgumentParser",
     "HelpFormatter",
-    "OPTION_PATTERN",
-    "WARNING_STATUS_VALUES",
-    "classify_status",
     "color_enabled",
-    "enable_argcomplete",
     "style_help",
-    "style_status",
     "style_table_header",
 ]

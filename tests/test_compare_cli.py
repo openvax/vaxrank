@@ -603,3 +603,77 @@ def test_mixed_prediction_metrics_keep_identity_without_assigning_ranks(tmp_path
     assert result["rank_preservation"]["spearman_rho"] is None
     assert result["run_a"]["ranked_count"] == 0
     assert all(row["rank_a"] is None and row["score_b"] is None for row in result["targets"])
+
+
+def test_compare_prefers_embedded_policy_over_stale_sidecars_and_keeps_legacy_fallback(
+    tmp_path, caplog
+):
+    """Stale loose selection_policy.json cannot clobber embedded metadata (#1166)."""
+    import logging
+    import shutil
+    from vaxrank.cli.entry_point import run_cli
+
+    fixture = Path(__file__).parent / "data" / "epitope_fixtures" / "lens_example.tsv"
+    run_a = tmp_path / "a"
+    run_b_root_stale = tmp_path / "b_root_stale"
+    run_b_sub_stale = tmp_path / "b_sub_stale"
+    run_c_matching = tmp_path / "c_matching"
+    policy_export = tmp_path / "exported_policy"
+
+    run_a.mkdir()
+    run_cli([
+        "--external-input", str(fixture),
+        "--output-epitopes", str(run_a / "candidate_predictions.tsv"),
+        "--output-policy-dir", str(policy_export),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "gen.log"),
+    ])
+
+    # 1. Stale root-level selection_policy.json next to identical candidate_predictions.tsv
+    run_b_root_stale.mkdir()
+    shutil.copy(run_a / "candidate_predictions.tsv", run_b_root_stale / "candidate_predictions.tsv")
+    (run_b_root_stale / "selection_policy.json").write_text('{"name": "unrelated"}\n')
+
+    with caplog.at_level(logging.WARNING, logger="vaxrank.compare"):
+        res_root = compare_runs(run_a, run_b_root_stale)
+    assert res_root["policies_differ"] is False
+    assert res_root["run_b"]["policy"] == res_root["run_a"]["policy"]
+    assert res_root["run_b"]["policy_source"] == "embedded_predictions_tsv"
+    assert len(res_root["policy_warnings"]) == 1
+    assert "Ignoring conflicting sidecar policy file" in res_root["policy_warnings"][0]
+    assert "Warning: Ignoring conflicting sidecar policy file" in render_comparison_ascii(res_root)
+
+    # 2. Stale policy/selection_policy.json subdirectory sidecar
+    run_b_sub_stale.mkdir()
+    shutil.copy(run_a / "candidate_predictions.tsv", run_b_sub_stale / "candidate_predictions.tsv")
+    (run_b_sub_stale / "policy").mkdir()
+    (run_b_sub_stale / "policy" / "selection_policy.json").write_text('{"name": "stale_subdir"}\n')
+    res_sub = compare_runs(run_a, run_b_sub_stale)
+    assert res_sub["policies_differ"] is False
+    assert res_sub["run_b"]["policy"] == res_sub["run_a"]["policy"]
+    assert len(res_sub["policy_warnings"]) == 1
+    assert "policy/selection_policy.json" in res_sub["policy_warnings"][0]
+
+    # 3. Matching exported policy produces zero warnings
+    run_c_matching.mkdir()
+    shutil.copy(run_a / "candidate_predictions.tsv", run_c_matching / "candidate_predictions.tsv")
+    shutil.copy(policy_export / "selection_policy.json", run_c_matching / "selection_policy.json")
+    res_match = compare_runs(run_a, run_c_matching)
+    assert res_match["policies_differ"] is False
+    assert res_match["policy_warnings"] == []
+
+    # 4. Legacy directory with NO embedded candidate_predictions.tsv still uses sidecar fallback
+    legacy_dir = _write_run_bundle(
+        tmp_path / "legacy_dir",
+        rows=[{
+            "source_rank": 1, "window_rank": 1, "source_kind": "variant",
+            "source_identifier": "TP53_p.R175H", "gene_name": "TP53",
+            "amino_acids": "EVVRHCPHHERCSDSDGLAPPQHLI",
+            "combined_score": 10.0, "expression_score": 2.0, "target_epitope_score": 5.0,
+        }],
+        selection_policy={"effective_sha256": "legacy-sha", "effective_vaccine_peptides": {"combined_score_expr": "sqrt(n_rna_alt) * target_epitope_score"}},
+    )
+    legacy_bundle = load_run_bundle(legacy_dir)
+    assert legacy_bundle["policy_source"] == "sidecar_selection_policy"
+    assert legacy_bundle["policy"]["effective_sha256"] == "legacy-sha"
+    assert legacy_bundle["policy_warnings"] == []

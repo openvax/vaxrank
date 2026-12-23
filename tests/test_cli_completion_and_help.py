@@ -334,3 +334,122 @@ def test_console_script_entry_targets_are_importable():
         module_name, attr_name = target.split(":", 1)
         module = importlib.import_module(module_name)
         assert callable(getattr(module, attr_name))
+
+
+def test_unused_cli_helpers_removed_and_advertised_examples_parse():
+    """Dead CLI helpers are absent and advertised examples parse cleanly (#1174)."""
+    import shlex
+    from vaxrank.cli import completion, entry_point, errors, help as cli_help
+    from vaxrank.cli.arg_parser import parse_vaxrank_args
+
+    assert not hasattr(completion, "is_completing")
+    assert not hasattr(errors, "run_reporting_user_errors")
+    assert "USER_ERRORS" not in entry_point._LAZY_IMPORTS
+    assert not hasattr(entry_point, "USER_ERRORS")
+    assert set(cli_help.__all__) == {
+        "HelpArgumentParser",
+        "HelpFormatter",
+        "color_enabled",
+        "style_help",
+        "style_table_header",
+    }
+
+    doc = entry_point.run_cli.__doc__ or ""
+    assert "--input-lens" not in doc
+    assert "--input-pvacseq" not in doc
+    assert "--external-input" in doc
+
+    # Parse every full vaxrank CLI example block advertised in run_cli.__doc__
+    lines = doc.splitlines()
+    idx = 0
+    parsed_examples = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if stripped.startswith("vaxrank ") and "..." not in stripped:
+            cmd_parts = [stripped]
+            while cmd_parts[-1].endswith("\\") and idx + 1 < len(lines):
+                cmd_parts[-1] = cmd_parts[-1][:-1].strip()
+                idx += 1
+                cmd_parts.append(lines[idx].strip())
+            tokens = shlex.split(" ".join(cmd_parts))[1:]
+            ns = parse_vaxrank_args(tokens)
+            assert ns.output_dir
+            parsed_examples += 1
+        idx += 1
+    assert parsed_examples >= 2
+
+
+def test_public_lazy_exports_match_type_checking_and_ty_enforces_signatures(tmp_path):
+    """Every lazy export in vaxrank/__init__.py has static typing verified by ty (#1175)."""
+    import ast
+    import shutil
+
+    init_src = (REPO_ROOT / "vaxrank" / "__init__.py").read_text(encoding="utf-8")
+    tree = ast.parse(init_src)
+    tc_names: set[str] = set()
+    lazy_names: set[str] = set()
+    for node in tree.body:
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TYPE_CHECKING"
+        ):
+            for stmt in node.body:
+                if isinstance(stmt, ast.ImportFrom):
+                    for alias in stmt.names:
+                        tc_names.add(alias.asname or alias.name)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "_LAZY_EXPORTS":
+                    assert isinstance(node.value, ast.Dict)
+                    for k in node.value.keys:
+                        assert isinstance(k, ast.Constant) and isinstance(k.value, str)
+                        lazy_names.add(k.value)
+    assert lazy_names == tc_names
+
+    # Verify ty checks real consumer calls (valid calls pass; missing required args fail)
+    import importlib.util
+
+    if importlib.util.find_spec("ty") is not None:
+        ty_cmd = [sys.executable, "-m", "ty", "check", "--python", sys.executable]
+    else:
+        ty_bin = shutil.which("ty")
+        if ty_bin is None:
+            pytest.skip("ty executable not installed")
+        ty_cmd = [ty_bin, "check", "--python", sys.executable]
+    valid_consumer = tmp_path / "valid_consumer.py"
+    valid_consumer.write_text(
+        "from pathlib import Path\n"
+        "import vaxrank\n"
+        "fmt: str = vaxrank.detect_external_input_format(Path('example.tsv'))\n"
+        "antigens = vaxrank.antigens_from_fusions([])\n"
+        "loaded = vaxrank.load_fusion_input(Path('fusions.tsv'))\n",
+        encoding="utf-8",
+    )
+    ok_proc = subprocess.run(
+        [*ty_cmd, "--extra-search-path", str(REPO_ROOT), str(valid_consumer)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stdout + ok_proc.stderr
+
+    invalid_consumer = tmp_path / "invalid_consumer.py"
+    invalid_consumer.write_text(
+        "import vaxrank\n"
+        "vaxrank.detect_external_input_format()\n"
+        "vaxrank.antigens_from_fusions()\n"
+        "vaxrank.load_fusion_input()\n",
+        encoding="utf-8",
+    )
+    bad_proc = subprocess.run(
+        [*ty_cmd, "--extra-search-path", str(REPO_ROOT), str(invalid_consumer)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = bad_proc.stdout + bad_proc.stderr
+    assert bad_proc.returncode != 0
+    assert combined.count("missing-argument") >= 3, combined

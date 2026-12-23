@@ -101,6 +101,13 @@ if TYPE_CHECKING:
         predict_epitopes as predict_epitopes,
         predict_epitopes_batch as predict_epitopes_batch,
     )
+    from .external_rescoring import (
+        detect_external_input_format as detect_external_input_format,
+    )
+    from .fusion_input import (
+        antigens_from_fusions as antigens_from_fusions,
+        load_fusion_input as load_fusion_input,
+    )
     from .host_reference import HostReference as HostReference
     from .identifiers import (
         normalize_ensembl_gene_id as normalize_ensembl_gene_id,

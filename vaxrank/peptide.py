@@ -92,8 +92,8 @@ class PeptideConstructConfig:
     today, kept here so the writer can render them without a separate
     config object.
     """
-    mode: str = "slp"            # legacy alias; see __post_init__
-    antigen_content: str = "mutation_spanning"  # 'mutation_spanning' | 'minimal_epitope'
+    mode: str = ""               # legacy shorthand; translated once when antigen_content is omitted
+    antigen_content: str = ""    # 'mutation_spanning' | 'minimal_epitope'
     epitopes_per_antigen: int = 1               # for minimal_epitope content
     linker: str = "G4Sx3"        # only used when antigens_per_construct > 1
                                   # G4Sx3 = (G4S)3 = GGGGSGGGGSGGGGS (15 aa)
@@ -115,39 +115,50 @@ class PeptideConstructConfig:
     def __post_init__(self):
         from .antigen_allocation import AntigenAllocation
         AntigenAllocation.resolve(self.antigen_allocation)
-        # Normalize ``mode`` to lowercase so YAML configs that say
-        # ``SLP`` / ``Slp`` / ``slp`` all resolve identically.
-        # Argparse already lowercases via ``type=str.lower`` for the
-        # CLI; this catches the YAML-config path and any direct
-        # construction.
-        if isinstance(self.mode, str):
-            self.mode = self.mode.lower()
-        # Derive the orthogonal axes from the legacy ``mode`` shorthand
-        # when the user passed it (or the default 'slp' was kept). The
-        # rule: if the user already set ``antigen_content`` /
-        # ``antigens_per_construct`` non-default, those win — mode is
-        # only consulted when it would change the dataclass default.
-        if self.mode == "slp":
-            # default; nothing to derive (mutation_spanning + per_construct=1)
-            pass
-        elif self.mode == "minimal_epitope":
-            self.antigen_content = "minimal_epitope"
-            # antigens_per_construct stays at user-set value (default 1)
-        elif self.mode == "multi_epitope":
-            # mutation_spanning content (legacy semantics);
-            # antigens_per_construct must already be > 1 for this to
-            # do anything different from slp — left to the user.
-            self.antigen_content = "mutation_spanning"
+        # Validate legacy ``mode`` shorthand if supplied, but translate it ONLY
+        # when explicit ``antigen_content`` is omitted (#1167). Then normalize
+        # ``mode`` to the canonical value matching the resolved orthogonal axes
+        # so saved settings and manifests never disagree.
+        raw_mode = self.mode
+        if raw_mode is not None and raw_mode != "":
+            if not isinstance(raw_mode, str):
+                raise ValueError(
+                    "PeptideConstructConfig.mode must be one of "
+                    "{'slp', 'minimal_epitope', 'multi_epitope'}; got %r"
+                    % (raw_mode,)
+                )
+            raw_mode = raw_mode.lower()
+            if raw_mode not in ("slp", "minimal_epitope", "multi_epitope"):
+                raise ValueError(
+                    "PeptideConstructConfig.mode must be one of "
+                    "{'slp', 'minimal_epitope', 'multi_epitope'}; got %r"
+                    % (raw_mode,)
+                )
         else:
-            raise ValueError(
-                "PeptideConstructConfig.mode must be one of "
-                "{'slp', 'minimal_epitope', 'multi_epitope'}; got %r" %
-                self.mode)
-        if self.antigen_content not in (
-                'mutation_spanning', 'minimal_epitope'):
-            raise ValueError(
-                "antigen_content must be 'mutation_spanning' or "
-                "'minimal_epitope'; got %r" % self.antigen_content)
+            raw_mode = ""
+
+        raw_content = self.antigen_content
+        if raw_content is not None and raw_content != "":
+            if raw_content not in ("mutation_spanning", "minimal_epitope"):
+                raise ValueError(
+                    "antigen_content must be 'mutation_spanning' or "
+                    "'minimal_epitope'; got %r" % (raw_content,)
+                )
+            resolved_content = raw_content
+        elif raw_mode == "minimal_epitope":
+            resolved_content = "minimal_epitope"
+        else:
+            resolved_content = "mutation_spanning"
+
+        if resolved_content == "minimal_epitope":
+            resolved_mode = "minimal_epitope"
+        elif self.antigens_per_construct > 1 or raw_mode == "multi_epitope":
+            resolved_mode = "multi_epitope"
+        else:
+            resolved_mode = "slp"
+
+        self.antigen_content = resolved_content
+        self.mode = resolved_mode
         if isinstance(self.num_pools, bool) or not isinstance(self.num_pools, int) or self.num_pools < 1:
             raise ValueError(
                 "num_pools must be a positive integer; got %r" % (self.num_pools,))

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import math
 from dataclasses import dataclass
 from numbers import Real
@@ -25,6 +26,8 @@ from typing import Any
 
 from .modalities import known_modalities
 from .text_io import DATASET_METADATA
+
+logger = logging.getLogger(__name__)
 
 
 SOURCE_ORDER = "Recorded source ranking"
@@ -364,7 +367,8 @@ def _find_ranked_csv(root: Path) -> Path | None:
     return None
 
 
-def _find_selection_policy(root: Path) -> dict[str, Any] | None:
+def _find_selection_policy_sidecars(root: Path) -> list[tuple[Path, dict[str, Any]]]:
+    found: list[tuple[Path, dict[str, Any]]] = []
     for rel in ("selection_policy.json", "policy/selection_policy.json"):
         cand = root / rel
         if cand.is_file():
@@ -372,10 +376,18 @@ def _find_selection_policy(root: Path) -> dict[str, Any] | None:
                 with open(cand, encoding="utf-8") as handle:
                     data = json.load(handle)
                 if isinstance(data, dict):
-                    return data
+                    found.append((cand, data))
             except (OSError, json.JSONDecodeError):
-                return None
-    return None
+                continue
+    return found
+
+
+def _policy_records_match(embedded: dict[str, Any], sidecar: dict[str, Any]) -> bool:
+    emb_sha = embedded.get("effective_sha256")
+    side_sha = sidecar.get("effective_sha256")
+    if emb_sha and side_sha:
+        return emb_sha == side_sha
+    return _policy_summary(embedded) == _policy_summary(sidecar)
 
 
 def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any]:
@@ -392,6 +404,8 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
     peptide_manifest: list[dict[str, Any]] = []
     mrna_manifest: list[dict[str, Any]] = []
     policy_meta: dict[str, Any] | None = None
+    policy_source: str | None = None
+    policy_warnings: list[str] = []
     files_loaded: dict[str, str] = {}
 
     if p.is_file():
@@ -402,6 +416,8 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
         elif suffix == ".tsv":
             ranked, policy_meta, basis = _load_predictions_tsv(p)
             files_loaded["predictions_tsv"] = str(p)
+            if policy_meta is not None:
+                policy_source = "embedded_predictions_tsv"
         elif suffix == ".json":
             entries = _load_manifest(p)
             for item in entries:
@@ -431,6 +447,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
                 basis = tsv_basis
             if policy_meta is None and tsv_policy is not None:
                 policy_meta = tsv_policy
+                policy_source = "embedded_predictions_tsv"
 
         pep_path = p / "peptide" / "manifest.json"
         if pep_path.is_file():
@@ -452,14 +469,35 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
                     peptide_manifest.append(item)
             files_loaded["manifest_json"] = str(top_manifest)
 
-        found_policy = _find_selection_policy(p)
-        if found_policy is not None:
-            policy_meta = found_policy
-            files_loaded["selection_policy"] = str(
-                (p / "selection_policy.json")
-                if (p / "selection_policy.json").is_file()
-                else (p / "policy" / "selection_policy.json")
-            )
+        sidecars = _find_selection_policy_sidecars(p)
+        if policy_meta is not None:
+            # Prefer embedded run metadata over optional loose sidecar files (#1166).
+            for side_path, side_data in sidecars:
+                if _policy_records_match(policy_meta, side_data):
+                    files_loaded.setdefault("selection_policy_sidecar", str(side_path))
+                else:
+                    warning = (
+                        f"Ignoring conflicting sidecar policy file {side_path} for run "
+                        f"{resolved_label!r}; embedded policy metadata from "
+                        f"{files_loaded.get('predictions_tsv', 'candidate_predictions.tsv')} "
+                        f"takes precedence."
+                    )
+                    policy_warnings.append(warning)
+                    logger.warning("%s", warning)
+        elif sidecars:
+            # Legacy directory fallback when no embedded run policy exists.
+            side_path, side_data = sidecars[0]
+            policy_meta = side_data
+            policy_source = "sidecar_selection_policy"
+            files_loaded["selection_policy"] = str(side_path)
+            for extra_path, extra_data in sidecars[1:]:
+                if not _policy_records_match(side_data, extra_data):
+                    warning = (
+                        f"Ignoring conflicting secondary sidecar policy file {extra_path} "
+                        f"for run {resolved_label!r}; using {side_path}."
+                    )
+                    policy_warnings.append(warning)
+                    logger.warning("%s", warning)
 
     if not ({"ranked_csv", "predictions_tsv"} & files_loaded.keys()):
         basis = UNSCORED
@@ -476,6 +514,8 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
         "peptide_manifest": peptide_manifest,
         "mrna_manifest": mrna_manifest,
         "policy": policy_meta,
+        "policy_source": policy_source,
+        "policy_warnings": policy_warnings,
         "files_loaded": files_loaded,
     }
 
@@ -1069,6 +1109,8 @@ def compare_runs(
             "ranked_count": len(ordered_a),
             "files_loaded": bundle_a["files_loaded"],
             "policy": pol_a,
+            "policy_source": bundle_a.get("policy_source"),
+            "policy_warnings": list(bundle_a.get("policy_warnings") or ()),
         },
         "run_b": {
             "label": bundle_b["label"],
@@ -1077,7 +1119,13 @@ def compare_runs(
             "ranked_count": len(ordered_b),
             "files_loaded": bundle_b["files_loaded"],
             "policy": pol_b,
+            "policy_source": bundle_b.get("policy_source"),
+            "policy_warnings": list(bundle_b.get("policy_warnings") or ()),
         },
+        "policy_warnings": [
+            *(bundle_a.get("policy_warnings") or ()),
+            *(bundle_b.get("policy_warnings") or ()),
+        ],
         "policies_differ": policies_differ,
         "rank_preservation": {
             "comparable": comparable,
@@ -1121,6 +1169,10 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
         "=== Vaxrank Run Comparison ===",
         f"Run A: {ra['label']} ({ra['ranked_count']} ranked targets, {ra.get('ranking_basis', 'Ranking basis unavailable')}) — {ra['path']}",
         f"Run B: {rb['label']} ({rb['ranked_count']} ranked targets, {rb.get('ranking_basis', 'Ranking basis unavailable')}) — {rb['path']}",
+    ]
+    for warning in comparison.get("policy_warnings") or ():
+        lines.append(f"Warning: {warning}")
+    lines += [
         "",
         "--- Rank Preservation ---",
         f"Shared targets: {rp['shared_target_count']} / {rp['total_unique_targets']} "

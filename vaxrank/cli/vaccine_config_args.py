@@ -258,17 +258,21 @@ def vaccine_config_from_args(args: argparse.Namespace, merged_config=None) -> "V
         )
 
     if "combined_score_expr" not in vaccine_config_kwargs:
+        from ..core_logic import resolve_reference_fallback
         from ..external_rescoring import cta_gene_expression_path
         is_cta_expr = bool(cta_gene_expression_path(args))
         gene_expr = None if is_cta_expr else getattr(args, "gene_expression", None)
-        ref_fallback = getattr(args, "reference_fallback", None)
+        effective_fallback = resolve_reference_fallback(
+            getattr(args, "reference_fallback", None),
+            getattr(args, "allow_dna_only_fallback", None),
+        )
         direct_variants = any(getattr(args, name, None) for name in ("vcf", "maf", "variant", "json_variants"))
         if gene_expr and getattr(args, "bam", None):
             vaccine_config_kwargs["combined_score_expr"] = MIXED_EXPRESSION_COMBINED_SCORE_EXPR
         elif gene_expr or (direct_variants and getattr(args, "cancer_type", None) and not is_cta_expr):
             vaccine_config_kwargs["combined_score_expr"] = PROXY_EXPRESSION_COMBINED_SCORE_EXPR
         elif (
-            (ref_fallback == "always" or getattr(args, "allow_dna_only_fallback", False))
+            effective_fallback == "always"
             and not getattr(args, "bam", None)
             and direct_variants
         ):
