@@ -105,8 +105,11 @@ if TYPE_CHECKING:
         detect_external_input_format as detect_external_input_format,
     )
     from .fusion_input import (
+        FusionAdmissionPolicy as FusionAdmissionPolicy,
         antigens_from_fusions as antigens_from_fusions,
+        evaluate_antigen_admission as evaluate_antigen_admission,
         load_fusion_input as load_fusion_input,
+        separate_target_antigens as separate_target_antigens,
     )
     from .run_state import (
         RankedRun as RankedRun,
@@ -426,8 +429,11 @@ _LAZY_EXPORTS = {
     "resolve_purity_evidence": (".purity_evidence", "resolve_purity_evidence"),
     "RNAFeatureEvidence": (".rna_support", "RNAFeatureEvidence"),
     "rollup_transcript_tpm_to_gene": (".proxy_expression", "rollup_transcript_tpm_to_gene"),
+    "FusionAdmissionPolicy": (".fusion_input", "FusionAdmissionPolicy"),
     "antigens_from_fusions": (".fusion_input", "antigens_from_fusions"),
+    "evaluate_antigen_admission": (".fusion_input", "evaluate_antigen_admission"),
     "load_fusion_input": (".fusion_input", "load_fusion_input"),
+    "separate_target_antigens": (".fusion_input", "separate_target_antigens"),
     "detect_external_input_format": (".external_rescoring", "detect_external_input_format"),
     "LigandSourceClassification": (".oncovirus", "LigandSourceClassification"),
     "OncovirusCatalog": (".oncovirus", "OncovirusCatalog"),
