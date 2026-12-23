@@ -176,7 +176,7 @@ def test_run_retains_unranked_dna_fallback_window():
     fragment.sequence_source = "varcode_translation"
     fragment.sorted_subsequences.return_value = []
 
-    with patch.object(MutantProteinFragment, "from_variant_dna", return_value=fragment):
+    with patch.object(MutantProteinFragment, "from_variant_dna_all", return_value=[fragment]):
         with patch("vaxrank.core_logic.predict_epitopes", return_value=[]):
             results = run_vaxrank(
                 [isovar_result], MagicMock(), allow_dna_only_fallback=True)

@@ -118,4 +118,17 @@ Complete near-self coverage: {{ 'yes' if audit.near_self_assessment.has_complete
 <td>{% for hit in ns.nearest_hits %}<code>{{ hit.risk_ligand.peptide }}</code> (d={{ hit.hamming_distance }}, BLOSUM62={{ hit.substitution_score_sum }})<br>{% endfor %}</td>
 <td>{% for hit in ns.nearest_hits %}{% for src in hit.risk_ligand.sources %}{{ src.gene_name }} {{ src.gene_id }}{% if src.tissue_evidence %} [{{ src.tissue_evidence|map(attribute='hpa_tissue')|join(', ') }}]{% endif %}<br>{% endfor %}{% endfor %}</td>
 </tr>{% endfor %}</tbody></table>{% endif %}
+{% if audit.ligand_source_classifications %}
+<h3>Oncovirus and ligand source classification</h3>
+<p>Catalog: <code>{{ audit.oncovirus_catalog_source }}</code>
+{% if audit.oncovirus_catalog_sha256 %}(SHA-256: <code>{{ audit.oncovirus_catalog_sha256[:12] }}</code>){% endif %}.</p>
+<table><thead><tr><th>Sequence</th><th>Source</th><th>Target class</th>
+<th>Viral match(es)</th><th>Also matches host self</th></tr></thead><tbody>
+{% for item in audit.ligand_source_classifications %}<tr>
+<td><code>{{ item.peptide }}</code></td>
+<td>{{ item.source }}</td>
+<td>{{ item.target_class }}</td>
+<td>{% for m in item.viral_matches %}{{ m.virus }} {{ m.protein }} ({{ m.record_id }}{% if m.accession %}, {{ m.accession }}{% endif %}, offset {{ m.offset }})<br>{% endfor %}</td>
+<td>{{ 'yes' if item.also_matches_host_self else 'no' }}</td>
+</tr>{% endfor %}</tbody></table>{% endif %}
 </section>{% endfor %}</body></html>

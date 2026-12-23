@@ -328,15 +328,51 @@ def run(args_list: Sequence[str] | None = None) -> int:
     if not input_path.is_file():
         raise FileNotFoundError(f"Construct input file not found: {input_path}")
 
+    # Guard against audit writers overwriting inputs or colliding with each other (#1162).
+    planned_outputs = [("--output-json", Path(args.output_json).expanduser().resolve())]
+    if args.output_html:
+        planned_outputs.append(("--output-html", Path(args.output_html).expanduser().resolve()))
+    if args.save_risk_ligand_index:
+        planned_outputs.append((
+            "--save-risk-ligand-index",
+            Path(args.save_risk_ligand_index).expanduser().resolve(),
+        ))
+    seen_outputs: dict[Path, str] = {}
+    for out_flag, out_resolved in planned_outputs:
+        if out_resolved in seen_outputs:
+            raise ValueError(
+                f"{seen_outputs[out_resolved]} and {out_flag} must use different output files "
+                f"(both resolve to {str(out_resolved)!r})"
+            )
+        seen_outputs[out_resolved] = out_flag
+    audit_inputs: list[tuple[str, Path]] = [("input_json", input_path.expanduser().resolve())]
+    for in_flag, raw_vals in (
+        ("--half-life-cache", args.half_life_cache),
+        ("--mhc-cache", args.mhc_cache),
+        ("--host-reference", [args.host_reference] if args.host_reference else ()),
+        ("--risk-ligand-index", [args.risk_ligand_index] if args.risk_ligand_index else ()),
+        ("--tissue-risk-predictions", [args.tissue_risk_predictions] if args.tissue_risk_predictions else ()),
+        ("--viral-antigens-fasta", [args.viral_antigens_fasta] if args.viral_antigens_fasta else ()),
+    ):
+        for raw_val in raw_vals:
+            if raw_val:
+                audit_inputs.append((in_flag, Path(raw_val).expanduser().resolve()))
+    for out_flag, out_resolved in planned_outputs:
+        for in_flag, in_resolved in audit_inputs:
+            if out_resolved == in_resolved:
+                raise ValueError(
+                    f"{out_flag} must not overwrite input {in_flag} "
+                    f"(both resolve to {str(out_resolved)!r})"
+                )
+
     constructs = _load_constructs_from_input(input_path)
 
     if args.genome and args.host_reference:
         raise ValueError("Pass --genome or --host-reference, not both")
 
-    if args.viral_antigens_fasta:
-        from ..oncovirus import load_oncovirus_catalog
+    from ..oncovirus import load_oncovirus_catalog
 
-        load_oncovirus_catalog(args.viral_antigens_fasta)
+    viral_catalog = load_oncovirus_catalog(args.viral_antigens_fasta)
 
     alleles = parse_allele_list(args.mhc_alleles)
     peptide_lengths = (
@@ -415,6 +451,7 @@ def run(args_list: Sequence[str] | None = None) -> int:
             cleavage_profiles=tuple(profiles_by_index[idx]),
             plifepred2_value_verified_hours=args.plifepred2_verified_hours,
             risk_ligand_index=risk_ligand_index,
+            viral_catalog=viral_catalog,
         )
         for idx, construct in enumerate(constructs)
     ]

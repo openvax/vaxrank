@@ -523,9 +523,20 @@ protein sequences (`vaxrank/data/oncovirus_antigens.fa` and
 oncoviruses: HPV16 and HPV18 (E6, E7), EBV strain B95-8 (LMP1, LMP2A, EBNA1),
 HBV genotype D ayw (LargeS [preS1/preS2/S], X, Core), and MCPyV (LT, sT).
 
-Use `ligand_source(peptide, ...)` to classify ligands against this catalog
-(returning `source="viral"` with virus, protein, and accession provenance while
-still preserving any non-CTA host self-proteome match as
-`also_matches_host_self=True`). Pass `--viral-antigens-fasta PATH` to `vaxrank`
-or `vaxrank audit` (or `load_oncovirus_catalog(fasta_path)` in Python) to
-override the bundled reference with trial-specific viral strain sequences.
+Use `ligand_source(peptide, ...)` (or `classify_ranked_ligands(ranked, ...)`)
+in Python to classify ligands against this catalog (returning `source="viral"`
+with virus, protein, and accession provenance while still preserving any
+non-CTA host self-proteome match as `also_matches_host_self=True`).
+
+Pass `--viral-antigens-fasta PATH` to either CLI to replace the bundled
+catalog with trial-specific viral strain sequences:
+
+- In `vaxrank`: classifies ranked candidate ligands against the active catalog
+  and records the catalog provenance and viral classifications in
+  `candidate_predictions.tsv` (`selection["oncovirus_classification"]`),
+  `--output-json-file`, `tumor_board_dossier.json`, and `run_summary.txt`.
+- In `vaxrank audit`: classifies emitted construct MHC ligands (or the final
+  construct sequence when MHC auditing is not requested) against the active
+  catalog and records `oncovirus_catalog_source`, `oncovirus_catalog_sha256`,
+  and `ligand_source_classifications` in the output JSON and HTML audit
+  reports.

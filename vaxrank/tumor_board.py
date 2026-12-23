@@ -233,6 +233,68 @@ def _candidate_identifier(source: Any, vp: Any, rank: int) -> str:
     return f"C{rank:03d}:{gene or 'candidate'}"
 
 
+@dataclass(frozen=True)
+class AssignedTumorBoardCandidate:
+    """One ranked candidate paired with its unique deterministic dossier ID."""
+
+    rank: int
+    source: Any
+    vaccine_peptides: tuple[Any, ...]
+    base_id: str
+    candidate_id: str
+
+
+def assign_candidate_ids(
+    ranked_variants_with_vaccine_peptides,
+) -> list[AssignedTumorBoardCandidate]:
+    """Assign unique, deterministic ``candidate_id`` values to ranked entries.
+
+    Natural labels (including labels that already contain a ``#N`` suffix)
+    always keep their unmodified text on first occurrence. Duplicate base
+    labels receive the lowest ``{base_id}#{k}`` suffix (starting at ``k = 2``)
+    that does not collide with any natural label or previously assigned ID.
+    """
+    non_empty: list[tuple[int, Any, tuple[Any, ...], str]] = []
+    for rank_idx, (source, vaccine_peptides) in enumerate(
+        ranked_variants_with_vaccine_peptides, start=1
+    ):
+        if not vaccine_peptides:
+            continue
+        vp = vaccine_peptides[0]
+        base_id = _candidate_identifier(source, vp, rank_idx)
+        non_empty.append((rank_idx, source, tuple(vaccine_peptides), base_id))
+
+    natural_ids = {base_id for _, _, _, base_id in non_empty}
+    assigned: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    entries: list[AssignedTumorBoardCandidate] = []
+
+    for rank_idx, source, peptides, base_id in non_empty:
+        if base_id not in assigned:
+            cid = base_id
+            next_suffix[base_id] = 2
+        else:
+            suffix = next_suffix.get(base_id, 2)
+            while True:
+                candidate = f"{base_id}#{suffix}"
+                suffix += 1
+                if candidate not in assigned and candidate not in natural_ids:
+                    cid = candidate
+                    break
+            next_suffix[base_id] = suffix
+        assigned.add(cid)
+        entries.append(
+            AssignedTumorBoardCandidate(
+                rank=rank_idx,
+                source=source,
+                vaccine_peptides=peptides,
+                base_id=base_id,
+                candidate_id=cid,
+            )
+        )
+    return entries
+
+
 def build_tumor_board_dossier(
     ranked_variants_with_vaccine_peptides,
     *,
@@ -245,6 +307,7 @@ def build_tumor_board_dossier(
     products: dict[str, list] | None = None,
     clonality_bundle: Any = None,
     longitudinal_observations: dict[str, Any] | None = None,
+    oncovirus_classification: dict[str, Any] | None = None,
     policy: TumorBoardPolicy | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the machine-readable, 6-layer ``tumor_board_dossier.json``
@@ -287,22 +350,23 @@ def build_tumor_board_dossier(
         normalize_mhc_allele_name(a) for a in (mhc_alleles or ()) if str(a or "").strip()
     ]
 
+    oncovirus_by_peptide = (
+        oncovirus_classification.get("ligands", {})
+        if isinstance(oncovirus_classification, dict)
+        else {}
+    )
+
     candidates = []
-    seen_ids: dict[str, int] = {}
     hard_failed_count = 0
     review_flagged_count = 0
 
-    for rank_idx, (source, vaccine_peptides) in enumerate(
-        ranked_variants_with_vaccine_peptides, start=1
-    ):
-        if not vaccine_peptides:
-            continue
+    for entry in assign_candidate_ids(ranked_variants_with_vaccine_peptides):
+        rank_idx = entry.rank
+        source = entry.source
+        vaccine_peptides = entry.vaccine_peptides
         vp = vaccine_peptides[0]
-        base_id = _candidate_identifier(source, vp, rank_idx)
-        seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
-        candidate_id = (
-            base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
-        )
+        base_id = entry.base_id
+        candidate_id = entry.candidate_id
 
         fragment = getattr(vp, "mutant_protein_fragment", None)
         antigen = getattr(vp, "antigen", None)
@@ -513,6 +577,14 @@ def build_tumor_board_dossier(
                         kind_records.append(rec)
                     if kind_records:
                         ep_entry[field_name] = kind_records
+                if oncovirus_classification is not None:
+                    vir_info = oncovirus_by_peptide.get(ep.sequence)
+                    if vir_info is not None:
+                        ep_entry["ligand_source"] = vir_info["source"]
+                        if vir_info.get("virus"):
+                            ep_entry["viral_source"] = (
+                                f"{vir_info['virus']}:{vir_info.get('protein', '')}".rstrip(":")
+                            )
                 top_epitopes.append(ep_entry)
         best_rank = best_rank_retained if best_rank_retained is not None else best_rank_any
         best_allele = best_allele_retained if best_rank_retained is not None else best_allele_any
@@ -523,6 +595,12 @@ def build_tumor_board_dossier(
             "ms_supported": ms_supported,
             "top_epitopes": top_epitopes,
         }
+        if oncovirus_classification is not None:
+            immunogenicity_and_geometry["viral_epitope_count"] = sum(
+                1
+                for ep in vp.target_epitopes
+                if oncovirus_by_peptide.get(ep.sequence, {}).get("source") == "viral"
+            )
 
         # Layer 5: Safety & autoimmunity
         exact_self_count = len(vp.self_epitopes)
@@ -734,6 +812,13 @@ def build_tumor_board_dossier(
     if cancer_type:
         body["cancer_type"] = cancer_type
         body["cancer_lineage"] = cancer_lineage
+    if oncovirus_classification is not None:
+        body["oncovirus_catalog"] = {
+            "source": oncovirus_classification.get("catalog_source", ""),
+            "fasta_sha256": oncovirus_classification.get("catalog_fasta_sha256", ""),
+            "protein_count": oncovirus_classification.get("catalog_protein_count", 0),
+            "viral_ligand_count": oncovirus_classification.get("viral_ligand_count", 0),
+        }
     hash_body = {**body, "candidates": hash_candidates}
     dossier_sha256 = _canonical_sha256(hash_body)
     return {"dossier_sha256": dossier_sha256, **body}
@@ -812,7 +897,66 @@ def validate_and_apply_overrides(
                 f"expected {expected_sha!r}. Re-export overrides from the current dossier."
             )
 
-    by_id = {c["candidate_id"]: c for c in dossier.get("candidates", ())}
+    raw_dossier_candidates = dossier.get("candidates")
+    if not isinstance(raw_dossier_candidates, list):
+        raise TumorBoardValidationError("Dossier 'candidates' must be a list.")
+
+    by_id: dict[str, dict[str, Any]] = {}
+    dossier_ids: list[str] = []
+    for idx, cand in enumerate(raw_dossier_candidates, start=1):
+        if not isinstance(cand, dict) or not cand.get("candidate_id"):
+            raise TumorBoardValidationError(
+                f"Dossier candidate at position {idx} is missing a valid 'candidate_id'."
+            )
+        cid = str(cand["candidate_id"])
+        if cid in by_id:
+            raise TumorBoardValidationError(
+                f"Duplicate candidate_id {cid!r} in tumor board dossier; "
+                f"each dossier candidate must have a unique candidate_id."
+            )
+        by_id[cid] = cand
+        dossier_ids.append(cid)
+
+    assigned_entries = assign_candidate_ids(ranked_variants_with_vaccine_peptides)
+    ranked_ids = [entry.candidate_id for entry in assigned_entries]
+    missing_from_dossier = [cid for cid in ranked_ids if cid not in by_id]
+    missing_from_ranked = [cid for cid in dossier_ids if cid not in set(ranked_ids)]
+    if missing_from_dossier or missing_from_ranked:
+        parts = []
+        if missing_from_dossier:
+            parts.append(f"ranked entries missing from dossier: {missing_from_dossier}")
+        if missing_from_ranked:
+            parts.append(f"dossier entries missing from ranked list: {missing_from_ranked}")
+        raise TumorBoardValidationError(
+            "Ranked candidates do not match tumor board dossier ("
+            + "; ".join(parts)
+            + "). Rebuild the dossier from the current ranked list before applying overrides."
+        )
+    if ranked_ids != dossier_ids:
+        raise TumorBoardValidationError(
+            "Ranked candidate order does not match tumor board dossier "
+            f"(ranked={ranked_ids}, dossier={dossier_ids}). "
+            "Rebuild the dossier from the current ranked list before applying overrides."
+        )
+    for entry in assigned_entries:
+        cand = by_id[entry.candidate_id]
+        vp = entry.vaccine_peptides[0]
+        if "amino_acids" in cand and cand["amino_acids"] != vp.amino_acids:
+            raise TumorBoardValidationError(
+                f"Candidate {entry.candidate_id!r} sequence changed between dossier "
+                f"({cand['amino_acids']!r}) and ranked list ({vp.amino_acids!r})."
+            )
+        if "source_identifier" in cand and cand["source_identifier"] != entry.base_id:
+            raise TumorBoardValidationError(
+                f"Candidate {entry.candidate_id!r} source_identifier changed between dossier "
+                f"({cand['source_identifier']!r}) and ranked list ({entry.base_id!r})."
+            )
+        if "rank" in cand and cand["rank"] != entry.rank:
+            raise TumorBoardValidationError(
+                f"Candidate {entry.candidate_id!r} rank changed between dossier "
+                f"({cand['rank']!r}) and ranked list ({entry.rank!r})."
+            )
+
     decisions_by_id: dict[str, TumorBoardDecision] = {}
 
     for dec in overrides.decisions:
@@ -857,26 +1001,17 @@ def validate_and_apply_overrides(
             )
         decisions_by_id[dec.candidate_id] = dec
 
-    # Map ranked items to dossier candidate_ids in the same deterministic order
-    seen_ids: dict[str, int] = {}
     filtered_ranked = []
     rejected_ids: list[str] = []
     auto_rejected_hard_gate_ids: list[str] = []
     accepted_ids: list[str] = []
     review_ids: list[str] = []
 
-    for rank_idx, (source, vaccine_peptides) in enumerate(
-        ranked_variants_with_vaccine_peptides, start=1
-    ):
-        if not vaccine_peptides:
-            continue
-        vp = vaccine_peptides[0]
-        base_id = _candidate_identifier(source, vp, rank_idx)
-        seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
-        cid = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
+    for entry in assigned_entries:
+        cid = entry.candidate_id
         dec = decisions_by_id.get(cid)
-        cand_entry = by_id.get(cid)
-        cand_hard_gates = (cand_entry.get("hard_gate_failures") or []) if cand_entry else []
+        cand_entry = by_id[cid]
+        cand_hard_gates = cand_entry.get("hard_gate_failures") or []
         if dec is not None and dec.decision == "Reject":
             rejected_ids.append(cid)
             continue
@@ -889,7 +1024,7 @@ def validate_and_apply_overrides(
             accepted_ids.append(cid)
         elif dec is not None and dec.decision == "Review":
             review_ids.append(cid)
-        filtered_ranked.append((source, vaccine_peptides))
+        filtered_ranked.append((entry.source, list(entry.vaccine_peptides)))
 
     audit = {
         "schema": "vaxrank.tumor_board_override_audit.v1",

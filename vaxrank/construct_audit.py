@@ -19,6 +19,7 @@ from .construct_half_life import (
 )
 from .construct_sequence import ConstructSequence
 from .native_serialization import from_native_json, to_native_json
+from .oncovirus import LigandSourceClassification, OncovirusCatalog, ligand_source
 from .risk_ligand import PatientHLARiskLigandIndex
 from .safety_assessment import (
     AntigenSafetyAssessment,
@@ -77,6 +78,9 @@ class ConstructAudit(DataclassSerializable):
     half_life_assessment: Optional[ConstructHalfLifeAssessment] = None
     cleavage_profiles: tuple[CleavageProfile, ...] = field(default_factory=tuple)
     near_self_assessment: Optional[AntigenSafetyAssessment] = None
+    oncovirus_catalog_source: str = ""
+    oncovirus_catalog_sha256: str = ""
+    ligand_source_classifications: tuple[LigandSourceClassification, ...] = field(default_factory=tuple)
 
     def __post_init__(self):
         object.__setattr__(self, "reason_codes", tuple(self.reason_codes))
@@ -84,6 +88,14 @@ class ConstructAudit(DataclassSerializable):
                            tuple(self.unassessed_processing_compartments))
         cleavage_profiles = tuple(self.cleavage_profiles)
         object.__setattr__(self, "cleavage_profiles", cleavage_profiles)
+        ligand_classifications = tuple(self.ligand_source_classifications)
+        object.__setattr__(self, "ligand_source_classifications", ligand_classifications)
+        for item in ligand_classifications:
+            if not isinstance(item, LigandSourceClassification):
+                raise ValueError(
+                    "Construct audit ligand_source_classifications must contain "
+                    "LigandSourceClassification records"
+                )
         if not isinstance(self.construct, ConstructSequence):
             raise ValueError("Construct audit requires a ConstructSequence")
         if self.mhc_status not in {"unassessed", "failed", "no_predictions", "predictions_returned"}:
@@ -132,6 +144,49 @@ class ConstructAudit(DataclassSerializable):
             raise ValueError("Unknown processing compartment in unassessed_processing_compartments")
 
 
+def _classify_construct_ligands(
+    construct: ConstructSequence,
+    viral_catalog: Optional[OncovirusCatalog],
+    assessment: Optional[WindowSafetyAssessment] = None,
+) -> tuple[str, str, tuple[LigandSourceClassification, ...]]:
+    """Classify emitted ligands (or the construct sequence) against *viral_catalog*."""
+    if viral_catalog is None:
+        return "", "", ()
+    classifications: list[LigandSourceClassification] = []
+    seen: set[str] = set()
+    if assessment is not None and assessment.ligands:
+        for ligand in assessment.ligands:
+            if ligand.peptide in seen:
+                continue
+            seen.add(ligand.peptide)
+            classifications.append(
+                ligand_source(
+                    ligand.peptide,
+                    viral_catalog=viral_catalog,
+                    self_reference_match=ligand.self_reference_match,
+                    antigen=construct.native_antigen,
+                )
+            )
+    elif construct.sequence:
+        try:
+            classifications.append(
+                ligand_source(
+                    construct.sequence,
+                    viral_catalog=viral_catalog,
+                    antigen=construct.native_antigen,
+                )
+            )
+        except ValueError:
+            # Non-canonical residues in the construct sequence cannot be queried
+            # against canonical viral protein records; keep catalog provenance.
+            pass
+    return (
+        viral_catalog.source,
+        viral_catalog.fasta_sha256,
+        tuple(classifications),
+    )
+
+
 def audit_construct_sequence(
     construct,
     mhc_predictor=None,
@@ -144,6 +199,7 @@ def audit_construct_sequence(
     cleavage_profiles=(),
     plifepred2_value_verified_hours=False,
     risk_ligand_index: Optional[PatientHLARiskLigandIndex] = None,
+    viral_catalog: Optional[OncovirusCatalog] = None,
 ):
     """Assess the actual final context through Topiary and existing self policy.
 
@@ -155,7 +211,10 @@ def audit_construct_sequence(
     ``cleavage_profiles`` are validated against the final construct sequence.
     Optional ``risk_ligand_index`` attaches opt-in near-self tissue-risk
     similarity evidence via ``assess_antigen_safety`` when MHC assessment
-    succeeds. No ranking, filtering or manufacturing occurs.
+    succeeds. Optional ``viral_catalog`` classifies emitted construct ligands
+    (or the construct sequence when MHC assessment is not run) against the
+    supplied oncovirus reference catalog. No ranking, filtering or
+    manufacturing occurs.
     """
     profiles = tuple(cleavage_profiles)
     unassessed_compartments = _expected_unassessed_compartments(profiles)
@@ -174,6 +233,9 @@ def audit_construct_sequence(
     if reason is None and genome is None and reference_proteome is None and host_reference is None:
         reason = "self_reference_unavailable"
     if reason:
+        cat_source, cat_sha, ligand_classes = _classify_construct_ligands(
+            construct, viral_catalog
+        )
         return ConstructAudit(
             construct,
             "unassessed",
@@ -181,6 +243,9 @@ def audit_construct_sequence(
             unassessed_processing_compartments=unassessed_compartments,
             half_life_assessment=half_life_assessment,
             cleavage_profiles=profiles,
+            oncovirus_catalog_source=cat_source,
+            oncovirus_catalog_sha256=cat_sha,
+            ligand_source_classifications=ligand_classes,
         )
     if host_reference is not None:
         from .host_reference import HostReference
@@ -196,6 +261,9 @@ def audit_construct_sequence(
             mhc_species=mhc_species,
             construct_boundaries=boundaries)
     except SafetyAssessmentError as error:
+        cat_source, cat_sha, ligand_classes = _classify_construct_ligands(
+            construct, viral_catalog
+        )
         return ConstructAudit(
             construct,
             "failed",
@@ -204,11 +272,17 @@ def audit_construct_sequence(
             unassessed_processing_compartments=unassessed_compartments,
             half_life_assessment=half_life_assessment,
             cleavage_profiles=profiles,
+            oncovirus_catalog_source=cat_source,
+            oncovirus_catalog_sha256=cat_sha,
+            ligand_source_classifications=ligand_classes,
         )
     near_self_assessment = (
         assess_antigen_safety(assessment, risk_ligand_index)
         if risk_ligand_index is not None
         else None
+    )
+    cat_source, cat_sha, ligand_classes = _classify_construct_ligands(
+        construct, viral_catalog, assessment=assessment
     )
     return ConstructAudit(
         construct,
@@ -219,6 +293,9 @@ def audit_construct_sequence(
         half_life_assessment=half_life_assessment,
         cleavage_profiles=profiles,
         near_self_assessment=near_self_assessment,
+        oncovirus_catalog_source=cat_source,
+        oncovirus_catalog_sha256=cat_sha,
+        ligand_source_classifications=ligand_classes,
     )
 
 

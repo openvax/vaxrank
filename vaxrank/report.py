@@ -2169,6 +2169,18 @@ def make_minimal_neoepitope_report(
                     # three input paths emit identical core columns and
                     # the same missing-value convention. The RNA-read
                     # count is this path's only source-specific column.
+                    fragment = vaccine_peptide.mutant_protein_fragment
+                    antigen = getattr(vaccine_peptide, 'antigen', None)
+                    gene_name = (
+                        fragment.gene_name if fragment is not None
+                        else getattr(antigen, 'gene_name', '') or ''
+                    )
+                    variant_desc = (
+                        getattr(variant, 'short_description', None)
+                        or getattr(antigen, 'display_identifier', None)
+                        or getattr(antigen, 'source_identifier', None)
+                        or str(variant)
+                    )
                     from .epitope_io import neoepitope_core_row, neoepitope_comparison_row
                     row = neoepitope_core_row(
                         allele=p.allele,
@@ -2176,14 +2188,13 @@ def make_minimal_neoepitope_report(
                         mutant_affinity=p.value,
                         wt_peptide=wt_peptide_sequence,
                         wt_affinity=wt_ic50,
-                        gene_name=(
-                            vaccine_peptide.mutant_protein_fragment.gene_name),
-                        variant=variant.short_description,
+                        gene_name=gene_name,
+                        variant=variant_desc,
                         score=vaccine_peptide.target_epitope_score)
                     row.update(neoepitope_comparison_row(epitope, p.allele, p.predictor_name,
                                                         p.predictor_version))
                     row['Variant allele RNA read count'] = (
-                        vaccine_peptide.mutant_protein_fragment.n_alt_reads)
+                        fragment.n_alt_reads if fragment is not None else None)
                     rows.append(row)
 
     if excel_report_path:

@@ -553,3 +553,190 @@ def test_entry_point_flag_registration_for_mhc_status_and_tumor_board():
         "interactive_review_html",
     ):
         assert flag in all_grouped
+
+
+def test_assign_candidate_ids_avoids_natural_suffix_collisions():
+    """Repeated labels cannot collide with natural #N labels; 1 decision removes 1 row (#1177)."""
+    from vaxrank.tumor_board import assign_candidate_ids
+
+    c1 = _make_candidate("item", "EVVRHCPHHERCSDSDGLAPPQHLI", {"HLA-B*07:02": 4.0}, n_alt_reads=30)
+    c2 = _make_candidate("item", "ACDEFGHIKLMNPQRSTVWYACDEF", {"HLA-B*07:02": 3.0}, n_alt_reads=25)
+    c3 = _make_candidate("item#2", "MTEYKLVVVGADGVGKSALTIQLIQ", {"HLA-B*07:02": 2.5}, n_alt_reads=20)
+    ranked = [c1, c2, c3]
+
+    assigned = assign_candidate_ids(ranked)
+    ids = [e.candidate_id for e in assigned]
+    assert ids == ["item", "item#3", "item#2"]
+    assert len(set(ids)) == 3
+
+    dossier = build_tumor_board_dossier(
+        ranked, patient_id="PT-COLLIDE", mhc_alleles=["HLA-B*07:02"],
+    )
+    assert [c["candidate_id"] for c in dossier["candidates"]] == ["item", "item#3", "item#2"]
+
+    # Rejecting natural "item#2" removes ONLY row 3, leaving rows 1 and 2
+    overrides = TumorBoardOverrides(
+        dossier_sha256=dossier["dossier_sha256"],
+        reviewer_id="clinician-1",
+        reviewer_kind="human",
+        decisions=(
+            TumorBoardDecision(
+                candidate_id="item#2",
+                decision="Reject",
+                cited_evidence_keys=("transcriptomic_integrity.n_rna_alt_reads",),
+                rationale="Reject only the natural item#2 candidate.",
+            ),
+        ),
+    )
+    filtered, audit = validate_and_apply_overrides(ranked, dossier, overrides)
+    assert len(filtered) == 2
+    assert [vp[0].amino_acids for _, vp in filtered] == [
+        c1[1][0].amino_acids,
+        c2[1][0].amino_acids,
+    ]
+    assert audit["rejected_ids"] == ["item#2"]
+
+    # Plain repeated labels without colliding natural suffix still number #2, #3
+    plain_dup = assign_candidate_ids([c1, c2])
+    assert [e.candidate_id for e in plain_dup] == ["item", "item#2"]
+
+
+def test_validate_and_apply_overrides_enforces_one_to_one_and_partial_review():
+    """Reject duplicate dossier IDs and mismatched lists; keep valid partial review (#1177)."""
+    c1 = _make_candidate("TP53_p.R175H", "EVVRHCPHHERCSDSDGLAPPQHLI", {"HLA-B*07:02": 4.0}, n_alt_reads=30)
+    c2 = _make_candidate("KRAS_p.G12D", "MTEYKLVVVGADGVGKSALTIQLIQ", {"HLA-B*07:02": 3.0}, n_alt_reads=25)
+    c3 = _make_candidate("BRAF_p.V600E", "LATEKSRWSGSHQFEQLSGSILWMA", {"HLA-B*07:02": 2.5}, n_alt_reads=20)
+    ranked = [c1, c2, c3]
+
+    # 1. Valid partial review: empty decisions against matching 3-candidate dossier succeeds
+    full_dossier = build_tumor_board_dossier(
+        ranked, patient_id="PT-PARTIAL", mhc_alleles=["HLA-B*07:02"],
+    )
+    empty_overrides = TumorBoardOverrides(
+        dossier_sha256=full_dossier["dossier_sha256"],
+        reviewer_id="clinician-1",
+        decisions=(),
+    )
+    kept, audit = validate_and_apply_overrides(ranked, full_dossier, empty_overrides)
+    assert len(kept) == 3
+    assert audit["rejected_ids"] == []
+
+    # 2. Mismatched list (dossier built on 2 rows, applied to 3 rows) MUST fail
+    partial_dossier = build_tumor_board_dossier(
+        ranked[:2], patient_id="PT-PARTIAL", mhc_alleles=["HLA-B*07:02"],
+    )
+    mismatched_overrides = TumorBoardOverrides(
+        dossier_sha256=partial_dossier["dossier_sha256"],
+        reviewer_id="clinician-1",
+        decisions=(),
+    )
+    with pytest.raises(TumorBoardValidationError, match="do not match tumor board dossier"):
+        validate_and_apply_overrides(ranked, partial_dossier, mismatched_overrides)
+
+    # 3. Changed candidate sequence with same ID MUST fail
+    changed_c3 = _make_candidate(
+        "BRAF_p.V600E", "AAAAAAAAAAAAAAAAAAAAAAAAA", {"HLA-B*07:02": 2.5}, n_alt_reads=20
+    )
+    with pytest.raises(TumorBoardValidationError, match="sequence changed"):
+        validate_and_apply_overrides([c1, c2, changed_c3], full_dossier, empty_overrides)
+
+    # 4. Duplicate candidate_id in a tampered dossier MUST fail
+    tampered_dossier = dict(full_dossier)
+    tampered_dossier["candidates"] = [
+        full_dossier["candidates"][0],
+        dict(full_dossier["candidates"][0]),
+    ]
+    with pytest.raises(TumorBoardValidationError, match="Duplicate candidate_id"):
+        validate_and_apply_overrides(
+            ranked[:2],
+            tampered_dossier,
+            empty_overrides,
+            policy={"require_dossier_sha256_match": False},
+        )
+
+
+def test_ranked_json_reflects_selection_overrides_and_omits_private_args(tmp_path):
+    """Ranked JSON is written once post-overrides, matches CSV, and strips _private args (#1164)."""
+    from pathlib import Path
+    import pandas as pd
+    import serializable
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.epitope_dataset import EpitopeDataset
+
+    fixture = Path(__file__).parent / "data" / "epitope_fixtures" / "lens_example.tsv"
+    dossier_path = tmp_path / "dossier.json"
+    run_cli([
+        "--external-input", str(fixture),
+        "--output-tumor-board-dossier", str(dossier_path),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "step1.log"),
+    ])
+    dossier = json.loads(dossier_path.read_text())
+    assert dossier["candidate_count"] >= 2
+    first_id = dossier["candidates"][0]["candidate_id"]
+    remaining_expected = [c["candidate_id"] for c in dossier["candidates"][1:]]
+
+    # 1. Valid Reject decision: ranked JSON must match CSV, update count, keep audit, strip _args
+    valid_overrides = tmp_path / "valid_overrides.json"
+    valid_overrides.write_text(json.dumps({
+        "schema": OVERRIDES_SCHEMA,
+        "dossier_sha256": dossier["dossier_sha256"],
+        "reviewer_id": "clinician-1",
+        "reviewer_kind": "human",
+        "decisions": [{
+            "candidate_id": first_id,
+            "decision": "Reject",
+            "cited_evidence_keys": ["transcriptomic_integrity.n_rna_alt_reads"],
+            "rationale": "Rejected during tumor board review.",
+        }],
+    }))
+    ranked_json = tmp_path / "ranked.json"
+    ranked_csv = tmp_path / "ranked.csv"
+    native_tsv = tmp_path / "native.tsv"
+    run_cli([
+        "--external-input", str(fixture),
+        "--selection-overrides", str(valid_overrides),
+        "--output-json-file", str(ranked_json),
+        "--output-csv", str(ranked_csv),
+        "--output-epitopes", str(native_tsv),
+        "--no-processing-aware-annotation",
+        "--log-path", str(tmp_path / "step2.log"),
+    ])
+
+    csv_df = pd.read_csv(ranked_csv)
+    raw_json = json.loads(ranked_json.read_text())
+    loaded = serializable.from_json(ranked_json.read_text())
+    json_ids = [
+        (src.short_description if hasattr(src, "short_description") else vps[0].antigen.display_identifier)
+        for src, vps in loaded["variants"]
+    ]
+    assert list(csv_df["source_identifier"]) == remaining_expected
+    assert json_ids == list(csv_df["source_identifier"])
+    assert first_id not in json_ids
+    assert loaded["patient_info"].num_variants_with_vaccine_peptides == len(remaining_expected)
+    assert raw_json["tumor_board_overrides"]["rejected_ids"] == [first_id]
+    assert not any(k.startswith("_") for k in raw_json["args"])
+    # Complete native evidence retains all original epitopes alongside override audit
+    native_ds = EpitopeDataset.load(native_tsv)
+    assert native_ds.selection["tumor_board_overrides"]["rejected_ids"] == [first_id]
+    assert len(native_ds.epitopes) > 0
+
+    # 2. Invalid override MUST NOT publish a ranked JSON file
+    bad_overrides = tmp_path / "bad_overrides.json"
+    bad_overrides.write_text(json.dumps({
+        "schema": OVERRIDES_SCHEMA,
+        "dossier_sha256": "0" * 64,
+        "reviewer_id": "clinician-1",
+        "reviewer_kind": "human",
+        "decisions": [],
+    }))
+    bad_json = tmp_path / "should_not_exist.json"
+    with pytest.raises(TumorBoardValidationError, match="dossier_sha256 mismatch"):
+        run_cli([
+            "--external-input", str(fixture),
+            "--selection-overrides", str(bad_overrides),
+            "--output-json-file", str(bad_json),
+            "--no-processing-aware-annotation",
+            "--log-path", str(tmp_path / "step3.log"),
+        ])
+    assert not bad_json.exists()
