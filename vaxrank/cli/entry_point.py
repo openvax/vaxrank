@@ -1299,7 +1299,7 @@ _INPUT_FILE_FLAGS = (
     'mhc_allele_status', 'selection_overrides', 'clonality_input', 'cn_segments',
     'purity_evidence', 'fusions', 'gene_expression', 'input_antigens',
     'input_isovar', 'input_manifest', 'sample_manifest',
-    'input_json_file', 'patient_background_pairs')
+    'input_json_file', 'patient_background_pairs', 'viral_antigens_fasta')
 _INPUT_DIRECTORY_FLAGS = ('hitlist_evidence_bundle',)
 _INPUT_FILE_OR_DIRECTORY_FLAGS = ('prediction_cache',)
 
@@ -1344,6 +1344,11 @@ def validate_input_paths(args):
             raise ValueError("--external-input: no such file: %r" % (path,))
         if os.path.isdir(path):
             raise ValueError("--external-input: %r is a directory, expected a file" % (path,))
+    viral_fasta = getattr(args, 'viral_antigens_fasta', None)
+    if isinstance(viral_fasta, str) and viral_fasta and '://' not in viral_fasta:
+        from ..oncovirus import load_oncovirus_catalog
+
+        load_oncovirus_catalog(viral_fasta)
 
 
 def write_run_summary(args, patient_info, source, products=None):

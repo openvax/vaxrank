@@ -514,3 +514,18 @@ Codon selection follows [DNA Chisel's target-species contract](https://edinburgh
 Public MS evidence can annotate any antigen kind before scoring with
 [`--hitlist-local-evidence`](hitlist-evidence.md). This is opt-in for antigen
 JSON and Isovar inputs; CTA expression inputs retain automatic local lookup.
+
+## Oncovirus reference catalog
+
+`vaxrank.oncovirus` bundles SHA-256-verified UniProtKB/Swiss-Prot canonical
+protein sequences (`vaxrank/data/oncovirus_antigens.fa` and
+`vaxrank/data/oncovirus_antigens.json`) covering four therapeutic-vaccine
+oncoviruses: HPV16 and HPV18 (E6, E7), EBV strain B95-8 (LMP1, LMP2A, EBNA1),
+HBV genotype D ayw (LargeS [preS1/preS2/S], X, Core), and MCPyV (LT, sT).
+
+Use `ligand_source(peptide, ...)` to classify ligands against this catalog
+(returning `source="viral"` with virus, protein, and accession provenance while
+still preserving any non-CTA host self-proteome match as
+`also_matches_host_self=True`). Pass `--viral-antigens-fasta PATH` to `vaxrank`
+or `vaxrank audit` (or `load_oncovirus_catalog(fasta_path)` in Python) to
+override the bundled reference with trial-specific viral strain sequences.

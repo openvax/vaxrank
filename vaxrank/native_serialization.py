@@ -148,6 +148,11 @@ def _native_serializable_classes():
         SimilarityComparatorProvenance,
         SubstitutionEvidence,
     )
+    from .oncovirus import (
+        LigandSourceClassification,
+        OncovirusMatch,
+        OncovirusProtein,
+    )
     from .risk_ligand import (
         PatientHLARiskLigandIndex,
         ProteinResolutionCoverage,
@@ -227,6 +232,9 @@ def _native_serializable_classes():
         ("vaxrank.vaccine_antigen", "TumorSpecificityAttestation"): TumorSpecificityAttestation,
         ("vaxrank.vaccine_antigen", "TumorSpecificityEvidence"): TumorSpecificityEvidence,
         ("vaxrank.vaccine_antigen", "VaccineAntigen"): VaccineAntigen,
+        ("vaxrank.oncovirus", "OncovirusProtein"): OncovirusProtein,
+        ("vaxrank.oncovirus", "OncovirusMatch"): OncovirusMatch,
+        ("vaxrank.oncovirus", "LigandSourceClassification"): LigandSourceClassification,
         ("vaxrank.rna_support", "RNAFeatureEvidence"): RNAFeatureEvidence,
         ("vaxrank.normal_observations", "MatchedNormalObservation"): MatchedNormalObservation,
         ("vaxrank.construct_sequence", "ConstructEvidence"): ConstructEvidence,

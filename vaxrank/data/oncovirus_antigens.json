@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "source": "UniProtKB/Swiss-Prot reviewed canonical reference sequences",
+  "retrieved": "2026-12-22",
+  "viruses": [
+    "HPV16",
+    "HPV18",
+    "EBV",
+    "HBV",
+    "MCPyV"
+  ],
+  "fasta_filename": "oncovirus_antigens.fa",
+  "fasta_sha256": "e1b8f2cb6ddf3e03dbf18321db3a76fb039c4fa41317b1f933ff99d25ff4c3b8",
+  "records": [
+    {
+      "record_id": "HPV16_E6",
+      "virus": "HPV16",
+      "protein": "E6",
+      "uniprot_accession": "P03126",
+      "uniprot_id": "VE6_HPV16",
+      "entry_version": 175,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "NP_041325.1"
+      ],
+      "organism": "Human papillomavirus type 16",
+      "taxon_id": 333760,
+      "description": "Protein E6",
+      "length": 158,
+      "crc64": "01FEF5ADCFDB37EB",
+      "sequence_sha256": "7cb048cd0488606f12a1fb5f4292d2e224ce12b596e19d212d39d97d44d1b49e"
+    },
+    {
+      "record_id": "HPV16_E7",
+      "virus": "HPV16",
+      "protein": "E7",
+      "uniprot_accession": "P03129",
+      "uniprot_id": "VE7_HPV16",
+      "entry_version": 161,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "NP_041326.1"
+      ],
+      "organism": "Human papillomavirus type 16",
+      "taxon_id": 333760,
+      "description": "Protein E7",
+      "length": 98,
+      "crc64": "9BD612534CD2C9EB",
+      "sequence_sha256": "d05360889448173bfefafa7646772a5a6433ec0458e1fcc83dbd4ddc52786a63"
+    },
+    {
+      "record_id": "HPV18_E6",
+      "virus": "HPV18",
+      "protein": "E6",
+      "uniprot_accession": "P06463",
+      "uniprot_id": "VE6_HPV18",
+      "entry_version": 151,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "NP_040310.1"
+      ],
+      "organism": "Human papillomavirus type 18",
+      "taxon_id": 333761,
+      "description": "Protein E6",
+      "length": 158,
+      "crc64": "5BCF13CF43D157FA",
+      "sequence_sha256": "03233113eb4144faf114a295b2d0ac807a4ebe59f8f7df6678699f3696d3a28b"
+    },
+    {
+      "record_id": "HPV18_E7",
+      "virus": "HPV18",
+      "protein": "E7",
+      "uniprot_accession": "P06788",
+      "uniprot_id": "VE7_HPV18",
+      "entry_version": 124,
+      "sequence_version": 2,
+      "refseq_accessions": [],
+      "organism": "Human papillomavirus type 18",
+      "taxon_id": 333761,
+      "description": "Protein E7",
+      "length": 105,
+      "crc64": "2CDB119534D0186A",
+      "sequence_sha256": "f79bc36e6ce041c9fa8fb888950060ebf4ae3c686a57a76bfbefbaf99c66ccbc"
+    },
+    {
+      "record_id": "EBV_LMP1",
+      "virus": "EBV",
+      "protein": "LMP1",
+      "uniprot_accession": "P03230",
+      "uniprot_id": "LMP1_EBVB9",
+      "entry_version": 138,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_401722.1"
+      ],
+      "organism": "Epstein-Barr virus (strain B95-8)",
+      "taxon_id": 10377,
+      "description": "Latent membrane protein 1",
+      "length": 386,
+      "crc64": "1E19446E857DB8A3",
+      "sequence_sha256": "360ed307cf2e66ee0ad91e9a660b6ae75063b7ecc7cc1ddfb03afc424d5c399d"
+    },
+    {
+      "record_id": "EBV_LMP2A",
+      "virus": "EBV",
+      "protein": "LMP2A",
+      "uniprot_accession": "P13285",
+      "uniprot_id": "LMP2_EBVB9",
+      "entry_version": 136,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_401631.1",
+        "YP_401632.1"
+      ],
+      "organism": "Epstein-Barr virus (strain B95-8)",
+      "taxon_id": 10377,
+      "description": "Latent membrane protein 2",
+      "length": 497,
+      "crc64": "F4DC9BB3C1FD83F1",
+      "sequence_sha256": "c46121e073f45367a9d938c4591acf1a568e11affcc9273693bdfd35cdeabddb"
+    },
+    {
+      "record_id": "EBV_EBNA1",
+      "virus": "EBV",
+      "protein": "EBNA1",
+      "uniprot_accession": "P03211",
+      "uniprot_id": "EBNA1_EBVB9",
+      "entry_version": 182,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_401677.1"
+      ],
+      "organism": "Epstein-Barr virus (strain B95-8)",
+      "taxon_id": 10377,
+      "description": "Epstein-Barr nuclear antigen 1",
+      "length": 641,
+      "crc64": "4D161653E16FC341",
+      "sequence_sha256": "48d12cdf43779971f6d41f7d899296a3a2eed4012bc25fb74387f18b8a67c827"
+    },
+    {
+      "record_id": "HBV_LargeS",
+      "virus": "HBV",
+      "protein": "LargeS",
+      "uniprot_accession": "P03138",
+      "uniprot_id": "HBSAG_HBVD3",
+      "entry_version": 119,
+      "sequence_version": 3,
+      "refseq_accessions": [],
+      "organism": "Hepatitis B virus genotype D subtype ayw (isolate France/Tiollais/1979)",
+      "taxon_id": 490133,
+      "description": "Large envelope protein",
+      "length": 389,
+      "crc64": "6DC9E682DA694F63",
+      "sequence_sha256": "e5cfb9d40e3e3ca660ba471bb08461d7562756bf646ba192ed44368553ad62fb"
+    },
+    {
+      "record_id": "HBV_X",
+      "virus": "HBV",
+      "protein": "X",
+      "uniprot_accession": "P03165",
+      "uniprot_id": "X_HBVD3",
+      "entry_version": 111,
+      "sequence_version": 2,
+      "refseq_accessions": [],
+      "organism": "Hepatitis B virus genotype D subtype ayw (isolate France/Tiollais/1979)",
+      "taxon_id": 490133,
+      "description": "Protein X",
+      "length": 154,
+      "crc64": "29FD1CC9E09A34B5",
+      "sequence_sha256": "d4298647d9a28527c604747ace8261a3280ee4e73bded8beaf65e0b5dd1ea7df"
+    },
+    {
+      "record_id": "HBV_Core",
+      "virus": "HBV",
+      "protein": "Core",
+      "uniprot_accession": "P03146",
+      "uniprot_id": "CAPSD_HBVD3",
+      "entry_version": 135,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_009173857.1"
+      ],
+      "organism": "Hepatitis B virus genotype D subtype ayw (isolate France/Tiollais/1979)",
+      "taxon_id": 490133,
+      "description": "Capsid protein",
+      "length": 183,
+      "crc64": "E0D9D9763F24E958",
+      "sequence_sha256": "4b1bb28ff74eceb62bde2edcd03d231f251e092004655826678cef610a528a68"
+    },
+    {
+      "record_id": "MCPyV_LT",
+      "virus": "MCPyV",
+      "protein": "LT",
+      "uniprot_accession": "D6QWE7",
+      "uniprot_id": "LT_MCPYV",
+      "entry_version": 3,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_009111421.1"
+      ],
+      "organism": "Merkel cell polyomavirus",
+      "taxon_id": 493803,
+      "description": "Large T antigen",
+      "length": 817,
+      "crc64": "1035D1807BFE582E",
+      "sequence_sha256": "a5c3057315c4280508017f73f03babe6ae9a1db2051b9e86ee988250e9598ed5"
+    },
+    {
+      "record_id": "MCPyV_sT",
+      "virus": "MCPyV",
+      "protein": "sT",
+      "uniprot_accession": "D6QWE8",
+      "uniprot_id": "ST_MCPYV",
+      "entry_version": 3,
+      "sequence_version": 1,
+      "refseq_accessions": [
+        "YP_009111422.1"
+      ],
+      "organism": "Merkel cell polyomavirus",
+      "taxon_id": 493803,
+      "description": "Small T antigen",
+      "length": 186,
+      "crc64": "32B5834E0C1288EB",
+      "sequence_sha256": "760dc48cc2da1634f46a9bf731dc2b5e19d47868455286e1de726ad6a854b441"
+    }
+  ]
+}
