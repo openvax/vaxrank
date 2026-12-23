@@ -319,6 +319,15 @@ def add_advanced_args(arg_parser):
         help="Minimum measured alt RNA reads/fragments required for "
              "--reference-fallback rna_alt (default: 1).")
     advanced_group.add_argument(
+        "--min-proxy-expression-tpm",
+        default=None,
+        type=float,
+        help="Minimum bulk-RNA / cohort-proxy TPM required to retain and score "
+             "0-RNA-read DNA-only fallback loci (never filters RNA-backed loci). "
+             "Default: skip 0.0-TPM DNA-only loci when --gene-expression is "
+             "supplied under multiplicative expression scoring; pass 0 to "
+             "retain 0.0-TPM DNA-only loci, or a positive floor (e.g. 1.0).")
+    advanced_group.add_argument(
         "--min-flank-aa",
         default=None,
         type=int,
@@ -1184,9 +1193,17 @@ def check_args(args):
     gene_expr_table = None if is_cta_expr else getattr(args, 'gene_expression', None)
     ref_fallback = getattr(args, 'reference_fallback', None)
     min_rna_alt_reads = getattr(args, 'min_rna_alt_reads', None)
+    min_proxy_expression_tpm = getattr(args, 'min_proxy_expression_tpm', None)
     min_flank_aa = getattr(args, 'min_flank_aa', None)
     if min_rna_alt_reads is not None and min_rna_alt_reads < 1:
         raise ValueError(f"--min-rna-alt-reads must be a positive integer; got {min_rna_alt_reads!r}.")
+    if min_proxy_expression_tpm is not None and (
+        min_proxy_expression_tpm < 0 or min_proxy_expression_tpm != min_proxy_expression_tpm
+    ):
+        raise ValueError(
+            f"--min-proxy-expression-tpm must be a finite non-negative number; "
+            f"got {min_proxy_expression_tpm!r}."
+        )
     if min_flank_aa is not None:
         if min_flank_aa < 1:
             raise ValueError(f"--min-flank-aa must be a positive integer; got {min_flank_aa!r}.")

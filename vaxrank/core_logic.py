@@ -29,7 +29,12 @@ from .cis_phasing import (
     warn_if_focal_patient_background_with_cis_somatic,
 )
 from .epitope_config import EpitopeConfig
-from .vaccine_config import VaccineConfig
+from .vaccine_config import (
+    DEFAULT_COMBINED_SCORE_EXPR,
+    MIXED_EXPRESSION_COMBINED_SCORE_EXPR,
+    PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
+    VaccineConfig,
+)
 from .manufacturability_config import ManufacturabilityConfig
 from .progress import progress, redirect_logging_for_progress
 from .epitope_logic import (
@@ -53,6 +58,95 @@ from .vaxrank_results import VaxrankResults
 logger = logging.getLogger(__name__)
 
 REFERENCE_FALLBACK_MODES = ("never", "rna_alt", "always")
+_MULTIPLICATIVE_PROXY_EXPRS = frozenset({
+    DEFAULT_COMBINED_SCORE_EXPR,
+    PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
+    MIXED_EXPRESSION_COMBINED_SCORE_EXPR,
+})
+
+
+def resolve_proxy_expression_filter(
+    proxy_expression_lookup,
+    vaccine_config: Optional[VaccineConfig] = None,
+) -> tuple[bool, float, bool]:
+    """Return ``(enabled, min_tpm, strict_gt)`` for skipping unexpressed DNA-only loci.
+
+    Only applies to 0-RNA-alt-read DNA-only fallback loci; RNA-backed variants
+    are never filtered here.
+
+    - Explicit ``vaccine_config.min_proxy_expression_tpm == 0.0`` disables
+      filtering (retaining 0.0-TPM DNA-only loci).
+    - Explicit ``vaccine_config.min_proxy_expression_tpm > 0.0`` requires
+      ``tpm >= min_tpm`` for any ``proxy_expression_lookup`` (bulk RNA or cohort).
+    - Default (``None``) skips ``tpm <= 0.0`` DNA-only loci when a measured
+      :class:`~vaxrank.proxy_expression.PatientBulkExpressionLookup` is active
+      under multiplicative expression scoring (where 0.0 TPM yields 0.0 score).
+    """
+    if proxy_expression_lookup is None:
+        return False, 0.0, False
+    configured = (
+        vaccine_config.min_proxy_expression_tpm
+        if vaccine_config is not None
+        else None
+    )
+    if configured is not None:
+        if configured <= 0.0:
+            return False, 0.0, False
+        return True, float(configured), False
+
+    from .proxy_expression import PatientBulkExpressionLookup
+
+    if not isinstance(proxy_expression_lookup, PatientBulkExpressionLookup):
+        return False, 0.0, False
+    expr = (
+        vaccine_config.combined_score_expr
+        if vaccine_config is not None
+        else PROXY_EXPRESSION_COMBINED_SCORE_EXPR
+    )
+    if expr in _MULTIPLICATIVE_PROXY_EXPRS:
+        return True, 0.0, True
+    return False, 0.0, False
+
+
+def _proxy_tpm_passes(tpm: float, *, min_tpm: float, strict_gt: bool) -> bool:
+    return (tpm > min_tpm) if strict_gt else (tpm >= min_tpm)
+
+
+def variant_is_unexpressed_in_bulk_rna(
+    variant,
+    proxy_expression_lookup,
+    *,
+    min_tpm: float = 0.0,
+    strict_gt: bool = True,
+) -> bool:
+    """Return True when every annotated gene overlapping a non-SV variant is below ``min_tpm``.
+
+    Structural variants are never pre-skipped here because fusion expression
+    depends on the 5' upstream partner resolved during effect annotation.
+    """
+    from varcode import StructuralVariant
+
+    if isinstance(variant, StructuralVariant):
+        return False
+    try:
+        genes = getattr(variant, "genes", None)
+    except Exception:
+        return False
+    if not genes:
+        return False
+    for gene in genes:
+        gid = getattr(gene, "id", None) or getattr(gene, "gene_id", None)
+        gname = getattr(gene, "name", None) or getattr(gene, "gene_name", None)
+        if not gid and not gname:
+            return False
+        entry = proxy_expression_lookup.lookup(
+            gene_id=str(gid) if gid else None,
+            gene_name=str(gname) if gname else None,
+        )
+        tpm = float(entry.tpm) if entry is not None else 0.0
+        if _proxy_tpm_passes(tpm, min_tpm=min_tpm, strict_gt=strict_gt):
+            return False
+    return True
 
 
 def resolve_reference_fallback(
@@ -664,6 +758,35 @@ def build_protein_fragments_for_variant(
             or observed_alt < int(min_rna_alt_reads)
         ):
             return []
+        has_measured_alt = (
+            has_alignment_reads
+            and isinstance(observed_alt, int)
+            and observed_alt > 0
+        )
+        filter_unexpressed, min_proxy_tpm, strict_proxy_gt = (
+            resolve_proxy_expression_filter(proxy_expression_lookup, vaccine_config)
+        )
+        if (
+            filter_unexpressed
+            and proxy_expression_lookup is not None
+            and not has_measured_alt
+            and predicted_effect_override is None
+            and not co_somatic_variants
+            and variant_is_unexpressed_in_bulk_rna(
+                variant,
+                proxy_expression_lookup,
+                min_tpm=min_proxy_tpm,
+                strict_gt=strict_proxy_gt,
+            )
+        ):
+            logger.debug(
+                "Skipping unexpressed DNA-only fallback variant %s (0 RNA alt reads; "
+                "all overlapping genes <= %.4g TPM in %s)",
+                variant.short_description,
+                min_proxy_tpm,
+                proxy_expression_lookup.source_label,
+            )
+            return []
         vc = vaccine_config or VaccineConfig(
             preferred_peptide_length=vaccine_peptide_length
         )
@@ -798,6 +921,19 @@ def build_protein_fragments_for_variant(
                     gene_id=gene_id,
                     gene_name=proxy_gene_name,
                 )
+                proxy_tpm = float(proxy.tpm) if proxy is not None else 0.0
+                if filter_unexpressed and not _proxy_tpm_passes(
+                    proxy_tpm, min_tpm=min_proxy_tpm, strict_gt=strict_proxy_gt
+                ):
+                    logger.debug(
+                        "Skipping unexpressed DNA-only fallback fragment for %s "
+                        "(gene=%s, 0 RNA alt reads, %.4g TPM in %s)",
+                        variant.short_description,
+                        proxy_gene_name or gene_id or "",
+                        proxy_tpm,
+                        proxy_expression_lookup.source_label,
+                    )
+                    continue
                 role_note = (
                     f" (5' upstream gene {proxy_gene_name})"
                     if is_upstream_complex and proxy_gene_name

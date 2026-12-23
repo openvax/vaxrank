@@ -168,6 +168,7 @@ class VaccineConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     require_target_epitopes_in_variant: bool = True
     window_selection: Optional[dict] = None
     shared_sequence_rna_policy: str = "source"
+    min_proxy_expression_tpm: Optional[float] = None
 
     def __post_init__(self):
         from .shared_sequence_rna import validate_shared_sequence_rna_policy
@@ -230,6 +231,16 @@ class VaccineConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                 f"score_fraction_of_best must be in (0, 1], "
                 f"got {self.score_fraction_of_best}"
             )
+        if self.min_proxy_expression_tpm is not None:
+            if (
+                isinstance(self.min_proxy_expression_tpm, bool)
+                or self.min_proxy_expression_tpm < 0
+                or self.min_proxy_expression_tpm != self.min_proxy_expression_tpm
+            ):
+                raise ValueError(
+                    "min_proxy_expression_tpm must be a finite non-negative float, "
+                    f"got {self.min_proxy_expression_tpm!r}"
+                )
         # Validate the expression at config construction so a malformed
         # YAML / CLI override fails fast, not on first vaccine peptide.
         # ``parse_combined_score_expr`` performs the same AST-allowlist
