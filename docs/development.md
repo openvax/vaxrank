@@ -14,8 +14,9 @@ pyensembl install --release 75 93 --species human
 pyensembl install --release 93 102 --species mouse
 ```
 
-Install the [PDF dependencies](installation.md#pdf-reports) and `samtools`
-for the original-read integration tests. Run linting and tests:
+Install the [PDF dependencies](installation.md#pdf-reports). The original-read
+integration tests use Osteosarc and the SAMtools library bundled with pysam.
+Run linting and tests from the checkout.
 
 ```bash
 ./lint.sh && ./test.sh

@@ -4,8 +4,8 @@ pyarrow  # Direct parquet reads of captured Hitlist MS evidence tables
 # 1.38.0 provides shared stdlib-only datacache.cli_help used by OpenVax CLIs.
 datacache>=1.38.0,<3.0.0
 argcomplete>=3  # Shell tab completion for console scripts
-# 0.15.17 supplies openvax-v3 with all nine Sid construct audit RNA sources.
-osteosarc>=0.15.17,<0.16
+# 0.15.18 extracts original reads with the SAMtools library bundled in pysam.
+osteosarc>=0.15.18,<0.16
 # 2.151.0 supplies canonical hitlist.evidence_store.EvidenceStore (v40),
 # hitlist.condition_categories, hitlist.perturbation_schema (mixed/exposed/unprofiled arm
 # gating), samples.parquet attach_sample_context, ci-corpus-v12, and oncoref>=1.67.15 alignment.
