@@ -2775,7 +2775,7 @@ def _run_parsed_cli(args, args_list):
     visit_policy = policy_from_args(args, saved_audit.get('policy'), observations)
     if visit_policy is not None:
         ranked_variants_with_vaccine_peptides, audit = apply_longitudinal_policy(
-            ranked_variants_with_vaccine_peptides, observations, visit_policy, args)
+            ranked_variants_with_vaccine_peptides, observations, visit_policy, args, state=state)
         data['variants'] = ranked_variants_with_vaccine_peptides
         selection['longitudinal_selection'] = audit
         data.setdefault('selection', {})['longitudinal_selection'] = audit

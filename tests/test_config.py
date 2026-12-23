@@ -1585,9 +1585,9 @@ peptide:
 def test_modality_registry_matches_cli_dispatch_schema_and_defaults():
     """Single source of truth for modalities across CLI, dispatch, schema, and YAML (#273)."""
     from vaxrank.cli.arg_parser import make_vaxrank_arg_parser
-    from vaxrank.cli.entry_point import _DEFAULT_VACCINE_TYPES, _VACCINE_TYPE_DISPATCH
+    from vaxrank.cli.entry_point import _VACCINE_TYPE_DISPATCH
     from vaxrank.config.schema import MODALITY_CONFIG_SCHEMAS, VaxrankConfigSchema
-    from vaxrank.modalities import known_modalities
+    from vaxrank.modalities import known_modalities, resolve_vaccine_types
 
     modalities = known_modalities()
     assert len(modalities) >= 2
@@ -1599,7 +1599,7 @@ def test_modality_registry_matches_cli_dispatch_schema_and_defaults():
     assert tuple(vaccine_type_action.choices) == modalities
     assert tuple(vaccine_type_action.default) == modalities
 
-    assert tuple(_DEFAULT_VACCINE_TYPES) == modalities
+    assert tuple(resolve_vaccine_types()) == modalities
     assert tuple(_VACCINE_TYPE_DISPATCH) == modalities
     assert tuple(MODALITY_CONFIG_SCHEMAS) == modalities
     for modality in modalities:
