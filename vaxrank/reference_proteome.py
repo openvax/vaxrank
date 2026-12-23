@@ -1098,67 +1098,74 @@ def _protein_source_snapshot(genome, *, force_rebuild: bool = False):
     For concrete unmodified pyensembl genomes, reads/persists an mmap disk cache
     under ``VAXRANK_REF_PEPTIDES_DIR`` so subsequent processes start in milliseconds.
     """
-    unmodified = _unwrap_unmodified_pyensembl_genome(genome) is not None
-    cache_key = ensembl_dataset_cache_identity(genome) if unmodified else None
+    cache_key = ensembl_dataset_cache_identity(genome)
+    use_disk_cache = (
+        cache_key is not None
+        and _unwrap_unmodified_pyensembl_genome(genome) is not None
+    )
     if cache_key is not None and not force_rebuild:
         with _protein_source_snapshot_cache_lock:
             cached = _protein_source_snapshot_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
-        if disk_dir.is_dir():
-            try:
-                disk_snapshot = load_source_proteome_cache(
-                    disk_dir, expected_identity=cache_key
-                )
-            except (OSError, ValueError) as error:
-                logger.warning(
-                    "Rejecting incomplete or corrupt source-proteome cache %s (%s); rebuilding.",
-                    disk_dir,
-                    error,
-                )
-            else:
-                with _protein_source_snapshot_cache_lock:
-                    _protein_source_snapshot_cache[cache_key] = disk_snapshot
-                with _protein_source_index_cache_lock:
-                    _protein_source_index_cache[cache_key] = disk_snapshot.source_index
-                return disk_snapshot
+        if use_disk_cache:
+            disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
+            if disk_dir.is_dir():
+                try:
+                    disk_snapshot = load_source_proteome_cache(
+                        disk_dir, expected_identity=cache_key
+                    )
+                except (OSError, ValueError) as error:
+                    logger.warning(
+                        "Rejecting incomplete or corrupt source-proteome cache %s (%s); rebuilding.",
+                        disk_dir,
+                        error,
+                    )
+                else:
+                    with _protein_source_snapshot_cache_lock:
+                        _protein_source_snapshot_cache[cache_key] = disk_snapshot
+                    with _protein_source_index_cache_lock:
+                        _protein_source_index_cache[cache_key] = disk_snapshot.source_index
+                    return disk_snapshot
 
     snapshot: Any = _build_in_memory_protein_source_snapshot(genome)
     if cache_key is not None:
-        for sequence, _ in snapshot:
-            if "\x00" in sequence:
-                raise ValueError("Protein sequence contains NUL byte")
-        haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
-        index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
-        disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
-        try:
-            save_source_proteome_cache(
-                disk_dir,
-                snapshot,
-                index,
-                dataset_identity=cache_key,
-                force=force_rebuild,
-            )
-            disk_snapshot = load_source_proteome_cache(
-                disk_dir, expected_identity=cache_key
-            )
-            snapshot = disk_snapshot
-            index = disk_snapshot.source_index
-            # Now that the cache dir exists, persist source-file digests so cold
-            # restarts don't re-hash multi-GB Ensembl inputs either.
-            _cache_genome_source_digests(genome)
-        except (OSError, ValueError) as error:
-            logger.debug(
-                "Could not persist mmap source-proteome cache to %s (%s); continuing in memory.",
-                disk_dir,
-                error,
-            )
+        index: Optional[CompactKmerIndex] = None
+        if use_disk_cache:
+            for sequence, _ in snapshot:
+                if "\x00" in sequence:
+                    raise ValueError("Protein sequence contains NUL byte")
+            haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
+            index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+            disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
+            try:
+                save_source_proteome_cache(
+                    disk_dir,
+                    snapshot,
+                    index,
+                    dataset_identity=cache_key,
+                    force=force_rebuild,
+                )
+                disk_snapshot = load_source_proteome_cache(
+                    disk_dir, expected_identity=cache_key
+                )
+                snapshot = disk_snapshot
+                index = disk_snapshot.source_index
+                # Now that the cache dir exists, persist source-file digests so cold
+                # restarts don't re-hash multi-GB Ensembl inputs either.
+                _cache_genome_source_digests(genome)
+            except (OSError, ValueError) as error:
+                logger.debug(
+                    "Could not persist mmap source-proteome cache to %s (%s); continuing in memory.",
+                    disk_dir,
+                    error,
+                )
         with _protein_source_snapshot_cache_lock:
             _protein_source_snapshot_cache[cache_key] = snapshot
-        with _protein_source_index_cache_lock:
-            _protein_source_index_cache[cache_key] = index
+        if index is not None:
+            with _protein_source_index_cache_lock:
+                _protein_source_index_cache[cache_key] = index
     return snapshot
 
 
@@ -1181,8 +1188,7 @@ def _protein_source_index(genome, snapshot) -> CompactKmerIndex:
     """Return a CompactKmerIndex aligned 1-to-1 with ``snapshot`` entries."""
     if isinstance(snapshot, DiskProteinSourceSnapshot):
         return snapshot.source_index
-    unmodified = _unwrap_unmodified_pyensembl_genome(genome) is not None
-    cache_key = ensembl_dataset_cache_identity(genome) if unmodified else None
+    cache_key = ensembl_dataset_cache_identity(genome)
     if cache_key is not None:
         with _protein_source_index_cache_lock:
             cached = _protein_source_index_cache.get(cache_key)
