@@ -1424,10 +1424,11 @@ def add_external_rescoring_args(arg_parser):
                             help='Minimum supporting junction/spanning read count required to retain a fusion from --fusions.')
     arg_parser.add_argument('--fusion-padding', type=int, default=None, metavar='AA',
                             help='Optional amino-acid flank padding around the fusion junction for --fusions.')
-    arg_parser.add_argument('--nc-orf-catalog', default='bundled', metavar='CATALOG',
-                            help='ORFdata ncORF/uORF catalog passed to isovar.run_isovar '
-                                 '("bundled" default for GRCh38, "none"/"false" to disable, '
-                                 'or path to an ORFdata catalog JSON/JSON.gz).')
+    if '--nc-orf-catalog' not in arg_parser._option_string_actions:
+        arg_parser.add_argument('--nc-orf-catalog', default='bundled', metavar='CATALOG',
+                                help='ORFdata ncORF/uORF catalog passed to isovar.run_isovar '
+                                     '("bundled" default for GRCh38, "none"/"false" to disable, '
+                                     'or path to an ORFdata catalog JSON/JSON.gz).')
     arg_parser.add_argument('--output-antigens', metavar='JSON',
                             help='Experimental: export resolved source antigens and admission evidence, without predictions.')
     arg_parser.add_argument(
