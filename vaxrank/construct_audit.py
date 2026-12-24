@@ -6,8 +6,10 @@
 """Non-mutating assessment and lossless reporting of explicit constructs."""
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
-from typing import Optional
+import tempfile
+from typing import Optional, Sequence
 
 import jinja2
 from serializable import DataclassSerializable
@@ -299,11 +301,91 @@ def audit_construct_sequence(
     )
 
 
+def same_filesystem_target(path_a: str | Path, path_b: str | Path) -> bool:
+    """Return True when two paths resolve to the same canonical path or inode (including hard links)."""
+    expanded_a = os.path.expanduser(os.fspath(path_a))
+    expanded_b = os.path.expanduser(os.fspath(path_b))
+    canon_a = os.path.realpath(os.path.abspath(expanded_a))
+    canon_b = os.path.realpath(os.path.abspath(expanded_b))
+    if canon_a == canon_b:
+        return True
+    if os.path.exists(expanded_a) and os.path.exists(expanded_b):
+        try:
+            return os.path.samefile(expanded_a, expanded_b)
+        except OSError:
+            return False
+    return False
+
+
+def publish_text_files(entries: Sequence[tuple[str | Path, str]]) -> None:
+    """Validate, stage, and publish UTF-8 text outputs with rollback on failure (#1202)."""
+    normalized: list[tuple[Path, str]] = [
+        (Path(os.path.expanduser(os.fspath(dest))), text)
+        for dest, text in entries
+    ]
+    for idx, (dest, _text) in enumerate(normalized):
+        if dest.exists() and dest.is_dir():
+            raise IsADirectoryError(f"Output path is a directory: {str(dest)!r}")
+        if dest.parent.exists() and not dest.parent.is_dir():
+            raise NotADirectoryError(f"Output parent is not a directory: {str(dest.parent)!r}")
+        for prev_dest, _ in normalized[:idx]:
+            if same_filesystem_target(prev_dest, dest):
+                raise ValueError(
+                    f"Output destinations must be distinct files ({str(prev_dest)!r} and {str(dest)!r})"
+                )
+
+    originals: list[bytes | None] = []
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for dest, text in normalized:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            originals.append(dest.read_bytes() if dest.exists() else None)
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf8",
+                    dir=dest.parent,
+                    prefix=f".{dest.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp_path = Path(handle.name)
+                    handle.write(text)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+            staged.append((tmp_path, dest))
+    except BaseException:
+        for tmp_path, _dest in staged:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    published: list[tuple[Path, bytes | None]] = []
+    try:
+        for (tmp_path, dest), orig_bytes in zip(staged, originals):
+            os.replace(tmp_path, dest)
+            published.append((dest, orig_bytes))
+    except BaseException:
+        for tmp_path, _dest in staged[len(published):]:
+            tmp_path.unlink(missing_ok=True)
+        for dest, orig_bytes in reversed(published):
+            try:
+                if orig_bytes is None:
+                    dest.unlink(missing_ok=True)
+                else:
+                    dest.write_bytes(orig_bytes)
+            except OSError:
+                pass
+        raise
+
+
 def save_risk_ligand_index(index: PatientHLARiskLigandIndex, path) -> None:
     """Write a lossless native JSON file for a PatientHLARiskLigandIndex."""
     if not isinstance(index, PatientHLARiskLigandIndex):
         raise ValueError("Expected a PatientHLARiskLigandIndex instance")
-    Path(path).write_text(to_native_json(index), encoding="utf8")
+    publish_text_files([(path, to_native_json(index))])
 
 
 def load_risk_ligand_index(path) -> PatientHLARiskLigandIndex:
@@ -335,19 +417,25 @@ def load_construct_sequences(path):
         raise ValueError(f"Invalid construct input {str(path)!r}: {error}") from error
 
 
-def write_construct_audits(audits, *, json_path, html_path=None):
+def write_construct_audits(
+    audits,
+    *,
+    json_path,
+    html_path=None,
+    extra_outputs: Sequence[tuple[str | Path, str]] = (),
+):
     """Write the full native graph and an escaped, source-aware review report."""
     audits = list(audits)
     if any(not isinstance(audit, ConstructAudit) for audit in audits):
         raise ValueError("Construct report requires ConstructAudit records")
     payload = to_native_json(audits)
-    rendered = None
+    entries: list[tuple[str | Path, str]] = [(json_path, payload)]
     if html_path is not None:
         environment = jinja2.Environment(
             loader=jinja2.PackageLoader("vaxrank", "templates"),
             autoescape=jinja2.select_autoescape(("html", "xml")),
         )
         rendered = environment.get_template("construct_audit.html").render(audits=audits)
-    Path(json_path).write_text(payload, encoding="utf8")
-    if rendered is not None and html_path is not None:
-        Path(html_path).write_text(rendered, encoding="utf8")
+        entries.append((html_path, rendered))
+    entries.extend(extra_outputs)
+    publish_text_files(entries)
