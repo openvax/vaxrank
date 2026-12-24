@@ -211,6 +211,110 @@ def _active_target_alleles(args, state):
     ]
 
 
+def _callable_accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def attach_direct_nc_orf_candidates(
+    dataset,
+    isovar_results,
+    *,
+    args,
+    predictor,
+    genome,
+    epitope_config,
+    merged_config=None,
+    hitlist_lookup=None,
+    state=None,
+):
+    """Adapt and predict bundled Isovar ncORF assessments on a direct VCF/BAM run (#1190).
+
+    Routes live ``IsovarResult.nc_orf_result`` / ``nc_orf_protein_candidates``
+    through :func:`vaxrank.isovar_input.nc_orf_antigens_from_isovar_results` and
+    :func:`vaxrank.antigen_input.predict_antigens` using the same Topiary
+    conversion and Vaxrank ``IsovarAdmission`` policy as saved ``--input-isovar``
+    inputs, never inferring tumor specificity from RNA alone.
+    """
+    if dataset is None or not dataset.provenance or not isovar_results:
+        return None
+    has_nc_orf_payload = any(
+        (
+            isinstance(getattr(r, "nc_orf_result", None), dict)
+            and isinstance(r.nc_orf_result.get("result"), dict)
+        )
+        or bool(getattr(r, "nc_orf_protein_candidates", None))
+        for r in isovar_results
+    )
+    if not has_nc_orf_payload:
+        return None
+
+    from .antigen_input import predict_antigens
+    from .config.loader import load_vaxrank_config
+    from .isovar_input import nc_orf_antigens_from_isovar_results
+    from .isovar_options import IsovarSourceOptions, merge_options
+
+    cfg = merged_config if merged_config is not None else load_vaxrank_config(args, state=state)
+    raw_variant_orfs = (cfg.get("isovar") or {}).get("sources", {}).get("variant_orfs")
+    admission_options = IsovarSourceOptions(
+        admission=merge_options(raw_variant_orfs).admission
+    )
+
+    provenance = dataset.provenance[0]
+    species = ""
+    if genome is not None and getattr(genome, "species", None) is not None:
+        species = str(getattr(genome.species, "latin_name", "") or "")
+
+    nc_orf_dataset = nc_orf_antigens_from_isovar_results(
+        isovar_results,
+        scope=provenance.scope,
+        species=species,
+        somatic=False,
+        options=admission_options,
+    )
+    if not nc_orf_dataset.antigens and not nc_orf_dataset.source_evidence:
+        return None
+
+    from topiary import TopiaryPredictor
+
+    topiary_predictor = (
+        predictor
+        if isinstance(predictor, TopiaryPredictor)
+        or callable(getattr(predictor, "predict_from_fragments", None))
+        or callable(getattr(predictor, "predict_from_named_sequences", None))
+        else TopiaryPredictor(models=predictor)
+    )
+    nc_provenance = replace(provenance, scope=nc_orf_dataset.scope)
+    nc_dataset = predict_antigens(
+        nc_orf_dataset.antigens,
+        topiary_predictor,
+        genome=genome,
+        provenance=nc_provenance,
+        config=epitope_config,
+        annotate=hitlist_lookup,
+        source_evidence=nc_orf_dataset.source_evidence,
+        allow_empty_predictions=True,
+    )
+    dataset.epitopes = (*dataset.epitopes, *nc_dataset.epitopes)
+    dataset.antigens.update(nc_dataset.antigens)
+    antigen_inputs = dataset.selection.setdefault("antigen_inputs", {})
+    nc_inputs = nc_dataset.selection.get("antigen_inputs", {}).get(provenance.input_id, {})
+    if nc_inputs or provenance.input_id in nc_dataset.selection.get("antigen_inputs", {}):
+        antigen_inputs.setdefault(provenance.input_id, {}).update(nc_inputs)
+    dataset.selection.setdefault("source_evidence", {}).update(
+        nc_dataset.selection.get("source_evidence", {})
+    )
+    nc_hitlist_queries = nc_dataset.selection.get("hitlist_local_queries")
+    if nc_hitlist_queries:
+        dataset.selection.setdefault("hitlist_local_queries", []).extend(nc_hitlist_queries)
+    return nc_orf_dataset
+
+
 def run_direct_variants(
     args,
     *,
@@ -506,6 +610,13 @@ def run_direct_variants(
             num_workers = getattr(args, "num_workers", DEFAULT_NUM_WORKERS)
             if num_workers != DEFAULT_NUM_WORKERS:
                 isovar_kwargs["num_workers"] = num_workers
+            direct_sample_id = getattr(args, "rna_sample_id", None) or (
+                epitope_dataset.provenance[0].scope.sample_id
+                if epitope_dataset is not None and epitope_dataset.provenance
+                else None
+            )
+            if direct_sample_id and _callable_accepts_kwarg(hook_run_isovar, "sample_id"):
+                isovar_kwargs["sample_id"] = str(direct_sample_id)
             isovar_results = hook_run_isovar(
                 variants=variants,
                 germline_variants=germline_variants,
@@ -600,6 +711,22 @@ def run_direct_variants(
 
     run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config, state=state)
     if epitope_dataset is not None:
+        direct_genome = (
+            getattr(variants, "genome", None)
+            if len(variants) > 0
+            else (references[0] if references else getattr(args, "genome", None))
+        )
+        attach_direct_nc_orf_candidates(
+            epitope_dataset,
+            vaxrank_results.isovar_results,
+            args=args,
+            predictor=mhc_predictor,
+            genome=direct_genome,
+            epitope_config=prediction_config,
+            merged_config=merged_config,
+            hitlist_lookup=hitlist_lookup,
+            state=state,
+        )
         from .input_coverage import record_direct_coverage
         record_direct_coverage(
             epitope_dataset, vaxrank_results, loaded_variants,
@@ -796,25 +923,46 @@ def prepare_direct_report(
     frame = epitopes_to_topiary_df(dataset.epitopes)
     if frame.empty:
         frame = dataset.result.df.copy()
-    fields = ('n_rna_alt', 'n_rna_ref', 'n_rna_overlapping',
-              'n_rna_supporting_protein_sequence', 'rna_evidence_method',
-              'rna_evidence_subject', 'gene_name', 'sequence_source',
-              'sequence_source_version', 'dna_vaf')
-    for field in fields:
-        frame[field] = frame.prediction_id.map(
-            {key: getattr(fragment, field) for key, fragment in dataset.mutation_fragments.items()})
-    if any(getattr(f, 'proxy_expression_cancer_code', '') for f in updated_fragments.values()):
-        for field in ('proxy_expression_tpm', 'proxy_expression_cancer_code', 'proxy_expression_source'):
+    if not frame.empty:
+        fields = ('n_rna_alt', 'n_rna_ref', 'n_rna_overlapping',
+                  'n_rna_supporting_protein_sequence', 'rna_evidence_method',
+                  'rna_evidence_subject', 'sequence_source',
+                  'sequence_source_version', 'dna_vaf')
+        for field in fields:
             frame[field] = frame.prediction_id.map(
                 {key: getattr(fragment, field) for key, fragment in dataset.mutation_fragments.items()})
-    for name, value in provenance_columns(provenance).items():
-        frame[name] = value
-    for field in ('gene_id', 'transcript_ids', 'protein_ids', 'species', 'source_identifier'):
-        frame[field] = frame.prediction_id.map(
-            {key: getattr(antigen, field) for key, antigen in dataset.antigens.items()})
-    frame['input_source'] = provenance.input_id
-    frame['input_format'] = 'vcf_bam'
-    frame['input_path'] = provenance.path
+        gene_names = {key: fragment.gene_name for key, fragment in dataset.mutation_fragments.items()}
+        for key, antigen in dataset.antigens.items():
+            gene_names.setdefault(key, antigen.display_gene_name)
+        frame['gene_name'] = frame.prediction_id.map(gene_names)
+        if any(getattr(f, 'proxy_expression_cancer_code', '') for f in updated_fragments.values()):
+            for field in ('proxy_expression_tpm', 'proxy_expression_cancer_code', 'proxy_expression_source'):
+                frame[field] = frame.prediction_id.map(
+                    {key: getattr(fragment, field) for key, fragment in dataset.mutation_fragments.items()})
+        for name, value in provenance_columns(provenance).items():
+            frame[name] = value
+        for field in ('gene_id', 'transcript_ids', 'protein_ids', 'species', 'source_identifier'):
+            frame[field] = frame.prediction_id.map(
+                {key: getattr(antigen, field) for key, antigen in dataset.antigens.items()})
+        source_names = {
+            e.prediction_group_source: e.source_name
+            for e in dataset.epitopes
+            if e.source_name
+        }
+        if source_names:
+            mapped_sources = frame.prediction_id.map(source_names)
+            frame['source_sequence_name'] = mapped_sources.where(
+                mapped_sources.notna(), frame['source_sequence_name']
+            )
+        ref_matches = {e.prediction_group_source: e.occurs_in_reference for e in dataset.epitopes}
+        non_cta_matches = {
+            e.prediction_group_source: e.occurs_in_non_CTA_reference for e in dataset.epitopes
+        }
+        frame['occurs_in_reference'] = frame.prediction_id.map(ref_matches)
+        frame['occurs_in_non_CTA_reference'] = frame.prediction_id.map(non_cta_matches)
+        frame['input_source'] = provenance.input_id
+        frame['input_format'] = 'vcf_bam'
+        frame['input_path'] = provenance.path
     from .epitope_dsl import result_with_kind_support
     dataset.result = combine_sources(
         {provenance.input_id: result_with_kind_support(frame)},
@@ -825,8 +973,8 @@ def prepare_direct_report(
         raise ValueError('Direct prediction rows disagree about source occurrence identity')
     ids = dict(identities.itertuples(index=False, name=None))
     dataset.epitopes = tuple(replace(e, prediction_id=ids[e.prediction_id]) for e in dataset.epitopes)
-    dataset.antigens = {ids[key]: value for key, value in dataset.antigens.items()}
-    dataset.mutation_fragments = {ids[key]: value for key, value in dataset.mutation_fragments.items()}
+    dataset.antigens = {ids.get(key, key): value for key, value in dataset.antigens.items()}
+    dataset.mutation_fragments = {ids.get(key, key): value for key, value in dataset.mutation_fragments.items()}
     return ExternalReport('vcf_bam', provenance.path, report_df=dataset.report_frame(),
                           epitopes=dataset.epitopes, dataset=dataset,
                           input_provenance=provenance)

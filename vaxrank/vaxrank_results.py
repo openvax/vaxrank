@@ -164,7 +164,10 @@ class VaxrankResults(DataclassSerializable):
                 self.variant_to_vaccine_peptides_dict.get(variant))
 
             if gene_pathway_check is not None:
-                pathway_dict = gene_pathway_check.make_variant_dict(variant)
+                pathway_dict = gene_pathway_check.make_variant_dict(
+                    variant,
+                    effect=getattr(isovar_result, "predicted_effect", None),
+                )
                 variant_dict.update(pathway_dict)
 
             variant_properties_list.append(variant_dict)

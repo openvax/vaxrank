@@ -357,7 +357,7 @@ def _batched_self_matches(frame, antigens, genome):
 
 def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
                      annotate=None, self_matcher=None, host_reference=None, source_evidence=None,
-                     patient_backgrounds=None, cta_bundle=None):
+                     patient_backgrounds=None, cta_bundle=None, allow_empty_predictions=False):
     """Shared native-protein prediction for source-specific admission adapters.
 
     ``annotate`` may add source evidence columns to the prediction frame before
@@ -421,7 +421,23 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         frame = complete_candidate_frame(frame, {n: a.amino_acids for n, a in antigens.items()},
                                          predictor, alleles=alleles)
     if frame.empty:
-        raise ValueError('Antigen predictor returned no peptide measurements')
+        if not allow_empty_predictions:
+            raise ValueError('Antigen predictor returned no peptide measurements')
+        dataset = EpitopeDataset.from_predictions((), config=config)
+        dataset.antigens = {
+            provenance.input_id + ':unmeasured:' + name: antigen
+            for name, antigen in antigens.items()
+        }
+        dataset.provenance = (provenance,)
+        dataset.host_reference = host_reference
+        dataset.selection['antigen_inputs'] = {
+            provenance.input_id: {name: asdict(a) for name, a in antigens.items()}
+        }
+        if source_evidence:
+            dataset.selection['source_evidence'] = source_evidence
+        if config.comparison_reference == 'patient_background':
+            attach_antigen_backgrounds(dataset, predictor, patient_backgrounds, source_evidence)
+        return dataset
     frame = frame.reset_index(drop=True)
     validate_prediction_frame(
         frame,
@@ -556,13 +572,13 @@ def validate_antigen_args(args):
 
 
 def antigen_report(inputs, predictor, *, genome, provenance, config=None, host_reference=None,
-                   patient_backgrounds=None, cta_bundle=None):
+                   patient_backgrounds=None, cta_bundle=None, allow_empty_predictions=False):
     """Adapt validated sequences into the common report representation."""
     from .external_report import ExternalReport
     dataset = predict_antigens(inputs.antigens, predictor, genome=genome,
                                provenance=provenance, config=config, host_reference=host_reference,
                                source_evidence=inputs.source_evidence, patient_backgrounds=patient_backgrounds,
-                               cta_bundle=cta_bundle)
+                               cta_bundle=cta_bundle, allow_empty_predictions=allow_empty_predictions)
     return ExternalReport(provenance.source_format, provenance.path, report_df=dataset.report_frame(),
                           epitopes=dataset.epitopes, dataset=dataset,
                           input_provenance=provenance)

@@ -490,7 +490,12 @@ class APMVariantDetectionResult:
         }
 
 
-def _extract_variant_genes_and_effect(variant: Any, isovar_result: Any = None):
+def _extract_variant_genes_and_effect(
+    variant: Any,
+    isovar_result: Any = None,
+    *,
+    policy: APMVariantPolicy | None = None,
+):
     """Extract ``(gene_names, top_effect, species)`` safely from a ``varcode.Variant``
     or stub without crashing on unannotated contigs."""
     species = ""
@@ -499,15 +504,6 @@ def _extract_variant_genes_and_effect(variant: Any, isovar_result: Any = None):
         species = str(getattr(genome, "species", "") or "")
 
     effect = getattr(isovar_result, "predicted_effect", None) if isovar_result is not None else None
-    if effect is None and hasattr(variant, "effects"):
-        try:
-            effects = variant.effects()
-            if effects is not None:
-                effect = effects.top_priority_effect()
-                effect = select_varcode_effect_outcome(effect)
-        except Exception:
-            effect = None
-
     gene_names: list[str] = []
     if effect is not None:
         eg = getattr(effect, "gene_name", None)
@@ -524,6 +520,32 @@ def _extract_variant_genes_and_effect(variant: Any, isovar_result: Any = None):
                 gene_names.append(str(gn))
     except Exception:
         pass
+
+    # Avoid expensive transcript/FASTA effect prediction for variants whose
+    # overlapping genes already rule out any APM/MHC locus.
+    should_compute_effect = effect is None and hasattr(variant, "effects")
+    if should_compute_effect and policy is not None and gene_names:
+        should_compute_effect = any(
+            classify_gene_role(gn, policy)[0] is not None for gn in gene_names
+        )
+
+    if should_compute_effect:
+        try:
+            effects = variant.effects()
+            if effects is not None:
+                effect = effects.top_priority_effect()
+                effect = select_varcode_effect_outcome(effect)
+        except Exception:
+            effect = None
+        if effect is not None:
+            eg = getattr(effect, "gene_name", None)
+            if eg and str(eg) not in gene_names:
+                gene_names.append(str(eg))
+            gene_obj = getattr(effect, "gene", None)
+            if gene_obj is not None and getattr(gene_obj, "name", None):
+                gn = str(gene_obj.name)
+                if gn not in gene_names:
+                    gene_names.append(gn)
     return gene_names, effect, species
 
 
@@ -584,7 +606,9 @@ def detect_dna_mhc_and_apm_variants(
         if iso_res is None:
             iso_res = isovar_by_desc.get(desc)
 
-        gene_names, effect, species = _extract_variant_genes_and_effect(variant, iso_res)
+        gene_names, effect, species = _extract_variant_genes_and_effect(
+            variant, iso_res, policy=pol
+        )
         matched_gene_info = None
         raw_gene = ""
         for gn in gene_names:
