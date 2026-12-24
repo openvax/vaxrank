@@ -25,6 +25,10 @@ classification rule.
 | `--output-neoepitope-report` | Ranked prediction rows, CSV or TSV with optional gzip, or XLSX |
 | `--output-json-file` | Explicit legacy ranked-object JSON export |
 | `--output-policy-dir` | Optional resolved configuration and policy decision/evidence tables |
+| `--output-isovar-csv` | Direct-run Isovar per-variant RNA summary table (CSV or TSV, aligned with `isovar run`) |
+| `--output-rna-candidates` | Direct-run replayable Isovar `RNACandidateSet` (`.json` or `.json.gz`, reloadable with `--input-isovar`) |
+| `--output-effects-json` | Direct-run complete pre-selection Varcode DNA effects archive (`varcode.dna.v1`, `stage="input"`) |
+| `--output-phase-refined-effects-json` | Direct-run RNA phase-refined Varcode DNA effects archive (`varcode.dna.v1`, `stage="phase_refined"`) |
 | `--output-tumor-board-dossier` | Machine-readable 6-layer `tumor_board_dossier.json` with deterministic hard safety gates and soft review flags |
 | `--interactive-review-html` | Embed self-contained offline tumor-board review UI into HTML report (exports `tumor_board_overrides.json` for `--selection-overrides` replay) |
 
