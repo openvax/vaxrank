@@ -78,12 +78,14 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
         "--mhc-cache", action="append", default=[],
         help="Optional Topiary output cache (TSV/CSV/Parquet) of MHC predictions "
              "over final construct sequences for opt-in complete-window safety "
-             "auditing. Repeat to compose multiple cached models.",
+             "auditing. Repeat to compose multiple cached models. Requires "
+             "--genome or --host-reference for self-proteome screening.",
     )
     parser.add_argument(
         "--predictor", "--mhc-predictor", dest="mhc_predictor", default=None,
         help="Optional live mhctools predictor name (e.g. random, netmhcpan, mhcflurry) "
-             "for opt-in final-construct MHC safety auditing. Requires --mhc-alleles.",
+             "for opt-in final-construct MHC safety auditing. Requires --mhc-alleles "
+             "and a self reference (--genome or --host-reference).",
     )
     parser.add_argument(
         "--mhc-alleles", action="append", default=[],
@@ -91,9 +93,9 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
              "--mhc-predictor and/or --tissue-risk-predictions.",
     )
     parser.add_argument(
-        "--mhc-peptide-lengths", type=int, nargs="+", default=None,
-        help="Peptide length(s) (e.g. 8 9 10 11) used with --mhc-predictor "
-             "and/or --tissue-risk-predictions.",
+        "--mhc-peptide-lengths", action="append", nargs="+", default=None,
+        help="Peptide length(s) (e.g. 8 9 10 11; repeatable or comma-separated) "
+             "used with --mhc-predictor and/or --tissue-risk-predictions.",
     )
     parser.add_argument(
         "--genome", default=None,
@@ -153,6 +155,74 @@ def parse_allele_list(raw_values: Sequence[str]) -> tuple[str, ...]:
             if token:
                 alleles.append(token)
     return tuple(alleles)
+
+
+def parse_peptide_length_list(
+    raw_values: Sequence[int | str | Sequence[int | str]] | None,
+) -> tuple[int, ...] | None:
+    """Accumulate repeatable comma/whitespace-separated positive peptide lengths (#1203)."""
+    if not raw_values:
+        return None
+    lengths: list[int] = []
+    seen: set[int] = set()
+    for entry in raw_values:
+        items = (
+            [entry]
+            if isinstance(entry, (int, str))
+            else list(entry)
+        )
+        for item in items:
+            for token in str(item).replace(",", " ").split():
+                try:
+                    value = int(token)
+                except ValueError as error:
+                    raise ValueError(
+                        f"Invalid --mhc-peptide-lengths value {token!r}: expected positive integer"
+                    ) from error
+                if value <= 0:
+                    raise ValueError(
+                        f"Invalid --mhc-peptide-lengths value {value}: expected positive integer"
+                    )
+                if value not in seen:
+                    seen.add(value)
+                    lengths.append(value)
+    return tuple(lengths) if lengths else None
+
+
+def validate_audit_paths(
+    planned_outputs: Sequence[tuple[str, Path]],
+    audit_inputs: Sequence[tuple[str, Path]],
+) -> None:
+    """Reject directory destinations and same-file / hard-link collisions before writing (#1201, #1202)."""
+    from ..construct_audit import same_filesystem_target
+
+    checked_outputs: list[tuple[str, Path]] = []
+    for out_flag, out_path in planned_outputs:
+        expanded = out_path.expanduser()
+        if expanded.exists() and expanded.is_dir():
+            raise IsADirectoryError(
+                f"{out_flag} must be a file path, not an existing directory: {str(expanded)!r}"
+            )
+        if expanded.parent.exists() and not expanded.parent.is_dir():
+            raise NotADirectoryError(
+                f"{out_flag} parent is not a directory: {str(expanded.parent)!r}"
+            )
+        for prev_flag, prev_path in checked_outputs:
+            if same_filesystem_target(prev_path, expanded):
+                raise ValueError(
+                    f"{prev_flag} and {out_flag} must use different output files "
+                    f"({str(prev_path)!r} and {str(expanded)!r} refer to the same file)"
+                )
+        checked_outputs.append((out_flag, expanded))
+
+    expanded_inputs = [(in_flag, in_path.expanduser()) for in_flag, in_path in audit_inputs]
+    for out_flag, out_path in checked_outputs:
+        for in_flag, in_path in expanded_inputs:
+            if same_filesystem_target(in_path, out_path):
+                raise ValueError(
+                    f"{out_flag} must not overwrite input {in_flag} "
+                    f"({str(out_path)!r} and {str(in_path)!r} refer to the same file)"
+                )
 
 
 def resolve_audit_genome(spec: str):
@@ -331,24 +401,13 @@ def run(args_list: Sequence[str] | None = None) -> int:
     if not input_path.is_file():
         raise FileNotFoundError(f"Construct input file not found: {input_path}")
 
-    # Guard against audit writers overwriting inputs or colliding with each other (#1162).
-    planned_outputs = [("--output-json", Path(args.output_json).expanduser().resolve())]
+    # Guard against directory destinations, hard-link / same-file collisions (#1162, #1201, #1202).
+    planned_outputs = [("--output-json", Path(args.output_json))]
     if args.output_html:
-        planned_outputs.append(("--output-html", Path(args.output_html).expanduser().resolve()))
+        planned_outputs.append(("--output-html", Path(args.output_html)))
     if args.save_risk_ligand_index:
-        planned_outputs.append((
-            "--save-risk-ligand-index",
-            Path(args.save_risk_ligand_index).expanduser().resolve(),
-        ))
-    seen_outputs: dict[Path, str] = {}
-    for out_flag, out_resolved in planned_outputs:
-        if out_resolved in seen_outputs:
-            raise ValueError(
-                f"{seen_outputs[out_resolved]} and {out_flag} must use different output files "
-                f"(both resolve to {str(out_resolved)!r})"
-            )
-        seen_outputs[out_resolved] = out_flag
-    audit_inputs: list[tuple[str, Path]] = [("input_json", input_path.expanduser().resolve())]
+        planned_outputs.append(("--save-risk-ligand-index", Path(args.save_risk_ligand_index)))
+    audit_inputs: list[tuple[str, Path]] = [("input_json", input_path)]
     for in_flag, raw_vals in (
         ("--half-life-cache", args.half_life_cache),
         ("--mhc-cache", args.mhc_cache),
@@ -359,30 +418,40 @@ def run(args_list: Sequence[str] | None = None) -> int:
     ):
         for raw_val in raw_vals:
             if raw_val:
-                audit_inputs.append((in_flag, Path(raw_val).expanduser().resolve()))
-    for out_flag, out_resolved in planned_outputs:
-        for in_flag, in_resolved in audit_inputs:
-            if out_resolved == in_resolved:
-                raise ValueError(
-                    f"{out_flag} must not overwrite input {in_flag} "
-                    f"(both resolve to {str(out_resolved)!r})"
-                )
+                audit_inputs.append((in_flag, Path(raw_val)))
+    validate_audit_paths(planned_outputs, audit_inputs)
 
     constructs = _load_constructs_from_input(input_path)
 
     if args.genome and args.host_reference:
         raise ValueError("Pass --genome or --host-reference, not both")
+    if args.risk_ligand_index and args.tissue_risk_predictions:
+        raise ValueError("Pass --risk-ligand-index or --tissue-risk-predictions, not both")
+    if args.save_risk_ligand_index and not args.tissue_risk_predictions:
+        raise ValueError("--save-risk-ligand-index requires --tissue-risk-predictions")
+
+    alleles = parse_allele_list(args.mhc_alleles)
+    peptide_lengths = parse_peptide_length_list(args.mhc_peptide_lengths)
+    mhc_requested = bool(args.mhc_cache or args.mhc_predictor)
+    near_self_requested = bool(args.risk_ligand_index or args.tissue_risk_predictions)
+    if args.mhc_predictor and not alleles:
+        raise ValueError("--mhc-predictor requires --mhc-alleles")
+    if near_self_requested and (not mhc_requested or (not args.genome and not args.host_reference)):
+        raise ValueError(
+            "Near-self risk ligand auditing requires both an MHC predictor "
+            "(--mhc-cache or --mhc-predictor) and a self reference "
+            "(--genome or --host-reference)"
+        )
+    if mhc_requested and not args.genome and not args.host_reference:
+        raise ValueError(
+            "Complete-construct MHC auditing (--mhc-predictor or --mhc-cache) "
+            "requires a self reference (--genome or --host-reference)"
+        )
 
     from ..oncovirus import load_oncovirus_catalog
 
     viral_catalog = load_oncovirus_catalog(args.viral_antigens_fasta)
 
-    alleles = parse_allele_list(args.mhc_alleles)
-    peptide_lengths = (
-        tuple(int(x) for x in args.mhc_peptide_lengths)
-        if args.mhc_peptide_lengths
-        else None
-    )
     genome = resolve_audit_genome(args.genome) if args.genome else None
     host_reference = args.host_reference or None
 
@@ -400,16 +469,8 @@ def run(args_list: Sequence[str] | None = None) -> int:
         peptide_lengths=peptide_lengths,
         tissue_group_names=args.safety_tissue_group,
         protein_resolution=args.protein_resolution,
-        save_path=args.save_risk_ligand_index,
+        save_path=None,
     )
-    if risk_ligand_index is not None and (
-        mhc_predictor is None or (genome is None and host_reference is None)
-    ):
-        raise ValueError(
-            "Near-self risk ligand auditing requires both an MHC predictor "
-            "(--mhc-cache or --mhc-predictor) and a self reference "
-            "(--genome or --host-reference)"
-        )
 
     half_life_predictor = None
     if args.half_life_cache:
@@ -460,11 +521,40 @@ def run(args_list: Sequence[str] | None = None) -> int:
     ]
 
     output_json = Path(args.output_json)
-    output_json.parent.mkdir(parents=True, exist_ok=True)
     output_html = Path(args.output_html) if args.output_html else None
-    if output_html is not None:
-        output_html.parent.mkdir(parents=True, exist_ok=True)
+    extra_outputs: list[tuple[str | Path, str]] = []
+    if args.save_risk_ligand_index and risk_ligand_index is not None:
+        from ..native_serialization import to_native_json
 
-    write_construct_audits(audits, json_path=output_json, html_path=output_html)
-    print(f"Wrote {len(audits)} construct audit(s) to {output_json}", file=sys.stderr)
+        extra_outputs.append((Path(args.save_risk_ligand_index), to_native_json(risk_ligand_index)))
+
+    write_construct_audits(
+        audits,
+        json_path=output_json,
+        html_path=output_html,
+        extra_outputs=extra_outputs,
+    )
+    summary = f"Wrote {len(audits)} construct audit(s) to {output_json}"
+    if mhc_predictor is not None:
+        returned = sum(1 for a in audits if a.mhc_status == "predictions_returned")
+        no_preds = sum(1 for a in audits if a.mhc_status == "no_predictions")
+        unassessed = sum(1 for a in audits if a.mhc_status == "unassessed")
+        failed = sum(1 for a in audits if a.mhc_status == "failed")
+        summary += (
+            f" (MHC: {returned} predictions_returned, {no_preds} no_predictions, "
+            f"{unassessed} unassessed, {failed} failed)"
+        )
+        if failed or unassessed:
+            details = [
+                f"{a.construct.name}: {a.mhc_status}"
+                + (f" ({a.error_message})" if a.error_message else f" ({', '.join(a.reason_codes)})")
+                for a in audits
+                if a.mhc_status in ("failed", "unassessed")
+            ]
+            print(
+                f"WARNING: MHC auditing did not complete for {failed} failed and "
+                f"{unassessed} unassessed construct(s): {'; '.join(details)}",
+                file=sys.stderr,
+            )
+    print(summary, file=sys.stderr)
     return 0

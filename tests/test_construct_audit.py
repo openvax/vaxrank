@@ -468,8 +468,8 @@ def test_audit_cli_rejects_inconsistent_safety_flags(tmp_path):
         ])
 
 
-def test_audit_cli_forwards_multiple_mhc_peptide_lengths_to_live_predictor(tmp_path, monkeypatch):
-    """Documented multi-length --mhc-peptide-lengths reaches the live mhctools predictor (#1199)."""
+def test_audit_cli_forwards_multiple_mhc_peptide_lengths_to_live_predictor(tmp_path, monkeypatch, capsys):
+    """Documented and repeated --mhc-peptide-lengths reach live predictor and serialized inventory (#1199, #1203, #1204)."""
     from vaxrank.cli import audit_cli
 
     predictor = audit_cli.build_audit_mhc_predictor(
@@ -487,28 +487,342 @@ def test_audit_cli_forwards_multiple_mhc_peptide_lengths_to_live_predictor(tmp_p
     record = jlf_construct()
     constructs_path = tmp_path / "constructs.json"
     save_construct_sequences([record], constructs_path)
-    out_json = tmp_path / "live_audit.json"
+    out_single = tmp_path / "live_audit_single.json"
+    out_repeated = tmp_path / "live_audit_repeated.json"
+
+    genome = create_mock_genome(
+        [create_mock_transcript("SELF_TX", "M" + JLF[-9:], gene_id="ENSG_SELF")],
+        species_name="Homo sapiens",
+        release=93,
+    )
+    monkeypatch.setattr(audit_cli, "resolve_audit_genome", lambda spec: genome)
 
     built_predictors = []
     real_builder = audit_cli.build_audit_mhc_predictor
 
     def spy_builder(**kwargs):
         result = real_builder(**kwargs)
+        # Ensure compatibility with both mhctools <4.38.9 (unversioned RandomBindingPredictor)
+        # and mhctools >=4.38.9 (versioned RandomBindingPredictor).
+        if result is not None:
+            orig_predict = result.predict_from_named_sequences
+
+            def _versioned_predict(sequences):
+                df = orig_predict(sequences)
+                if "predictor_version" in df.columns:
+                    missing = df["predictor_version"].isna() | (df["predictor_version"].astype(str) == "")
+                    if missing.any():
+                        df = df.copy()
+                        df.loc[missing, "predictor_version"] = "test-random"
+                return df
+
+            result.predict_from_named_sequences = _versioned_predict
         built_predictors.append((kwargs, result))
         return result
 
     monkeypatch.setattr(audit_cli, "build_audit_mhc_predictor", spy_builder)
 
+    # Single multi-value group
     rc = audit_cli.run([
         str(constructs_path),
-        "--output-json", str(out_json),
+        "--output-json", str(out_single),
+        "--genome", "93",
         "--mhc-predictor", "random",
         "--mhc-alleles", "HLA-A*02:01",
+        "--mhc-alleles", "HLA-B*07:02",
         "--mhc-peptide-lengths", "8", "9", "10", "11",
     ])
     assert rc == 0
-    assert len(built_predictors) == 1
-    builder_kwargs, cli_predictor = built_predictors[0]
-    assert builder_kwargs["peptide_lengths"] == (8, 9, 10, 11)
-    assert cli_predictor is not None
-    assert list(cli_predictor.models[0].default_peptide_lengths) == [8, 9, 10, 11]
+    err_single = capsys.readouterr().err
+    assert "1 predictions_returned" in err_single
+    assert "0 failed" in err_single and "0 unassessed" in err_single
+
+    # Repeated --mhc-peptide-lengths groups accumulate all distinct lengths (#1203)
+    rc = audit_cli.run([
+        str(constructs_path),
+        "--output-json", str(out_repeated),
+        "--genome", "93",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*02:01",
+        "--mhc-alleles", "HLA-B*07:02",
+        "--mhc-peptide-lengths", "8", "9",
+        "--mhc-peptide-lengths", "10", "11",
+    ])
+    assert rc == 0
+    assert len(built_predictors) == 2
+    for builder_kwargs, cli_predictor in built_predictors:
+        assert builder_kwargs["peptide_lengths"] == (8, 9, 10, 11)
+        assert cli_predictor is not None
+        assert list(cli_predictor.models[0].default_peptide_lengths) == [8, 9, 10, 11]
+
+    for path in (out_single, out_repeated):
+        (restored,) = from_native_json(path.read_text(encoding="utf8"), list)
+        assert restored.mhc_status == "predictions_returned"
+        assert restored.mhc_assessment is not None
+        # 24-aa JLF construct yields 17 + 16 + 15 + 14 = 62 distinct windows across 8..11-mers
+        ligands = restored.mhc_assessment.ligands
+        distinct_windows = {(ligand.window_start_offset, ligand.peptide) for ligand in ligands}
+        assert len(distinct_windows) == 62
+        assert {len(ligand.peptide) for ligand in ligands} == {8, 9, 10, 11}
+        assert sum(len(ligand.predictions) for ligand in ligands) == 124
+
+
+def test_audit_cli_repeated_peptide_lengths_reach_risk_ligand_index_builder(tmp_path, monkeypatch):
+    """Repeated --mhc-peptide-lengths are accumulated before tissue-risk index construction (#1203)."""
+    from vaxrank.cli import audit_cli
+
+    record = jlf_construct()
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([record], constructs_path)
+    tissue_preds = tmp_path / "tissue_preds.tsv"
+    tissue_preds.write_text("peptide\tallele\n", encoding="utf8")
+    genome = create_mock_genome(
+        [create_mock_transcript("SELF_TX", "M" + JLF[-9:], gene_id="ENSG_SELF")],
+        species_name="Homo sapiens",
+        release=93,
+    )
+    monkeypatch.setattr(audit_cli, "resolve_audit_genome", lambda spec: genome)
+
+    captured = {}
+
+    def fake_index_builder(**kwargs):
+        captured.update(kwargs)
+        return _make_risk_ligand_index_for_peptide(JLF[:9])
+
+    monkeypatch.setattr(audit_cli, "load_or_build_risk_ligand_index", fake_index_builder)
+    # Use a real predictor object so audit_cli treats MHC as configured
+    from topiary import TopiaryPredictor
+    from mhctools import RandomBindingPredictor
+
+    model = RandomBindingPredictor(alleles=["HLA-A*02:01"], default_peptide_lengths=[8, 9, 10, 11])
+    if not getattr(model, "version", None):
+        model.version = "test-random"
+    monkeypatch.setattr(
+        audit_cli,
+        "build_audit_mhc_predictor",
+        lambda **kwargs: TopiaryPredictor(models=[model]),
+    )
+
+    out_json = tmp_path / "audit.json"
+    saved_index = tmp_path / "saved_risk_index.json"
+    rc = audit_cli.run([
+        str(constructs_path),
+        "-o", str(out_json),
+        "--genome", "93",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*02:01",
+        "--mhc-peptide-lengths", "8", "9",
+        "--mhc-peptide-lengths", "10", "11",
+        "--tissue-risk-predictions", str(tissue_preds),
+        "--save-risk-ligand-index", str(saved_index),
+    ])
+    assert rc == 0
+    assert captured["peptide_lengths"] == (8, 9, 10, 11)
+    assert captured["save_path"] is None
+    assert saved_index.is_file()
+
+
+def test_audit_cli_rejects_hard_link_input_and_output_collisions(tmp_path):
+    """Hard-linked input/output and JSON/HTML output pairs fail before modifying any bytes (#1201)."""
+    import os
+    from vaxrank.cli import audit_cli
+
+    # Case 1: hard link from input to --output-json
+    dir1 = tmp_path / "case1"
+    dir1.mkdir()
+    constructs_path = dir1 / "constructs.json"
+    save_construct_sequences([jlf_construct()], constructs_path)
+    original_input_bytes = constructs_path.read_bytes()
+    report_json = dir1 / "report.json"
+    report_html = dir1 / "report.html"
+    os.link(constructs_path, report_json)
+
+    with pytest.raises(ValueError, match="must not overwrite input"):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(report_json),
+            "--output-html", str(report_html),
+        ])
+    assert constructs_path.read_bytes() == original_input_bytes
+    assert not report_html.exists()
+
+    # Case 2: hard link between --output-json and --output-html
+    dir2 = tmp_path / "case2"
+    dir2.mkdir()
+    constructs2 = dir2 / "constructs.json"
+    save_construct_sequences([jlf_construct()], constructs2)
+    json2 = dir2 / "report.json"
+    html2 = dir2 / "report.html"
+    json2.write_text('{"prior": true}', encoding="utf8")
+    os.link(json2, html2)
+
+    with pytest.raises(ValueError, match="must use different output files"):
+        audit_cli.run([
+            str(constructs2),
+            "-o", str(json2),
+            "--output-html", str(html2),
+        ])
+    assert json2.read_text(encoding="utf8") == '{"prior": true}'
+    assert html2.read_text(encoding="utf8") == '{"prior": true}'
+
+
+def test_audit_cli_staged_writes_and_rollback_on_html_or_replace_failure(tmp_path, monkeypatch):
+    """Directory destinations and mid-publication failures preserve/restore prior outputs (#1202)."""
+    import os
+    from vaxrank.cli import audit_cli
+
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([jlf_construct()], constructs_path)
+
+    # Case 1a: --output-html is an existing directory WITH pre-existing JSON
+    dir_existing = tmp_path / "dir_existing"
+    dir_existing.mkdir()
+    report_json = dir_existing / "report.json"
+    report_json.write_text("[]", encoding="utf8")
+    report_html_dir = dir_existing / "report.html"
+    report_html_dir.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(report_json),
+            "--output-html", str(report_html_dir),
+        ])
+    assert report_json.read_text(encoding="utf8") == "[]"
+
+    # Case 1b: --output-html is an existing directory WITHOUT pre-existing JSON
+    dir_fresh = tmp_path / "dir_fresh"
+    dir_fresh.mkdir()
+    fresh_json = dir_fresh / "report.json"
+    fresh_html_dir = dir_fresh / "report.html"
+    fresh_html_dir.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(fresh_json),
+            "--output-html", str(fresh_html_dir),
+        ])
+    assert not fresh_json.exists()
+
+    # Case 2a & 2b: Injected second os.replace failure WITH and WITHOUT pre-existing JSON
+    for label, preexist in (("with_prior", True), ("without_prior", False)):
+        sub = tmp_path / label
+        sub.mkdir()
+        target_json = sub / "report.json"
+        target_html = sub / "report.html"
+        if preexist:
+            target_json.write_text("[]", encoding="utf8")
+
+        real_replace = os.replace
+        calls = {"count": 0}
+
+        def fail_second_replace(src, dst):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("injected second replace failure")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_second_replace)
+        with pytest.raises(OSError, match="injected second replace failure"):
+            audit_cli.run([
+                str(constructs_path),
+                "-o", str(target_json),
+                "--output-html", str(target_html),
+            ])
+        monkeypatch.setattr(os, "replace", real_replace)
+
+        if preexist:
+            assert target_json.read_text(encoding="utf8") == "[]"
+        else:
+            assert not target_json.exists()
+        assert not target_html.exists()
+        assert [p.name for p in sub.iterdir() if p.name.endswith(".tmp")] == []
+
+    # Case 3: --save-risk-ligand-index is NOT written when required MHC predictor is missing
+    tissue_preds = tmp_path / "tissue_preds.tsv"
+    tissue_preds.write_text("peptide\tallele\n", encoding="utf8")
+    unsaved_index = tmp_path / "should_not_exist.json"
+    with pytest.raises(ValueError, match="Near-self risk ligand auditing requires"):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(tmp_path / "never.json"),
+            "--genome", "93",
+            "--mhc-alleles", "HLA-A*02:01",
+            "--mhc-peptide-lengths", "9",
+            "--tissue-risk-predictions", str(tissue_preds),
+            "--save-risk-ligand-index", str(unsaved_index),
+        ])
+    assert not unsaved_index.exists()
+
+
+def test_audit_cli_requires_reference_for_mhc_and_surfaces_failed_counts(tmp_path, monkeypatch, capsys):
+    """Explicit MHC requests require --genome/--host-reference, help explains it, and failures surface on stderr (#1204)."""
+    from vaxrank.cli import audit_cli
+
+    help_text = " ".join(audit_cli._build_parser().format_help().split())
+    assert "--genome or --host-reference" in help_text
+
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([jlf_construct()], constructs_path)
+    out_json = tmp_path / "audit.json"
+
+    # Live predictor without --genome or --host-reference fails loudly before writing
+    with pytest.raises(ValueError, match="--genome or --host-reference"):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(out_json),
+            "--mhc-predictor", "random",
+            "--mhc-alleles", "HLA-A*02:01",
+            "--mhc-peptide-lengths", "8", "9", "10", "11",
+        ])
+    assert not out_json.exists()
+
+    # Cached predictor without --genome or --host-reference also fails loudly before writing
+    cache_path = tmp_path / "cache.tsv"
+    cache_path.write_text("peptide\tallele\n", encoding="utf8")
+    with pytest.raises(ValueError, match="--genome or --host-reference"):
+        audit_cli.run([
+            str(constructs_path),
+            "-o", str(out_json),
+            "--mhc-cache", str(cache_path),
+        ])
+    assert not out_json.exists()
+
+    # Reference-free audit without MHC flags still succeeds cleanly
+    assert audit_cli.run([str(constructs_path), "-o", str(out_json)]) == 0
+    assert out_json.is_file()
+
+    # When MHC is requested with a reference and prediction fails, stderr surfaces failed counts
+    genome = create_mock_genome(
+        [create_mock_transcript("SELF_TX", "M" + JLF[-9:], gene_id="ENSG_SELF")],
+        species_name="Homo sapiens",
+        release=93,
+    )
+    monkeypatch.setattr(audit_cli, "resolve_audit_genome", lambda spec: genome)
+
+    from topiary import TopiaryPredictor
+
+    class _FailingPredictor(TopiaryPredictor):
+        def __init__(self):
+            pass
+
+        def predict_from_named_sequences(self, sequences):
+            raise RuntimeError("predictor boom")
+
+    monkeypatch.setattr(audit_cli, "build_audit_mhc_predictor", lambda **kwargs: _FailingPredictor())
+    failed_json = tmp_path / "failed_audit.json"
+    rc = audit_cli.run([
+        str(constructs_path),
+        "-o", str(failed_json),
+        "--genome", "93",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*02:01",
+        "--mhc-peptide-lengths", "9",
+    ])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "1 failed" in err
+    assert "WARNING:" in err
+    (restored_failed,) = from_native_json(failed_json.read_text(encoding="utf8"), list)
+    assert restored_failed.mhc_status == "failed"
