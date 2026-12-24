@@ -56,6 +56,7 @@ class RunState:
     dna_annotation: Any = None
     phase_refined_annotation: Any = None
     isovar_candidate_set: Any = None
+    topiary_result: Any = None
     upstream_exports: dict[str, Path] = field(default_factory=dict)
     upstream_stage_status: dict[str, str] = field(default_factory=dict)
 

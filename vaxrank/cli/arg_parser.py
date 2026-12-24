@@ -575,6 +575,16 @@ def add_output_args(arg_parser):
             help="Write the complete pre-selection Varcode DNA effects archive "
                  "(.json) for direct variant inputs (unavailable for imported reports).")
 
+    output_args_group.add_argument(
+        "--output-topiary-tsv",
+        default="",
+        metavar="FILE",
+        help="Path to write the native pre-ranking Topiary prediction table "
+             "(.tsv, .tsv.gz, .csv, or .csv.gz) before Vaxrank filtering, "
+             "scoring, self-proteome checks, admission, and ranking, preserving "
+             "fragment, sample, transcript, ORF, interval, support, and window-scope "
+             "identity. Include {sample_id} for separate RNA samples.")
+
     add_mrna_output_args(mrna_group)
     add_peptide_output_args(peptide_group)
 
@@ -1220,6 +1230,11 @@ def check_args(args):
                 "(--bam or --sample-manifest); RNA phase refinement is unavailable "
                 "in DNA-only mode."
             )
+    if getattr(args, 'output_topiary_tsv', None) and getattr(args, 'input_json_file', None):
+        raise ValueError(
+            "--output-topiary-tsv requires direct or native/external prediction inputs; "
+            "it is unavailable for legacy --input-json-file replays."
+        )
     if getattr(args, 'output_passing_variants_csv', None) and getattr(args, 'input_json_file', None):
         raise ValueError(
             "--output-passing-variants-csv requires direct variant inputs or a saved "

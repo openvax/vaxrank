@@ -510,6 +510,7 @@ _ARG_GROUPS = (
         'output_json_file', 'output_passing_variants_csv',
         'output_isovar_csv', 'output_rna_candidates',
         'output_effects_json', 'output_phase_refined_effects_json',
+        'output_topiary_tsv',
         'output_epitopes',
         'output_patient_id', 'output_reviewed_by',
         'output_final_review', 'pdf_backend', 'log_path',
@@ -2546,6 +2547,11 @@ def _run_parsed_cli(args, args_list):
                     len(alleles), ", ".join(alleles))
         # Emit the same per-(peptide, allele) report for every input producer.
         prepare_output_destinations(args)
+        if getattr(args, 'output_topiary_tsv', None) and state.topiary_result is not None:
+            from ..epitope_logic import write_topiary_result
+            state.upstream_exports['topiary_tsv'] = write_topiary_result(
+                state.topiary_result, args.output_topiary_tsv
+            )
         export_keys = emit_external_neoepitope_report(
             args, report_df, predictions, epitope_config, state=state)
         # Template reports want a dict here, not a Namespace —

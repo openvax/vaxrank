@@ -434,6 +434,7 @@ def attach_direct_nc_orf_candidates(
     merged_config=None,
     hitlist_lookup=None,
     state=None,
+    raw_predictions_out=None,
 ):
     """Adapt and predict bundled Isovar ncORF assessments on a direct VCF/BAM run (#1190).
 
@@ -501,6 +502,9 @@ def attach_direct_nc_orf_candidates(
         annotate=hitlist_lookup,
         source_evidence=nc_orf_dataset.source_evidence,
         allow_empty_predictions=True,
+        raw_predictions_out=raw_predictions_out,
+        window_scope=getattr(args, "vaxrank_window_scope", None) or "isovar_default",
+        context_source="bundled_nc_orf",
     )
     dataset.epitopes = (*dataset.epitopes, *nc_dataset.epitopes)
     dataset.antigens.update(nc_dataset.antigens)
@@ -1096,6 +1100,28 @@ def run_direct_variants(
     effective_fallback = resolve_reference_fallback(ref_fallback_arg, legacy_fallback_arg)
     min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
     min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
+    raw_topiary_frames: list[Any] = []
+    direct_window_scope = getattr(args, "vaxrank_window_scope", None) or (
+        "isovar_default" if has_bam else "dna_fallback_window"
+    )
+    direct_context_source = getattr(args, "vaxrank_context_source", None) or (
+        "isovar_default" if has_bam else "dna_fallback"
+    )
+    direct_sample_name = effective_sample_id or getattr(args, "rna_sample_id", None) or (
+        epitope_dataset.provenance[0].scope.sample_id
+        if epitope_dataset is not None and epitope_dataset.provenance
+        else None
+    )
+    extra_vaxrank_kwargs: dict[str, Any] = {}
+    if _callable_accepts_kwarg(hook_run_vaxrank, "raw_predictions_out"):
+        extra_vaxrank_kwargs["raw_predictions_out"] = raw_topiary_frames
+    if _callable_accepts_kwarg(hook_run_vaxrank, "sample_name") and direct_sample_name:
+        extra_vaxrank_kwargs["sample_name"] = str(direct_sample_name)
+    if _callable_accepts_kwarg(hook_run_vaxrank, "window_scope"):
+        extra_vaxrank_kwargs["window_scope"] = direct_window_scope
+    if _callable_accepts_kwarg(hook_run_vaxrank, "context_source"):
+        extra_vaxrank_kwargs["context_source"] = direct_context_source
+
     vaxrank_results = hook_run_vaxrank(
         isovar_results=isovar_results,
         mhc_predictor=mhc_predictor,
@@ -1115,6 +1141,7 @@ def run_direct_variants(
         **({'patient_background': patient_background} if patient_background is not None else {}),
         **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
         **({'germline_variants': patient_normal} if patient_normal is not None else {}),
+        **extra_vaxrank_kwargs,
     )
 
     run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config, state=state)
@@ -1134,6 +1161,7 @@ def run_direct_variants(
             merged_config=merged_config,
             hitlist_lookup=hitlist_lookup,
             state=state,
+            raw_predictions_out=raw_topiary_frames,
         )
         from .input_coverage import record_direct_coverage
         record_direct_coverage(
@@ -1143,6 +1171,14 @@ def run_direct_variants(
             min_peptide_length=vaccine_config.min_peptide_length,
             preferred_peptide_length=vaccine_config.preferred_peptide_length,
         )
+    from .epitope_logic import build_pre_ranking_topiary_result
+    state.topiary_result = build_pre_ranking_topiary_result(
+        raw_topiary_frames,
+        consumer_mode="direct_rna" if has_bam else "direct_dna_only",
+        sample_name=str(direct_sample_name) if direct_sample_name else None,
+        context_source=direct_context_source,
+        window_scope=direct_window_scope,
+    )
     if capture_native and epitope_dataset is not None:
         from .construct_replay import initialize_construct_replay, capture_direct_sources
         epitope_dataset.result = EpitopeDataset.from_predictions(epitope_dataset.epitopes).result
@@ -1383,6 +1419,12 @@ def prepare_direct_report(
     dataset.epitopes = tuple(replace(e, prediction_id=ids[e.prediction_id]) for e in dataset.epitopes)
     dataset.antigens = {ids.get(key, key): value for key, value in dataset.antigens.items()}
     dataset.mutation_fragments = {ids.get(key, key): value for key, value in dataset.mutation_fragments.items()}
+    direct_topiary_frames = (
+        (state.topiary_result.df,)
+        if state.topiary_result is not None and not state.topiary_result.df.empty
+        else ()
+    )
     return ExternalReport('vcf_bam', provenance.path, report_df=dataset.report_frame(),
                           epitopes=dataset.epitopes, dataset=dataset,
-                          input_provenance=provenance)
+                          input_provenance=provenance,
+                          topiary_frames=direct_topiary_frames)

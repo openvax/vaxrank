@@ -189,6 +189,24 @@ def resolve_reference_fallback(
     return reference_fallback
 
 
+def resolve_fragment_window_scope(
+    protein_fragment: MutantProteinFragment,
+    *,
+    default_window_scope: Optional[str] = None,
+    default_context_source: Optional[str] = None,
+) -> tuple[str, str]:
+    """Classify why *protein_fragment* has its amino-acid context window (#1193)."""
+    seq_source = str(getattr(protein_fragment, "sequence_source", "") or "")
+    if seq_source == "isovar_assembly_with_reference_flank":
+        return "vaccine_design_extended", "reference_flank_extension"
+    if seq_source in ("varcode_translation", "predicted_effect_rna_alt_confirmed"):
+        return "dna_fallback_window", "dna_fallback"
+    return (
+        default_window_scope or "isovar_default",
+        default_context_source or "isovar_default",
+    )
+
+
 def run_vaxrank(
     isovar_results: list[IsovarResult],
     mhc_predictor: Union[BasePredictor, TopiaryPredictor],
@@ -210,6 +228,11 @@ def run_vaxrank(
     annotate=None,
     germline_variants=None,
     phase_resolver=None,
+    *,
+    sample_name: Optional[str] = None,
+    window_scope: Optional[str] = None,
+    context_source: Optional[str] = None,
+    raw_predictions_out=None,
 ):
     """
     Parameters
@@ -303,6 +326,10 @@ def run_vaxrank(
         annotate=annotate,
         germline_variants=germline_variants,
         **({"phase_resolver": phase_resolver} if phase_resolver is not None else {}),
+        **({"sample_name": sample_name} if sample_name is not None else {}),
+        **({"window_scope": window_scope} if window_scope is not None else {}),
+        **({"context_source": context_source} if context_source is not None else {}),
+        **({"raw_predictions_out": raw_predictions_out} if raw_predictions_out is not None else {}),
     )
     ranked_list = ranked_vaccine_peptides(variant_to_vaccine_peptides_dict)
 
@@ -337,6 +364,11 @@ def create_vaccine_peptides_dict(
     annotate=None,
     germline_variants=None,
     phase_resolver=None,
+    *,
+    sample_name: Optional[str] = None,
+    window_scope: Optional[str] = None,
+    context_source: Optional[str] = None,
+    raw_predictions_out=None,
 ):
     """
     Parameters
@@ -432,6 +464,11 @@ def create_vaccine_peptides_dict(
                        if effect_override is not None else {}),
                     **({'co_somatic_variants': co_somatic}
                        if co_somatic else {}),
+                    **({'sample_name': sample_name} if sample_name is not None else {}),
+                    **({'window_scope': window_scope} if window_scope is not None else {}),
+                    **({'context_source': context_source} if context_source is not None else {}),
+                    **({'raw_predictions_out': raw_predictions_out}
+                       if raw_predictions_out is not None else {}),
                 )
 
                 if not vaccine_peptides:
@@ -461,6 +498,11 @@ def create_vaccine_peptides_dict(
                 for long_protein_fragment in fragments:
                     if retained_protein_fragments is not None:
                         retained_protein_fragments.append(long_protein_fragment)
+                    frag_scope, frag_context = resolve_fragment_window_scope(
+                        long_protein_fragment,
+                        default_window_scope=window_scope,
+                        default_context_source=context_source,
+                    )
                     prepared.append((isovar_result, long_protein_fragment))
                     requests.append(
                         EpitopePredictionRequest(
@@ -472,6 +514,9 @@ def create_vaccine_peptides_dict(
                                 else None
                             ),
                             germline_variants=germline_overlay,
+                            sample_name=sample_name,
+                            window_scope=frag_scope,
+                            context_source=frag_context,
                         )
                     )
 
@@ -481,6 +526,7 @@ def create_vaccine_peptides_dict(
                 epitope_config=epitope_config,
                 policy_evaluations=policy_evaluations,
                 annotate=annotate,
+                raw_predictions_out=raw_predictions_out,
             )
             per_variant_peptides: dict = {}
             for (isovar_result, long_protein_fragment), epitopes in progress(
@@ -747,6 +793,7 @@ def build_protein_fragments_for_variant(
                         mutant_amino_acid_start_offset=new_start,
                         mutant_amino_acid_end_offset=new_end,
                         protein_start_offset=new_protein_start,
+                        sequence_source="isovar_assembly_with_reference_flank",
                     )
                     logger.info(
                         "Extended truncated RNA flanks for %s from predicted_effect (min_flank_aa=%d, len=%d)",
@@ -1056,6 +1103,11 @@ def vaccine_peptides_for_variant(
     germline_proteome_overlay=None,
     predicted_effect_override=None,
     co_somatic_variants=(),
+    *,
+    sample_name: Optional[str] = None,
+    window_scope: Optional[str] = None,
+    context_source: Optional[str] = None,
+    raw_predictions_out=None,
 ):
     """
     Parameters
@@ -1118,6 +1170,19 @@ def vaccine_peptides_for_variant(
     )
     per_fragment_peptides = []
     for long_protein_fragment in fragments:
+        frag_scope, frag_context = resolve_fragment_window_scope(
+            long_protein_fragment,
+            default_window_scope=window_scope,
+            default_context_source=context_source,
+        )
+        extra_predict_kwargs = {}
+        if predict_epitopes is _DEFAULT_PREDICT_EPITOPES:
+            extra_predict_kwargs = {
+                "sample_name": sample_name,
+                "window_scope": frag_scope,
+                "context_source": frag_context,
+                "raw_predictions_out": raw_predictions_out,
+            }
         epitopes = predict_epitopes(
             mhc_predictor=mhc_predictor,
             protein_fragment=long_protein_fragment,
@@ -1127,6 +1192,7 @@ def vaccine_peptides_for_variant(
             **({"policy_evaluations": policy_evaluations} if policy_evaluations is not None else {}),
             **({'patient_background': patient_background} if patient_background is not None else {}),
             **({'germline_variants': self_germline} if self_germline is not None else {}),
+            **extra_predict_kwargs,
         )
         if epitope_dataset is not None:
             epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)
