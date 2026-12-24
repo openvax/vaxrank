@@ -486,6 +486,35 @@ class EpitopeDataset:
             'peptide',
             'allele',
         }
+        def _run_rank_candidates(target_frame):
+            try:
+                return rank_candidates(
+                    TopiaryResult(target_frame, metadata=self.result.metadata),
+                    'vaxrank_selection_score', duplicates=policy)
+            except ValueError as exc:
+                if policy != 'error' or 'conflicting scores' not in str(exc).lower():
+                    raise
+                details = []
+                if {'candidate_id', 'candidate_allele', 'source_observation_id', 'vaxrank_selection_score'} <= set(target_frame.columns):
+                    for (cand_id, allele), grp in target_frame.groupby(['candidate_id', 'candidate_allele'], dropna=False):
+                        vals = pd.to_numeric(grp['vaxrank_selection_score'], errors='coerce')
+                        distinct = vals.dropna().unique().tolist()
+                        if len(distinct) > 1 or (len(distinct) == 1 and vals.isna().any()):
+                            obs_ids = grp['source_observation_id'].astype(str).tolist()
+                            score_vals = [None if pd.isna(v) else float(v) for v in vals.tolist()]
+                            details.append(
+                                f"candidate_id={cand_id!r}, allele={allele!r}, "
+                                f"source_observation_ids={obs_ids}, scores={score_vals}"
+                            )
+                            if len(details) >= 5:
+                                break
+                suffix = f" Offending observations: {'; '.join(details)}." if details else ""
+                raise ValueError(
+                    f"Candidate observations have conflicting scores; pass "
+                    f"--duplicate-candidates best or --duplicate-candidates worst "
+                    f"(or duplicates='best'|'worst' in Python).{suffix}"
+                ) from exc
+
         if required_fast_columns <= set(frame.columns):
             # Vectorize unique-(stratum, candidate_id) rows while delegating
             # duplicated candidates to Topiary's rank_candidates so duplicate
@@ -503,9 +532,7 @@ class EpitopeDataset:
             dup_mask = deduped.duplicated(['candidate_mhc_class', 'candidate_id'], keep=False)
             parts = []
             if dup_mask.any():
-                dup_ranked = rank_candidates(
-                    TopiaryResult(deduped.loc[dup_mask].copy(), metadata=self.result.metadata),
-                    'vaxrank_selection_score', duplicates=policy)
+                dup_ranked = _run_rank_candidates(deduped.loc[dup_mask].copy())
                 parts.append(dup_ranked[[
                     'source_observation_id', 'candidate_id', 'candidate_allele',
                     'candidate_observations', 'candidate_score',
@@ -533,9 +560,7 @@ class EpitopeDataset:
                     'candidate_observations', 'candidate_score',
                 ])
         else:
-            ranked = rank_candidates(
-                TopiaryResult(frame, metadata=self.result.metadata),
-                'vaxrank_selection_score', duplicates=policy)
+            ranked = _run_rank_candidates(frame)
         self.selection['duplicates'] = policy
         representatives = []
         selected = set()

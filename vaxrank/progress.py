@@ -36,12 +36,66 @@ def progress(iterable, desc, unit, **kwargs):
     return tqdm(iterable, desc=desc, unit=unit, **kwargs)
 
 
+class TqdmLoggingHandler(logging.StreamHandler):
+    """Console handler that emits via ``tqdm.write`` so active progress bars stay intact."""
+
+    def __init__(self, stream=None, tqdm_class=None):
+        super().__init__(stream=stream)
+        self._tqdm_class = tqdm_class
+
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            tqdm_class = self._tqdm_class
+            if tqdm_class is None:
+                from tqdm import tqdm as tqdm_class
+            tqdm_class.write(msg, file=self.stream)
+            self.flush()
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except Exception:
+            self.handleError(record)
+
+
+def is_console_logging_handler(handler: logging.Handler) -> bool:
+    """Return True when *handler* writes to stdout or stderr (not a file)."""
+    return (
+        isinstance(handler, logging.StreamHandler)
+        and not isinstance(handler, logging.FileHandler)
+        and getattr(handler, "stream", None) in (sys.stdout, sys.stderr)
+    )
+
+
 @contextmanager
 def redirect_logging_for_progress(loggers=None):
-    """Route console log lines through ``tqdm.write`` so progress bars stay intact."""
-    from tqdm.contrib.logging import logging_redirect_tqdm
-    with logging_redirect_tqdm(loggers=loggers):
+    """Route console log lines through ``tqdm.write`` while preserving handler levels (#1178)."""
+    from tqdm import tqdm as std_tqdm
+
+    target_loggers = [logging.root] if loggers is None else list(loggers)
+    original_handlers_list = [logger.handlers for logger in target_loggers]
+    try:
+        for target in target_loggers:
+            if not any(is_console_logging_handler(h) for h in target.handlers):
+                continue
+            new_handlers = []
+            for handler in target.handlers:
+                if is_console_logging_handler(handler):
+                    tqdm_handler = TqdmLoggingHandler(
+                        stream=getattr(handler, "stream", sys.stderr),
+                        tqdm_class=std_tqdm,
+                    )
+                    tqdm_handler.setLevel(handler.level)
+                    tqdm_handler.setFormatter(handler.formatter)
+                    for log_filter in handler.filters:
+                        tqdm_handler.addFilter(log_filter)
+                    new_handlers.append(tqdm_handler)
+                else:
+                    new_handlers.append(handler)
+            target.handlers = new_handlers
         yield
+    finally:
+        for target, original_handlers in zip(target_loggers, original_handlers_list):
+            target.handlers = original_handlers
 
 
 @contextmanager

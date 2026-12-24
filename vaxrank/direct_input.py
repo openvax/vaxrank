@@ -168,7 +168,7 @@ def dna_only_isovar_results(variants, germline_variants=None, phase_resolver=Non
                 read_evidence=read_evidence,
                 predicted_effect=predicted_effect,
                 sorted_protein_sequences=[],
-                filter_values={"rna_support": False},
+                filter_values={"rna_support": False, "dna_only_placeholder": True},
             )
         )
     return results

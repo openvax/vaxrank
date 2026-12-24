@@ -1462,7 +1462,20 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
     duplicate_policy = getattr(args, 'duplicate_candidates', None)
     if duplicate_policy is not None and 'candidate_id' not in dataset.result.df:
         raise ValueError("--duplicate-candidates requires generalized Topiary observations")
-    selected = dataset.select_representatives(duplicate_policy)
+    direct_only = all(r.source_format == 'vcf_bam' for r in reports)
+    effective_duplicate_policy = (
+        duplicate_policy
+        if duplicate_policy is not None
+        else ('best' if direct_only and 'duplicates' not in dataset.selection else None)
+    )
+    selected = dataset.select_representatives(effective_duplicate_policy)
+    passing_path = getattr(args, 'output_passing_variants_csv', None)
+    if passing_path and not (direct or dataset.direct_sources):
+        raise ValueError(
+            "--output-passing-variants-csv requires direct variant inputs or a "
+            "saved native dataset carrying direct_sources; the loaded report(s) "
+            "do not contain direct variant records."
+        )
     run_policy = write_run_policy(
         args, dataset.policy_evaluations, epitope_config, options.vaccine_config, state=state
     )
@@ -1554,8 +1567,7 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
         options.vaccine_config.antigen_allocation if options.vaccine_config else None,
         getattr(args, 'max_sources', None),
         source_evidence=dataset.selection.get('source_evidence'), audit=dataset.selection)
-    passing_path = getattr(args, 'output_passing_variants_csv', None)
-    if (direct or dataset.direct_sources) and passing_path:
+    if passing_path:
         from varcode import Variant, StructuralVariant
         from .native_serialization import from_native_json
         from .vaxrank_results import selected_variant_properties
@@ -1564,7 +1576,15 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
             [from_native_json(source['variant'], (Variant, StructuralVariant)) for source in dataset.direct_sources],
             ranked)
         Path(passing_path).parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(rows).to_csv(passing_path, index=False, float_format='%.6g')
+        if rows:
+            pd.DataFrame(rows).to_csv(passing_path, index=False, float_format='%.6g')
+        else:
+            empty_cols = [
+                'gene_name', 'contig', 'start', 'ref', 'alt',
+                'is_coding_nonsynonymous', 'rna_support',
+                'dna_vaf', 'rna_vaf', 'has_vaccine_peptide',
+            ]
+            pd.DataFrame(columns=empty_cols).to_csv(passing_path, index=False)
     summary = ExternalInputSummary(
         num_somatic_variants=len(observations),
         num_coding_effect_variants=sum(any(e.resolved_protein_context for e in es)
