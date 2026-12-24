@@ -479,6 +479,7 @@ def nc_orf_antigens_from_isovar_results(
     from .antigen_input import AntigenDataset
 
     resolved_scope = scope or InputScope()
+    combined_scope = resolved_scope
     combined = AntigenDataset({}, scope=resolved_scope)
     for isovar_result in isovar_results:
         nc_orf_result = getattr(isovar_result, 'nc_orf_result', None)
@@ -515,9 +516,14 @@ def nc_orf_antigens_from_isovar_results(
             )
         else:
             continue
+        combined_scope = combine_scopes(combined_scope, dataset.scope, 'Isovar ncORF results')
         for name, antigen in dataset.antigens.items():
             if name in combined.antigens and combined.antigens[name] != antigen:
                 raise ValueError('Isovar ncORF results produced conflicting candidate identities')
             combined.antigens[name] = antigen
         combined.source_evidence.update(dataset.source_evidence)
-    return combined
+    return AntigenDataset(
+        combined.antigens,
+        scope=combined_scope,
+        source_evidence=combined.source_evidence,
+    )
