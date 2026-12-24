@@ -229,7 +229,8 @@ def test_complete_unknown_partial_and_cropped_fusions_at_assembly_boundary():
     assert tab_cropped.source_protein_sha256 == ""
     assert source_protein_record(tab_cropped) == {"completeness": "partial"}
 
-    # Arriba unknown-flank '?' marks sequence partial even without padding crop
+    # Arriba unknown-flank '?' marks sequence partial even without padding crop,
+    # trimming terminal unknown flanks while shifting offsets cleanly.
     arriba_partial_row = {
         "gene1": "EIF3K",
         "gene2": "CYP39A1",
@@ -237,8 +238,21 @@ def test_complete_unknown_partial_and_cropped_fusions_at_assembly_boundary():
         "supporting_reads": 12,
     }
     arriba_partial = next(iter(antigens_from_fusions([arriba_partial_row]).antigens.values()))
+    assert arriba_partial.amino_acids == "ACDEFGHIKLMNPQRSTVWYACDEFGHIK"
+    assert arriba_partial.source_protein_offset == 1
+    assert arriba_partial.targetable_mask.intervals[0].start == 14
+    assert arriba_partial.targetable_mask.intervals[0].end == 14
     assert arriba_partial.source_protein_completeness == SOURCE_PROTEIN_PARTIAL
     assert arriba_partial.source_protein_length is None
+
+    # Internal unknown codon '?' must not be silently deleted; fails loudly
+    with pytest.raises(ValueError, match="non-canonical amino acids: X"):
+        antigens_from_fusions([{
+            "gene1": "EIF3K",
+            "gene2": "CYP39A1",
+            "peptide_sequence": "ACDE?GHIKLMNPQ|RSTVWYACDEFGHIK",
+            "supporting_reads": 12,
+        }])
 
     # Assembly grouping merges the two windows of the same complete protein,
     # but never merges partial or unassessed origins into one protein group.
@@ -478,32 +492,45 @@ def test_fusion_preserves_both_partner_genes_and_transcripts_across_roundtrip(tm
 
 
 def test_generic_sequence_without_junction_cannot_acquire_junction_attestation():
-    """Unlocalized generic fusion rows are held out; valid localized supported rows admit (#1189)."""
-    # Bare generic sequence: no junction marker, no position, no read support, no sample
-    bare_ds = antigens_from_fusions([
-        {"gene1": "A", "gene2": "B", "peptide_sequence": "KLAEMLGDLSAGLKTRVFL"}
-    ])
-    bare_ag = next(iter(bare_ds.antigens.values()))
-    assert bare_ag.tumor_specificity.status == ATTESTATION_HELD_OUT
-    assert not bare_ag.tumor_specificity.admits_construct
-    assert bare_ag.tumor_specificity.requires_review is True
-    assert bare_ag.tumor_specificity.patient_specific is False
-    assert bare_ag.tumor_specificity.evidence_kind != "rna_fusion_junction"
-    assert "missing_fusion_junction_localization" in bare_ag.tumor_specificity.rationale_code
-    assert all(r.passed is not True for r in bare_ag.tumor_specificity.evidence_records)
+    """Unlocalized fusion inputs fail closed or stay held out; supported junctions admit (#1189)."""
+    # Bare generic sequence: no junction marker, no position, no read support, no sample.
+    # Topiary>=6.30 fails closed before any fragment can acquire junction attestation.
+    with pytest.raises(ValueError, match="junction marker or position"):
+        antigens_from_fusions([
+            {"gene1": "A", "gene2": "B", "peptide_sequence": "KLAEMLGDLSAGLKTRVFL"}
+        ])
 
-    # Read count alone without junction localization still cannot be admitted
-    unlocalized_supported_ds = antigens_from_fusions([
-        {
-            "gene1": "A",
-            "gene2": "B",
-            "peptide_sequence": "KLAEMLGDLSAGLKTRVFL",
-            "supporting_reads": 25,
-        }
-    ])
-    unloc_ag = next(iter(unlocalized_supported_ds.antigens.values()))
+    # Read count alone without junction localization is likewise rejected
+    with pytest.raises(ValueError, match="junction marker or position"):
+        antigens_from_fusions([
+            {
+                "gene1": "A",
+                "gene2": "B",
+                "peptide_sequence": "KLAEMLGDLSAGLKTRVFL",
+                "supporting_reads": 25,
+            }
+        ])
+
+    # An unlocalized Isovar fusion spanning the full sequence without junction
+    # coordinates enters Vaxrank but cannot acquire affirmative junction attestation
+    unloc_iso_ds = antigens_from_fusions(
+        _isovar_fusion_set(
+            _isovar_fusion_candidate(
+                amino_acids="KLAEMLGDLSAGLKTRVFL",
+                target_intervals=((0, 19),),
+                reads=25,
+                fragments=12,
+                origin={"fusion_id": "A--B"},
+            ),
+            sample_id="S",
+        )
+    )
+    unloc_ag = next(iter(unloc_iso_ds.antigens.values()))
     assert unloc_ag.tumor_specificity.status == ATTESTATION_HELD_OUT
     assert not unloc_ag.tumor_specificity.admits_construct
+    assert unloc_ag.tumor_specificity.requires_review is True
+    assert unloc_ag.tumor_specificity.patient_specific is False
+    assert unloc_ag.tumor_specificity.evidence_kind != "rna_fusion_junction"
     assert "missing_fusion_junction_localization" in unloc_ag.tumor_specificity.rationale_code
     assert all(r.passed is False for r in unloc_ag.tumor_specificity.evidence_records)
 
@@ -545,7 +572,7 @@ def test_generic_sequence_without_junction_cannot_acquire_junction_attestation()
 
 
 def test_isovar_fusion_enforces_min_supporting_reads_and_preserves_disjoint_intervals():
-    """Isovar fusion inputs honor min_supporting_reads and retain disjoint target intervals."""
+    """Isovar fusion inputs honor min_supporting_reads (preferring fragments) and disjoint intervals."""
     cand_set = _isovar_fusion_set(
         _isovar_fusion_candidate(
             amino_acids="KLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",  # 40 aa
@@ -555,12 +582,12 @@ def test_isovar_fusion_enforces_min_supporting_reads_and_preserves_disjoint_inte
         ),
         sample_id="S",
     )
-    # Threshold above observed reads filters out the candidate (topiary#797 parity)
-    filtered = antigens_from_fusions(cand_set, min_supporting_reads=50)
-    assert len(filtered.antigens) == 0
+    # Threshold above measured fragment support (1 < 2 and 1 < 50) filters out the candidate
+    assert len(antigens_from_fusions(cand_set, min_supporting_reads=50).antigens) == 0
+    assert len(antigens_from_fusions(cand_set, min_supporting_reads=2).antigens) == 0
 
-    # Threshold at or below observed reads retains both disjoint intervals cleanly
-    kept = antigens_from_fusions(cand_set, min_supporting_reads=2)
+    # Threshold at measured fragment support retains both disjoint intervals cleanly
+    kept = antigens_from_fusions(cand_set, min_supporting_reads=1)
     ag = next(iter(kept.antigens.values()))
     assert [(iv.start, iv.end) for iv in ag.targetable_mask.intervals] == [
         (10, 10),
@@ -569,6 +596,19 @@ def test_isovar_fusion_enforces_min_supporting_reads_and_preserves_disjoint_inte
     assert ag.interval_is_targetable(6, 14)
     assert not ag.interval_is_targetable(15, 25)
     assert ag.interval_is_targetable(31, 39)
+
+    # Reads-only Isovar fusion falls back to read count cleanly
+    reads_only_set = _isovar_fusion_set(
+        _isovar_fusion_candidate(
+            amino_acids="KLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",
+            target_intervals=((10, 10), (35, 36)),
+            reads=2,
+            fragments=None,
+        ),
+        sample_id="S",
+    )
+    assert len(antigens_from_fusions(reads_only_set, min_supporting_reads=2).antigens) == 1
+    assert len(antigens_from_fusions(reads_only_set, min_supporting_reads=3).antigens) == 0
 
 
 # ---------------------------------------------------------------------------

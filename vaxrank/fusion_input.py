@@ -49,11 +49,6 @@ from .vaccine_antigen import (
 )
 
 _NULL_TOKENS = frozenset({"", ".", "na", "nan", "none", "null", "-"})
-_GENERIC_FRAGMENT_COLUMNS = (
-    "spanning_fragments",
-    "junction_fragments",
-    "n_rna_alt_fragments",
-)
 _GENERIC_SEQUENCE_COLUMNS = (
     "peptide_sequence",
     "protein_sequence",
@@ -122,17 +117,6 @@ def _clean_text_sequence(values: Any) -> list[str]:
         if cleaned:
             result.append(cleaned)
     return result
-
-
-def _clean_nonnegative_int(value: Any) -> int | None:
-    text = _clean_text(value)
-    if not text:
-        return None
-    try:
-        parsed = int(float(text))
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed >= 0 else None
 
 
 def _default_sample_id_from_path(path: str | Path) -> str:
@@ -294,12 +278,9 @@ def _tabular_row_hints(
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Inspect raw tabular fusion rows for provenance Topiary does not carry.
 
-    Captures Arriba unknown-flank ``?`` markers, explicit row completeness flags,
-    and whether a generic row explicitly supplied a fragment count column (so
-    reads-only rows do not fabricate a separate fragment measurement).
+    Captures Arriba unknown-flank ``?`` markers and explicit row completeness
+    flags keyed by ``(fusion_name, cleaned_sequence)``.
     """
-    from topiary.io_fusion import parse_junction_protein
-
     rows: Sequence[Mapping[Any, Any]]
     if isinstance(source, (str, Path)):
         rows = _read_tabular_rows(Path(source))
@@ -317,11 +298,6 @@ def _tabular_row_hints(
             raw_seq = _clean_text(lower.get("peptide_sequence"))
             g1 = _clean_text(lower.get("gene1"))
             g2 = _clean_text(lower.get("gene2"))
-            has_explicit_fragments = (
-                _clean_nonnegative_int(lower.get("discordant_mates")) is not None
-                or _clean_nonnegative_int(lower.get("split_reads1")) is not None
-                or _clean_nonnegative_int(lower.get("split_reads2")) is not None
-            )
         elif resolved_format == "star_fusion":
             raw_seq = _clean_text(lower.get("fusion_transl"))
             fn = _clean_text(lower.get("fusionname"))
@@ -332,10 +308,6 @@ def _tabular_row_hints(
                 lg = lg or _clean_text(p1)
                 rg = rg or _clean_text(p2)
             g1, g2 = lg, rg
-            has_explicit_fragments = (
-                _clean_nonnegative_int(lower.get("spanningfragcount")) is not None
-                or _clean_nonnegative_int(lower.get("junctionreadcount")) is not None
-            )
         else:
             raw_seq = ""
             for col in _GENERIC_SEQUENCE_COLUMNS:
@@ -357,17 +329,16 @@ def _tabular_row_hints(
                 p1, p2 = fn.split("--", 1)
                 g1 = g1 or _clean_text(p1)
                 g2 = g2 or _clean_text(p2)
-            has_explicit_fragments = any(
-                _clean_nonnegative_int(lower.get(col)) is not None
-                for col in _GENERIC_FRAGMENT_COLUMNS
-            )
 
         if not raw_seq:
             continue
-        parsed = parse_junction_protein(raw_seq)
-        if parsed is None:
+        norm_seq = raw_seq.replace("^", "|") if resolved_format == "star_fusion" else raw_seq
+        translated, stop, _ = norm_seq.partition("*")
+        if not translated or (stop and "|" in norm_seq and "|" not in translated):
             continue
-        cleaned_seq = parsed[0]
+        cleaned_seq = translated.replace("?", "X").replace("|", "").upper()
+        if not cleaned_seq:
+            continue
         fusion_name = f"{g1}--{g2}" if g1 and g2 else (g1 or g2 or "fusion")
         explicit_comp = _clean_text(
             lower.get("source_protein_completeness") or lower.get("completeness")
@@ -382,26 +353,9 @@ def _tabular_row_hints(
             completeness = SOURCE_PROTEIN_UNASSESSED
         hints.setdefault(
             (fusion_name, cleaned_seq),
-            {
-                "completeness": completeness,
-                "has_explicit_fragments": has_explicit_fragments,
-            },
+            {"completeness": completeness},
         )
     return hints
-
-
-def _window_bounds(
-    sequence_length: int,
-    intervals: tuple[AminoAcidInterval, ...],
-    padding: int,
-) -> tuple[int, int]:
-    if padding < 0:
-        raise ValueError(f"padding_around_junction must be non-negative; got {padding}.")
-    t_start = min(iv.start for iv in intervals)
-    t_end = max(iv.end for iv in intervals)
-    w_start = max(0, t_start - padding)
-    w_end = min(sequence_length, t_end + padding)
-    return w_start, w_end
 
 
 def _resolve_protein_completeness(
@@ -1132,14 +1086,12 @@ def _antigens_from_fusions_impl(
             source_label,
         )
 
-    # For tabular inputs, inspect raw rows and uncropped sequences so cropped
-    # inputs retain their true window offsets and reads-only generic rows do not
-    # emit fabricated fragment counts.
+    # Inspect tabular row metadata (Arriba '?' unknown-flank markers, explicit
+    # completeness columns) and, when Topiary cropped fragments via
+    # window_around_targets, recover uncropped sequences by source_fragment_id
+    # so complete cropped source proteins preserve their true full-protein
+    # identity and window offsets.
     row_hints: dict[tuple[str, str], dict[str, Any]] = {}
-    uncropped_lookup: dict[
-        tuple[str, str, tuple[tuple[int, int], ...]],
-        tuple[str, int, bool, tuple[AminoAcidInterval, ...]],
-    ] = {}
     if not is_isovar:
         effective_tabular_format = resolved_format
         if effective_tabular_format == "fusion":
@@ -1162,42 +1114,26 @@ def _antigens_from_fusions_impl(
             source_for_topiary,
             resolved_format=effective_tabular_format,
         )
-        if padding_around_junction is not None:
-            uncropped_fragments = fragments_from_fusions(
-                source_for_topiary,
-                format=detected_format,
-                sample_name=explicit_sample,
-                min_supporting_reads=min_supporting_reads,
-                padding_around_junction=None,
-                min_confidence=min_confidence,
-                include_frameshifts=include_frameshifts,
-                gene_expression=gene_expression,
-            )
-            for ufrag in uncropped_fragments:
-                u_intervals = tuple(
-                    AminoAcidInterval(int(start), int(end))
-                    for start, end in (ufrag.target_intervals or ())
-                )
-                if not u_intervals:
-                    continue
-                u_seq = str(ufrag.sequence)
-                w_start, w_end = _window_bounds(
-                    len(u_seq), u_intervals, padding_around_junction
-                )
-                cropped_seq = u_seq[w_start:w_end]
-                shifted = tuple(
-                    (iv.start - w_start, iv.end - w_start) for iv in u_intervals
-                )
-                lookup_key = (ufrag.gene or "", cropped_seq, shifted)
-                uncropped_lookup.setdefault(
-                    lookup_key,
-                    (
-                        u_seq,
-                        w_start,
-                        w_start > 0 or w_end < len(u_seq),
-                        u_intervals,
-                    ),
-                )
+
+    uncropped_by_id: dict[str, Any] = {}
+    has_cropped_fragments = any(
+        "source_fragment_id" in (getattr(f, "annotations", None) or {})
+        for f in fragments
+    )
+    if padding_around_junction is not None and has_cropped_fragments:
+        uncropped_fragments = fragments_from_fusions(
+            source_for_topiary,
+            format=detected_format,
+            sample_name=explicit_sample,
+            min_supporting_reads=min_supporting_reads,
+            padding_around_junction=None,
+            min_confidence=min_confidence,
+            include_frameshifts=include_frameshifts,
+            gene_expression=gene_expression,
+        )
+        uncropped_by_id = {
+            str(ufrag.fragment_id): ufrag for ufrag in uncropped_fragments
+        }
 
     if isinstance(source, (str, Path)) and Path(source).is_file():
         evidence_id = f"fusions:{resolved_format}:{file_sha256(source)}"
@@ -1226,35 +1162,56 @@ def _antigens_from_fusions_impl(
         )
         amino_acids = str(fragment.sequence)
         intervals = raw_intervals
-        full_sequence = amino_acids
-        window_offset = 0
-        is_cropped = False
-        uncropped_intervals = raw_intervals
         junction_pos = annotations.get("fusion_junction_position")
 
-        if frag_is_isovar and padding_around_junction is not None:
-            w_start, w_end = _window_bounds(
-                len(full_sequence), raw_intervals, padding_around_junction
+        source_frag_id = _clean_text(annotations.get("source_fragment_id"))
+        raw_offset = annotations.get("source_sequence_offset")
+        window_offset = int(raw_offset) if raw_offset is not None else 0
+        raw_source_len = annotations.get("source_sequence_length")
+        is_cropped = bool(
+            source_frag_id
+            or window_offset > 0
+            or (
+                raw_source_len is not None
+                and int(raw_source_len) > len(amino_acids)
             )
-            amino_acids = full_sequence[w_start:w_end]
-            intervals = tuple(
-                AminoAcidInterval(iv.start - w_start, iv.end - w_start)
+        )
+        ufrag = uncropped_by_id.get(source_frag_id) if source_frag_id else None
+        if ufrag is not None:
+            full_sequence = str(ufrag.sequence)
+            uncropped_intervals = tuple(
+                AminoAcidInterval(int(start), int(end))
+                for start, end in (ufrag.target_intervals or ())
+            ) or tuple(
+                AminoAcidInterval(iv.start + window_offset, iv.end + window_offset)
                 for iv in raw_intervals
             )
-            window_offset = w_start
-            is_cropped = w_start > 0 or w_end < len(full_sequence)
-            if junction_pos is not None:
-                junction_pos = int(junction_pos) - w_start
-        elif not frag_is_isovar and padding_around_junction is not None:
-            lookup_key = (
-                fragment.gene or "",
-                amino_acids,
-                tuple((iv.start, iv.end) for iv in raw_intervals),
+        else:
+            full_sequence = amino_acids
+            uncropped_intervals = tuple(
+                AminoAcidInterval(iv.start + window_offset, iv.end + window_offset)
+                for iv in raw_intervals
             )
-            matched = uncropped_lookup.get(lookup_key)
-            if matched is not None:
-                full_sequence, window_offset, is_cropped, uncropped_intervals = matched
-            else:
+
+        # Trim terminal unknown-flank 'X' residues (e.g. Arriba leading/trailing '?'
+        # mapped to 'X' by Topiary) while shifting coordinates and marking partial.
+        # Internal 'X' or other non-canonical residues continue to fail loudly.
+        lead_x = len(amino_acids) - len(amino_acids.lstrip("X"))
+        trail_x = len(amino_acids) - len(amino_acids.rstrip("X"))
+        if lead_x or trail_x:
+            trim_end = len(amino_acids) - trail_x
+            if (
+                trim_end > lead_x
+                and all(lead_x <= iv.start and iv.end <= trim_end for iv in intervals)
+            ):
+                amino_acids = amino_acids[lead_x:trim_end]
+                intervals = tuple(
+                    AminoAcidInterval(iv.start - lead_x, iv.end - lead_x)
+                    for iv in intervals
+                )
+                window_offset += lead_x
+                if junction_pos is not None:
+                    junction_pos = int(junction_pos) - lead_x
                 is_cropped = True
 
         hint = row_hints.get((fragment.gene or "", full_sequence))
@@ -1275,24 +1232,6 @@ def _antigens_from_fusions_impl(
         )
         reads = int(raw_reads) if raw_reads is not None else None
         frags = int(raw_frags) if raw_frags is not None else None
-        if (
-            not frag_is_isovar
-            and hint is not None
-            and not hint["has_explicit_fragments"]
-            and reads is not None
-            and frags == reads
-        ):
-            # Topiary defaults generic spanning_fragments to junction_reads; keep
-            # reads-only generic rows strictly typed as supporting_reads.
-            frags = None
-
-        if frag_is_isovar and min_supporting_reads is not None:
-            # Enforce min_supporting_reads consistently on Isovar fusion inputs
-            # even when upstream fragments_from_fusions delegates without filtering
-            # (openvax/topiary#797).
-            observed_support = reads if reads is not None else frags
-            if observed_support is None or observed_support < min_supporting_reads:
-                continue
 
         has_localized_junction = _has_localized_fusion_junction(
             fragment,
