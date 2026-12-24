@@ -30,7 +30,7 @@ def test_prediction_replay_ignores_only_empty_model_fields_in_design_digest(tmp_
 
     args = SimpleNamespace(output_dir=str(tmp_path))
     dataset = EpitopeDataset.from_predictions((), config=EpitopeConfig())
-    initialize_construct_replay(args, dataset, VaccineConfig())
+    state = initialize_construct_replay(args, dataset, VaccineConfig())
     base = Prediction(kind="pMHC_affinity", peptide="SIINFEKL", score=0.5, allele="H2-Kb",
                       peptide_input=PeptideInput("SIINFEKL") if with_input else None)
     original = to_native_repr(base)
@@ -38,10 +38,10 @@ def test_prediction_replay_ignores_only_empty_model_fields_in_design_digest(tmp_
                     weights_sha256="a" * 64)
     legacy = {k: v for k, v in original.items() if k not in identity}
     assert original == {**legacy, **dict.fromkeys(identity, "")}
-    assert design_digest(args, base) == canonical_digest(legacy)
+    assert design_digest(args, base, state=state) == canonical_digest(legacy)
     for key, value in identity.items():
         measured = replace(base, **{key: value})
-        assert design_digest(args, measured) == canonical_digest({**legacy, key: value})
+        assert design_digest(args, measured, state=state) == canonical_digest({**legacy, key: value})
         assert from_native_json(to_native_json(measured), Prediction) == measured
 
 

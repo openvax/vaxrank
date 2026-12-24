@@ -201,7 +201,7 @@ def _window_decision(window, source, report, policy):
                 tier=tier, eligible=tier < 3, reason=reason, assessments=findings)
 
 
-def apply_longitudinal_policy(ranked, observations, policy, args):
+def apply_longitudinal_policy(ranked, observations, policy, args, *, state=None):
     report = observations or {"summary": {}, "observations": []}
     raw = report["observations"]
     if policy.min_power:
@@ -229,9 +229,14 @@ def apply_longitudinal_policy(ranked, observations, policy, args):
     for rank, (_, _, decision, _, _) in enumerate(accepted, 1):
         decision["selected_rank"] = rank
     audit = dict(policy=asdict(policy), observations_sha256=canonical_digest(raw), decisions=decisions)
-    if getattr(args, "_design_dataset", None) is not None:
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, "_design_dataset", None)
+    )
+    if dataset is not None:
         from .construct_replay import design_digest
         audit["candidates_sha256"] = design_digest(args, [
             (src, [(w.antigen, tuple(w.epitopes), w.mutant_protein_fragment, w.combined_score) for w in windows])
-            for src, windows in ranked])
+            for src, windows in ranked], state=state)
     return [(source, windows) for _, _, _, source, windows in accepted], audit

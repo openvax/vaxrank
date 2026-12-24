@@ -1269,15 +1269,20 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
     return updated, frame, scored
 
 
-def load_unified_external(args, epitope_config, options, genome):
-    """Connect unified predictions to the existing vaccine/report dispatch."""
+def load_unified_run(args, epitope_config, options, genome, *, state=None, direct_runner=None):
+    """Connect unified predictions to vaccine/report dispatch with explicit RunState."""
     from .epitope_dsl import epitopes_for_ranking
     from .external_input import (
         ExternalInputSummary, lens_ranking_result, pvacseq_ranking_result,
         patient_info_from_external,
     )
+    from .modalities import resolve_vaccine_types
     from .ranking import rank_constructs
     from .epitope_dataset import dataset_ranking_result
+    from .run_state import RankedRun, RunState
+
+    if state is None:
+        state = RunState()
     genome = resolve_input_genome(genome)
     raw_policy = getattr(args, 'external_policy', None)
     if raw_policy is None:
@@ -1321,11 +1326,13 @@ def load_unified_external(args, epitope_config, options, genome):
             antigen_alleles = normalize_alleles(mhc_alleles_from_args(args), 'Antigen prediction')
 
         def antigen_predictor_factory(scope):
-            args._candidate_prediction_mode = 'sequence inference'
+            state.candidate_prediction_mode = 'sequence inference'
             args.mhc_alleles = ','.join(scope.mhc_alleles)
             args.mhc_alleles_file = None  # Genotype already read and reconciled.
             from .prediction_policy import configured_prediction_models
-            return TopiaryPredictor(models=configured_prediction_models(args, scope.mhc_alleles))
+            return TopiaryPredictor(
+                models=configured_prediction_models(args, scope.mhc_alleles, state=state)
+            )
     if direct and mode == 'fresh':
         raise ValueError('Direct/table composition requires --external-policy keep or augment')
     if mode in ('fresh', 'additive'):
@@ -1334,9 +1341,9 @@ def load_unified_external(args, epitope_config, options, genome):
             raise ValueError("Rescore/augment external predictions require --mhc-predictor")
         alleles = sorted({normalize_hla_allele(a) for a in mhc_alleles_from_args(args)})
         def model_factory():
-            args._candidate_prediction_mode = mode
+            state.candidate_prediction_mode = mode
             from .prediction_policy import configured_prediction_models
-            return configured_prediction_models(args, alleles)
+            return configured_prediction_models(args, alleles, state=state)
     elif not direct and not cta and not antigens and getattr(args, 'mhc_predictor', None):
         raise ValueError(
             "--mhc-predictor was given, but this input reuses the predictions already in its tables. "
@@ -1383,17 +1390,17 @@ def load_unified_external(args, epitope_config, options, genome):
     if saved_configs:
         # Compare effective merged settings: an explicit current YAML can
         # reconcile different source defaults, but input order cannot choose.
-        resolved = [load_vaxrank_config(args, base_config=cfg) for cfg in saved_configs]
+        resolved = [load_vaxrank_config(args, base_config=cfg, state=state) for cfg in saved_configs]
         from .construct_replay import resolved_saved_design
-        identities = [resolved_saved_design(args, cfg, dataset)
+        identities = [resolved_saved_design(args, cfg, dataset, state=state)
                       for (dataset, _), cfg in zip(saved_designs, resolved)]
         if len(set(identities)) != 1:
             raise ValueError('Saved inputs use different construct configurations; '
                              'supply explicit vaccine configuration overrides')
-        args._saved_construct_config = saved_configs[0]
+        state.saved_construct_config = saved_configs[0]
         from .construct_replay import saved_modalities
-        args._inherited_modality_config = saved_modalities(saved_designs[0][0])
-        args._inherited_source_limit = saved_designs[0][0].selection.get(
+        state.inherited_modality_config = saved_modalities(saved_designs[0][0])
+        state.inherited_source_limit = saved_designs[0][0].selection.get(
             'run_configuration', {}).get('effective_design', {}).get('max_ranked_sources')
         saved_types = saved_designs[0][0].selection.get('run_configuration', {}).get(
             'effective_design', {}).get('vaccine_types')
@@ -1401,9 +1408,8 @@ def load_unified_external(args, epitope_config, options, genome):
             args.vaccine_type = saved_types
         from .cli.vaccine_config_args import vaccine_config_from_args, manufacturability_config_from_args
         from .external_input import ExternalConstructOptions
-        cli_args = getattr(args, '_external_vaccine_args', args)
+        cli_args = state.external_vaccine_overrides if state.external_vaccine_overrides is not None else args
         vaccine = vaccine_config_from_args(cli_args, merged_config=resolved[0])
-        from .cli.entry_point import resolve_vaccine_types
         manufacturability = (manufacturability_config_from_args(cli_args, merged_config=resolved[0])
                              if 'peptide' in resolve_vaccine_types(args) else None)
         options = ExternalConstructOptions.from_configs(
@@ -1426,7 +1432,13 @@ def load_unified_external(args, epitope_config, options, genome):
     if direct:
         from .direct_input import prepare_direct_report
         loaded_reports.insert(0, prepare_direct_report(
-            args, loaded_reports, epitope_config, prepared_input=prepared_direct))
+            args,
+            loaded_reports,
+            epitope_config,
+            prepared_input=prepared_direct,
+            state=state,
+            direct_runner=direct_runner,
+        ))
     reports, frame, predictions = prepare_reports(
         [], epitope_config, mode=mode, prepared_reports=loaded_reports,
         model_factory=model_factory, alleles=alleles,
@@ -1439,17 +1451,21 @@ def load_unified_external(args, epitope_config, options, genome):
         frame.attrs['cta_predictor'] = loaded_reports[0].report_df.attrs['cta_predictor']
     epitope_config = frame.attrs['epitope_dataset'].config
     dataset = frame.attrs['epitope_dataset']
-    args._recorded_prediction_configuration = dataset.selection.get(
+    state.recorded_prediction_configuration = dataset.selection.get(
         'run_configuration', {}).get('effective_predictions', {})
-    args._input_species_scope = scope_dict(_validate_report_scopes(reports, genome=genome))
+    state.input_species_scope = scope_dict(_validate_report_scopes(reports, genome=genome))
     from .construct_replay import initialize_construct_replay
-    initialize_construct_replay(args, dataset, options.vaccine_config, options.manufacturability_config)
+    initialize_construct_replay(
+        args, dataset, options.vaccine_config, options.manufacturability_config, state=state
+    )
     from .selection_policy import write_run_policy
     duplicate_policy = getattr(args, 'duplicate_candidates', None)
     if duplicate_policy is not None and 'candidate_id' not in dataset.result.df:
         raise ValueError("--duplicate-candidates requires generalized Topiary observations")
     selected = dataset.select_representatives(duplicate_policy)
-    run_policy = write_run_policy(args, dataset.policy_evaluations, epitope_config, options.vaccine_config)
+    run_policy = write_run_policy(
+        args, dataset.policy_evaluations, epitope_config, options.vaccine_config, state=state
+    )
     if run_policy is not None:
         dataset.selection['run_configuration'] = run_policy
     generalized_ids = (set(dataset.scoring_frame().loc[
@@ -1611,8 +1627,7 @@ def load_unified_external(args, epitope_config, options, genome):
     lens_mhc_bundle = None
     mhc_expr_policy = None
     if getattr(args, 'config', None) or getattr(args, 'policy_bundle', None):
-        from .cli.entry_point import load_vaxrank_config
-        mhc_expr_policy = load_vaxrank_config(args).get('mhc_expression')
+        mhc_expr_policy = load_vaxrank_config(args, state=state).get('mhc_expression')
     for report in reports:
         if report.source_format != 'lens':
             continue
@@ -1633,8 +1648,31 @@ def load_unified_external(args, epitope_config, options, genome):
         )
         lens_mhc_bundle = merge_mhc_allele_status_bundles(lens_mhc_bundle, extracted)
     if lens_mhc_bundle is not None and not lens_mhc_bundle.is_empty():
-        args._detected_dna_mhc_apm_bundle = merge_mhc_allele_status_bundles(
-            getattr(args, '_detected_dna_mhc_apm_bundle', None),
+        state.detected_dna_mhc_apm_bundle = merge_mhc_allele_status_bundles(
+            state.detected_dna_mhc_apm_bundle,
             lens_mhc_bundle,
         )
-    return ranked, frame, predictions, patient, dna_vaf
+    return RankedRun(
+        ranked=ranked,
+        dataset=dataset,
+        patient_info=patient,
+        report_df=frame,
+        predictions=predictions,
+        dna_vaf_by_variant=dna_vaf,
+        epitope_config=epitope_config,
+        vaccine_config=options.vaccine_config,
+        manufacturability_config=options.manufacturability_config,
+        state=state,
+    )
+
+
+def load_unified_external(args, epitope_config, options, genome, *, state=None, direct_runner=None):
+    """Legacy 5-tuple wrapper over :func:`load_unified_run`."""
+    return load_unified_run(
+        args,
+        epitope_config,
+        options,
+        genome,
+        state=state,
+        direct_runner=direct_runner,
+    ).as_legacy_tuple()

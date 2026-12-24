@@ -175,14 +175,24 @@ def _context_scope(context):
                       annotation=f'{context.annotation_name}:{context.annotation_version}')
 
 
-def validate_prediction_species(args, references, alleles, location):
+def validate_prediction_species(args, references, alleles, location, *, state=None):
     """Check live candidate/junction queries before acquiring a model."""
-    scope = combine_scopes(scope_from_mapping(getattr(args, '_input_species_scope', {}), location),
+    recorded_scope = (
+        state.input_species_scope
+        if state is not None and state.input_species_scope
+        else getattr(args, '_input_species_scope', {})
+    )
+    scope = combine_scopes(scope_from_mapping(recorded_scope, location),
                            species_scope_from_args(args), location)
     context = load_reference_context(getattr(args, 'reference_context', None))
     if context is not None:
         scope = combine_scopes(scope, _context_scope(context), location)
-    host_reference = getattr(getattr(args, '_design_dataset', None), 'host_reference', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
+    host_reference = getattr(dataset, 'host_reference', None)
     if host_reference is not None:
         scope = host_reference.validate(scope, location=location)
     references = [reference for reference in references if reference is not None]
@@ -521,12 +531,21 @@ def resolve_host_scope(scope, reference=None, *, location='Host reference'):
     return combine_scopes(scope, InputScope(host_taxon_id=taxon), location, SPECIES_FIELDS)
 
 
-def host_scope_from_args(args, references=(), *, location='Host reference'):
+def host_scope_from_args(args, references=(), *, location='Host reference', state=None):
     """Reconcile current and retained host evidence for downstream defaults."""
+    recorded_scope = (
+        state.input_species_scope
+        if state is not None and state.input_species_scope
+        else getattr(args, '_input_species_scope', {})
+    )
     scope = combine_scopes(
-        scope_from_mapping(getattr(args, '_input_species_scope', {}), location),
+        scope_from_mapping(recorded_scope, location),
         species_scope_from_args(args), location)
-    dataset = getattr(args, '_design_dataset', None)
+    dataset = (
+        state.dataset
+        if state is not None and state.dataset is not None
+        else getattr(args, '_design_dataset', None)
+    )
     context = reference_context_from_provenance(
         getattr(dataset, 'provenance', ()), getattr(args, 'reference_context', None))
     host = getattr(dataset, 'host_reference', None)
@@ -541,11 +560,11 @@ def host_scope_from_args(args, references=(), *, location='Host reference'):
     return scope
 
 
-def validate_processing_host(args, references=()):
+def validate_processing_host(args, references=(), *, state=None):
     """The experimental human training subset needs a known human host."""
     if (getattr(args, 'processing_aware_annotation', True)
             and getattr(args, 'pepsickle_human_only', False)
-            and host_scope_from_args(args, references).host_taxon_id != 9606):
+            and host_scope_from_args(args, references, state=state).host_taxon_id != 9606):
         raise ValueError('--pepsickle-human-only requires a resolved human host; '
                          'the default mammalian model also supports human runs')
 

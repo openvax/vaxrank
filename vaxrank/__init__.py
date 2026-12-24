@@ -108,6 +108,12 @@ if TYPE_CHECKING:
         antigens_from_fusions as antigens_from_fusions,
         load_fusion_input as load_fusion_input,
     )
+    from .run_state import (
+        RankedRun as RankedRun,
+        RunState as RunState,
+        rank_inputs as rank_inputs,
+        replay_saved_design as replay_saved_design,
+    )
     from .host_reference import HostReference as HostReference
     from .identifiers import (
         normalize_ensembl_gene_id as normalize_ensembl_gene_id,
@@ -433,6 +439,10 @@ _LAZY_EXPORTS = {
     "ligand_source": (".oncovirus", "ligand_source"),
     "load_oncovirus_catalog": (".oncovirus", "load_oncovirus_catalog"),
     "parse_viral_fasta": (".oncovirus", "parse_viral_fasta"),
+    "RankedRun": (".run_state", "RankedRun"),
+    "RunState": (".run_state", "RunState"),
+    "rank_inputs": (".run_state", "rank_inputs"),
+    "replay_saved_design": (".run_state", "replay_saved_design"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]

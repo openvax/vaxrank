@@ -474,18 +474,17 @@ def test_annotate_credited_alleles_and_record_products_replay(tmp_path):
     ranked = [(antigen, [vp])]
     ds = EpitopeDataset.from_predictions([ep_for_vp], config=EpitopeConfig())
     args = SimpleNamespace(output_epitopes=str(tmp_path / "out.tsv"), output_dir=str(tmp_path))
-    initialize_construct_replay(args, ds, VaccineConfig())
+    state = initialize_construct_replay(args, ds, VaccineConfig())
     p_cfg = PeptideConstructConfig()
     products = assemble_peptide_constructs(ranked, p_cfg)
-    record_products(args, ranked, "peptide", p_cfg, products)
-    restored = restore_products(args, ranked, "peptide", p_cfg)
+    record_products(args, ranked, "peptide", p_cfg, products, state=state)
+    restored = restore_products(args, ranked, "peptide", p_cfg, state=state)
     assert restored == products
 
 
 def test_prepare_direct_report_preserves_shared_mutation_fragment_identity(tmp_path, monkeypatch):
     """Updating dna_vaf in prepare_direct_report preserves one shared MutantProteinFragment per variant."""
     import varcode.cli
-    import vaxrank.cli.entry_point as entry
     from varcode import VariantCollection
     from vaxrank.direct_input import prepare_direct_report
 
@@ -530,7 +529,6 @@ def test_prepare_direct_report_preserves_shared_mutation_fragment_identity(tmp_p
             ],
         )
 
-    monkeypatch.setattr(entry, "run_vaxrank_from_parsed_args", fake_run)
     monkeypatch.setattr(varcode.cli, "variant_collection_from_args", lambda args: VariantCollection([v1, v2]))
     monkeypatch.setattr("vaxrank.vaf.extract_dna_vaf_by_variant", lambda vs, **kw: {v1: 0.4, v2: 0.6})
 
@@ -540,7 +538,7 @@ def test_prepare_direct_report_preserves_shared_mutation_fragment_identity(tmp_p
         mhc_alleles="HLA-A*02:01", mhc_alleles_file=None,
         combine_cis_snvs=False, reference_context=None, tumor_sample_name=None,
     )
-    report = prepare_direct_report(args, [], EpitopeConfig())
+    report = prepare_direct_report(args, [], EpitopeConfig(), direct_runner=fake_run)
     assert len(report.dataset.mutation_fragments) == 8
     # 8 epitopes across 2 variants must still share only 2 MutantProteinFragment instances!
     assert len({id(frag) for frag in report.dataset.mutation_fragments.values()}) == 2

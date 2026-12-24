@@ -70,7 +70,9 @@ def direct(tmp_path, monkeypatch):
             isovar_results=[SimpleNamespace(variant=variant)],
             variant_properties=lambda **kwargs: [{'is_coding_nonsynonymous': True,
                                                   'rna_support': True, 'dna_vaf': None}])
+    import vaxrank.direct_input as direct_input
     monkeypatch.setattr(entry, 'run_vaxrank_from_parsed_args', predict)
+    monkeypatch.setattr(direct_input, 'run_direct_variants', predict)
     monkeypatch.setattr(varcode.cli, 'variant_collection_from_args',
                         lambda args: VariantCollection([variant]))
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
@@ -363,7 +365,9 @@ def test_direct_configured_alternative_windows_survive_reload(direct, tmp_path, 
     def predict(args, *, epitope_dataset, epitope_config_override, loaded_variants=None):
         epitope_dataset.add_mutation(fragment, [candidate])
         return SimpleNamespace(isovar_results=[], variant_properties=lambda **kwargs: [])
+    import vaxrank.direct_input as direct_input
     monkeypatch.setattr(entry, 'run_vaxrank_from_parsed_args', predict)
+    monkeypatch.setattr(direct_input, 'run_direct_variants', predict)
     args = parse_vaxrank_args(inputs(tmp_path, direct))
     options = VaccineConfig(preferred_peptide_length=12, min_peptide_length=12,
                             max_peptide_length=12, max_vaccine_peptides_per_variant=3,

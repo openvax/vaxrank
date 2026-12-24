@@ -223,12 +223,12 @@ def test_published_construct_scores_replay_and_explicit_override(tmp_path, monke
     evidence(**{ANTIGEN_COLUMN: [to_native_json(a) for a in antigens],
                 'lens_rna_reads_covering_genomic_origin_with_peptide_cds': [4., 16.]}).to_tsv(source)
     outcomes = []
-    original = external.load_unified_external
+    original = external.load_unified_run
     def capture(*args, **kwargs):
         result = original(*args, **kwargs)
-        outcomes.append([peptides[0].combined_score for _, peptides in result[0]])
+        outcomes.append([peptides[0].combined_score for _, peptides in result.ranked])
         return result
-    monkeypatch.setattr(external, 'load_unified_external', capture)
+    monkeypatch.setattr(external, 'load_unified_run', capture)
     native = tmp_path / 'native.tsv'
     run_cli(['--external-input', str(source), '--config', 'builtin:lens-v1',
              '--output-epitopes', str(native)])

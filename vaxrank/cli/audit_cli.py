@@ -185,7 +185,10 @@ def build_audit_mhc_predictor(
 
         mhc_argv = ["--mhc-predictor", mhc_predictor_name, "--mhc-alleles", *alleles]
         if peptide_lengths:
-            mhc_argv.extend(["--mhc-peptide-lengths", *(str(length) for length in peptide_lengths)])
+            mhc_argv.extend([
+                "--mhc-peptide-lengths",
+                ",".join(str(int(length)) for length in peptide_lengths),
+            ])
         mhc_ns = make_mhc_arg_parser().parse_args(mhc_argv)
         models.append(mhc_binding_predictor_from_args(mhc_ns))
     if not models:

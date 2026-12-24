@@ -33,7 +33,7 @@ def selected_regions(ranked, dataset):
     return regions
 
 
-def write_cta_design(args, ranked, dataset, products, predictor=None):
+def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=None):
     """Persist every target decision and actual product context for replay.
 
     Final-context MHC inventories are separate from native ranking. Neither
@@ -60,9 +60,25 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
     # A replayed audit is usable only for the identical products and native
     # source/region graph; a different policy cannot inherit an old audit.
     from .construct_replay import design_digest
-    assembly_identities = {modality: args._construct_assembly[modality]['identity']
-                           for modality in products}
-    identity = design_digest(args, (products, regions, args._construct_policy, assembly_identities))
+    construct_assembly = (
+        state.construct_assembly
+        if state is not None
+        else getattr(args, '_construct_assembly', None)
+    )
+    construct_policy = (
+        state.construct_policy
+        if state is not None
+        else getattr(args, '_construct_policy', None)
+    )
+    assembly_identities = {
+        modality: (construct_assembly or {})[modality]['identity']
+        for modality in products
+    }
+    identity = design_digest(
+        args,
+        (products, regions, construct_policy, assembly_identities),
+        state=state,
+    )
     saved = dataset.selection.get('cta_product_audit')
     if saved is not None and saved['identity'] == identity:
         audit = from_native_json(saved['payload'], dict)
@@ -176,5 +192,10 @@ def write_cta_design(args, ranked, dataset, products, predictor=None):
         (directory / 'cta_design.json').write_text(json.dumps(design, allow_nan=False) + '\n')
         if audit['predictions']:
             TopiaryResult(pd.DataFrame(audit['predictions'])).to_tsv(directory / 'cta_product_predictions.tsv')
-    if args.output_epitopes and getattr(args, '_design_dataset', None) is not dataset:
+    design_dataset = (
+        state.dataset
+        if state is not None
+        else getattr(args, '_design_dataset', None)
+    )
+    if args.output_epitopes and design_dataset is not dataset:
         dataset.save(args.output_epitopes)

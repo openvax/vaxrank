@@ -66,12 +66,16 @@ def capture_direct_sources(dataset, results, **property_options):
         for result, properties in zip(results.isovar_results, results.variant_properties(**property_options))]
 
 
-def resolved_saved_design(args, config, dataset):
+def resolved_saved_design(args, config, dataset, *, state=None):
     """Compare saved defaults after explicit current YAML and CLI overrides."""
     from .config.loader import extract_construct_kwargs
     from .cli.vaccine_config_args import vaccine_config_from_args
     from .selection_policy import canonical_digest
-    cli = getattr(args, '_external_vaccine_args', args)
+    cli = (
+        state.external_vaccine_overrides
+        if state is not None and state.external_vaccine_overrides is not None
+        else getattr(args, '_external_vaccine_args', args)
+    )
     explicit = getattr(cli, '_explicit_cli_args', ())
     modalities = saved_modalities(dataset)
     for modality, values in modalities.items():
@@ -129,27 +133,40 @@ def resolved_saved_design(args, config, dataset):
                                            if k not in ('vaccine_peptides', *known_modalities())}))
 
 
-def initialize_construct_replay(args, dataset, vaccine_config, manufacturability_config=None):
+def initialize_construct_replay(
+    args,
+    dataset,
+    vaccine_config,
+    manufacturability_config=None,
+    *,
+    state=None,
+):
     """Attach one native design to its writers, without acquiring evidence."""
-    args._design_dataset = dataset
     from .native_references import NativeReferences
+    from .run_state import RunState
+
+    if state is None:
+        state = RunState()
+    state.dataset = dataset
     path = (getattr(args, 'output_epitopes', None)
             or str(Path(getattr(args, 'output_dir', None) or '.') / 'assembly.tsv'))
-    dataset._assembly_references = NativeReferences(path, dataset.native_references)
-    args._construct_assembly = dataset.selection.setdefault(
+    dataset.assembly_references = NativeReferences(path, dataset.native_references)
+    state.construct_assembly = dataset.selection.setdefault(
         'construct_assembly', dataset.selection.pop('cta_assembly', {}))
     record = dataset.selection.get('run_configuration') or {}
-    if ('max_sources' not in getattr(args, '_explicit_cli_args', ())
+    if (args is not None
+            and 'max_sources' not in getattr(args, '_explicit_cli_args', ())
             and getattr(args, 'max_sources', None) is None):
         args.max_sources = record.get('effective_design', {}).get(
-            'max_ranked_sources', getattr(args, '_inherited_source_limit', None))
-    inherited = getattr(args, '_inherited_modality_config', {})
-    args._saved_modality_config = {modality: {**inherited.get(modality, {}), **values}
+            'max_ranked_sources', state.inherited_source_limit)
+    inherited = state.inherited_modality_config or {}
+    state.saved_modality_config = {modality: {**inherited.get(modality, {}), **values}
                                    for modality, values in saved_modalities(dataset).items()}
-    args._construct_policy = json.loads(json.dumps(dict(
+    state.construct_policy = json.loads(json.dumps(dict(
         epitopes=msgspec.to_builtins(dataset.config),
         vaccine_peptides=msgspec.to_builtins(vaccine_config),
         manufacturability=msgspec.to_builtins(manufacturability_config)), allow_nan=False))
+    return state
 
 
 def _legacy_antigen_construct_name(
@@ -351,13 +368,26 @@ def _canonical_native(value):
     return result
 
 
-def design_digest(args, value):
+def _state_dataset(args, state):
+    if state is not None and state.dataset is not None:
+        return state.dataset
+    return getattr(args, '_design_dataset', None) if args is not None else None
+
+
+def _state_assembly_references(dataset):
+    references = getattr(dataset, 'assembly_references', None)
+    if references is not None:
+        return references
+    return getattr(dataset, '_assembly_references', None)
+
+
+def design_digest(args, value, *, state=None):
     from .selection_policy import canonical_digest
-    references = args._design_dataset._assembly_references
+    references = _state_assembly_references(_state_dataset(args, state))
     return canonical_digest(_canonical_native(references.source_identity_repr(to_native_repr(value))))
 
 
-def _assembly_identity(args, ranked, options, context, *, legacy_names=False, source_graph=None):
+def _assembly_identity(args, ranked, options, context, *, legacy_names=False, source_graph=None, state=None):
     configuration = asdict(options)
     # The explicit auto spelling preserves the historical endpoint rule.
     # Adding that spelling must not force inference during native replay.
@@ -420,7 +450,12 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
                         'input_order', 'ordering_key', 'ranking_rules', 'selection_rank',
                         'selected', 'decision_reason', 'parent_window')} for item in audit['alternatives']]
                 candidate['window_selection'] = audit
-    policy = dict(args._construct_policy)
+    policy_source = (
+        state.construct_policy
+        if state is not None and state.construct_policy is not None
+        else getattr(args, '_construct_policy', {})
+    )
+    policy = dict(policy_source or {})
     vaccine = dict(policy.get('vaccine_peptides') or {})
     if vaccine.get('max_windows_per_antigen_source') is None:
         vaccine.pop('max_windows_per_antigen_source', None)
@@ -456,15 +491,16 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
         epitopes.pop('cta_target_policy', None)
     if 'epitopes' in policy:
         policy['epitopes'] = epitopes
+    dataset = _state_dataset(args, state)
     definition = (graph, configuration, context, policy)
-    if args._design_dataset.host_reference is not None:
-        definition += (args._design_dataset.host_reference.identity,)
-    return design_digest(args, definition)
+    if dataset is not None and dataset.host_reference is not None:
+        definition += (dataset.host_reference.identity,)
+    return design_digest(args, definition, state=state)
 
 
-def _payload_digest(args, products, window_audit, graph):
+def _payload_digest(args, products, window_audit, graph, *, state=None):
     from .selection_policy import canonical_digest
-    references = args._design_dataset._assembly_references
+    references = _state_assembly_references(_state_dataset(args, state))
     products_id = (
         references.source_identity(products)
         if isinstance(products, str)
@@ -478,9 +514,13 @@ def _payload_digest(args, products, window_audit, graph):
     return canonical_digest((_canonical_native(products_id), window_audit, _canonical_native(graph_id)))
 
 
-def restore_products(args, ranked, modality, options, context=None):
+def restore_products(args, ranked, modality, options, context=None, *, state=None):
     """Reuse actual products only for identical sources, policy and settings."""
-    assembly = getattr(args, '_construct_assembly', None)
+    assembly = (
+        state.construct_assembly
+        if state is not None
+        else getattr(args, '_construct_assembly', None)
+    )
     saved = assembly.get(modality) if assembly is not None else None
     # Earlier CTA snapshots lack the complete identity contract. Their settings
     # remain useful defaults, but cannot establish an identical modern assembly.
@@ -489,12 +529,12 @@ def restore_products(args, ranked, modality, options, context=None):
     if saved['contract'] != 1:
         raise ValueError('Unsupported saved construct replay contract')
     if saved['payload_sha256'] != _payload_digest(args,
-            saved['products'], saved.get('window_audit'), saved['source_graph']):
+            saved['products'], saved.get('window_audit'), saved['source_graph'], state=state):
         raise ValueError('Saved construct products do not match their checksum')
     if (
-        saved['identity'] == _assembly_identity(args, ranked, options, context)
+        saved['identity'] == _assembly_identity(args, ranked, options, context, state=state)
         or saved['identity'] == _assembly_identity(
-            args, ranked, options, context, legacy_names=True)
+            args, ranked, options, context, legacy_names=True, state=state)
     ):
         products = from_native_json(saved['products'], list)
         # Older snapshots can contain the duplicate-slot bug. Rebuild those
@@ -517,8 +557,12 @@ def restore_products(args, ranked, modality, options, context=None):
 
 
 def record_products(args, ranked, modality, options, products, context=None, window_audit=None,
-                    selection_audit=None):
-    assembly = getattr(args, '_construct_assembly', None)
+                    selection_audit=None, *, state=None):
+    assembly = (
+        state.construct_assembly
+        if state is not None
+        else getattr(args, '_construct_assembly', None)
+    )
     if assembly is None:
         return
     from .selection_policy import modality_configuration
@@ -530,7 +574,7 @@ def record_products(args, ranked, modality, options, products, context=None, win
     inputs = _source_graph(ranked, options)
     # Compute assembly identity from the unmutated source graph before
     # emitted_antigen_names are rewritten below, avoiding a second graph build.
-    identity = _assembly_identity(args, ranked, options, context, source_graph=inputs)
+    identity = _assembly_identity(args, ranked, options, context, source_graph=inputs, state=state)
     if any(p.antigen_sources for p in products):
         from .assembly_antigens import source_matches_candidate
         # Pre-index product antigen sources by (source_identifier, gene_name)
@@ -571,4 +615,5 @@ def record_products(args, ranked, modality, options, products, context=None, win
     assembly[modality] = dict(
         contract=1, identity=identity,
         configuration=configuration, products=payload, window_audit=window_audit,
-        source_graph=graph, payload_sha256=_payload_digest(args, payload_repr, window_audit, graph_repr))
+        source_graph=graph, payload_sha256=_payload_digest(
+            args, payload_repr, window_audit, graph_repr, state=state))

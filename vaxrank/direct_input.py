@@ -1,6 +1,10 @@
 """Adapt direct variant/RNA prediction to shared, reloadable input evidence."""
+from copy import copy
 from dataclasses import replace
+import inspect
+import logging
 from pathlib import Path
+from typing import Any
 
 from topiary import combine_sources
 
@@ -10,11 +14,14 @@ from .epitope_io import normalize_hla_allele
 from .file_digest import file_sha256
 from .external_report import ExternalReport
 from .input_scope import (
-    InputProvenance, combine_scopes, normalize_alleles, provenance_columns,
-    read_input_manifest, resolved_reference_assembly, scope_from_mapping,
-    scope_dict, validate_input_scopes,
+    InputProvenance, InputScope, combine_scopes, normalize_alleles, provenance_columns,
+    read_input_manifest, resolve_host_scope, resolved_reference_assembly, scope_from_mapping,
+    scope_dict, validate_input_scopes, validate_prediction_species,
     species_scope_from_args, with_species_declarations, load_reference_context,
 )
+from .modalities import resolve_vaccine_types
+
+logger = logging.getLogger(__name__)
 
 
 def has_direct_input(args):
@@ -38,6 +45,593 @@ def direct_content_identity(args, variants):
     # and the actual alleles/reference used by every direct input format.
     content = dict(file_sha256=list(hashes.values()), variants=[to_native_json(v) for v in variants])
     return canonical_digest(content), hashes
+
+
+def filter_unannotatable_variants(variants):
+    """Filter out variants whose contigs cannot be resolved by varcode/pyensembl.
+
+    Some VCF files include variants on alt/decoy contigs (e.g.
+    ``chr14_GL000194v1_random``) that varcode cannot normalize to a contig in
+    the pyensembl annotation database.
+
+    See: https://github.com/openvax/vaxrank/issues/193
+    """
+    if len(variants) == 0:
+        return variants
+
+    from varcode import VariantCollection
+
+    valid = []
+    skipped_contigs = set()
+    for v in variants:
+        try:
+            v.gene_names
+            valid.append(v)
+        except ValueError:
+            skipped_contigs.add(v.contig)
+
+    if skipped_contigs:
+        logger.warning(
+            "Skipping %d variant(s) on contigs not recognized by %s: %s. "
+            "These cannot be annotated with gene information.",
+            len(variants) - len(valid),
+            variants[0].genome.reference_name,
+            ", ".join(sorted(skipped_contigs)),
+        )
+        if isinstance(variants, VariantCollection):
+            valid_set = set(valid)
+            return variants.filter(lambda v: v in valid_set)
+        return VariantCollection(valid)
+    return variants
+
+
+def maybe_combine_cis_snvs(variants, args):
+    """Optionally combine phased cis in-codon SNVs into MNVs via varcode (#898)."""
+    if not getattr(args, "combine_cis_snvs", False) or len(variants) == 0:
+        return variants
+    from varcode.transforms import combine_cis_snvs
+
+    sample = getattr(args, "tumor_sample_name", None)
+    if sample is None:
+        samples = list(getattr(variants, "samples", ()))
+        if len(samples) == 1:
+            sample = samples[0]
+        elif len(samples) == 0:
+            raise ValueError(
+                "--combine-cis-snvs requires --tumor-sample-name with phased VCF "
+                "genotypes (GT/PS/PGT), but the input has 0 VCF sample(s) (site-only "
+                "VCF). Pre-merge cis MNV records or supply a tumor RNA --bam for "
+                "read-backed phasing."
+            )
+        else:
+            raise ValueError(
+                "--combine-cis-snvs requires --tumor-sample-name when the "
+                "input has %d VCF sample(s) (found: %s)"
+                % (len(samples), ", ".join(samples))
+            )
+    combined = combine_cis_snvs(variants, sample=sample)
+    if len(combined) != len(variants):
+        logger.info(
+            "Combined cis in-codon SNVs into MNVs for sample %s: %d -> %d variants",
+            sample,
+            len(variants),
+            len(combined),
+        )
+    return combined
+
+
+def dna_only_isovar_results(variants, germline_variants=None, phase_resolver=None):
+    """Build RNA-free IsovarResult shells for DNA-only direct runs without a BAM."""
+    from isovar import IsovarResult, ReadEvidence
+    from .mutant_protein_fragment import resolve_germline_context
+
+    germline_context = resolve_germline_context(germline_variants)
+    phased_effects_by_variant = {}
+    if phase_resolver is not None and len(variants) > 0:
+        from varcode import VariantCollection
+
+        collection = VariantCollection(list(variants))
+        all_effects = collection.effects(
+            raise_on_error=False,
+            phase_resolver=phase_resolver,
+            germline=germline_context,
+            collapse_cis=True,
+        )
+        phased_effects_by_variant = dict(
+            all_effects.top_priority_effect_per_variant(
+                include_haplotype_members=True,
+            )
+        )
+
+    results = []
+    for variant in variants:
+        if variant in phased_effects_by_variant:
+            predicted_effect = phased_effects_by_variant[variant]
+        else:
+            effects = (
+                variant.effects(germline=germline_context)
+                if germline_context is not None
+                else variant.effects()
+            )
+            predicted_effect = effects.top_priority_effect() if effects else None
+        read_evidence = ReadEvidence(
+            trimmed_base1_start=variant.start,
+            trimmed_ref=getattr(variant, 'ref', '') or '',
+            trimmed_alt=getattr(variant, 'alt', '') or '',
+            ref_reads=[],
+            alt_reads=[],
+            other_reads=[],
+        )
+        results.append(
+            IsovarResult(
+                variant=variant,
+                read_evidence=read_evidence,
+                predicted_effect=predicted_effect,
+                sorted_protein_sequences=[],
+                filter_values={"rna_support": False},
+            )
+        )
+    return results
+
+
+def _active_target_alleles(args, state):
+    masked = (
+        state.masked_mhc_alleles
+        if state is not None
+        else getattr(args, '_masked_mhc_alleles', None)
+    )
+    declared = (
+        state.declared_mhc_alleles
+        if state is not None and state.declared_mhc_alleles is not None
+        else getattr(args, '_declared_mhc_alleles', None)
+    )
+    inferred = (
+        state.inferred_mhc_alleles
+        if state is not None and state.inferred_mhc_alleles
+        else getattr(args, '_inferred_mhc_alleles_from_lens', None)
+    )
+    if getattr(args, 'vcf', None) and declared:
+        alleles = list(declared)
+    else:
+        alleles = None
+        try:
+            from mhctools.cli import mhc_alleles_from_args
+            alleles = mhc_alleles_from_args(args)
+        except (AttributeError, ValueError, KeyError):
+            pass
+        if not alleles:
+            alleles = list(inferred or [])
+    if not masked:
+        return list(alleles or [])
+    from .mhc_allele_status import normalize_mhc_allele_name
+    masked_norm = {normalize_mhc_allele_name(a) for a in masked}
+    return [
+        a for a in (alleles or [])
+        if normalize_mhc_allele_name(a) not in masked_norm
+    ]
+
+
+def run_direct_variants(
+    args,
+    *,
+    epitope_dataset=None,
+    epitope_config_override=None,
+    loaded_variants=None,
+    variants_already_filtered=False,
+    state=None,
+    hooks: dict[str, Any] | None = None,
+):
+    """Run direct variant/RNA reconstruction and MHC prediction without CLI coupling.
+
+    Parameters
+    ----------
+    args : object
+        Parsed CLI arguments or plain namespace carrying direct-run options.
+    epitope_dataset : EpitopeDataset, optional
+        Optional native dataset to populate during direct prediction.
+    epitope_config_override : EpitopeConfig, optional
+        Explicit epitope configuration overriding *args*.
+    loaded_variants : VariantCollection, optional
+        Pre-loaded variants (avoids re-reading VCF/MAF files).
+    variants_already_filtered : bool, default False
+        Skip unannotatable contig filtering and cis-SNV merging when already run.
+    state : RunState, optional
+        Mutable per-run state container; populated instead of mutating ``args._*``.
+    hooks : dict, optional
+        Optional explicit integration callables (e.g. ``run_isovar``,
+        ``alignment_file_from_args``, ``filter_unannotatable_variants``,
+        ``run_vaxrank``) for callers supplying custom Isovar results or test stubs.
+    """
+    from .cli.epitope_config_args import epitope_config_from_args
+    from .cli.isovar_config_args import resolve_isovar_args
+    from .cli.vaccine_config_args import (
+        manufacturability_config_from_args,
+        vaccine_config_from_args,
+    )
+    from .config.loader import load_vaxrank_config
+    from .core_logic import resolve_reference_fallback, run_vaxrank
+    from .epitope_logic import validate_candidate_models
+    from .patient_background import direct_patient_background
+    from .prediction_policy import configured_prediction_models
+    from .progress import timed_step
+    from .run_state import RunState
+    from .selection_policy import write_run_policy
+    from .epitope_io import ensure_parent_dir
+    from .vaf import extract_dna_allele_depths_by_variant, extract_dna_vaf_by_variant
+
+    from isovar import isovar_results_to_dataframe, run_isovar
+    from isovar.cli.filter_args import filter_threshold_dict_from_args
+    from isovar.cli.protein_sequence_args import (
+        protein_sequence_creator_from_args,
+        sv_kwargs_from_args,
+    )
+    from isovar.cli.rna_args import (
+        alignment_file_from_args as isovar_alignment_file_from_args,
+        cram_reference_from_args as isovar_cram_reference_from_args,
+        normal_rna_kwargs_from_args,
+        read_collector_from_args,
+    )
+    from isovar.cli.main_args import phasing_parameters_from_args
+    from isovar.cli.validation import germline_variants_from_args
+    from mhctools.cli import mhc_alleles_from_args
+    from varcode import VariantCollection
+    from varcode.cli import variant_collection_from_args
+
+    if state is None:
+        state = RunState()
+    resolved_hooks = dict(hooks or {})
+    hook_load_config = resolved_hooks.get("load_vaxrank_config", load_vaxrank_config)
+    hook_protein_creator = resolved_hooks.get(
+        "protein_sequence_creator_from_args", protein_sequence_creator_from_args
+    )
+    hook_variant_collection = resolved_hooks.get(
+        "variant_collection_from_args", variant_collection_from_args
+    )
+    hook_variant_collection_cls = resolved_hooks.get("VariantCollection", VariantCollection)
+    hook_filter_variants = resolved_hooks.get(
+        "filter_unannotatable_variants", filter_unannotatable_variants
+    )
+    hook_combine_cis = resolved_hooks.get("maybe_combine_cis_snvs", maybe_combine_cis_snvs)
+    hook_mhc_alleles = resolved_hooks.get("mhc_alleles_from_args", mhc_alleles_from_args)
+    hook_germline_variants = resolved_hooks.get(
+        "germline_variants_from_args", germline_variants_from_args
+    )
+    hook_alignment_file = resolved_hooks.get(
+        "alignment_file_from_args", isovar_alignment_file_from_args
+    )
+    hook_read_collector = resolved_hooks.get("read_collector_from_args", read_collector_from_args)
+    hook_filter_thresholds = resolved_hooks.get(
+        "filter_threshold_dict_from_args", filter_threshold_dict_from_args
+    )
+    hook_phasing_params = resolved_hooks.get(
+        "phasing_parameters_from_args", phasing_parameters_from_args
+    )
+    hook_run_isovar = resolved_hooks.get("run_isovar", run_isovar)
+    hook_isovar_to_df = resolved_hooks.get(
+        "isovar_results_to_dataframe", isovar_results_to_dataframe
+    )
+    hook_ensure_parent = resolved_hooks.get("ensure_parent_dir", ensure_parent_dir)
+    hook_dna_depths = resolved_hooks.get(
+        "extract_dna_allele_depths_by_variant", extract_dna_allele_depths_by_variant
+    )
+    hook_dna_vaf = resolved_hooks.get(
+        "extract_dna_vaf_by_variant", extract_dna_vaf_by_variant
+    )
+    hook_run_vaxrank = resolved_hooks.get("run_vaxrank", run_vaxrank)
+
+    if getattr(args, 'rna_samples', None):
+        raise ValueError("Use rna_sample_runs(args) to rank separate RNA samples independently.")
+
+    merged_config = hook_load_config(args)
+    epitope_config = epitope_config_override or epitope_config_from_args(args, merged_config=merged_config)
+    prepared_background = direct_patient_background(args, epitope_config)
+    vaccine_config = vaccine_config_from_args(args, merged_config=merged_config)
+    resolve_isovar_args(args, vaccine_config, merged_config)
+    protein_sequence_creator = hook_protein_creator(args)
+    args.protein_sequence_length = protein_sequence_creator.protein_sequence_length
+    logger.info(
+        "RNA context target: %d aa for %d-aa peptides; selection=%s, "
+        "compatible read-name support fraction=%s, minimum coverage=%d read objects/base",
+        args.protein_sequence_length, args.protein_context_peptide_length,
+        args.protein_sequence_preference, args.min_protein_sequence_support_fraction,
+        args.min_variant_sequence_coverage)
+    if 'peptide' in resolve_vaccine_types(args):
+        manufacturability_config = manufacturability_config_from_args(
+            args, merged_config=merged_config)
+    else:
+        manufacturability_config = None
+
+    args.vaccine_peptide_length = vaccine_config.preferred_peptide_length
+    args.padding_around_mutation = vaccine_config.padding_around_mutation
+    args.max_vaccine_peptides_per_variant = vaccine_config.max_vaccine_peptides_per_variant
+    args.max_vaccine_peptides_per_mutation = vaccine_config.max_vaccine_peptides_per_variant
+    args.num_epitopes_per_vaccine_peptide = vaccine_config.num_target_epitopes_to_keep
+
+    if loaded_variants is None:
+        has_variant_args = any(
+            getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
+        )
+        if has_variant_args:
+            loaded_variants = hook_variant_collection(args)
+        else:
+            loaded_variants = hook_variant_collection_cls([])
+    if variants_already_filtered:
+        filtered_variants = loaded_variants
+    else:
+        filtered_variants = hook_filter_variants(loaded_variants)
+    if isinstance(hook_variant_collection_cls, type) and isinstance(filtered_variants, hook_variant_collection_cls):
+        small_variants, sv_variants_from_vcf = filtered_variants.partition_structural_variants()
+    else:
+        small_variants = filtered_variants
+        sv_variants_from_vcf = hook_variant_collection_cls([])
+    if not variants_already_filtered:
+        small_variants = hook_combine_cis(small_variants, args)
+    variants = (
+        filtered_variants
+        if (len(sv_variants_from_vcf) > 0 and not getattr(args, 'bam', None))
+        else small_variants
+    )
+    if getattr(args, 'host_reference', None):
+        raise ValueError('Use --host-reference with native antigen inputs or saved --external-input epitopes')
+    references = list({id(v.genome): v.genome for v in loaded_variants}.values())
+    if getattr(args, 'genome', None) is not None:
+        references.append(args.genome)
+    state.input_species_scope = scope_dict(validate_prediction_species(
+        args, references, hook_mhc_alleles(args), 'Direct prediction', state=state))
+    proxy_expression_lookup = None
+    proxy_cancer = getattr(args, 'cancer_type', None)
+    from .external_rescoring import cta_gene_expression_path
+    gene_expr_table = None if cta_gene_expression_path(args) else getattr(args, 'gene_expression', None)
+    if gene_expr_table:
+        from .proxy_expression import PatientBulkExpressionLookup
+
+        proxy_expression_lookup = PatientBulkExpressionLookup(
+            gene_expr_table,
+            id_column=getattr(args, 'gene_expression_id_column', None),
+            value_column=getattr(args, 'gene_expression_value_column', None),
+            genome=(references[0] if references else None),
+        )
+        state.proxy_expression_summary = {
+            'requested': str(gene_expr_table),
+            'cancer_code': proxy_expression_lookup.cancer_code,
+            'source_cohort': proxy_expression_lookup.source_cohort,
+            'source_label': proxy_expression_lookup.source_label,
+            'n_reference_samples': 1,
+        }
+        logger.info(
+            "Loaded patient bulk-RNA gene expression table %s (%s; id=%s, value=%s) "
+            "for 0-read DNA-only fallback loci.",
+            gene_expr_table,
+            proxy_expression_lookup.source_label,
+            proxy_expression_lookup.id_column,
+            proxy_expression_lookup.value_column,
+        )
+    elif proxy_cancer and not getattr(args, 'gene_expression', None):
+        from .proxy_expression import (
+            OncoRefProxyExpressionLookup,
+            validate_human_host_for_proxy_expression,
+        )
+        validate_human_host_for_proxy_expression(
+            state.input_species_scope.get('host_taxon_id'),
+            proxy_cancer,
+        )
+        proxy_expression_lookup = OncoRefProxyExpressionLookup(proxy_cancer)
+        state.proxy_expression_summary = {
+            'requested': proxy_cancer,
+            'cancer_code': proxy_expression_lookup.cancer_code,
+            'source_cohort': proxy_expression_lookup.source_cohort,
+            'source_label': proxy_expression_lookup.source_label,
+            'n_reference_samples': proxy_expression_lookup.n_reference_samples,
+        }
+        logger.info(
+            "Loaded OncoRef whole-gene cohort proxy expression for %s (%s); "
+            "clearly labeled as cohort proxy expression, never patient RNA.",
+            proxy_expression_lookup.cancer_code,
+            proxy_expression_lookup.source_label,
+        )
+    predictors_list = configured_prediction_models(args, hook_mhc_alleles(args), state=state)
+    state.candidate_prediction_mode = 'direct inference'
+    if len(predictors_list) == 1:
+        mhc_predictor = predictors_list[0]
+    else:
+        from topiary import TopiaryPredictor
+        mhc_predictor = TopiaryPredictor(models=predictors_list)
+        logger.info(
+            "Running %d MHC/epitope predictors: %s. Combine scores opt-in via "
+            "``epitopes.score_expr`` (e.g. "
+            "``affinity[mhcflurry] * 0.5 + affinity[netmhcpan] * 0.5``, "
+            "``peptide_view(immunogenicity[calis].score)``, or "
+            "``peptide_view(foreignness[weirdo].score)``).",
+            len(predictors_list),
+            [getattr(p, '__class__', type(p)).__name__
+             for p in predictors_list])
+
+    host_taxon_id = (
+        resolve_host_scope(InputScope(), variants.genome).host_taxon_id
+        if getattr(variants, 'genome', None) is not None
+        else None
+    )
+    validate_candidate_models(mhc_predictor, host_taxon_id=host_taxon_id)
+
+    capture_native = epitope_dataset is None and any(getattr(args, name, None) for name in (
+        'output_epitopes', 'output_antigens', 'output_ascii_report', 'output_html_report', 'output_pdf_report'))
+    if capture_native:
+        from .construct_replay import pipeline_native_dataset
+        epitope_dataset = pipeline_native_dataset(args, variants, epitope_config,
+                                                 patient_background=prepared_background)
+    nominated = [*variants, *sv_variants_from_vcf] if getattr(args, "bam", None) else variants
+    germline_variants = hook_germline_variants(args, nominated)
+    patient_normal = germline_variants
+    if germline_variants is not None and getattr(args, "germline_window_bp", None) != "all":
+        full_args = copy(args)
+        full_args.germline_window_bp = "all"
+        patient_normal = hook_germline_variants(full_args, nominated)
+    if getattr(args, 'bam', None):
+        sv_inputs = sv_variants_from_vcf
+        # Forward all inherited Isovar SV search limits and exploratory ORF flags (#1191).
+        isovar_kwargs = dict(sv_kwargs_from_args(args))
+        if sv_inputs:
+            sv_genome = (
+                getattr(filtered_variants, "genome", None)
+                if len(filtered_variants) > 0
+                else None
+            )
+            if sv_genome is None and references:
+                sv_genome = references[0]
+            if sv_genome is None:
+                sv_genome = getattr(args, "genome", None)
+            if sv_genome is None:
+                raise ValueError(
+                    "SV RNA reconstruction requires a reference genome "
+                    "(pass --genome or supply variants with a resolved reference)."
+                )
+            isovar_kwargs.update(sv_variants=sv_inputs, sv_genome=sv_genome)
+        with timed_step(
+                logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
+                "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants) + len(sv_inputs)):
+            nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
+            if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
+                nc_orf_catalog_arg = None
+
+            variant_genome = (
+                variants[0].genome
+                if len(variants) > 0
+                else (sv_inputs[0].genome if sv_inputs else None)
+            )
+            if getattr(args, 'rna_sample', None) is not None:
+                alignment_file = args.rna_sample
+                isovar_kwargs['decompression_threads'] = args.num_rna_decompression_threads
+            elif hook_alignment_file is isovar_alignment_file_from_args:
+                alignment_file = hook_alignment_file(args, genome=variant_genome)
+            else:
+                alignment_file = hook_alignment_file(args)
+            cram_ref = isovar_cram_reference_from_args(args, genome=variant_genome)
+            num_workers = getattr(args, "num_workers", 1)
+            if num_workers != 1:
+                isovar_kwargs["num_workers"] = num_workers
+            isovar_results = hook_run_isovar(
+                variants=variants,
+                germline_variants=germline_variants,
+                alignment_file=alignment_file,
+                read_collector=hook_read_collector(args),
+                protein_sequence_creator=protein_sequence_creator,
+                filter_thresholds=hook_filter_thresholds(args),
+                nc_orf_catalog=nc_orf_catalog_arg,
+                **({"reference_filename": cram_ref} if cram_ref is not None else {}),
+                **normal_rna_kwargs_from_args(args),
+                **hook_phasing_params(args, variants),
+                **isovar_kwargs,
+            )
+    else:
+        with timed_step(
+                logger, "Annotating %d somatic variant(s) in DNA-only mode (no --bam supplied)",
+                "Annotated %d somatic variant(s) in DNA-only mode in %.0fs", len(variants)):
+            isovar_results = dna_only_isovar_results(
+                variants, germline_variants=germline_variants,
+            )
+
+    if getattr(args, 'output_isovar_csv', None):
+        df = hook_isovar_to_df(isovar_results)
+        hook_ensure_parent(args.output_isovar_csv)
+        df.to_csv(args.output_isovar_csv, index=False)
+
+    state.dna_allele_depths_by_variant = hook_dna_depths(
+        loaded_variants,
+        tumor_sample_name=getattr(args, 'tumor_sample_name', None),
+    )
+
+    if getattr(args, 'detect_apm_variants', True):
+        from .apm_variants import detect_dna_mhc_and_apm_variants
+        apm_pol = hook_load_config(args).get('apm_variants')
+        dna_vaf_map = hook_dna_vaf(
+            loaded_variants,
+            tumor_sample_name=getattr(args, 'tumor_sample_name', None),
+        )
+        apm_detection = detect_dna_mhc_and_apm_variants(
+            loaded_variants,
+            isovar_results=isovar_results,
+            patient_mhc_alleles=_active_target_alleles(args, state),
+            dna_vaf_by_variant=dna_vaf_map,
+            policy=apm_pol,
+        )
+        if apm_detection.has_findings:
+            state.detected_dna_mhc_apm_bundle = apm_detection.to_mhc_allele_status_bundle()
+            logger.info(
+                "Detected %d DNA somatic MHC/APM variant(s) (%s).",
+                len(apm_detection.variants),
+                ", ".join(sorted({f"{v.gene}:{v.impact_class}" for v in apm_detection.variants})),
+            )
+
+    from .hitlist_evidence import LocalHitlistLookup
+    hitlist_lookup = (LocalHitlistLookup() if getattr(args, 'hitlist_local_evidence', False)
+                      and (epitope_dataset is None or capture_native) else None)
+    if epitope_config.ms_evidence is not None and (epitope_dataset is None or capture_native):
+        from .ms_lookup import MSLookup
+        hitlist_lookup = MSLookup(epitope_config.ms_evidence)
+    prediction_config = epitope_config
+    if epitope_dataset is not None and not capture_native:
+        from msgspec.structs import replace as struct_replace
+        prediction_config = struct_replace(epitope_config, selection_policy=None, filter_expr=None,
+                                           score_expr='1.0', min_epitope_score=0, ms_evidence=None)
+    policy_evaluations = []
+    patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
+    ref_fallback_arg = getattr(args, 'reference_fallback', None)
+    legacy_fallback_arg = getattr(args, 'allow_dna_only_fallback', None)
+    effective_fallback = resolve_reference_fallback(ref_fallback_arg, legacy_fallback_arg)
+    min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
+    min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
+    vaxrank_results = hook_run_vaxrank(
+        isovar_results=isovar_results,
+        mhc_predictor=mhc_predictor,
+        vaccine_peptide_length=args.vaccine_peptide_length,
+        max_vaccine_peptides_per_variant=args.max_vaccine_peptides_per_variant,
+        num_target_epitopes_to_keep=args.num_epitopes_per_vaccine_peptide,
+        epitope_config=prediction_config,
+        vaccine_config=vaccine_config,
+        manufacturability_config=manufacturability_config,
+        reference_fallback=effective_fallback,
+        **({'min_rna_alt_reads': int(min_rna_alt_arg)} if min_rna_alt_arg is not None else {}),
+        **({'min_flank_aa': int(min_flank_aa_arg)} if min_flank_aa_arg is not None else {}),
+        proxy_expression_lookup=proxy_expression_lookup,
+        **({'epitope_dataset': epitope_dataset} if epitope_dataset is not None else {}),
+        **({'defer_window_selection': False} if capture_native else {}),
+        **({'policy_evaluations': policy_evaluations} if epitope_config.selection_policy else {}),
+        **({'patient_background': patient_background} if patient_background is not None else {}),
+        **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
+        **({'germline_variants': patient_normal} if patient_normal is not None else {}),
+    )
+
+    run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config, state=state)
+    if epitope_dataset is not None:
+        from .input_coverage import record_direct_coverage
+        record_direct_coverage(
+            epitope_dataset, vaxrank_results, loaded_variants,
+            window_selection_performed=capture_native,
+            filter_thresholds=hook_filter_thresholds(args),
+            min_peptide_length=vaccine_config.min_peptide_length,
+            preferred_peptide_length=vaccine_config.preferred_peptide_length,
+        )
+    if capture_native and epitope_dataset is not None:
+        from .construct_replay import initialize_construct_replay, capture_direct_sources
+        epitope_dataset.result = EpitopeDataset.from_predictions(epitope_dataset.epitopes).result
+        if hitlist_lookup is not None:
+            hitlist_lookup.annotate_captured(epitope_dataset.result.df)
+            epitope_dataset.selection['hitlist_local_queries'] = hitlist_lookup.queries
+            evidence = epitope_dataset.selection.setdefault('source_evidence', {})
+            for provenance in epitope_dataset.provenance:
+                evidence.setdefault(provenance.input_id, {})['hitlist_local_queries'] = hitlist_lookup.queries
+        capture_direct_sources(epitope_dataset, vaxrank_results,
+            dna_vaf_by_variant=hook_dna_vaf(
+                loaded_variants, tumor_sample_name=getattr(args, 'tumor_sample_name', None)))
+        epitope_dataset.policy_evaluations = policy_evaluations
+        if run_policy is not None:
+            epitope_dataset.selection['run_configuration'] = run_policy
+        initialize_construct_replay(
+            args, epitope_dataset, vaccine_config, manufacturability_config, state=state
+        )
+        if getattr(args, 'output_epitopes', None):
+            epitope_dataset.save(args.output_epitopes)
+    return vaxrank_results
 
 
 def direct_input_scope(args, epitope_config, *, pooled=False):
@@ -72,7 +666,6 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
         from varcode import VariantCollection
         variants = VariantCollection([])
     if getattr(args, 'combine_cis_snvs', False):
-        from .cli.entry_point import filter_unannotatable_variants, maybe_combine_cis_snvs
         variants = maybe_combine_cis_snvs(filter_unannotatable_variants(variants), args)
     context = load_reference_context(getattr(args, 'reference_context', None))
     if context is not None:
@@ -80,7 +673,6 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
             'host_taxon_id': context.taxon_id, 'reference_assembly': context.genome_build,
             'annotation': f'{context.annotation_name}:{context.annotation_version}',
         }, 'Direct reference_context'), 'Direct reference_context')
-    # Validate actual variant reference resolution as well as explicit CLI options.
     for variant in variants:
         genome = variant.genome
         scope = combine_scopes(scope, scope_from_mapping({
@@ -88,7 +680,6 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
             'annotation': 'ensembl:' + str(genome.release) if hasattr(genome, 'release') else None,
         }, 'Direct variant reference'), 'Direct variant reference')
     paths = direct_input_paths(args)
-    # Check scope before hashing large BAMs, instantiating predictors, or outputs.
     provisional = InputProvenance(
         input_id='direct', source_format='vcf_bam', path='; '.join(paths) or 'inline variants', scope=scope,
         content_sha256='', report_declarations={'reference_context': context.to_dict()} if context else {})
@@ -98,10 +689,34 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
     return provisional, variants, context, declarations, paths, alleles
 
 
-def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None):
+def _invoke_direct_runner(runner, args, run_kwargs, state):
+    """Pass *state* only when *runner* explicitly declares a ``state`` parameter."""
+    if state is not None:
+        try:
+            sig = inspect.signature(runner)
+            accepts_state = 'state' in sig.parameters
+        except (TypeError, ValueError):
+            accepts_state = False
+        if accepts_state:
+            return runner(args, **run_kwargs, state=state)
+    return runner(args, **run_kwargs)
+
+
+def prepare_direct_report(
+    args,
+    reports,
+    epitope_config,
+    *,
+    prepared_input=None,
+    state=None,
+    direct_runner=None,
+):
     """Validate input scope, then predict only the direct candidates."""
-    from .cli.entry_point import run_vaxrank_from_parsed_args
+    from .run_state import RunState
     from .vaf import extract_dna_vaf_by_variant
+
+    if state is None:
+        state = RunState()
     provisional, variants, context, declarations, paths, alleles = (
         prepared_input or direct_input_scope(args, epitope_config, pooled=bool(reports)))
     scope = provisional.scope
@@ -110,7 +725,7 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
                           prediction_alleles=alleles,
                           retained_genomes={'direct': tuple({id(v.genome): v.genome for v in variants}.values())},
                           reference_context=context)
-    args._input_species_scope = scope_dict(shared)
+    state.input_species_scope = scope_dict(shared)
     from .selection_policy import canonical_digest
     content_hash, hashes = direct_content_identity(args, variants)
     report_declarations = dict(provisional.report_declarations, file_sha256=hashes)
@@ -128,14 +743,15 @@ def prepare_direct_report(args, reports, epitope_config, *, prepared_input=None)
         report_declarations=report_declarations)
     dataset = EpitopeDataset.from_predictions((), config=epitope_config)
     dataset.provenance = (provenance,)
-    run_kwargs = dict(
+    run_kwargs: dict[str, Any] = dict(
         epitope_dataset=dataset,
         epitope_config_override=epitope_config,
         loaded_variants=variants,
     )
     if getattr(args, 'combine_cis_snvs', False):
         run_kwargs['variants_already_filtered'] = True
-    results = run_vaxrank_from_parsed_args(args, **run_kwargs)
+    runner = direct_runner or run_direct_variants
+    results = _invoke_direct_runner(runner, args, run_kwargs, state)
     dna_vaf = extract_dna_vaf_by_variant(
         variants, tumor_sample_name=getattr(args, 'tumor_sample_name', None))
     from .construct_replay import capture_direct_sources

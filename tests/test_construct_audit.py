@@ -466,3 +466,49 @@ def test_audit_cli_rejects_inconsistent_safety_flags(tmp_path):
             str(constructs_path), "-o", str(out_json),
             "--save-risk-ligand-index", str(tmp_path / "saved.json"),
         ])
+
+
+def test_audit_cli_forwards_multiple_mhc_peptide_lengths_to_live_predictor(tmp_path, monkeypatch):
+    """Documented multi-length --mhc-peptide-lengths reaches the live mhctools predictor (#1199)."""
+    from vaxrank.cli import audit_cli
+
+    predictor = audit_cli.build_audit_mhc_predictor(
+        mhc_caches=(),
+        mhc_predictor_name="random",
+        alleles=("HLA-A*02:01", "HLA-B*07:02"),
+        peptide_lengths=(8, 9, 10, 11),
+    )
+    assert predictor is not None
+    assert len(predictor.models) == 1
+    assert list(predictor.models[0].default_peptide_lengths) == [8, 9, 10, 11]
+    preds_df = predictor.predict_from_named_sequences({"construct": JLF})
+    assert {len(pep) for pep in preds_df["peptide"]} == {8, 9, 10, 11}
+
+    record = jlf_construct()
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([record], constructs_path)
+    out_json = tmp_path / "live_audit.json"
+
+    built_predictors = []
+    real_builder = audit_cli.build_audit_mhc_predictor
+
+    def spy_builder(**kwargs):
+        result = real_builder(**kwargs)
+        built_predictors.append((kwargs, result))
+        return result
+
+    monkeypatch.setattr(audit_cli, "build_audit_mhc_predictor", spy_builder)
+
+    rc = audit_cli.run([
+        str(constructs_path),
+        "--output-json", str(out_json),
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*02:01",
+        "--mhc-peptide-lengths", "8", "9", "10", "11",
+    ])
+    assert rc == 0
+    assert len(built_predictors) == 1
+    builder_kwargs, cli_predictor = built_predictors[0]
+    assert builder_kwargs["peptide_lengths"] == (8, 9, 10, 11)
+    assert cli_predictor is not None
+    assert list(cli_predictor.models[0].default_peptide_lengths) == [8, 9, 10, 11]
