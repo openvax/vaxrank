@@ -1127,6 +1127,15 @@ def check_args(args):
     if policy_dir and os.path.isfile(policy_dir):
         raise ValueError('--output-policy-dir must be a directory, not an existing file')
 
+    max_sources = getattr(args, 'max_sources', None)
+    if max_sources is not None and (isinstance(max_sources, bool) or max_sources < 0):
+        raise ValueError(
+            f"--max-sources must be a non-negative integer, got {max_sources!r}"
+        )
+    if not getattr(args, 'input_json_file', None) and hasattr(args, 'min_epitope_score'):
+        from .epitope_config_args import epitope_config_from_args
+        epitope_config_from_args(args)
+
     from ..cta_input import validate_cta_args
     from ..antigen_input import validate_antigen_args
     validate_cta_args(args)
@@ -1144,6 +1153,16 @@ def check_args(args):
     has_direct_variants = any(
         getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants')
     )
+    if getattr(args, 'output_isovar_csv', None) and not has_direct_variants:
+        raise ValueError(
+            "--output-isovar-csv requires direct variant inputs (--vcf, --maf, "
+            "--variant, or --json-variants); it is unavailable for imported reports."
+        )
+    if getattr(args, 'output_passing_variants_csv', None) and getattr(args, 'input_json_file', None):
+        raise ValueError(
+            "--output-passing-variants-csv requires direct variant inputs or a saved "
+            "native prediction dataset carrying direct_sources; it is unavailable for legacy JSON."
+        )
     cancer_type = getattr(args, 'cancer_type', None)
     if cancer_type is not None:
         from oncoref.cancer_types import cancer_lineage_group, resolve_cancer_type

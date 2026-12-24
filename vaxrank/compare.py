@@ -156,11 +156,44 @@ def _target_key_from_row(row: dict[str, Any]) -> str:
     return f"{gene}:{aa}" if gene else aa
 
 
+def _logical_table_suffix(path: Path) -> str:
+    """Return the underlying file extension after stripping an optional ``.gz`` suffix."""
+    name = path.name.lower()
+    if name.endswith(".gz"):
+        name = name[:-3]
+    return Path(name).suffix
+
+
+def _is_native_prediction_table(path: Path) -> bool:
+    """Return True when *path* carries Topiary/Vaxrank native prediction metadata."""
+    from .text_io import open_text_auto
+
+    try:
+        with open_text_auto(path) as handle:
+            first = handle.readline()
+            if first.startswith("#topiary_version="):
+                return True
+            if first.startswith("#"):
+                for line in (first, handle.readline(), handle.readline()):
+                    if not line.startswith("#"):
+                        break
+                    comment = line.lstrip("#").strip()
+                    key, _, value = comment.partition("=")
+                    if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
+                        return True
+    except OSError:
+        return False
+    return False
+
+
 def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None, str]:
-    """Load target rankings and optional embedded policy metadata from a TSV
-    prediction table (``candidate_predictions.tsv`` / ``neoepitopes.tsv``)."""
-    with open(tsv_path, encoding="utf-8") as handle:
-        if handle.readline().startswith("#topiary_version="):
+    """Load target rankings and optional embedded policy metadata from a native
+    prediction table (``.tsv``, ``.csv``, ``.tsv.gz``, or ``.csv.gz``)."""
+    from .text_io import open_text_auto
+
+    with open_text_auto(tsv_path) as handle:
+        first_line = handle.readline()
+        if first_line.startswith("#topiary_version="):
             # The producer owns cell escaping, observation IDs, and wide/long
             # conversion. Read its table without replaying effect annotations.
             from .epitope_dataset import read_table
@@ -170,11 +203,10 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
             frame = result.df if result.form == "unknown" else result.long_df
             reader = frame.astype("string").fillna("").to_dict("records")
         else:
-            # Historical and standalone prediction tables have plain TSV cells.
-            handle.seek(0)
+            # Historical and standalone prediction tables have plain delimited cells.
             payload = {}
             lines = []
-            for line in handle:
+            for line in (first_line, *handle):
                 if not line.startswith("#"):
                     if line.strip():
                         lines.append(line)
@@ -192,7 +224,8 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
                     continue
                 if isinstance(meta, dict):
                     payload = meta
-            reader = csv.DictReader(lines, delimiter="\t")
+            delimiter = "," if _logical_table_suffix(tsv_path) == ".csv" else "\t"
+            reader = csv.DictReader(lines, delimiter=delimiter)
 
     policy_meta = (payload.get("selection") or {}).get("run_configuration")
     if policy_meta is None:
@@ -290,7 +323,9 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
 
 
 def _load_ranked_csv(csv_path: Path) -> list[dict[str, Any]]:
-    with open(csv_path, newline="", encoding="utf-8") as handle:
+    from .text_io import open_text_auto
+
+    with open_text_auto(csv_path) as handle:
         reader = csv.DictReader(handle)
         columns = set(reader.fieldnames or ())
         if not (columns & {"source_identifier", "variant", "gene_name", "amino_acids", "peptide"}
@@ -336,7 +371,9 @@ def _source_records(rows):
 
 
 def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
-    with open(manifest_path, encoding="utf-8") as handle:
+    from .text_io import open_text_auto
+
+    with open_text_auto(manifest_path) as handle:
         data = json.load(handle)
     if isinstance(data, list):
         return [item for item in data if isinstance(item, dict)]
@@ -346,24 +383,47 @@ def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
 
 
 def _find_ranked_csv(root: Path) -> Path | None:
+    from .text_io import open_text_auto
+
     for name in (
         "ranked_candidates.csv",
+        "ranked_candidates.csv.gz",
         "vaccine-peptides.csv",
         "vaccine_peptides.csv",
         "ranked-candidates.csv",
     ):
         cand = root / name
-        if cand.is_file():
+        if cand.is_file() and not _is_native_prediction_table(cand):
             return cand
     # Fallback: scan top-level CSV files for a vaxrank ranked schema
-    for cand in sorted(root.glob("*.csv")):
+    for cand in sorted([*root.glob("*.csv"), *root.glob("*.csv.gz")]):
+        if _is_native_prediction_table(cand):
+            continue
         try:
-            with open(cand, newline="", encoding="utf-8") as handle:
+            with open_text_auto(cand) as handle:
                 header = next(csv.reader(handle), [])
         except OSError:
             continue
         if "amino_acids" in header and ("source_rank" in header or "combined_score" in header):
             return cand
+    return None
+
+
+def _find_predictions_table(root: Path) -> Path | None:
+    """Find a native prediction dataset table (plain or gzipped TSV/CSV) inside *root*."""
+    for name in (
+        "candidate_predictions.tsv",
+        "candidate_predictions.tsv.gz",
+        "candidate_predictions.csv",
+        "candidate_predictions.csv.gz",
+    ):
+        cand = root / name
+        if cand.is_file():
+            return cand
+    for pattern in ("*.tsv", "*.tsv.gz", "*.csv", "*.csv.gz"):
+        for cand in sorted(root.glob(pattern)):
+            if _is_native_prediction_table(cand):
+                return cand
     return None
 
 
@@ -409,15 +469,16 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
     files_loaded: dict[str, str] = {}
 
     if p.is_file():
-        suffix = p.suffix.lower()
-        if suffix == ".csv":
-            ranked = _load_ranked_csv(p)
-            files_loaded["ranked_csv"] = str(p)
-        elif suffix == ".tsv":
-            ranked, policy_meta, basis = _load_predictions_tsv(p)
-            files_loaded["predictions_tsv"] = str(p)
-            if policy_meta is not None:
-                policy_source = "embedded_predictions_tsv"
+        suffix = _logical_table_suffix(p)
+        if suffix in (".tsv", ".csv"):
+            if _is_native_prediction_table(p) or suffix == ".tsv":
+                ranked, policy_meta, basis = _load_predictions_tsv(p)
+                files_loaded["predictions_tsv"] = str(p)
+                if policy_meta is not None:
+                    policy_source = "embedded_predictions_tsv"
+            else:
+                ranked = _load_ranked_csv(p)
+                files_loaded["ranked_csv"] = str(p)
         elif suffix == ".json":
             entries = _load_manifest(p)
             for item in entries:
@@ -430,7 +491,8 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
         else:
             raise ValueError(
                 f"Unsupported single-file comparison input {p}; pass a vaxrank output "
-                f"directory, ranked_candidates.csv, candidate_predictions.tsv, or manifest.json."
+                f"directory, ranked_candidates.csv, native prediction table "
+                f"(.tsv, .csv, .tsv.gz, .csv.gz), or manifest.json."
             )
     else:
         csv_path = _find_ranked_csv(p)
@@ -438,8 +500,8 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
             ranked = _load_ranked_csv(csv_path)
             files_loaded["ranked_csv"] = str(csv_path)
 
-        tsv_path = p / "candidate_predictions.tsv"
-        if tsv_path.is_file():
+        tsv_path = _find_predictions_table(p)
+        if tsv_path is not None and tsv_path.is_file():
             tsv_ranked, tsv_policy, tsv_basis = _load_predictions_tsv(tsv_path)
             files_loaded["predictions_tsv"] = str(tsv_path)
             if csv_path is None:

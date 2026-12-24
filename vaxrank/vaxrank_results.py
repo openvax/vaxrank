@@ -17,6 +17,44 @@ from typing import Any
 from serializable import DataclassSerializable
 
 
+def is_dna_only_isovar_result(isovar_result: Any) -> bool:
+    """Return True when *isovar_result* is an RNA-free DNA-only placeholder (#1169).
+
+    Distinguishes placeholders synthesized by :func:`dna_only_isovar_results`
+    from genuine RNA-backed ``run_isovar`` results that happened to observe
+    zero supporting reads (which carry RNA assessment metadata or Isovar's
+    filter keys and must retain RNA provenance).
+    """
+    filter_values = getattr(isovar_result, "filter_values", None) or {}
+    if filter_values.get("dna_only_placeholder") is True:
+        return True
+    if set(filter_values) != {"rna_support"} or filter_values.get("rna_support") is not False:
+        return False
+    if any(
+        getattr(isovar_result, attr, None)
+        for attr in (
+            "sorted_protein_sequences",
+            "rna_assessment",
+            "sample_id",
+            "library_ids",
+            "library_counts",
+            "nc_orf_result",
+            "sv_rna_result",
+            "normal_rna",
+            "protein_sequence_settings",
+        )
+    ):
+        return False
+    read_evidence = getattr(isovar_result, "read_evidence", None)
+    if read_evidence is not None:
+        if any(
+            getattr(read_evidence, attr, None)
+            for attr in ("ref_reads", "alt_reads", "other_reads")
+        ):
+            return False
+    return True
+
+
 @dataclass
 class VaxrankResults(DataclassSerializable):
     """
@@ -56,9 +94,12 @@ class VaxrankResults(DataclassSerializable):
         """Save RNA hypotheses portably without serializing live read objects.
 
         RNA-backed results require their original sample and run identifiers.
-        DNA-only results keep the ordinary dataclass JSON format.
+        DNA-only results (including runs carrying RNA-free Isovar placeholders)
+        keep the ordinary dataclass JSON format (#1169).
         """
-        if not self.isovar_results:
+        if not self.isovar_results or all(
+            is_dna_only_isovar_result(r) for r in self.isovar_results
+        ):
             return super().to_json()
         if self.isovar_protein_hypotheses is not None:
             raise ValueError('Results cannot contain both live and saved Isovar hypotheses')

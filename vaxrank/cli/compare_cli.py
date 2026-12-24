@@ -43,12 +43,21 @@ def _build_parser(prog: str = "vaxrank compare") -> argparse.ArgumentParser:
         prog=prog,
         description=(
             "Compare two vaxrank runs (output directories, ranked_candidates.csv, "
-            "or manifest.json bundles) for rank preservation, Top-K target "
-            "attribution, and peptide/mRNA construct diffs."
+            "native prediction tables in .tsv/.csv/.tsv.gz/.csv.gz, or manifest.json "
+            "bundles) for rank preservation, Top-K target attribution, and "
+            "peptide/mRNA construct diffs."
         ),
     )
-    parser.add_argument("run_a", help="Baseline run directory, ranked_candidates.csv, or manifest.json")
-    parser.add_argument("run_b", help="Comparison run directory, ranked_candidates.csv, or manifest.json")
+    parser.add_argument(
+        "run_a",
+        help="Baseline run directory, ranked_candidates.csv, native prediction table "
+             "(.tsv/.csv/.tsv.gz/.csv.gz), or manifest.json",
+    )
+    parser.add_argument(
+        "run_b",
+        help="Comparison run directory, ranked_candidates.csv, native prediction table "
+             "(.tsv/.csv/.tsv.gz/.csv.gz), or manifest.json",
+    )
     parser.add_argument(
         "--output-dir", "-o", default=None,
         help="Write comparison_summary.json, comparable_targets.csv, "

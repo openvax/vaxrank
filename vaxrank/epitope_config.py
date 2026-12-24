@@ -38,6 +38,7 @@ Users can override filtering and scoring with topiary DSL expressions via
 fields above define the default via :mod:`vaxrank.epitope_dsl`.
 """
 
+import math
 from typing import Dict, Optional
 
 import msgspec
@@ -209,24 +210,40 @@ class EpitopeConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                 msgspec.structs.force_setattr(self, "min_epitope_score", policy.min_score)
         # Parse eagerly so a typo fails at config time, not mid-run.
         self.allele_policy
-        if self.logistic_epitope_score_midpoint <= 0:
+        if (
+            isinstance(self.logistic_epitope_score_midpoint, bool)
+            or not math.isfinite(self.logistic_epitope_score_midpoint)
+            or self.logistic_epitope_score_midpoint <= 0
+        ):
             raise ValueError(
-                f"logistic_epitope_score_midpoint must be positive, "
+                f"logistic_epitope_score_midpoint must be finite and positive, "
                 f"got {self.logistic_epitope_score_midpoint}"
             )
-        if self.logistic_epitope_score_width <= 0:
+        if (
+            isinstance(self.logistic_epitope_score_width, bool)
+            or not math.isfinite(self.logistic_epitope_score_width)
+            or self.logistic_epitope_score_width <= 0
+        ):
             raise ValueError(
-                f"logistic_epitope_score_width must be positive, "
+                f"logistic_epitope_score_width must be finite and positive, "
                 f"got {self.logistic_epitope_score_width}"
             )
-        if self.min_epitope_score < 0:
+        if (
+            isinstance(self.min_epitope_score, bool)
+            or not math.isfinite(self.min_epitope_score)
+            or self.min_epitope_score < 0
+        ):
             raise ValueError(
-                f"min_epitope_score must be non-negative, "
+                f"min_epitope_score must be finite and non-negative, "
                 f"got {self.min_epitope_score}"
             )
-        if self.binding_affinity_cutoff <= 0:
+        if (
+            isinstance(self.binding_affinity_cutoff, bool)
+            or not math.isfinite(self.binding_affinity_cutoff)
+            or self.binding_affinity_cutoff <= 0
+        ):
             raise ValueError(
-                f"binding_affinity_cutoff must be positive, "
+                f"binding_affinity_cutoff must be finite and positive, "
                 f"got {self.binding_affinity_cutoff}"
             )
         if self.scoring_mode not in ("affinity", "percentile_rank"):
@@ -234,9 +251,14 @@ class EpitopeConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                 f"scoring_mode must be 'affinity' or 'percentile_rank', "
                 f"got '{self.scoring_mode}'"
             )
-        if self.percentile_rank_cutoff <= 0 or self.percentile_rank_cutoff > 100:
+        if (
+            isinstance(self.percentile_rank_cutoff, bool)
+            or not math.isfinite(self.percentile_rank_cutoff)
+            or self.percentile_rank_cutoff <= 0
+            or self.percentile_rank_cutoff > 100
+        ):
             raise ValueError(
-                f"percentile_rank_cutoff must be in (0, 100], "
+                f"percentile_rank_cutoff must be finite and in (0, 100], "
                 f"got {self.percentile_rank_cutoff}"
             )
         if self.filter_expr is not None or self.score_expr is not None:

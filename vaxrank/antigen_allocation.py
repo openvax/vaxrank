@@ -63,6 +63,8 @@ def select_ranked_sources(ranked, policy=None, limit=None, *, source_evidence=No
     Positive type caps count unique assembled sequences later. This stage only
     removes disabled categories; the native dataset retains their evidence.
     """
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise ValueError(f"max_sources must be a non-negative integer, got {limit!r}")
     policy = AntigenAllocation.resolve(policy)
     selected, decisions = [], []
     for source, peptides in ranked:
