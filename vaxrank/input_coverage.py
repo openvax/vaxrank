@@ -440,6 +440,49 @@ def record_direct_coverage(dataset, results, loaded_variants, *, window_selectio
     for row, result in zip(properties, results.isovar_results):
         row['isovar_filter_results'] = {name: bool(passed) for name, passed in
                                       getattr(result, 'filter_values', {}).items()}
+        row['rna_alt_reads'] = int(getattr(result, 'num_alt_reads', 0) or 0)
+        row['rna_total_reads'] = int(getattr(result, 'num_total_reads', 0) or 0)
+        nc_orf_raw = getattr(result, 'nc_orf_result', None)
+        nc_orf_cands = getattr(result, 'nc_orf_protein_candidates', None) or ()
+        if isinstance(nc_orf_raw, dict):
+            inner = nc_orf_raw.get('result') if isinstance(nc_orf_raw.get('result'), dict) else None
+            models = inner.get('models', ()) if inner is not None else ()
+            protein_candidates = (
+                len(inner.get('protein_candidates', ()))
+                if inner is not None
+                else len(nc_orf_cands)
+            )
+            orf_ids = sorted({
+                str(m['reference']['orf_id'])
+                for m in models
+                if isinstance(m, dict)
+                and isinstance(m.get('reference'), dict)
+                and m['reference'].get('orf_id')
+            })
+            row['nc_orf_assessment'] = {
+                'status': str(nc_orf_raw.get('status') or 'assessed'),
+                'overlapping_models': int(
+                    nc_orf_raw.get('overlapping_models')
+                    if nc_orf_raw.get('overlapping_models') is not None
+                    else len(models)
+                ),
+                'protein_candidates': protein_candidates,
+                'orf_ids': orf_ids,
+            }
+        elif nc_orf_cands:
+            row['nc_orf_assessment'] = {
+                'status': 'assessed',
+                'overlapping_models': 0,
+                'protein_candidates': len(nc_orf_cands),
+                'orf_ids': [],
+            }
+        else:
+            row['nc_orf_assessment'] = {
+                'status': 'not_assessed',
+                'overlapping_models': 0,
+                'protein_candidates': 0,
+                'orf_ids': [],
+            }
         protein = getattr(result, 'top_protein_sequence', None)
         if protein is not None and getattr(protein, 'amino_acids', None):
             aa = str(protein.amino_acids)
@@ -474,6 +517,21 @@ def record_direct_coverage(dataset, results, loaded_variants, *, window_selectio
                                                for p in properties),
                     with_candidate_windows=(sum(bool(p['has_vaccine_peptide']) for p in properties)
                                             if window_selection_performed else None)),
+        nc_orf_counts=dict(
+            with_rna_alt_reads=sum(bool(int(p.get('rna_alt_reads') or 0) > 0) for p in properties),
+            nc_orf_assessed=sum(
+                bool((p.get('nc_orf_assessment') or {}).get('status', 'not_assessed') != 'not_assessed')
+                for p in properties
+            ),
+            nc_orf_with_candidates=sum(
+                bool((p.get('nc_orf_assessment') or {}).get('protein_candidates', 0) > 0)
+                for p in properties
+            ),
+            nc_orf_protein_candidates=sum(
+                int((p.get('nc_orf_assessment') or {}).get('protein_candidates', 0))
+                for p in properties
+            ),
+        ),
         variant_outcomes=properties, annotation_unavailable=unavailable)
     identity = 'direct-coverage:' + canonical_digest(observation)
     dataset.selection.setdefault('source_evidence', {})[identity] = {

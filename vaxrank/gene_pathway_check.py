@@ -100,7 +100,7 @@ class GenePathwayCheck(object):
         else:
             return set(zip(*columns))
 
-    def make_variant_dict(self, variant):
+    def make_variant_dict(self, variant, *, effect=None):
         """
         Returns a dictionary of boolean values, depending on whether we see this
         variant in any relevant pathway or cancer driver files.
@@ -109,9 +109,12 @@ class GenePathwayCheck(object):
         ----------
         variant : varcode.Variant
             Variant object to evaluate
+        effect : varcode.Effect, optional
+            Precomputed top-priority effect (avoids recomputing ``variant.effects()``).
         """
         try:
-            effect = variant.effects().top_priority_effect()
+            if effect is None:
+                effect = variant.effects().top_priority_effect()
             effect = select_varcode_effect_outcome(effect)
             effect_description = effect.short_description if effect is not None else ""
             overlapping_gene_ids = variant.gene_ids

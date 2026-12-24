@@ -1457,16 +1457,121 @@ def populate_default_output_paths(args):
             ", ".join("%s -> %s" % (a, p) for a, p in filled))
 
 
-def warn_if_no_vaccine_peptides(patient_info):
+def warn_if_no_vaccine_peptides(patient_info, *, source_evidence=None):
     """Say so when a run finished but produced nothing to put in a vaccine.
 
     Such a run exits 0 and writes a complete-looking report, so without this the
     only sign is a count in ``run_summary.txt`` (openvax/vaxrank#767). The hint
-    follows the stage where the funnel emptied.
+    follows the stage where the funnel emptied, distinguishing no assessment,
+    no ALT reads, no ordinary coding protein, and observed ncORFs withheld for
+    a stated reason (openvax/vaxrank#1190).
     """
-    if (patient_info is None or getattr(patient_info, 'antigen_summary', None) is not None
+    if (patient_info is None
             or getattr(patient_info, 'cta_expression_summary', None) is not None
             or (patient_info.num_variants_with_vaccine_peptides or 0) > 0):
+        return
+
+    direct_coverages = [
+        ev['direct_input_coverage']
+        for ev in (source_evidence or {}).values()
+        if isinstance(ev, dict) and isinstance(ev.get('direct_input_coverage'), dict)
+    ]
+    if direct_coverages:
+        from collections import Counter
+
+        counts = direct_coverages[0].get('counts') or {}
+        nc_counts = direct_coverages[0].get('nc_orf_counts') or {}
+        outcomes = direct_coverages[0].get('variant_outcomes') or []
+        loaded = int(counts.get('loaded', 0) or 0)
+        coding = int(counts.get('coding_effect', 0) or 0)
+        ordinary_rna = int(counts.get('coding_with_rna_protein', 0) or 0)
+        alt_reads_variants = int(
+            nc_counts.get('with_rna_alt_reads', counts.get('with_rna_alt_reads', 0)) or 0
+        )
+        nc_orf_assessed = int(
+            nc_counts.get('nc_orf_assessed', counts.get('nc_orf_assessed', 0)) or 0
+        )
+        nc_orf_candidates = int(
+            nc_counts.get(
+                'nc_orf_protein_candidates', counts.get('nc_orf_protein_candidates', 0)
+            ) or 0
+        )
+
+        hold_reasons = Counter()
+        held_nc_orfs = 0
+        for ev in (source_evidence or {}).values():
+            if not isinstance(ev, dict) or ev.get('family') != 'variant_orfs':
+                continue
+            for decision in ev.get('decisions') or ():
+                if decision.get('status') == 'held_out':
+                    held_nc_orfs += 1
+                    reasons = decision.get('reasons') or []
+                    if reasons:
+                        for r in reasons:
+                            hold_reasons[str(r)] += 1
+                    else:
+                        code = (decision.get('requested_tumor_specificity') or {}).get('rationale_code')
+                        hold_reasons[str(code or 'held_out')] += 1
+
+        orf_ids = sorted({
+            orf_id
+            for row in outcomes
+            for orf_id in ((row.get('nc_orf_assessment') or {}).get('orf_ids') or ())
+        })
+        nc_statuses = Counter(
+            str((row.get('nc_orf_assessment') or {}).get('status') or 'not_assessed')
+            for row in outcomes
+        )
+
+        if not loaded:
+            hint = "no variants were loaded; check the variant input and --genome"
+        elif not alt_reads_variants and not ordinary_rna:
+            if not nc_orf_assessed:
+                nc_note = "; ncORF assessment was not performed"
+            else:
+                nc_note = "; ncORF assessment statuses: " + ", ".join(
+                    f"{k} ({v})" for k, v in sorted(nc_statuses.items())
+                )
+            hint = (
+                f"no RNA ALT reads covered the loaded variant(s) ({coding} with an ordinary coding effect); "
+                f"check that --bam is the tumor RNA and covers the variant(s){nc_note}"
+            )
+        elif not ordinary_rna:
+            if nc_orf_candidates > 0 or held_nc_orfs > 0:
+                reason_summary = ", ".join(
+                    f"{reason} ({count})" for reason, count in sorted(hold_reasons.items())
+                ) or "withheld before ranking"
+                orf_label = f" ({', '.join(orf_ids)})" if orf_ids else ""
+                hint = (
+                    f"{nc_orf_candidates or held_nc_orfs} observed ncORF candidate(s)"
+                    f"{orf_label} were withheld ({reason_summary})"
+                )
+            elif not nc_orf_assessed:
+                hint = (
+                    "no ordinary coding protein was assembled and ncORF assessment was not performed"
+                )
+            else:
+                status_summary = ", ".join(
+                    f"{k} ({v})" for k, v in sorted(nc_statuses.items())
+                )
+                hint = (
+                    f"no ordinary coding protein was assembled and ncORF assessment "
+                    f"found no candidates ({status_summary})"
+                )
+        else:
+            hint = (
+                "none survived the RNA-evidence and peptide filters; check "
+                "--min-ratio-alt-to-other-fragments, --min-epitope-score and --scoring-mode"
+            )
+        logger.warning(
+            "No vaccine peptides were produced: %d variant(s) loaded, %d with an ordinary coding effect, "
+            "%d with RNA ALT reads, %d with an ordinary coding RNA protein; %s. "
+            "The reports and constructs are empty.",
+            loaded, coding, alt_reads_variants, ordinary_rna, hint,
+        )
+        return
+
+    if getattr(patient_info, 'antigen_summary', None) is not None:
         return
     loaded = patient_info.num_somatic_variants or 0
     coding = patient_info.num_coding_effect_variants or 0
@@ -2959,7 +3064,12 @@ def _run_parsed_cli(args, args_list):
         oncovirus_classification=oncovirus_classification,
         state=state,
     )
-    warn_if_no_vaccine_peptides(patient_info)
+    warn_if_no_vaccine_peptides(
+        patient_info,
+        source_evidence=(
+            dataset.selection.get('source_evidence') if dataset is not None else None
+        ),
+    )
 
     ########################
     # Template-based reports (PDF / HTML / ASCII)
