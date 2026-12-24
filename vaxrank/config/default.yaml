@@ -166,11 +166,11 @@ isovar:
   # Target 2*K-1 (49 for 25mers); actual output can be shorter. No reference padding.
   protein_sequence_length: null
   protein_context_peptide_length: null
-  protein_sequence_preference: balanced  # support / context are explicit alternatives
+  protein_sequence_preference: null  # inherit Isovar, or choose balanced / support / context
   # Relative compatible read-name support, not all alternate reads or per-base depth.
-  min_protein_sequence_support_fraction: 0.85
+  min_protein_sequence_support_fraction: null
   # Independent absolute floor at every retained cDNA base (read objects, not names).
-  min_variant_sequence_coverage: 2
+  min_variant_sequence_coverage: null
   # Native --input-isovar controls use sources.<family>.<section>.<name>.
   # Sections: admission, reconstruction, reads (variant_orfs/SV), protein (variant_orfs).
   # Omitted sources use producer defaults and IsovarAdmission defaults:

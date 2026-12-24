@@ -97,8 +97,10 @@ and replayable decision audits.
 
 ## RNA reconstruction context
 
-By default the resolved vaccine peptide size K drives a `2*K-1` amino-acid
-context request: 29 for 15mers, 49 for 25mers, 59 for 30mers. Actual
+The default RNA settings come from `isovar.PROTEIN_SEQUENCE_DEFAULTS`.
+An explicit vaccine peptide size supplies the RNA objective unless an Isovar
+objective is also supplied. Isovar requests `2*K-1` amino acids for objective K,
+giving 29 for 15mers, 49 for 25mers and 59 for 30mers. Actual
 RNA-supported context may be shorter. Isovar's `balanced` policy maximizes
 mutation-containing peptide windows among candidates retaining at least 85% of
 the best candidate's compatible read-name support. Independently, every
@@ -111,11 +113,18 @@ the retained support measurements.
 ```yaml
 isovar:
   protein_sequence_length: null            # derive from peptide size
-  protein_context_peptide_length: null     # use vaccine_peptides.preferred_length
-  protein_sequence_preference: balanced    # or support / context
-  min_protein_sequence_support_fraction: 0.85
-  min_variant_sequence_coverage: 2
+  protein_context_peptide_length: null     # explicit vaccine size or Isovar default
+  protein_sequence_preference: null        # inherit, or select balanced / support / context
+  min_protein_sequence_support_fraction: null
+  min_variant_sequence_coverage: null
 ```
+
+An explicit CLI option wins over YAML, even when the option equals the
+upstream default. A null entry inherits the resolved default. The
+`--nc-orf-catalog` and SV search options use Isovar's parser and resolver.
+The standard fallback and class I ligand settings come from Topiary.
+`vaxrank.DEFAULT_CLASS1_PEPTIDE_LENGTHS` and `vaxrank.DEFAULT_PREFERRED_PEPTIDE_LENGTH`
+are available to Python callers.
 
 Each setting also has a same-named CLI flag with hyphens in place of
 underscores, or can be set with `--config-value isovar.<name>=<value>`.

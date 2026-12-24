@@ -259,19 +259,20 @@ def run_direct_variants(
     from .epitope_io import ensure_parent_dir
     from .vaf import extract_dna_allele_depths_by_variant, extract_dna_vaf_by_variant
 
-    from isovar import isovar_results_to_dataframe, run_isovar
-    from isovar.cli.filter_args import filter_threshold_dict_from_args
-    from isovar.cli.protein_sequence_args import (
+    from isovar import DEFAULT_NUM_WORKERS, isovar_results_to_dataframe, run_isovar
+    from isovar.cli import (
+        nc_orf_catalog_from_args,
+        phasing_parameters_from_args,
         protein_sequence_creator_from_args,
         sv_kwargs_from_args,
     )
+    from isovar.cli.filter_args import filter_threshold_dict_from_args
     from isovar.cli.rna_args import (
         alignment_file_from_args as isovar_alignment_file_from_args,
         cram_reference_from_args as isovar_cram_reference_from_args,
         normal_rna_kwargs_from_args,
         read_collector_from_args,
     )
-    from isovar.cli.main_args import phasing_parameters_from_args
     from isovar.cli.validation import germline_variants_from_args
     from mhctools.cli import mhc_alleles_from_args
     from varcode import VariantCollection
@@ -489,10 +490,6 @@ def run_direct_variants(
         with timed_step(
                 logger, "Collecting RNA reads and assembling protein sequences for %d variant(s)",
                 "Assembled RNA-supported sequences for %d variant(s) in %.0fs", len(variants) + len(sv_inputs)):
-            nc_orf_catalog_arg = getattr(args, 'nc_orf_catalog', 'bundled')
-            if isinstance(nc_orf_catalog_arg, str) and nc_orf_catalog_arg.strip().lower() in ('none', 'false'):
-                nc_orf_catalog_arg = None
-
             variant_genome = (
                 variants[0].genome
                 if len(variants) > 0
@@ -506,8 +503,8 @@ def run_direct_variants(
             else:
                 alignment_file = hook_alignment_file(args)
             cram_ref = isovar_cram_reference_from_args(args, genome=variant_genome)
-            num_workers = getattr(args, "num_workers", 1)
-            if num_workers != 1:
+            num_workers = getattr(args, "num_workers", DEFAULT_NUM_WORKERS)
+            if num_workers != DEFAULT_NUM_WORKERS:
                 isovar_kwargs["num_workers"] = num_workers
             isovar_results = hook_run_isovar(
                 variants=variants,
@@ -516,7 +513,7 @@ def run_direct_variants(
                 read_collector=hook_read_collector(args),
                 protein_sequence_creator=protein_sequence_creator,
                 filter_thresholds=hook_filter_thresholds(args),
-                nc_orf_catalog=nc_orf_catalog_arg,
+                nc_orf_catalog=nc_orf_catalog_from_args(args),
                 **({"reference_filename": cram_ref} if cram_ref is not None else {}),
                 **normal_rna_kwargs_from_args(args),
                 **hook_phasing_params(args, variants),

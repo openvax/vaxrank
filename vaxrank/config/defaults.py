@@ -1,3 +1,5 @@
+from topiary import DEFAULT_CLASS1_EPITOPE_LENGTHS
+
 DEFAULT_LOGISTIC_EPITOPE_SCORE_MIDPOINT = 350.0
 DEFAULT_LOGISTIC_EPITOPE_SCORE_WIDTH = 150.0
 DEFAULT_MIN_EPITOPE_SCORE = 0.00001
@@ -15,7 +17,7 @@ DEFAULT_VACCINE_PEPTIDE_SCORE_FRACTION_OF_BEST = 0.99
 # Default Class I MHC epitope lengths scored when --mhc-peptide-lengths is not
 # explicitly specified (covers canonical 8-11mers plus MS-validated 12-mers
 # such as COLO829 CDKN2A AELLLLHGGAQL and EPHB4 LLESGGREDLTY; #1099).
-DEFAULT_CLASS1_PEPTIDE_LENGTHS = (8, 9, 10, 11, 12)
+DEFAULT_CLASS1_PEPTIDE_LENGTHS = DEFAULT_CLASS1_EPITOPE_LENGTHS
 # Minimum upstream/downstream flank (aa) around a somatic mutation before
 # source-outcome reports flag a possible short-read RNA assembly truncation.
 DEFAULT_MIN_FLANK_WARNING_AA = 12

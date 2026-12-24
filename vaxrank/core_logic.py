@@ -22,7 +22,12 @@ from numpy import isclose
 
 from isovar import IsovarResult
 from mhctools.base_predictor import BasePredictor
-from topiary import TopiaryPredictor
+from topiary import (
+    DEFAULT_MIN_RNA_ALT_READS,
+    DEFAULT_REFERENCE_FALLBACK,
+    REFERENCE_FALLBACK_MODES,
+    TopiaryPredictor,
+)
 
 from .cis_phasing import (
     reconcile_cis_somatic_isovar_results,
@@ -57,7 +62,6 @@ from .vaxrank_results import VaxrankResults
 
 logger = logging.getLogger(__name__)
 
-REFERENCE_FALLBACK_MODES = ("never", "rna_alt", "always")
 _MULTIPLICATIVE_PROXY_EXPRS = frozenset({
     DEFAULT_COMBINED_SCORE_EXPR,
     PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
@@ -167,7 +171,7 @@ def resolve_reference_fallback(
             f"allow_dna_only_fallback must be a bool or None; got {allow_dna_only_fallback!r}."
         )
     if reference_fallback is None:
-        return "always" if allow_dna_only_fallback else "never"
+        return "always" if allow_dna_only_fallback else DEFAULT_REFERENCE_FALLBACK
     if not isinstance(reference_fallback, str) or reference_fallback not in REFERENCE_FALLBACK_MODES:
         raise ValueError(
             f"reference_fallback must be one of {REFERENCE_FALLBACK_MODES}; got {reference_fallback!r}."
@@ -196,7 +200,7 @@ def run_vaxrank(
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
+    min_rna_alt_reads: int = DEFAULT_MIN_RNA_ALT_READS,
     min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,
@@ -322,7 +326,7 @@ def create_vaccine_peptides_dict(
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
+    min_rna_alt_reads: int = DEFAULT_MIN_RNA_ALT_READS,
     min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,
@@ -635,7 +639,7 @@ def build_protein_fragments_for_variant(
     vaccine_config: Optional[VaccineConfig] = None,
     allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
+    min_rna_alt_reads: int = DEFAULT_MIN_RNA_ALT_READS,
     min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     germline_variants=None,
@@ -1004,7 +1008,7 @@ def build_protein_fragment_for_variant(
     vaccine_config: Optional[VaccineConfig] = None,
     allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
+    min_rna_alt_reads: int = DEFAULT_MIN_RNA_ALT_READS,
     min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     germline_variants=None,
@@ -1039,7 +1043,7 @@ def vaccine_peptides_for_variant(
     manufacturability_config: Optional[ManufacturabilityConfig] = None,
     allow_dna_only_fallback: Optional[bool] = None,
     reference_fallback: Optional[str] = None,
-    min_rna_alt_reads: int = 1,
+    min_rna_alt_reads: int = DEFAULT_MIN_RNA_ALT_READS,
     min_flank_aa: Optional[int] = None,
     proxy_expression_lookup=None,
     epitope_dataset=None,

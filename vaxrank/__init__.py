@@ -18,6 +18,10 @@ from typing import TYPE_CHECKING
 from .version import __version__
 
 if TYPE_CHECKING:
+    from .config.defaults import (
+        DEFAULT_CLASS1_PEPTIDE_LENGTHS as DEFAULT_CLASS1_PEPTIDE_LENGTHS,
+        DEFAULT_PREFERRED_PEPTIDE_LENGTH as DEFAULT_PREFERRED_PEPTIDE_LENGTH,
+    )
     from .amino_acids import (
         STANDARD_AMINO_ACIDS as STANDARD_AMINO_ACIDS,
         has_only_standard_amino_acids as has_only_standard_amino_acids,
@@ -257,6 +261,8 @@ if TYPE_CHECKING:
 
 
 _LAZY_EXPORTS = {
+    "DEFAULT_PREFERRED_PEPTIDE_LENGTH": (".config.defaults", "DEFAULT_PREFERRED_PEPTIDE_LENGTH"),
+    "DEFAULT_CLASS1_PEPTIDE_LENGTHS": (".config.defaults", "DEFAULT_CLASS1_PEPTIDE_LENGTHS"),
     "run_vaxrank": (".core_logic", "run_vaxrank"),
     "vaccine_peptides_for_antigen": (".core_logic", "vaccine_peptides_for_antigen"),
     "STANDARD_AMINO_ACIDS": (".amino_acids", "STANDARD_AMINO_ACIDS"),
