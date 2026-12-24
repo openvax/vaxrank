@@ -53,6 +53,11 @@ class RunState:
     proxy_expression_summary: dict[str, Any] | None = None
     dna_allele_depths_by_variant: dict[Any, Any] = field(default_factory=dict)
     detected_dna_mhc_apm_bundle: Any = None
+    dna_annotation: Any = None
+    phase_refined_annotation: Any = None
+    isovar_candidate_set: Any = None
+    upstream_exports: dict[str, Path] = field(default_factory=dict)
+    upstream_stage_status: dict[str, str] = field(default_factory=dict)
 
     def provenance_arguments(self) -> dict[str, Any]:
         """Return non-empty resolved scope fields for human-readable reports."""

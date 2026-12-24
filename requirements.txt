@@ -13,9 +13,9 @@ hitlist>=2.151.0,<3
 # 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
 # Genome.transcript_to_gene_map().
 pyensembl>=2.47.0,<3.0.0
-# Paired initiation comparisons and observed RNA path assessments.
-varcode>=15.15.0,<16
-isovar>=2.29.0,<3
+# Paired initiation comparisons, shared DNA annotation archive, and live-run RNA candidate exports.
+varcode>=15.17.0,<16
+isovar>=2.31.0,<3
 mhcgnomes>=3.64.4,<4.0.0
 # Pepsickle cleavage_batch returns scores and their verified worker metadata together.
 mhctools>=4.32.0,<5

@@ -473,7 +473,25 @@ def antigens_from_fragments(
     nonempty_kinds = {k for k in candidate_kinds if k}
     if somatic:
         disallowed_kind = bool(nonempty_kinds - _SOMATIC_ISOVAR_KINDS)
-        disallowed_family = family not in _SOMATIC_FAMILIES and not nonempty_kinds
+        unresolved_kinds = {
+            str(entry.get('kind'))
+            for entry in (
+                source_result.get('unresolved', ())
+                if isinstance(source_result, Mapping)
+                else ()
+            )
+            if isinstance(entry, Mapping) and entry.get('kind')
+        }
+        empty_somatic_candidate_set = (
+            family == 'rna_candidates'
+            and not nonempty_kinds
+            and not (unresolved_kinds - _SOMATIC_ISOVAR_KINDS)
+        )
+        disallowed_family = (
+            family not in _SOMATIC_FAMILIES
+            and not nonempty_kinds
+            and not empty_somatic_candidate_set
+        )
         if disallowed_kind or disallowed_family:
             raise ValueError('Somatic event declarations apply only to mutations, SVs and fusions')
         if tumor_specificity is not None:

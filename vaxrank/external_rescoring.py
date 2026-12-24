@@ -1454,6 +1454,12 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
     state.recorded_prediction_configuration = dataset.selection.get(
         'run_configuration', {}).get('effective_predictions', {})
     state.input_species_scope = scope_dict(_validate_report_scopes(reports, genome=genome))
+    if not direct and not state.upstream_stage_status:
+        state.upstream_stage_status = {
+            'dna_annotation': 'unavailable_imported_report',
+            'rna_reconstruction': 'unavailable_imported_report',
+            'rna_phase_refinement': 'unavailable_imported_report',
+        }
     from .construct_replay import initialize_construct_replay
     initialize_construct_replay(
         args, dataset, options.vaccine_config, options.manufacturability_config, state=state
