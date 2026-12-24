@@ -2218,47 +2218,83 @@ def load_sequenza_segments(
     return segments, purity, ploidy
 
 
+def _parse_strict_matrix_int(token: str, *, field_name: str, path: str | Path, line_no: int) -> int:
+    try:
+        return int(token)
+    except ValueError as exc:
+        raise ValueError(
+            f"Non-integer MatrixMarket {field_name} {token!r} at {path}:{line_no}"
+        ) from exc
+
+
 def _read_matrix_market_int(
     path: str | Path,
 ) -> tuple[dict[tuple[int, int], int], tuple[int, int]]:
     """Pure-Python 1-based MatrixMarket integer coordinate matrix reader.
 
-    Returns ``(entries, (nrows, ncols))`` and rejects coordinates outside the
-    declared matrix dimensions.
+    Validates declared dimensions, declared entry count (rejecting truncated
+    or extra records), non-negative integer counts, unique coordinates, and
+    strict 3-column data rows (#1182). Sparse absent entries remain valid
+    implicit zeros when the header entry count matches the file.
     """
     entries: dict[tuple[int, int], int] = {}
+    seen_coords: set[tuple[int, int]] = set()
     shape: tuple[int, int] | None = None
+    declared_nnz: int | None = None
+    record_count = 0
     with _open_text(path) as handle:
-        for line in handle:
+        for line_no, line in enumerate(handle, start=1):
             s = line.strip()
             if not s or s.startswith("%"):
                 continue
             parts = s.split()
             if shape is None:
-                if len(parts) < 3:
+                if len(parts) != 3:
                     raise ValueError(
-                        f"Malformed MatrixMarket dimension line in {path}: {s!r}"
+                        f"Malformed MatrixMarket dimension line at {path}:{line_no}: {s!r}"
                     )
-                nrows, ncols = int(parts[0]), int(parts[1])
-                if nrows < 0 or ncols < 0:
+                nrows = _parse_strict_matrix_int(parts[0], field_name="nrows", path=path, line_no=line_no)
+                ncols = _parse_strict_matrix_int(parts[1], field_name="ncols", path=path, line_no=line_no)
+                declared_nnz = _parse_strict_matrix_int(parts[2], field_name="nnz", path=path, line_no=line_no)
+                if nrows < 0 or ncols < 0 or declared_nnz < 0:
                     raise ValueError(
-                        f"Invalid MatrixMarket dimensions ({nrows}, {ncols}) in {path}"
+                        f"Invalid MatrixMarket header ({nrows}, {ncols}, {declared_nnz}) in {path}"
                     )
                 shape = (nrows, ncols)
                 continue
-            if len(parts) < 3:
-                continue
-            r, c = int(parts[0]) - 1, int(parts[1]) - 1
+            if len(parts) != 3:
+                raise ValueError(
+                    f"Malformed MatrixMarket data row at {path}:{line_no}: {s!r} "
+                    "(expected 3 integer columns: row col value)"
+                )
+            r = _parse_strict_matrix_int(parts[0], field_name="row", path=path, line_no=line_no) - 1
+            c = _parse_strict_matrix_int(parts[1], field_name="col", path=path, line_no=line_no) - 1
             if r < 0 or r >= shape[0] or c < 0 or c >= shape[1]:
                 raise ValueError(
                     f"MatrixMarket coordinate ({r + 1}, {c + 1}) out of bounds for "
-                    f"declared shape {shape} in {path}"
+                    f"declared shape {shape} at {path}:{line_no}"
                 )
-            v = int(round(float(parts[2])))
+            v = _parse_strict_matrix_int(parts[2], field_name="value", path=path, line_no=line_no)
+            if v < 0:
+                raise ValueError(
+                    f"Negative MatrixMarket count ({v}) at coordinate ({r + 1}, {c + 1}) in {path}:{line_no}"
+                )
+            coord = (r, c)
+            if coord in seen_coords:
+                raise ValueError(
+                    f"Duplicate MatrixMarket coordinate ({r + 1}, {c + 1}) at {path}:{line_no}"
+                )
+            seen_coords.add(coord)
+            record_count += 1
             if v != 0:
-                entries[(r, c)] = v
-    if shape is None:
+                entries[coord] = v
+    if shape is None or declared_nnz is None:
         raise ValueError(f"MatrixMarket file {path} is missing its dimension header")
+    if record_count != declared_nnz:
+        raise ValueError(
+            f"MatrixMarket entry count mismatch in {path}: header declared {declared_nnz} "
+            f"entry/entries, but file contains {record_count}"
+        )
     return entries, shape
 
 
@@ -2278,18 +2314,47 @@ def _validate_matrix_market_shape(
         )
 
 
+def _read_unique_barcodes(barcodes_path: str | Path) -> list[str]:
+    barcodes: list[str] = []
+    seen: set[str] = set()
+    with _open_text(barcodes_path) as handle:
+        for line_no, ln in enumerate(handle, start=1):
+            if not ln.strip():
+                continue
+            bc = ln.strip().split("\t")[0]
+            if bc in seen:
+                raise ValueError(
+                    f"Duplicate barcode {bc!r} at {barcodes_path}:{line_no}"
+                )
+            seen.add(bc)
+            barcodes.append(bc)
+    return barcodes
+
+
 def _read_vcf_variant_keys(vcf_path: str | Path) -> list[str]:
     keys: list[str] = []
+    seen: set[str] = set()
     with _open_text(vcf_path) as handle:
-        for line in handle:
-            if not line or line.startswith("#"):
+        for line_no, line in enumerate(handle, start=1):
+            if not line or line.startswith("#") or not line.strip():
                 continue
             parts = line.rstrip("\r\n").split("\t")
             if len(parts) < 5:
-                continue
+                raise ValueError(
+                    f"Malformed VCF variant row at {vcf_path}:{line_no}: expected >= 5 columns"
+                )
             pos = _safe_int(parts[1])
-            if pos is not None:
-                keys.append(_variant_key(parts[0], pos, parts[3], parts[4]))
+            if pos is None:
+                raise ValueError(
+                    f"Invalid VCF position {parts[1]!r} at {vcf_path}:{line_no}"
+                )
+            key = _variant_key(parts[0], pos, parts[3], parts[4])
+            if key in seen:
+                raise ValueError(
+                    f"Duplicate normalized variant key {key!r} at {vcf_path}:{line_no}"
+                )
+            seen.add(key)
+            keys.append(key)
     return keys
 
 
@@ -2306,8 +2371,7 @@ def load_vartrix_matrices(
     Returns ``variant_key -> {barcode: (alt_count, ref_count)}`` filtered to
     ``tumor_barcodes`` when provided.
     """
-    with _open_text(barcodes_path) as handle:
-        barcodes = [ln.strip().split("\t")[0] for ln in handle if ln.strip()]
+    barcodes = _read_unique_barcodes(barcodes_path)
     variants = _read_vcf_variant_keys(variants_vcf)
     alts, alt_shape = _read_matrix_market_int(alt_mtx)
     refs, ref_shape = _read_matrix_market_int(ref_mtx)
@@ -2344,8 +2408,7 @@ def load_cellsnp_lite_dir(
     if not vcf_path.exists():
         vcf_path = d / "cellSNP.base.vcf"
 
-    with _open_text(samples_path) as handle:
-        barcodes = [ln.strip().split("\t")[0] for ln in handle if ln.strip()]
+    barcodes = _read_unique_barcodes(samples_path)
     variants = _read_vcf_variant_keys(vcf_path)
     ads, ad_shape = _read_matrix_market_int(ad_path)
     dps, dp_shape = _read_matrix_market_int(dp_path)
@@ -2363,8 +2426,13 @@ def load_cellsnp_lite_dir(
         if tumor_barcodes is not None and bc not in tumor_barcodes:
             continue
         alt_c = ads.get((r, c), 0)
-        dp_c = dps.get((r, c), alt_c)
-        ref_c = max(0, dp_c - alt_c)
+        dp_c = dps.get((r, c), 0)
+        if alt_c > dp_c:
+            raise ValueError(
+                f"Inconsistent cellSNP counts for variant {variants[r]!r}, "
+                f"barcode {bc!r}: AD ({alt_c}) exceeds DP ({dp_c})"
+            )
+        ref_c = dp_c - alt_c
         result[variants[r]][bc] = (alt_c, ref_c)
     return result
 

@@ -271,7 +271,16 @@ def _parse_estimate(raw: Any, *, record_specimen_id: str) -> _ParsedEstimate:
                 f"Estimate {estimate_id!r} uncertainty.interval_type must be one of "
                 f"{VALID_INTERVAL_TYPES}; got {unc.get('interval_type')!r}"
             )
-    is_cal = bool(unc.get("is_calibrated_ci", False))
+    raw_is_cal = unc.get("is_calibrated_ci", False)
+    if raw_is_cal is None:
+        is_cal = False
+    elif isinstance(raw_is_cal, bool):
+        is_cal = raw_is_cal
+    else:
+        raise TypeError(
+            f"Estimate {estimate_id!r} uncertainty.is_calibrated_ci must be a JSON boolean "
+            f"(true/false), got {type(raw_is_cal).__name__}: {raw_is_cal!r}"
+        )
 
     if unc_status == "interval":
         if unc_lo is None or unc_hi is None:
@@ -841,13 +850,17 @@ def resolve_purity_evidence(
     if dna_usable:
         available = ", ".join(
             sorted({
-                f"{e.aliquot_id or '<unspecified>'}" + (f" ({e.fraction})" if e.fraction else "")
+                f"{e.aliquot_id or '<unspecified>'}"
+                + f" (fraction={e.fraction or '<unspecified>'}, "
+                + f"timepoint={e.collection_timepoint or '<unspecified>'}, "
+                + f"region={e.anatomic_region or '<unspecified>'})"
                 for e in dna_usable
             })
         )
         raise ValueError(
             f"No DNA purity estimate in specimen {specimen_id!r} matched "
-            f"target_aliquot_id={t_aliquot!r}, target_fraction={t_fraction!r} "
+            f"target_aliquot_id={t_aliquot!r}, target_fraction={t_fraction!r}, "
+            f"target_timepoint={t_timepoint!r}, target_region={t_region!r} "
             f"(available DNA aliquots: {available}); refusing to silently borrow DNA purity "
             "from a differently scoped aliquot."
         )
@@ -862,37 +875,58 @@ def resolve_purity_evidence(
                 "in to RNA-proxy fallback with uncertainty propagation."
             )
 
-        rna_matched = [
+        # Preserve explicit specimen scope restrictions (fraction, timepoint,
+        # region) through RNA-proxy fallback (#1181). Only aliquot ID may
+        # differ between DNA and RNA aliquots within an already matched scope.
+        rna_scope_matched = [
             e
             for e in rna_usable
             if _matches_target(
                 e,
-                target_aliquot_id=t_aliquot,
+                target_aliquot_id=None,
                 target_fraction=t_fraction,
                 target_timepoint=t_timepoint,
                 target_region=t_region,
             )
         ]
-        rna_pool = (
-            rna_matched
-            if rna_matched
-            else (rna_usable if t_aliquot is None and t_fraction is None else [])
-        )
-        if not rna_pool:
-            distinct_rna_fracs = {(e.aliquot_id, e.fraction) for e in rna_usable}
-            if len(distinct_rna_fracs) == 1:
-                rna_pool = rna_usable
-                warnings_list.append(
-                    f"RNA proxy estimate {rna_usable[0].estimate_id!r} comes from aliquot "
-                    f"{rna_usable[0].aliquot_id!r} (distinct from requested target aliquot "
-                    f"{t_aliquot!r})."
-                )
+        if not rna_scope_matched:
+            available = ", ".join(
+                sorted({
+                    f"{e.aliquot_id or '<unspecified>'}"
+                    + f" (fraction={e.fraction or '<unspecified>'}, "
+                    + f"timepoint={e.collection_timepoint or '<unspecified>'}, "
+                    + f"region={e.anatomic_region or '<unspecified>'})"
+                    for e in rna_usable
+                })
+            )
+            raise ValueError(
+                f"No RNA purity proxy estimate in specimen {specimen_id!r} matched "
+                f"target_fraction={t_fraction!r}, target_timepoint={t_timepoint!r}, "
+                f"target_region={t_region!r} (available RNA estimates: {available}); "
+                "refusing to bypass explicit specimen scope constraints."
+            )
+
+        if t_aliquot is None:
+            rna_pool = rna_scope_matched
+        else:
+            rna_exact = [e for e in rna_scope_matched if e.aliquot_id == t_aliquot]
+            if rna_exact:
+                rna_pool = rna_exact
             else:
-                raise ValueError(
-                    f"Multiple RNA aliquots/fractions exist in specimen {specimen_id!r} and none "
-                    f"matched target_aliquot_id={t_aliquot!r}; specify --purity-aliquot-id "
-                    "to select an unambiguous RNA proxy."
-                )
+                distinct_rna_fracs = {(e.aliquot_id, e.fraction) for e in rna_scope_matched}
+                if len(distinct_rna_fracs) == 1:
+                    rna_pool = rna_scope_matched
+                    warnings_list.append(
+                        f"RNA proxy estimate {rna_scope_matched[0].estimate_id!r} comes from aliquot "
+                        f"{rna_scope_matched[0].aliquot_id!r} (distinct from requested target aliquot "
+                        f"{t_aliquot!r})."
+                    )
+                else:
+                    raise ValueError(
+                        f"Multiple RNA aliquots/fractions exist in specimen {specimen_id!r} "
+                        f"within the matched scope and none matched target_aliquot_id={t_aliquot!r}; "
+                        "specify --purity-aliquot-id to select an unambiguous RNA proxy."
+                    )
 
         if len({(e.aliquot_id, e.fraction) for e in rna_pool}) > 1:
             raise ValueError(

@@ -267,6 +267,18 @@ def test_nc_orf_catalog_flag_reaches_isovar(run_config):
     run_config(["--nc-orf-catalog", "/tmp/custom-ncorfs.json.gz"])
     assert run_config.nc_orf_catalog == "/tmp/custom-ncorfs.json.gz"
 
+
+def test_add_external_rescoring_args_reuses_upstream_nc_orf_catalog():
+    """Parsers that already inherit --nc-orf-catalog from isovar>=2.29.0 do not collide."""
+    import argparse
+    from vaxrank.cli.arg_parser import add_external_rescoring_args
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--nc-orf-catalog", default="bundled", metavar="CATALOG")
+    add_external_rescoring_args(parser)
+    parsed = parser.parse_args([])
+    assert parsed.nc_orf_catalog == "bundled"
+
 def test_normal_scope_preserves_complete_patient_baseline(run_config, monkeypatch, tmp_path):
     from pyensembl import cached_release
     from varcode import Variant, VariantCollection

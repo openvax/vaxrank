@@ -1012,3 +1012,84 @@ def test_vartrix_and_cellsnp_reject_dimension_mismatches(tmp_path):
     (cs_dir / "cellSNP.tag.DP.mtx").write_text(header + "1 2 1\n1 1 9\n", encoding="utf-8")
     with pytest.raises(ValueError, match="1x2.*1 variant.*1 barcode"):
         load_cellsnp_lite_dir(cs_dir)
+
+
+def test_cellsnp_and_vartrix_reject_truncated_negative_duplicate_and_inconsistent_counts(tmp_path):
+    """Reject AD > DP, negative/float/truncated/duplicate MatrixMarket rows, and duplicate IDs (#1182)."""
+    vcf = "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t100\t.\tA\tC\t.\tPASS\t.\n"
+    hdr = "%%MatrixMarket matrix coordinate integer general\n"
+
+    def _make_cellsnp(name, ad_body, dp_body, *, samples="BC1\n", vcf_text=vcf):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "cellSNP.samples.tsv").write_text(samples, encoding="utf-8")
+        (d / "cellSNP.base.vcf").write_text(vcf_text, encoding="utf-8")
+        (d / "cellSNP.tag.AD.mtx").write_text(hdr + ad_body, encoding="utf-8")
+        (d / "cellSNP.tag.DP.mtx").write_text(hdr + dp_body, encoding="utf-8")
+        return d
+
+    # 1. Valid sparse zero controls (AD=0 omitted, DP=7 present; both empty 1x1 0)
+    sparse_ok = _make_cellsnp("sparse_ok", "1 1 0\n", "1 1 1\n1 1 7\n")
+    assert load_cellsnp_lite_dir(sparse_ok) == {"1:100:A:C": {"BC1": (0, 7)}}
+    both_empty = _make_cellsnp("both_empty", "1 1 0\n", "1 1 0\n")
+    assert load_cellsnp_lite_dir(both_empty) == {"1:100:A:C": {}}
+
+    # 2. Impossible count pairs: AD > DP and AD > 0 with sparse zero DP
+    ad_gt_dp = _make_cellsnp("ad_gt_dp", "1 1 1\n1 1 5\n", "1 1 1\n1 1 2\n")
+    with pytest.raises(ValueError, match=r"AD \(5\) exceeds DP \(2\)"):
+        load_cellsnp_lite_dir(ad_gt_dp)
+    ad_no_dp = _make_cellsnp("ad_no_dp", "1 1 1\n1 1 5\n", "1 1 0\n")
+    with pytest.raises(ValueError, match=r"AD \(5\) exceeds DP \(0\)"):
+        load_cellsnp_lite_dir(ad_no_dp)
+
+    # 3. Negative count
+    neg_ad = _make_cellsnp("neg_ad", "1 1 1\n1 1 -4\n", "1 1 1\n1 1 7\n")
+    with pytest.raises(ValueError, match="Negative MatrixMarket count"):
+        load_cellsnp_lite_dir(neg_ad)
+
+    # 4. Truncated MatrixMarket file (declared nnz=1, 0 rows present)
+    trunc_ad = _make_cellsnp("trunc_ad", "1 1 1\n", "1 1 1\n1 1 7\n")
+    with pytest.raises(ValueError, match="entry count mismatch"):
+        load_cellsnp_lite_dir(trunc_ad)
+    trunc_dp = _make_cellsnp("trunc_dp", "1 1 1\n1 1 5\n", "1 1 1\n")
+    with pytest.raises(ValueError, match="entry count mismatch"):
+        load_cellsnp_lite_dir(trunc_dp)
+
+    # 5. Float count & malformed row & duplicate coordinates
+    float_ad = _make_cellsnp("float_ad", "1 1 1\n1 1 2.5\n", "1 1 1\n1 1 7\n")
+    with pytest.raises(ValueError, match="Non-integer MatrixMarket"):
+        load_cellsnp_lite_dir(float_ad)
+    malformed = _make_cellsnp("malformed", "1 1 1\n1 1\n", "1 1 1\n1 1 7\n")
+    with pytest.raises(ValueError, match="Malformed MatrixMarket data row"):
+        load_cellsnp_lite_dir(malformed)
+    dup_coord = _make_cellsnp("dup_coord", "1 1 2\n1 1 1\n1 1 2\n", "1 1 1\n1 1 7\n")
+    with pytest.raises(ValueError, match="Duplicate MatrixMarket coordinate"):
+        load_cellsnp_lite_dir(dup_coord)
+
+    # 6. Duplicate barcodes and duplicate normalized variant keys
+    dup_bc = _make_cellsnp(
+        "dup_bc", "1 2 0\n", "1 2 0\n", samples="BC1\nBC1\n"
+    )
+    with pytest.raises(ValueError, match="Duplicate barcode"):
+        load_cellsnp_lite_dir(dup_bc)
+    dup_var_vcf = (
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr1\t100\t.\tA\tC\t.\tPASS\t.\n"
+        "1\t100\t.\tA\tC\t.\tPASS\t.\n"
+    )
+    dup_var = _make_cellsnp("dup_var", "2 1 0\n", "2 1 0\n", vcf_text=dup_var_vcf)
+    with pytest.raises(ValueError, match="Duplicate normalized variant key"):
+        load_cellsnp_lite_dir(dup_var)
+
+    # 7. VarTrix shares the exact same MatrixMarket validation
+    vt_vcf = tmp_path / "vt.vcf"
+    vt_vcf.write_text(vcf, encoding="utf-8")
+    vt_bc = tmp_path / "vt_bc.tsv"
+    vt_bc.write_text("BC1\n", encoding="utf-8")
+    vt_alt_bad = tmp_path / "vt_alt_bad.mtx"
+    vt_ref_ok = tmp_path / "vt_ref_ok.mtx"
+    vt_alt_bad.write_text(hdr + "1 1 1\n1 1 -1\n", encoding="utf-8")
+    vt_ref_ok.write_text(hdr + "1 1 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Negative MatrixMarket count"):
+        load_vartrix_matrices(vt_alt_bad, vt_ref_ok, vt_bc, vt_vcf)

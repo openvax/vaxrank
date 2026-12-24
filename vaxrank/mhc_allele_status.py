@@ -309,31 +309,103 @@ class MHCAlleleStatus:
 _DISRUPTED_WORDS = frozenset({
     "lost", "loss", "loh", "lof", "mutated", "deleted", "deletion",
     "silenced", "deficient", "truncating", "frameshift", "nonsense", "homdel",
+    "knockout", "inactivating", "inactivated", "disrupted", "abrogated",
+})
+_INTACT_WORDS = frozenset({
+    "intact", "wildtype", "wt", "normal", "retained", "expressed",
+    "unmutated", "undeleted", "unmodified", "benign", "synonymous", "silent",
 })
 _NEGATION_WORDS = frozenset({
-    "no", "not", "non", "none", "absent", "without", "intact",
-    "wildtype", "wt", "normal", "retained", "unmutated", "undeleted",
-    "unmodified", "benign", "silent", "synonymous",
+    "no", "not", "non", "none", "never", "without", "absent", "negative",
+    "lack", "lacks", "lacking", "free",
 })
+_UNCERTAIN_WORDS = frozenset({
+    "unknown", "unassessed", "uncertain", "indeterminate", "equivocal",
+    "ambiguous", "inconclusive", "possible", "possibly", "probable",
+    "probably", "suspected", "suspect", "unclear", "pending", "review",
+    "candidate", "vus", "unconfirmed", "may", "might", "cannot",
+    "na", "n", "subclonal", "missense", "inframe",
+})
+_UNCERTAIN_PHRASES = (
+    "cannot rule out",
+    "cannot exclude",
+    "rule out",
+    "low confidence",
+    "of unknown significance",
+    "uncertain significance",
+    "not assessed",
+    "not evaluated",
+    "not tested",
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[;|]+|\b(?:but|however)\b", re.IGNORECASE)
+
+
+def classify_apm_status(text: str) -> str:
+    """Classify an APM gene status string into ``'disrupted'``, ``'intact'``, or ``'unknown'``.
+
+    Explicitly handles multi-token negations (e.g. ``"no copy loss"``,
+    ``"no evidence of LOH"``, ``"no homozygous deletion"``) and ambiguous or
+    hedged free-text phrases (e.g. ``"possible deletion"``, ``"cannot rule out LOH"``)
+    so negated or uncertain descriptions are never promoted to affirmative APM loss (#1184).
+    """
+    raw = (text or "").strip().lower()
+    if not raw:
+        return "unknown"
+    if "?" in raw:
+        return "unknown"
+
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw) if c.strip()]
+    if not clauses:
+        return "unknown"
+
+    clause_outcomes: list[str] = []
+    for clause in clauses:
+        normalized_phrase = " ".join(t for t in re.split(r"[^a-z0-9]+", clause) if t)
+        if not normalized_phrase:
+            continue
+        if any(phrase in normalized_phrase for phrase in _UNCERTAIN_PHRASES):
+            clause_outcomes.append("unknown")
+            continue
+        tokens = normalized_phrase.split()
+        token_set = set(tokens)
+        has_uncertain = bool(token_set & _UNCERTAIN_WORDS)
+        has_disrupted = bool(token_set & _DISRUPTED_WORDS)
+        has_intact = bool(token_set & _INTACT_WORDS)
+        has_negation = bool(token_set & _NEGATION_WORDS)
+
+        if has_uncertain:
+            clause_outcomes.append("unknown")
+        elif has_negation and has_disrupted:
+            # Multi-token negations like "no copy loss", "no evidence of LOH",
+            # "no homozygous deletion", "deletion not detected" are intact.
+            clause_outcomes.append("intact")
+        elif has_negation and has_intact:
+            # Phrases like "not intact" or "not expressed" are ambiguous without
+            # a validated loss mechanism; never silently call intact or disrupted.
+            clause_outcomes.append("unknown")
+        elif has_intact and not has_disrupted:
+            clause_outcomes.append("intact")
+        elif has_disrupted and not has_intact:
+            clause_outcomes.append("disrupted")
+        elif has_negation and not has_disrupted and not has_intact:
+            # Bare "none" / "negative" / "absent"
+            clause_outcomes.append("intact" if token_set <= {"none", "negative", "absent", "no", "normal"} else "unknown")
+        else:
+            # Conflicting or unrecognized free text -> unknown rather than guessing
+            clause_outcomes.append("unknown")
+
+    if "disrupted" in clause_outcomes:
+        return "disrupted"
+    if "unknown" in clause_outcomes:
+        return "unknown"
+    if "intact" in clause_outcomes:
+        return "intact"
+    return "unknown"
 
 
 def _status_text_is_disrupted(text: str) -> bool:
-    """Return True only for affirmative disruption labels, never negated strings
-    like ``no_loh``, ``not_deleted``, ``unmutated``, or ``non-truncating``."""
-    raw = (text or "").strip().lower()
-    if not raw:
-        return False
-    tokens = [t for t in re.split(r"[^a-z0-9]+", raw) if t]
-    if not tokens:
-        return False
-    if any(tok in ("intact", "wildtype", "wt", "normal", "retained", "unmutated", "undeleted") for tok in tokens):
-        return False
-    for idx, tok in enumerate(tokens):
-        if tok in _DISRUPTED_WORDS:
-            if idx > 0 and tokens[idx - 1] in ("no", "not", "non", "without"):
-                continue
-            return True
-    return False
+    """Return True only for unambiguous affirmative disruption labels (#1184)."""
+    return classify_apm_status(text) == "disrupted"
 
 
 @dataclass(frozen=True)
@@ -366,14 +438,41 @@ class APMGeneStatus:
         object.__setattr__(self, "notes", str(self.notes or "").strip())
 
     @property
+    def effective_dna_status(self) -> str:
+        return classify_apm_status(self.dna_status)
+
+    @property
+    def effective_rna_status(self) -> str:
+        return classify_apm_status(self.rna_status)
+
+    @property
+    def effective_status(self) -> str:
+        dna = self.effective_dna_status
+        rna = self.effective_rna_status
+        if dna == "disrupted" or rna == "disrupted":
+            return "disrupted"
+        # An explicitly recorded non-empty axis that cannot be reliably
+        # classified stays "unknown" even if the other axis is absent/unknown.
+        dna_recorded = bool((self.dna_status or "").strip()) and self.dna_status.strip().lower() != "unknown"
+        rna_recorded = bool((self.rna_status or "").strip()) and self.rna_status.strip().lower() != "unknown"
+        if (dna_recorded and dna == "unknown") or (rna_recorded and rna == "unknown"):
+            return "unknown"
+        if dna == "intact" or rna == "intact":
+            return "intact"
+        return "unknown"
+
+    @property
     def is_disrupted(self) -> bool:
-        return _status_text_is_disrupted(self.dna_status) or _status_text_is_disrupted(self.rna_status)
+        return self.effective_status == "disrupted"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "gene": self.gene,
             "dna_status": self.dna_status,
             "rna_status": self.rna_status,
+            "effective_dna_status": self.effective_dna_status,
+            "effective_rna_status": self.effective_rna_status,
+            "effective_status": self.effective_status,
             "dna_variants": list(self.dna_variants),
             "rna_ntpm": self.rna_ntpm,
             "immune_control_ntpm": self.immune_control_ntpm,
@@ -416,8 +515,9 @@ class APMStatus:
                       "nlrc5_status", "jak1_status", "jak2_status", "notes")
         )
 
-    def disrupted_genes(self) -> list[str]:
-        out: list[str] = []
+    def gene_classifications(self) -> dict[str, str]:
+        """Return validated status (``disrupted`` | ``intact`` | ``unknown``) per recorded APM gene."""
+        classified: dict[str, str] = {}
         for label, attr in (
             ("B2M", "b2m_status"),
             ("TAP1", "tap1_status"),
@@ -426,12 +526,30 @@ class APMStatus:
             ("JAK1", "jak1_status"),
             ("JAK2", "jak2_status"),
         ):
-            if _status_text_is_disrupted(getattr(self, attr) or ""):
-                out.append(label)
+            raw = (getattr(self, attr) or "").strip()
+            if raw:
+                classified[label] = classify_apm_status(raw)
         for gs in self.genes:
-            if gs.is_disrupted and gs.gene not in out:
-                out.append(gs.gene)
-        return out
+            if not gs.gene:
+                continue
+            g_status = gs.effective_status
+            prev = classified.get(gs.gene)
+            if prev == "disrupted" or g_status == "disrupted":
+                classified[gs.gene] = "disrupted"
+            elif prev == "unknown" or g_status == "unknown":
+                classified[gs.gene] = "unknown"
+            else:
+                classified[gs.gene] = g_status
+        return classified
+
+    def disrupted_genes(self) -> list[str]:
+        return [g for g, st in self.gene_classifications().items() if st == "disrupted"]
+
+    def intact_genes(self) -> list[str]:
+        return [g for g, st in self.gene_classifications().items() if st == "intact"]
+
+    def unknown_genes(self) -> list[str]:
+        return [g for g, st in self.gene_classifications().items() if st == "unknown"]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -444,7 +562,113 @@ class APMStatus:
             "notes": self.notes,
             "genes": [g.to_dict() for g in self.genes],
             "disrupted_genes": self.disrupted_genes(),
+            "intact_genes": self.intact_genes(),
+            "unknown_genes": self.unknown_genes(),
         }
+
+
+def _reconcile_same_bundle_allele_records(
+    first: MHCAlleleStatus,
+    second: MHCAlleleStatus,
+    *,
+    source_path: str = "",
+) -> MHCAlleleStatus:
+    """Reconcile duplicate rows for the same canonical allele within one bundle (#1180).
+
+    Complementary non-overlapping fields (e.g. DNA row + RNA row) are combined
+    order-independently. Any conflicting explicit value or incompatible status
+    raises ``ValueError`` citing the canonical allele and source.
+    """
+    src_hint = f" in {source_path!r}" if source_path else ""
+    conflicts: list[str] = []
+
+    if (
+        first.status != "unknown"
+        and second.status != "unknown"
+        and first.status != second.status
+    ):
+        conflicts.append(f"status ({first.status!r} vs {second.status!r})")
+
+    for field_name in (
+        "dna_copy_number",
+        "dna_loh",
+        "dna_loh_pvalue",
+        "bulk_rna_tpm",
+        "bulk_rna_allele_ratio",
+        "tumor_purity",
+        "bulk_purity_confounded",
+        "scrna_tumor_cluster_ntpm",
+        "scrna_immune_control_ntpm",
+        "scrna_resolvable_umis",
+    ):
+        v1 = getattr(first, field_name)
+        v2 = getattr(second, field_name)
+        if v1 is not None and v2 is not None and v1 != v2:
+            conflicts.append(f"{field_name} ({v1!r} vs {v2!r})")
+
+    if (
+        first.scrna_chemistry
+        and second.scrna_chemistry
+        and first.scrna_chemistry != second.scrna_chemistry
+    ):
+        conflicts.append(
+            f"scrna_chemistry ({first.scrna_chemistry!r} vs {second.scrna_chemistry!r})"
+        )
+
+    merged_status = first.status if first.status != "unknown" else second.status
+    merged_dna_loh = first.dna_loh if first.dna_loh is not None else second.dna_loh
+    if merged_status == "retained" and merged_dna_loh is True:
+        conflicts.append("status='retained' conflicts with dna_loh=True")
+    elif merged_status == "lost" and merged_dna_loh is False:
+        conflicts.append("status='lost' conflicts with dna_loh=False")
+
+    if conflicts:
+        raise ValueError(
+            f"Conflicting MHC allele status rows for canonical allele {first.allele!r}"
+            f"{src_hint}: " + "; ".join(conflicts)
+        )
+
+    combined_vars: list[dict[str, Any]] = []
+    seen_vars: set[str] = set()
+    for v in (*first.dna_somatic_variants, *second.dna_somatic_variants):
+        key = json.dumps(v, sort_keys=True)
+        if key not in seen_vars:
+            seen_vars.add(key)
+            combined_vars.append(v)
+    combined_vars.sort(key=lambda v: json.dumps(v, sort_keys=True))
+
+    assay_src = "; ".join(
+        sorted({s for s in (first.assay_source, second.assay_source) if s})
+    )
+    notes = "; ".join(
+        sorted({s for s in (first.notes, second.notes) if s})
+    )
+
+    def _pick(a, b):
+        return a if a is not None else b
+
+    return MHCAlleleStatus(
+        allele=first.allele,
+        status=merged_status,
+        dna_copy_number=_pick(first.dna_copy_number, second.dna_copy_number),
+        dna_loh=merged_dna_loh,
+        dna_loh_pvalue=_pick(first.dna_loh_pvalue, second.dna_loh_pvalue),
+        dna_somatic_variants=tuple(combined_vars),
+        bulk_rna_tpm=_pick(first.bulk_rna_tpm, second.bulk_rna_tpm),
+        bulk_rna_allele_ratio=_pick(first.bulk_rna_allele_ratio, second.bulk_rna_allele_ratio),
+        tumor_purity=_pick(first.tumor_purity, second.tumor_purity),
+        bulk_purity_confounded=_pick(first.bulk_purity_confounded, second.bulk_purity_confounded),
+        scrna_tumor_cluster_ntpm=_pick(
+            first.scrna_tumor_cluster_ntpm, second.scrna_tumor_cluster_ntpm
+        ),
+        scrna_immune_control_ntpm=_pick(
+            first.scrna_immune_control_ntpm, second.scrna_immune_control_ntpm
+        ),
+        scrna_resolvable_umis=_pick(first.scrna_resolvable_umis, second.scrna_resolvable_umis),
+        scrna_chemistry=first.scrna_chemistry or second.scrna_chemistry,
+        assay_source=assay_src,
+        notes=notes,
+    )
 
 
 @dataclass(frozen=True)
@@ -455,7 +679,16 @@ class MHCAlleleStatusBundle:
     source_path: str = ""
 
     def __post_init__(self):
-        object.__setattr__(self, "alleles", tuple(self.alleles))
+        reconciled: dict[str, MHCAlleleStatus] = {}
+        for rec in self.alleles:
+            prev = reconciled.get(rec.allele)
+            if prev is None:
+                reconciled[rec.allele] = rec
+            else:
+                reconciled[rec.allele] = _reconcile_same_bundle_allele_records(
+                    prev, rec, source_path=self.source_path
+                )
+        object.__setattr__(self, "alleles", tuple(reconciled.values()))
 
     def by_allele(self) -> dict[str, MHCAlleleStatus]:
         return {rec.allele: rec for rec in self.alleles}
@@ -1101,6 +1334,16 @@ def apply_mhc_allele_status_to_ranked(
         if bundle.apm and bundle.apm.any_recorded()
         else []
     )
+    intact_apm_genes = (
+        bundle.apm.intact_genes()
+        if bundle.apm and bundle.apm.any_recorded()
+        else []
+    )
+    unknown_apm_genes = (
+        bundle.apm.unknown_genes()
+        if bundle.apm and bundle.apm.any_recorded()
+        else []
+    )
 
     audit = {
         "schema": "vaxrank.mhc_allele_status_audit.v1",
@@ -1126,6 +1369,8 @@ def apply_mhc_allele_status_to_ranked(
         "loss_of_apm": {
             "has_loss": bool(disrupted_apm_genes),
             "disrupted_genes": disrupted_apm_genes,
+            "intact_genes": intact_apm_genes,
+            "unknown_genes": unknown_apm_genes,
         },
         "apm": bundle.apm.to_dict() if bundle.apm and bundle.apm.any_recorded() else None,
         "affected_epitope_count": affected_epitopes,

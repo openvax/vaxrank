@@ -540,3 +540,125 @@ def test_bundle_from_dict_roundtrip_preserves_variants_and_apm_genes():
     assert restored.apm.genes[0].gene == "B2M"
     assert restored.apm.genes[0].dna_status == "truncating_lof"
     assert restored.apm.genes[0].rna_ntpm == pytest.approx(1.2)
+
+
+def test_conflicting_rows_for_same_canonical_allele_rejected_and_complementary_order_independent(
+    tmp_path,
+):
+    """Duplicate canonical HLA allele rows never make LOH masking order-dependent (#1180)."""
+    from vaxrank.mhc_allele_status import bundle_from_dict
+
+    # 1. Conflicting status across equivalent spellings (JSON & both orders)
+    conflict_rows = [
+        {"allele": "HLA-A*02:01", "status": "lost"},
+        {"allele": "A*02:01", "status": "retained"},
+    ]
+    for ordered in (conflict_rows, conflict_rows[::-1]):
+        with pytest.raises(ValueError, match=r"Conflicting MHC allele status rows.*HLA-A\*02:01"):
+            bundle_from_dict(ordered, source_path="conflict.json")
+
+    # 2. Identical spellings with conflicting fields via TSV file (both orders)
+    for idx, lines in enumerate((
+        ["allele\tstatus\tdna_loh", "HLA-A*02:01\tlost\ttrue", "A*02:01\tretained\tfalse"],
+        ["allele\tstatus\tdna_loh", "A*02:01\tretained\tfalse", "HLA-A*02:01\tlost\ttrue"],
+    )):
+        tsv = tmp_path / f"conflict_{idx}.tsv"
+        tsv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"Conflicting MHC allele status rows.*conflict_"):
+            load_mhc_allele_status(tsv)
+
+    # 3. Cross-field contradiction (status='retained' vs dna_loh=True)
+    with pytest.raises(ValueError, match=r"status='retained' conflicts with dna_loh=True"):
+        bundle_from_dict([
+            {"allele": "HLA-A*02:01", "status": "retained"},
+            {"allele": "A*02:01", "dna_loh": True},
+        ])
+
+    # 4. Complementary DNA + RNA rows for equivalent spellings reconcile identically in both orders
+    comp_rows = [
+        {"allele": "HLA-A*02:01", "dna_loh": True, "dna_copy_number": 0.0, "assay_source": "lilac"},
+        {"allele": "A*02:01", "bulk_rna_tpm": 2.0, "assay_source": "arcashla"},
+    ]
+    ranked_fixture = [
+        _make_ranked_item("TP53_p.R175H", "EVVRHCPHHERCSDSDGLAPPQHLI", {"HLA-A*02:01": 4.0, "HLA-B*07:02": 1.0}),
+    ]
+    audits = []
+    scored_credits = []
+    for ordered in (comp_rows, comp_rows[::-1]):
+        json_path = tmp_path / f"comp_{len(audits)}.json"
+        json_path.write_text(json.dumps({"alleles": ordered}), encoding="utf-8")
+        bundle = load_mhc_allele_status(json_path)
+        assert len(bundle.alleles) == 1
+        updated, audit = apply_mhc_allele_status_to_ranked(ranked_fixture, bundle)
+        audits.append(audit)
+        scored_credits.append(updated[0][1][0].target_epitope_score)
+    assert audits[0]["masked_alleles"] == audits[1]["masked_alleles"] == ["HLA-A*02:01"]
+    assert audits[0]["total_credit_removed"] == audits[1]["total_credit_removed"] == pytest.approx(4.0)
+    assert scored_credits[0] == scored_credits[1] == pytest.approx(1.0)
+
+
+def test_apm_status_handles_multi_token_negations_and_ambiguous_descriptions():
+    """Negated or ambiguous B2M/APM phrases never report affirmative APM loss (#1184)."""
+    from vaxrank.mhc_allele_status import APMGeneStatus, bundle_from_dict, classify_apm_status
+
+    # Multi-token negations -> intact (never disrupted!)
+    for phrase in (
+        "no copy loss",
+        "no evidence of LOH",
+        "no homozygous deletion",
+        "no_loh",
+        "not_deleted",
+        "without copy loss",
+        "negative for B2M loss",
+        "deletion not detected",
+        "unmutated",
+        "intact",
+    ):
+        assert classify_apm_status(phrase) == "intact", phrase
+        bundle = bundle_from_dict({"apm": {"b2m_status": phrase}})
+        _, audit = apply_mhc_allele_status_to_ranked([], bundle)
+        assert audit["loss_of_apm"]["has_loss"] is False, phrase
+        assert audit["loss_of_apm"]["disrupted_genes"] == [], phrase
+        assert "B2M" in audit["loss_of_apm"]["intact_genes"], phrase
+        gs = APMGeneStatus(gene="B2M", dna_status=phrase)
+        assert gs.effective_status == "intact", phrase
+        assert gs.is_disrupted is False, phrase
+
+    # Clear affirmative disruption labels -> disrupted
+    for phrase in (
+        "copy loss",
+        "homozygous deletion",
+        "truncating_lof",
+        "frameshift_lof",
+        "lof_mutated",
+        "truncating_mutation_loh",
+        "no copy loss; frameshift_lof",
+    ):
+        assert classify_apm_status(phrase) == "disrupted", phrase
+        bundle = bundle_from_dict({"apm": {"b2m_status": phrase}})
+        _, audit = apply_mhc_allele_status_to_ranked([], bundle)
+        assert audit["loss_of_apm"]["has_loss"] is True, phrase
+        assert audit["loss_of_apm"]["disrupted_genes"] == ["B2M"], phrase
+        gs = APMGeneStatus(gene="B2M", dna_status=phrase)
+        assert gs.effective_status == "disrupted", phrase
+        assert gs.is_disrupted is True, phrase
+
+    # Ambiguous / hedged free text -> unknown (never affirmative loss!)
+    for phrase in (
+        "possible deletion",
+        "cannot rule out LOH",
+        "suspected B2M copy loss",
+        "equivocal loss",
+        "pending pathology review",
+        "not intact",
+        "B2M?",
+    ):
+        assert classify_apm_status(phrase) == "unknown", phrase
+        bundle = bundle_from_dict({"apm": {"b2m_status": phrase}})
+        _, audit = apply_mhc_allele_status_to_ranked([], bundle)
+        assert audit["loss_of_apm"]["has_loss"] is False, phrase
+        assert audit["loss_of_apm"]["disrupted_genes"] == [], phrase
+        assert "B2M" in audit["loss_of_apm"]["unknown_genes"], phrase
+        gs = APMGeneStatus(gene="B2M", dna_status=phrase)
+        assert gs.effective_status == "unknown", phrase
+        assert gs.is_disrupted is False, phrase
