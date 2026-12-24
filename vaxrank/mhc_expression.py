@@ -231,14 +231,8 @@ def _classify_t1k_entry(raw_name: str) -> tuple[str, str]:
     - ``"skip"``: non-presenting MHC-region gene (e.g. ``MICA``, ``MICB``,
       ``HFE``) excluded from ``MHCAlleleStatusBundle.alleles``.
     """
-    # T1K can emit comma-separated ambiguous allele calls; pick the first non-empty token.
-    token = ""
-    for part in str(raw_name or "").split(","):
-        candidate = part.strip()
-        if candidate and candidate != ".":
-            token = candidate
-            break
-    if not token:
+    token = raw_name.strip()
+    if not token or token == ".":
         return "skip", ""
 
     parsed = mhcgnomes.parse(token, raise_on_error=False)
@@ -285,10 +279,19 @@ def load_t1k_mhc_expression(
     abundances: dict[str, float] = {}
     apm_abundances: dict[str, float] = {}
 
-    def _record_t1k_token(raw_name: str, ab: float | None) -> None:
+    def record(raw_name: str, ab: float | None, quality: str | None = None) -> None:
         if not raw_name or raw_name == "." or ab is None:
             return
-        kind, canon = _classify_t1k_entry(raw_name)
+        if quality is not None:
+            score = _safe_float(quality)
+            if score is None or score <= 0:
+                logger.warning("Skipping T1K call %s with quality %r", raw_name, quality)
+                return
+        choices = {_classify_t1k_entry(name) for name in raw_name.split(",") if name.strip() not in ("", ".")}
+        if len(choices) != 1:
+            logger.warning("Unresolved T1K alternatives %s", raw_name)
+            return
+        kind, canon = choices.pop()
         if not canon or kind == "skip":
             return
         if kind == "apm":
@@ -302,32 +305,34 @@ def load_t1k_mhc_expression(
     if not lines:
         return MHCAlleleStatusBundle(source_path=str(p))
 
-    first_cols = lines[0].split("\t")
-    header_lower = [c.strip().lower() for c in first_cols]
-    has_header = any(tok in header_lower for tok in ("allele", "allele1", "gene", "abundance", "tpm"))
-
-    if has_header:
-        reader = csv.DictReader(lines, delimiter="\t")
-        for row in reader:
-            row_l = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k is not None}
-            if "allele1" in row_l:
-                for a_col, ab_col in (("allele1", "abund1"), ("allele2", "abund2")):
-                    _record_t1k_token(row_l.get(a_col, ""), _safe_float(row_l.get(ab_col)))
-            else:
-                a_name = row_l.get("allele") or row_l.get("target_id") or ""
-                ab = _safe_float(row_l.get("tpm") or row_l.get("abundance") or row_l.get("count"))
-                _record_t1k_token(a_name, ab)
+    fields = [c.strip().lower().replace("_", "") for c in lines[0].split("\t")]
+    if "allele1" in fields:
+        for row in csv.DictReader(lines[1:], fieldnames=fields, delimiter="\t"):
+            for index in ("1", "2"):
+                record(
+                    row.get("allele" + index) or "",
+                    _safe_float(row.get("abund" + index) or row.get("abundance" + index)),
+                    row.get("qual" + index) or row.get("quality" + index) or "",
+                )
+    elif "allele" in fields or "targetid" in fields:
+        for row in csv.DictReader(lines[1:], fieldnames=fields, delimiter="\t"):
+            record(
+                row.get("allele") or row.get("targetid") or "",
+                _safe_float(row.get("tpm") or row.get("abundance") or row.get("count")),
+            )
     else:
-        # Standard headerless T1K *_genotype.tsv format:
-        # gene  num_alleles  allele1  abund1  qual1  allele2  abund2  qual2  [secondary...]
         for line in lines:
             cols = line.split("\t")
-            if len(cols) >= 5:
-                for a_idx, ab_idx in ((2, 3), (5, 6)):
-                    if len(cols) > ab_idx:
-                        _record_t1k_token(cols[a_idx].strip(), _safe_float(cols[ab_idx]))
-            elif len(cols) >= 2:
-                _record_t1k_token(cols[0].strip(), _safe_float(cols[1]))
+            if len(cols) == 2 and not p.name.endswith(("_genotype.tsv", "_genotype.tsv.gz")):
+                record(cols[0].strip(), _safe_float(cols[1]))
+            elif len(cols) >= 5:
+                for start in (2, 5):
+                    if start + 2 < len(cols):
+                        record(cols[start].strip(), _safe_float(cols[start + 1]), cols[start + 2])
+                    elif start < len(cols) and cols[start] != ".":
+                        logger.warning("Skipping incomplete T1K call %s", cols[start])
+            else:
+                raise ValueError(f"Malformed T1K row with {len(cols)} columns in {p}")
 
     bundle = _bundle_from_allele_abundances(
         abundances,

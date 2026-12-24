@@ -502,3 +502,32 @@ def test_lens_cli_auto_ingests_inline_hla_loh_and_apm_and_allows_user_override(t
     ])
     dossier_ov = json.loads(out_dossier_ov.read_text(encoding="utf-8"))
     assert dossier_ov["candidates"][0]["gene_name"] == "TP53"
+
+
+@pytest.mark.parametrize("header", ["", "gene\tn\tallele_1\tabundance_1\tquality_1\tallele_2\tabundance_2\tquality_2\n"])
+def test_t1k_requires_positive_quality_for_each_genotype(tmp_path, header, caplog):
+    path = tmp_path / "case_genotype.tsv"
+    path.write_text(
+        header
+        + "HLA-A\t2\tHLA-A*02:01\t12\t30\tHLA-A*03:01\t45\t0\n"
+        + "HLA-B\t2\tHLA-B*08:01\t34\t-1\tHLA-B*44:02\t10\t25\n"
+        + "HLA-C\t2\tHLA-C*03:04\t20\tnan\tHLA-C*07:01\t13\t.\n"
+    )
+    both = load_mhc_status_from_tool(path, "t1k").by_allele()
+    assert set(both) == {"HLA-A*02:01", "HLA-B*44:02"}
+    assert both["HLA-B*44:02"].bulk_rna_tpm == 10
+    assert "quality" in caplog.text
+
+
+def test_t1k_ambiguity_and_missing_quality(tmp_path):
+    path = tmp_path / "case_genotype.tsv"
+    path.write_text(
+        "HLA-A\t2\tHLA-A*02:01,HLA-A*03:01\t45\t30\tHLA-A*24:02\t18\n"
+        "HLA-B\t1\tHLA-B*08:01:01,HLA-B*08:01:02\t20\t50\t.\t0\t-1\n"
+    )
+    by_allele = load_mhc_status_from_tool(path, "t1k").by_allele()
+    assert list(by_allele) == ["HLA-B*08:01"]
+    assert by_allele["HLA-B*08:01"].bulk_rna_tpm == 20
+    path.write_text("HLA-A\t2\n")
+    with pytest.raises(ValueError, match="Malformed T1K"):
+        load_mhc_status_from_tool(path, "t1k")
