@@ -19,8 +19,8 @@ isovar>=2.26.0,<3
 mhcgnomes>=3.64.4,<4.0.0
 # Pepsickle cleavage_batch returns scores and their verified worker metadata together.
 mhctools>=4.32.0,<5
-# Selected transcript and ORF outcomes and per-path RNA initiation records.
-topiary>=6.29.0,<7.0.0
+# Windowed fusion fragments with source offsets, strict junction validation, and deduplicated ncORF IDs.
+topiary>=6.30.0,<7.0.0
 # 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.15,<2.0.0
 # Competing starts and stable comparisons of identical TITER windows.
