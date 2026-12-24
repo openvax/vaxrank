@@ -19,7 +19,8 @@ from argparse import SUPPRESS, Action, BooleanOptionalAction, ArgumentParser, Ar
 from importlib.resources import files
 
 import argcomplete
-from isovar.cli import make_isovar_arg_parser
+from isovar.cli import add_nc_orf_catalog_arg, make_isovar_arg_parser
+from topiary.cli import add_reference_fallback_args
 from isovar.cli.rna_args import (
     add_normal_rna_args, enable_multi_bam_args, normal_rna_kwargs_from_args, sample_manifest_from_args,
 )
@@ -29,6 +30,7 @@ from mhctools.cli import add_mhc_args
 from .discoverability import EXAMPLES, ExamplesHelpFormatter, check_unknown_flags
 from .epitope_config_args import add_epitope_prediction_args
 from .help import HelpArgumentParser
+from .isovar_config_args import ISOVAR_CONFIG_FIELDS
 from .vaccine_config_args import add_vaccine_peptide_args
 from ..config.defaults import PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS
 from ..modalities import known_modalities
@@ -126,6 +128,7 @@ def make_vaxrank_arg_parser():
 
     # inherit commandline options from Isovar (varcode>=12.0.1 omits --version by default)
     arg_parser = make_isovar_arg_parser(
+        defer_defaults=ISOVAR_CONFIG_FIELDS,
         prog="vaxrank",
         description=(
             "Rank personalized cancer neoantigens from somatic variants, "
@@ -152,29 +155,7 @@ def make_vaxrank_arg_parser():
                 "or --rna-multiple-samples. Optional when "
                 "--reference-fallback always, --cancer-type, or --gene-expression is set."
             )
-    # None distinguishes omission from explicitly passing even the upstream
-    # default (e.g. --min-variant-sequence-coverage 2) over a YAML override.
-    # Resolve these only in the RNA entry point, after merging configuration,
-    # and preserve the real upstream defaults in the rendered help text (#462).
-    from isovar.default_parameters import (
-        MIN_PROTEIN_SEQUENCE_SUPPORT_FRACTION,
-        MIN_VARIANT_SEQUENCE_COVERAGE,
-        PROTEIN_SEQUENCE_PREFERENCE,
-    )
-    _isovar_effective_defaults = {
-        "protein_sequence_preference": PROTEIN_SEQUENCE_PREFERENCE,
-        "min_protein_sequence_support_fraction": MIN_PROTEIN_SEQUENCE_SUPPORT_FRACTION,
-        "min_variant_sequence_coverage": MIN_VARIANT_SEQUENCE_COVERAGE,
-    }
-    arg_parser.set_defaults(**{key: None for key in _isovar_effective_defaults})
-    for action in arg_parser._actions:
-        if action.dest in _isovar_effective_defaults and action.help:
-            effective = _isovar_effective_defaults[action.dest]
-            if "%(default)s" in action.help:
-                action.help = action.help.replace("%(default)s", str(effective))
-            elif "default" not in action.help.lower():
-                action.help = f"{action.help.rstrip('. ')}. (default: {effective}, from isovar)"
-    
+
     arg_parser.add_argument(
         "--config",
         action="append",
@@ -302,22 +283,7 @@ def add_prediction_cache_arg(arg_parser):
 
 def add_advanced_args(arg_parser):
     advanced_group = arg_parser.add_argument_group("Advanced options")
-    advanced_group.add_argument(
-        "--reference-fallback",
-        default=None,
-        choices=("never", "rna_alt", "always"),
-        help="Policy when Isovar RNA assembly fails (or when --bam is omitted): "
-             "'never' (default with --bam alone), 'rna_alt' (fall back to DNA annotation "
-             "only when measured alt RNA reads >= --min-rna-alt-reads, preserving "
-             "measured read counts), or 'always' (always fall back to DNA annotation "
-             "using varcode's MutantTranscript, preserving measured alt counts when "
-             "present or 0 reads otherwise).")
-    advanced_group.add_argument(
-        "--min-rna-alt-reads",
-        default=None,
-        type=int,
-        help="Minimum measured alt RNA reads/fragments required for "
-             "--reference-fallback rna_alt (default: 1).")
+    add_reference_fallback_args(advanced_group, allow_dna_only=True)
     advanced_group.add_argument(
         "--min-proxy-expression-tpm",
         default=None,
@@ -1424,11 +1390,6 @@ def add_external_rescoring_args(arg_parser):
                             help='Minimum supporting junction/spanning read count required to retain a fusion from --fusions.')
     arg_parser.add_argument('--fusion-padding', type=int, default=None, metavar='AA',
                             help='Optional amino-acid flank padding around the fusion junction for --fusions.')
-    if '--nc-orf-catalog' not in arg_parser._option_string_actions:
-        arg_parser.add_argument('--nc-orf-catalog', default='bundled', metavar='CATALOG',
-                                help='ORFdata ncORF/uORF catalog passed to isovar.run_isovar '
-                                     '("bundled" default for GRCh38, "none"/"false" to disable, '
-                                     'or path to an ORFdata catalog JSON/JSON.gz).')
     arg_parser.add_argument('--output-antigens', metavar='JSON',
                             help='Experimental: export resolved source antigens and admission evidence, without predictions.')
     arg_parser.add_argument(
@@ -1546,6 +1507,7 @@ def external_input_arg_parser():
         action='version',
         version='Vaxrank %s' % (__version__,))
     add_external_rescoring_args(arg_parser)
+    add_nc_orf_catalog_arg(arg_parser)
     add_mhc_args(arg_parser, predictor_required=False)
     add_prediction_cache_arg(arg_parser)
     arg_parser.add_argument(

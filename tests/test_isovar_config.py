@@ -35,6 +35,7 @@ def run_config(monkeypatch, tmp_path):
         captured["germline_variants"] = kwargs["germline_variants"]
         captured["phasing"] = {k: v for k, v in kwargs.items() if "phasing" in k}
         captured["nc_orf_catalog"] = kwargs.get("nc_orf_catalog")
+        captured["sv_options"] = kwargs.get("sv_options")
         return []
 
     monkeypatch.setattr(entry_point, "run_isovar", capture)
@@ -51,6 +52,7 @@ def run_config(monkeypatch, tmp_path):
         run.germline_variants = captured["germline_variants"]
         run.phasing = captured["phasing"]
         run.nc_orf_catalog = captured["nc_orf_catalog"]
+        run.sv_options = captured["sv_options"]
         return args, captured["creator"], result
 
     return run
@@ -303,3 +305,50 @@ def test_normal_scope_preserves_complete_patient_baseline(run_config, monkeypatc
     assert {v.alt for v in ranked["germline_variants"]} == {"G", "T"}
     with pytest.raises(ValueError, match="exact somatic/germline overlap"):
         run_config(flags + ["--germline-overlap", "error"])
+
+
+def test_live_defaults_and_explicit_sv_limits_match_isovar(run_config):
+    import isovar
+    import topiary
+    import varcode
+    import vaxrank
+    from isovar.cli import make_isovar_arg_parser, sv_kwargs_from_args
+    from vaxrank.core_logic import resolve_reference_fallback
+
+    args, creator, _ = run_config()
+    assert creator.settings() == isovar.ProteinSequenceCreator().settings()
+    assert args.germline_overlap == varcode.DEFAULT_GERMLINE_OVERLAP
+    assert (not args.include_filtered) == varcode.DEFAULT_ONLY_PASSING
+    assert run_config.nc_orf_catalog == isovar.DEFAULT_NC_ORF_CATALOG
+    assert run_config.sv_options is None
+    assert vaxrank.DEFAULT_CLASS1_PEPTIDE_LENGTHS == topiary.DEFAULT_CLASS1_EPITOPE_LENGTHS
+    assert resolve_reference_fallback() == topiary.DEFAULT_REFERENCE_FALLBACK
+
+    # Literal indels can use junction search even without separate SV inputs.
+    flags = [
+        "--sv-max-scanned-records", "401", "--sv-max-read-groups", "59",
+        "--sv-max-query-bases", "6001", "--sv-timeout-seconds", "16",
+        "--include-sv-exploratory-orfs", "--disable-variant-sequence-assembly",
+        "--min-variant-sequence-coverage", "0", "--max-protein-sequences-per-variant", "0",
+    ]
+    standalone = make_isovar_arg_parser().parse_args(["--bam", "unused.bam", *flags])
+    _, creator, _ = run_config(flags)
+    assert run_config.sv_options == sv_kwargs_from_args(standalone)["sv_options"] == {
+        "max_scanned_records": 401, "max_read_groups": 59, "max_query_bases": 6001,
+        "timeout_seconds": 16, "include_exploratory_orfs": True,
+    }
+    assert creator.settings() == protein_sequence_creator_from_args(standalone).settings()
+
+
+def test_changed_upstream_objective_only_applies_when_size_omitted(monkeypatch, run_config):
+    from vaxrank.cli import isovar_config_args
+
+    # The current Isovar objective and Vaxrank vaccine size happen to agree.
+    # Exercise a future Isovar release where they differ.
+    settings = dict(isovar_config_args.PROTEIN_SEQUENCE_DEFAULTS, protein_context_peptide_length=31)
+    monkeypatch.setattr(isovar_config_args, "PROTEIN_SEQUENCE_DEFAULTS", settings)
+    _, inherited, _ = run_config()
+    assert inherited.protein_context_peptide_length == 31
+    _, from_cli, _ = run_config(["--vaccine-peptide-length", "25"])
+    _, from_yaml, _ = run_config(yaml="vaccine_peptides:\n  preferred_length: 25\n")
+    assert from_cli.protein_context_peptide_length == from_yaml.protein_context_peptide_length == 25

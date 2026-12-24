@@ -56,7 +56,10 @@ HEAVY_RUNTIME_MODULES = (
     "matplotlib",
     "pyarrow",
     "weasyprint",
-    "topiary",
+    # topiary, topiary.cli, and topiary.defaults are lazy stdlib wrappers used
+    # for shared CLI args and defaults; heavy Topiary runtime modules must not load.
+    "topiary.predictor",
+    "topiary.ranking",
     "pyensembl",
     "oncoref",
     "orfdata",

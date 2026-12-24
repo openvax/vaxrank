@@ -51,7 +51,7 @@ _LAZY_IMPORTS = {
     "alignment_file_from_args": ("isovar.cli.rna_args", "alignment_file_from_args"),
     "filter_threshold_dict_from_args": ("isovar.cli.filter_args", "filter_threshold_dict_from_args"),
     "germline_variants_from_args": ("isovar.cli.validation", "germline_variants_from_args"),
-    "phasing_parameters_from_args": ("isovar.cli.main_args", "phasing_parameters_from_args"),
+    "phasing_parameters_from_args": ("isovar.cli", "phasing_parameters_from_args"),
     "mhc_alleles_from_args": ("mhctools.cli", "mhc_alleles_from_args"),
     "mhc_binding_predictor_from_args": ("mhctools.cli", "mhc_binding_predictor_from_args"),
     "parse_vaxrank_args": (".arg_parser", "parse_vaxrank_args"),

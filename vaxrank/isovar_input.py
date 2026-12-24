@@ -236,7 +236,7 @@ def resolve_cram_reference_input(inputs, base, *, pop=False):
 def _request_inputs(family, inputs, genome, base, stack):
     import isovar
     from isovar.cli.rna_args import alignment_file_from_args
-    from isovar.default_parameters import NUM_RNA_DECOMPRESSION_THREADS
+    from isovar import NUM_RNA_DECOMPRESSION_THREADS
     data = dict(inputs)
     if family == 'protein_hypotheses':
         raise ValueError('Replay a protein_hypotheses result file; live exports accept typed IsovarResult objects in Python')
@@ -312,7 +312,7 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     from varcode import load_vcf
     from orfdata import load_catalog
     from isovar.cli.rna_args import alignment_file_from_args
-    from isovar.default_parameters import NUM_RNA_DECOMPRESSION_THREADS
+    from isovar import NUM_RNA_DECOMPRESSION_THREADS
     from .antigen_input import AntigenDataset
     allowed = {
         'vcf', 'bam', 'catalog', 'expected_sha256',
