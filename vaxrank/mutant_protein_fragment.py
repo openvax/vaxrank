@@ -341,23 +341,84 @@ def _rna_evidence_method(name):
 RNA_EVIDENCE_METHOD_ALIGNMENT = _rna_evidence_method("rna_alignment")
 
 
+_NON_ALIGNING_EFFECT_TOKENS = (
+    "frameshift",
+    "fusion",
+    "translocation",
+    "inversion",
+    "duplication",
+    "rearrangement",
+    "structural",
+    "splice",
+    "exonskip",
+    "exon_skip",
+    "stoploss",
+    "stop_loss",
+    "startloss",
+    "start_loss",
+    "truncat",
+    "insertion",
+    "deletion",
+)
+
+
+def _variant_preserves_length(variant) -> bool:
+    """True when a single variant is a same-length nucleotide substitution."""
+    if variant is None:
+        return False
+    if "structural" in type(variant).__name__.lower():
+        return False
+    ref = getattr(variant, "ref", None)
+    alt = getattr(variant, "alt", None)
+    return isinstance(ref, str) and isinstance(alt, str) and len(ref) == len(alt)
+
+
 def _preserves_downstream_alignment(effect):
     """Does this effect leave reference coordinates after it unchanged?
 
-    Only when it consumed as many reference residues as it produced. A
-    length-preserving substitution (including multi-variant cis-phased
-    substitutions) does; an insertion, a deletion and a frameshift all shift
-    every downstream position, so no equal-length reference window covers the
-    same residues as the mutant window.
+    Only when it consumed as many reference residues as it produced without
+    introducing structural rearrangements, fusions, splicing shifts, or
+    compensating multi-indels. A length-preserving substitution (including
+    multi-variant cis-phased substitutions where every constituent edit is
+    length-preserving) does; an insertion, a deletion, a fusion/SV, a balanced
+    multi-indel (+3 bp / -3 bp), and a frameshift all invalidate index-aligned
+    reference slicing across downstream positions.
     """
     if effect is None:
         return False
-    if "frameshift" in type(effect).__name__.lower():
+    cls_name = type(effect).__name__.lower()
+    if any(tok in cls_name for tok in _NON_ALIGNING_EFFECT_TOKENS):
         return False
+    # Check constituent variant(s): reject SVs and balanced multi-indels.
+    variants = getattr(effect, "variants", None)
+    if variants:
+        if not all(_variant_preserves_length(v) for v in variants):
+            return False
+    else:
+        variant = getattr(effect, "variant", None)
+        if variant is not None and not _variant_preserves_length(variant):
+            return False
+    # If transcript edits are exposed (e.g. MutantTranscript), every edit must
+    # preserve length (no compensating insertion + deletion pair).
+    transcript_edits = getattr(effect, "edits", None) or getattr(
+        getattr(effect, "mutant_transcript", None), "edits", None
+    )
+    if transcript_edits:
+        for edit in transcript_edits:
+            ref_start = getattr(edit, "cdna_start", None)
+            ref_end = getattr(edit, "cdna_end", None)
+            alt_bases = getattr(edit, "alt_bases", None)
+            if (
+                isinstance(ref_start, int)
+                and isinstance(ref_end, int)
+                and isinstance(alt_bases, str)
+                and (ref_end - ref_start) != len(alt_bases)
+            ):
+                return False
     aa_ref = getattr(effect, "aa_ref", None)
     aa_alt = getattr(effect, "aa_alt", None)
     if aa_ref is not None and aa_alt is not None:
-        return len(aa_ref) == len(aa_alt)
+        return len(aa_ref) == len(aa_alt) and "*" not in str(aa_alt)
     ref_seq = getattr(effect, "original_protein_sequence", None)
     mut_seq = getattr(effect, "mutant_protein_sequence", None)
     if isinstance(ref_seq, str) and isinstance(mut_seq, str) and ref_seq:

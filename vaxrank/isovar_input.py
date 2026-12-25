@@ -42,19 +42,10 @@ def _configured_read_collector(family, settings):
     return ReadCollector(**resolved), resolved
 
 
-def reconstruct_isovar_antigens(family, *, inputs, options=None, scope=None, species='',
-                                tumor_specificity=None, candidate_attestations=None, somatic=False,
-                                normal_observations=(), candidate_normal_observations=None,
-                                normal_conflict_policy='hold_for_review'):
-    """Call a public Isovar producer and adapt its complete result.
-
-    ``inputs`` contains the selected function's typed data arguments: for
-    example a Varcode Variant, ReadEvidence and ORFdata TranscriptORFs for
-    ``variant_orfs``. A BAM plus ReadCollector controls can replace supplied
-    ReadEvidence. Functions, controls and evidence have the same names as the
-    CLI source-file contract; no global Isovar state is modified.
-    """
+def _run_isovar_producer(family, *, inputs, options=None):
+    """Run the underlying Isovar producer and return ``(raw_result, resolved_controls)``."""
     import isovar
+
     if family not in FAMILIES:
         raise ValueError('Unknown Isovar source family: ' + str(family))
     options = source_options(options)
@@ -104,7 +95,56 @@ def reconstruct_isovar_antigens(family, *, inputs, options=None, scope=None, spe
     if overlap:
         raise ValueError('Reconstruction controls belong in options, not inputs: ' + ', '.join(sorted(overlap)))
     resolved['reconstruction'] = controls
-    result = function(**data, **controls)
+    return function(**data, **controls), resolved, options
+
+
+def _fragment_candidate_ids(fragments) -> set[str]:
+    ids: set[str] = set()
+    for fragment in fragments:
+        annotations = getattr(fragment, 'annotations', None) or {}
+        cid = str(annotations.get('isovar_candidate_id') or getattr(fragment, 'fragment_id', '') or '')
+        if cid:
+            ids.add(cid)
+    return ids
+
+
+def _scope_candidate_mapping(mapping, candidate_ids: set[str]):
+    if not mapping:
+        return None
+    scoped = {k: v for k, v in mapping.items() if k in candidate_ids}
+    return scoped or None
+
+
+def _validate_consumed_candidate_keys(
+    candidate_attestations,
+    candidate_normal_observations,
+    seen_candidate_ids: set[str],
+) -> None:
+    unknown_att = set(candidate_attestations or ()) - seen_candidate_ids
+    if unknown_att:
+        raise ValueError(
+            'Attestations name unknown Isovar candidates: ' + ', '.join(sorted(unknown_att))
+        )
+    unknown_norm = set(candidate_normal_observations or ()) - seen_candidate_ids
+    if unknown_norm:
+        raise ValueError(
+            'Normal observations name unknown Isovar candidates: ' + ', '.join(sorted(unknown_norm))
+        )
+
+
+def reconstruct_isovar_antigens(family, *, inputs, options=None, scope=None, species='',
+                                tumor_specificity=None, candidate_attestations=None, somatic=False,
+                                normal_observations=(), candidate_normal_observations=None,
+                                normal_conflict_policy='hold_for_review'):
+    """Call a public Isovar producer and adapt its complete result.
+
+    ``inputs`` contains the selected function's typed data arguments: for
+    example a Varcode Variant, ReadEvidence and ORFdata TranscriptORFs for
+    ``variant_orfs``. A BAM plus ReadCollector controls can replace supplied
+    ReadEvidence. Functions, controls and evidence have the same names as the
+    CLI source-file contract; no global Isovar state is modified.
+    """
+    result, resolved, options = _run_isovar_producer(family, inputs=inputs, options=options)
     dataset = antigens_from_isovar(result, scope=scope, species=species,
         somatic=somatic,
         tumor_specificity=tumor_specificity, candidate_attestations=candidate_attestations,
@@ -353,6 +393,11 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     result = AntigenDataset({}, scope=scope)
     records_by_tid = _catalog_records_by_transcript(catalog)
     cram_ref = resolve_cram_reference_input(inputs, base)
+    from topiary import fragments_from_isovar
+
+    all_attestations = adapter.get('candidate_attestations')
+    all_normals = adapter.get('candidate_normal_observations')
+    seen_candidate_ids: set[str] = set()
     with alignment_file_from_args(
         SimpleNamespace(
             bam=_resolve_path(inputs['bam'], base),
@@ -375,10 +420,27 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
                                sample_id=scope.sample_id, source=str(inputs['bam']))
             if known_variants is not None:
                 call_inputs['known_variants'] = known_variants
-            dataset = reconstruct_isovar_antigens('variant_orfs', options=options, **adapter,
-                inputs=call_inputs)
-            if germline_path is not None:
-                for evidence in dataset.source_evidence.values():
+            raw_result, resolved_controls, parsed_options = _run_isovar_producer(
+                'variant_orfs', inputs=call_inputs, options=options
+            )
+            variant_cids = _fragment_candidate_ids(fragments_from_isovar(raw_result))
+            seen_candidate_ids.update(variant_cids)
+            per_variant_adapter = dict(
+                adapter,
+                candidate_attestations=_scope_candidate_mapping(all_attestations, variant_cids),
+                candidate_normal_observations=_scope_candidate_mapping(all_normals, variant_cids),
+            )
+            dataset = antigens_from_isovar(
+                raw_result,
+                options=IsovarSourceOptions(admission=parsed_options.admission),
+                **per_variant_adapter,
+            )
+            for evidence in dataset.source_evidence.values():
+                evidence['reconstruction'] = dict(
+                    controls=resolved_controls,
+                    versions={name: version(name) for name in ('isovar', 'varcode', 'orfdata')},
+                )
+                if germline_path is not None:
                     evidence['reconstruction']['germline_vcf'] = germline_path
             for name, antigen in dataset.antigens.items():
                 if name in result.antigens and result.antigens[name] != antigen:
@@ -387,6 +449,7 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
             result.source_evidence.update(dataset.source_evidence)
     if not result.source_evidence:
         raise ValueError('Catalogue reconstruction VCF contains no variants')
+    _validate_consumed_candidate_keys(all_attestations, all_normals, seen_candidate_ids)
     return result
 
 
@@ -475,16 +538,19 @@ def nc_orf_antigens_from_isovar_results(
     :func:`topiary.nc_orf_fragments_from_isovar_result` and adapted through
     :func:`antigens_from_fragments`.
     """
-    from topiary import nc_orf_fragments_from_isovar_result
+    from topiary import fragments_from_isovar, nc_orf_fragments_from_isovar_result
     from .antigen_input import AntigenDataset
 
     resolved_scope = scope or InputScope()
     combined_scope = resolved_scope
     combined = AntigenDataset({}, scope=resolved_scope)
+    seen_candidate_ids: set[str] = set()
     for isovar_result in isovar_results:
         nc_orf_result = getattr(isovar_result, 'nc_orf_result', None)
         inner = nc_orf_result.get('result') if isinstance(nc_orf_result, dict) else None
         if isinstance(inner, dict):
+            result_cids = _fragment_candidate_ids(fragments_from_isovar(inner))
+            seen_candidate_ids.update(result_cids)
             dataset = antigens_from_isovar(
                 inner,
                 scope=resolved_scope,
@@ -492,15 +558,21 @@ def nc_orf_antigens_from_isovar_results(
                 somatic=somatic,
                 options=options,
                 tumor_specificity=tumor_specificity,
-                candidate_attestations=candidate_attestations,
+                candidate_attestations=_scope_candidate_mapping(
+                    candidate_attestations, result_cids
+                ),
                 normal_observations=normal_observations,
-                candidate_normal_observations=candidate_normal_observations,
+                candidate_normal_observations=_scope_candidate_mapping(
+                    candidate_normal_observations, result_cids
+                ),
                 normal_conflict_policy=normal_conflict_policy,
             )
         elif getattr(isovar_result, 'nc_orf_protein_candidates', None):
             fragments = nc_orf_fragments_from_isovar_result(isovar_result)
             if not fragments:
                 continue
+            result_cids = _fragment_candidate_ids(fragments)
+            seen_candidate_ids.update(result_cids)
             dataset = antigens_from_fragments(
                 fragments,
                 source_family='variant_orfs',
@@ -509,9 +581,13 @@ def nc_orf_antigens_from_isovar_results(
                 somatic=somatic,
                 options=options,
                 tumor_specificity=tumor_specificity,
-                candidate_attestations=candidate_attestations,
+                candidate_attestations=_scope_candidate_mapping(
+                    candidate_attestations, result_cids
+                ),
                 normal_observations=normal_observations,
-                candidate_normal_observations=candidate_normal_observations,
+                candidate_normal_observations=_scope_candidate_mapping(
+                    candidate_normal_observations, result_cids
+                ),
                 normal_conflict_policy=normal_conflict_policy,
             )
         else:
@@ -522,6 +598,9 @@ def nc_orf_antigens_from_isovar_results(
                 raise ValueError('Isovar ncORF results produced conflicting candidate identities')
             combined.antigens[name] = antigen
         combined.source_evidence.update(dataset.source_evidence)
+    _validate_consumed_candidate_keys(
+        candidate_attestations, candidate_normal_observations, seen_candidate_ids
+    )
     return AntigenDataset(
         combined.antigens,
         scope=combined_scope,

@@ -539,20 +539,29 @@ def antigens_from_fragments(
     if not sample:
         raise ValueError('Isovar result requires a sample_id')
     resolved_scope = combine_scopes(scope or InputScope(), InputScope(sample_id=sample), 'Isovar result')
+    references: list[str] = []
     if isinstance(source_result, Mapping):
-        reference = (
+        top_ref = (
             source_result.get('reference_name')
             or (source_result.get('variant') or {}).get('reference_name')
         )
-    else:
-        reference = next(
-            ((getattr(f, 'annotations', None) or {}).get('reference_name')
-             for f in fragments
-             if (getattr(f, 'annotations', None) or {}).get('reference_name')),
-            None,
-        )
+        if top_ref:
+            references.append(str(top_ref))
+    for f in fragments:
+        frag_ref = (getattr(f, 'annotations', None) or {}).get('reference_name')
+        if frag_ref and str(frag_ref) not in references:
+            references.append(str(frag_ref))
+    if len(references) > 1:
+        raise ValueError('Isovar result contains conflicting reference assemblies')
+    reference = references[0] if references else None
     if reference and resolved_scope.reference_assembly and reference != resolved_scope.reference_assembly:
         raise ValueError('Isovar result and host scope reference assemblies disagree')
+    if reference:
+        resolved_scope = combine_scopes(
+            resolved_scope,
+            InputScope(reference_assembly=reference),
+            'Isovar result',
+        )
 
     if evidence_identity is not None:
         identity = evidence_identity

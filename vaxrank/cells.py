@@ -26,6 +26,7 @@ the same row and aborted the run with an opaque duplicate-identity error.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 
@@ -122,6 +123,27 @@ def boolean(value, default=False) -> bool:
             return False
         return default
     return bool(value)
+
+
+def parse_strict_bool(value, *, name: str = "value") -> bool:
+    """Parse a boolean strictly, rejecting ambiguous strings or non-boolean types.
+
+    Unlike ``bool("false")`` (which silently evaluates to ``True``), this
+    recognizes standard case-insensitive boolean strings (``true``/``false``,
+    ``yes``/``no``, ``t``/``f``, ``y``/``n``, ``1``/``0``) and raises
+    ``ValueError`` on anything else.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)) and int(value) in (0, 1):
+        return bool(int(value))
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in _TRUE_TEXT:
+            return True
+        if lowered in _FALSE_TEXT:
+            return False
+    raise ValueError(f"Invalid boolean value for {name}: {value!r}")
 
 
 def first(row, *names):

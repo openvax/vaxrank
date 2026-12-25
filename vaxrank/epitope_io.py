@@ -697,8 +697,28 @@ def _build_pvacseq_report_row(row):
 _PVACSEQ_COORDINATE_COLUMNS = ("Chromosome", "Start", "Reference", "Variant")
 
 
+def _normalize_pvacseq_start(raw) -> str:
+    """Return a positive integer coordinate string from a pVACseq Start cell, or ``""``."""
+    text = cells.text(raw)
+    if not text:
+        return ""
+    if text.isdigit():
+        return text if int(text) > 0 else ""
+    try:
+        parsed = float(text)
+    except (TypeError, ValueError):
+        return ""
+    if parsed > 0 and parsed.is_integer():
+        return str(int(parsed))
+    return ""
+
+
 def pvacseq_genomic_coordinates(path):
     """Map each pVACseq row identity to its ``chrom-start-ref-alt`` string.
+
+    Reads coordinate columns as strings so a blank ``Start`` on one row cannot
+    promote the column to float and drop valid rows, and preserves ``"-"``
+    indel placeholders for downstream parsing.
 
     Returns an empty map for flavors that ship no coordinate columns (the
     aggregated flavor encodes the position in its ``ID`` instead).
@@ -717,16 +737,25 @@ def pvacseq_genomic_coordinates(path):
         column for column in ("Index", "ID")
         if column in header.columns]
     frame = pd.read_csv(
-        path, sep="\t", low_memory=False, compression=compression,
-        usecols=list(_PVACSEQ_COORDINATE_COLUMNS) + id_columns)
+        path,
+        sep="\t",
+        low_memory=False,
+        compression=compression,
+        usecols=list(_PVACSEQ_COORDINATE_COLUMNS) + id_columns,
+        dtype=str,
+        keep_default_na=False,
+    )
     coordinates = {}
     for row in frame.to_dict(orient="records"):
         variant_id = pvacseq_variant_id(row)
         if not variant_id:
             continue
-        parts = [cells.text(row.get(c)) for c in _PVACSEQ_COORDINATE_COLUMNS]
-        if all(parts):
-            coordinates.setdefault(variant_id, "-".join(parts))
+        chrom = cells.text(row.get("Chromosome"))
+        start = _normalize_pvacseq_start(row.get("Start"))
+        ref = cells.text(row.get("Reference"))
+        alt = cells.text(row.get("Variant"))
+        if chrom and start and ref and alt:
+            coordinates.setdefault(variant_id, f"{chrom}-{start}-{ref}-{alt}")
     return coordinates
 
 
