@@ -1140,9 +1140,7 @@ def write_mrna_outputs(constructs, output_dir, manifest_path=None,
     if any(c.construct_placements for c in constructs) and not manifest_path:
         raise ValueError("Provenance-bearing mRNA output requires a manifest_path sidecar")
     for c in constructs:
-        validate_construct_placements(c.construct_placements, c.cds_aa, "mrna")
-        if c.construct_placements:
-            validate_translated_construct(c)
+        validate_translated_construct(c)
     _validate_output_dir(output_dir)
     os.makedirs(output_dir, exist_ok=True)
 

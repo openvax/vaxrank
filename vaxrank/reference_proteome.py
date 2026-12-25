@@ -30,13 +30,15 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections.abc import Sequence, Set as AbstractSet
 from functools import lru_cache
 from typing import Any, Iterable, Optional, cast
 
 import msgspec
 import numpy as np
-from pyensembl import Genome
+from pyensembl import Genome, normalize_ensembl_id
+from pyensembl.transcript import format_versioned_id
 from .compact_kmer_index import (
     COMPACT_INDEX_MAGIC,
     CompactKmerIndex,
@@ -368,6 +370,18 @@ _protein_source_snapshot_cache: dict[str, Any] = {}
 _protein_source_snapshot_cache_lock = threading.Lock()
 _protein_source_index_cache: dict[str, CompactKmerIndex] = {}
 _protein_source_index_cache_lock = threading.Lock()
+# Per-instance isolation for standard pyensembl Genomes whose ``transcripts``
+# attribute has been monkeypatched on a single instance (never shared with
+# unmodified genomes or persisted to disk).
+_custom_protein_source_snapshot_cache: weakref.WeakKeyDictionary[Any, tuple[str, Any, Any]] = (
+    weakref.WeakKeyDictionary()
+)
+_custom_protein_source_index_cache: weakref.WeakKeyDictionary[Any, tuple[str, int, CompactKmerIndex]] = (
+    weakref.WeakKeyDictionary()
+)
+_custom_filtered_kmer_set_cache: weakref.WeakKeyDictionary[Any, dict[tuple, AbstractSet[str]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 # Source-file digests make dataset identities independent of installation
 # paths. File metadata avoids re-reading multi-gigabyte Ensembl inputs when
@@ -554,9 +568,12 @@ def clear_reference_proteome_caches() -> None:
     for lock, cache in (
         (_kmer_set_cache_lock, _kmer_set_cache),
         (_filtered_kmer_set_cache_lock, _filtered_kmer_set_cache),
+        (_filtered_kmer_set_cache_lock, _custom_filtered_kmer_set_cache),
         (_annotated_protein_records_cache_lock, _annotated_protein_records_cache),
         (_protein_source_snapshot_cache_lock, _protein_source_snapshot_cache),
+        (_protein_source_snapshot_cache_lock, _custom_protein_source_snapshot_cache),
         (_protein_source_index_cache_lock, _protein_source_index_cache),
+        (_protein_source_index_cache_lock, _custom_protein_source_index_cache),
         (_ensembl_source_digest_cache_lock, _ensembl_source_digest_cache),
         (_cta_gene_ids_cache_lock, _cta_gene_ids_cache),
         (_cta_gene_ids_cache_lock, _cta_gene_ids_meta_cache),
@@ -587,6 +604,34 @@ def _unwrap_unmodified_pyensembl_genome(genome) -> Optional[Genome]:
     return raw
 
 
+def unmodified_genome_cache_identity(genome) -> Optional[str]:
+    """Return a shared cache identity only for concrete unmodified pyensembl genomes.
+
+    Custom ``Genome`` subclasses that override ``transcripts()`` and instances
+    with a monkeypatched ``transcripts`` attribute return ``None`` so they can
+    neither read nor poison global in-memory or on-disk proteome caches.
+    """
+    if _unwrap_unmodified_pyensembl_genome(genome) is None:
+        return None
+    return ensembl_dataset_cache_identity(genome)
+
+
+def _instance_patched_transcripts_override(genome) -> Optional[tuple[bool, Any]]:
+    """Detect a standard pyensembl Genome with only an instance-level ``transcripts`` patch."""
+    from varcode.genome import Genome as VarcodeGenome
+
+    raw = genome._ensembl if isinstance(genome, VarcodeGenome) else genome
+    if not isinstance(raw, Genome) or type(raw).transcripts is not Genome.transcripts:
+        return None
+    outer_dict = getattr(genome, "__dict__", {})
+    raw_dict = getattr(raw, "__dict__", {})
+    if "transcripts" in outer_dict:
+        return True, outer_dict["transcripts"]
+    if "transcripts" in raw_dict:
+        return True, raw_dict["transcripts"]
+    return None
+
+
 def read_annotated_protein_records(genome) -> tuple[tuple[str, str, str, str, str, str], ...]:
     """Return ``(transcript_id, gene_id, protein_id, gene_name, biotype, protein_sequence)`` records.
 
@@ -596,11 +641,7 @@ def read_annotated_protein_records(genome) -> tuple[tuple[str, str, str, str, st
     exact translation provenance. Falls back to iterating ``genome.transcripts()``
     for mock or customized genomes.
     """
-    cache_key = (
-        ensembl_dataset_cache_identity(genome)
-        if "transcripts" not in getattr(genome, "__dict__", {})
-        else None
-    )
+    cache_key = unmodified_genome_cache_identity(genome)
     if cache_key is not None:
         with _annotated_protein_records_cache_lock:
             cached = _annotated_protein_records_cache.get(cache_key)
@@ -658,11 +699,17 @@ def read_annotated_protein_records(genome) -> tuple[tuple[str, str, str, str, st
                         continue
                     pid, pver = cds
                     if use_dict:
-                        seq = fasta_dict.get(f"{pid}.{pver}") if pver is not None else None
+                        seq = (
+                            fasta_dict.get(format_versioned_id(pid, pver))
+                            if pver is not None
+                            else None
+                        )
                         if seq is None:
                             seq = fasta_dict.get(pid)
                         if seq is None and pid.startswith("ENS") and "." in pid:
-                            seq = fasta_dict.get(pid.split(".", 1)[0])
+                            normalized_pid = normalize_ensembl_id(pid, preserve_par_y=True)
+                            if normalized_pid != pid:
+                                seq = fasta_dict.get(normalized_pid)
                         if seq is None and stripped_index:
                             versioned = stripped_index.get(pid)
                             if versioned is not None:
@@ -779,8 +826,8 @@ class DiskProteinSourceSnapshot(Sequence):
 
 
 def source_proteome_cache_dir(genome) -> Optional[Path]:
-    """Return the disk cache directory for a concrete genome's mmap source proteome."""
-    identity = ensembl_dataset_cache_identity(genome)
+    """Return the disk cache directory for a concrete unmodified genome's mmap source proteome."""
+    identity = unmodified_genome_cache_identity(genome)
     if identity is None:
         return None
     return Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{identity}"
@@ -1098,23 +1145,19 @@ def _protein_source_snapshot(genome, *, force_rebuild: bool = False):
     For concrete unmodified pyensembl genomes, reads/persists an mmap disk cache
     under ``VAXRANK_REF_PEPTIDES_DIR`` so subsequent processes start in milliseconds.
     """
-    cache_key = ensembl_dataset_cache_identity(genome)
-    use_disk_cache = (
-        cache_key is not None
-        and _unwrap_unmodified_pyensembl_genome(genome) is not None
-    )
-    if cache_key is not None and not force_rebuild:
-        with _protein_source_snapshot_cache_lock:
-            cached = _protein_source_snapshot_cache.get(cache_key)
-        if cached is not None:
-            return cached
+    shared_key = unmodified_genome_cache_identity(genome)
+    if shared_key is not None:
+        if not force_rebuild:
+            with _protein_source_snapshot_cache_lock:
+                cached = _protein_source_snapshot_cache.get(shared_key)
+            if cached is not None:
+                return cached
 
-        if use_disk_cache:
-            disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
+            disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{shared_key}"
             if disk_dir.is_dir():
                 try:
                     disk_snapshot = load_source_proteome_cache(
-                        disk_dir, expected_identity=cache_key
+                        disk_dir, expected_identity=shared_key
                     )
                 except (OSError, ValueError) as error:
                     logger.warning(
@@ -1124,49 +1167,68 @@ def _protein_source_snapshot(genome, *, force_rebuild: bool = False):
                     )
                 else:
                     with _protein_source_snapshot_cache_lock:
-                        _protein_source_snapshot_cache[cache_key] = disk_snapshot
+                        _protein_source_snapshot_cache[shared_key] = disk_snapshot
                     with _protein_source_index_cache_lock:
-                        _protein_source_index_cache[cache_key] = disk_snapshot.source_index
+                        _protein_source_index_cache[shared_key] = disk_snapshot.source_index
                     return disk_snapshot
 
-    snapshot: Any = _build_in_memory_protein_source_snapshot(genome)
-    if cache_key is not None:
-        index: Optional[CompactKmerIndex] = None
-        if use_disk_cache:
-            for sequence, _ in snapshot:
-                if "\x00" in sequence:
-                    raise ValueError("Protein sequence contains NUL byte")
-            haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
-            index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
-            disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{cache_key}"
-            try:
-                save_source_proteome_cache(
-                    disk_dir,
-                    snapshot,
-                    index,
-                    dataset_identity=cache_key,
-                    force=force_rebuild,
-                )
-                disk_snapshot = load_source_proteome_cache(
-                    disk_dir, expected_identity=cache_key
-                )
-                snapshot = disk_snapshot
-                index = disk_snapshot.source_index
-                # Now that the cache dir exists, persist source-file digests so cold
-                # restarts don't re-hash multi-GB Ensembl inputs either.
-                _cache_genome_source_digests(genome)
-            except (OSError, ValueError) as error:
-                logger.debug(
-                    "Could not persist mmap source-proteome cache to %s (%s); continuing in memory.",
-                    disk_dir,
-                    error,
-                )
+        snapshot: Any = _build_in_memory_protein_source_snapshot(genome)
+        for sequence, _ in snapshot:
+            if "\x00" in sequence:
+                raise ValueError("Protein sequence contains NUL byte")
+        haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
+        index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+        disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{shared_key}"
+        try:
+            save_source_proteome_cache(
+                disk_dir,
+                snapshot,
+                index,
+                dataset_identity=shared_key,
+                force=force_rebuild,
+            )
+            disk_snapshot = load_source_proteome_cache(
+                disk_dir, expected_identity=shared_key
+            )
+            snapshot = disk_snapshot
+            index = disk_snapshot.source_index
+            # Now that the cache dir exists, persist source-file digests so cold
+            # restarts don't re-hash multi-GB Ensembl inputs either.
+            _cache_genome_source_digests(genome)
+        except (OSError, ValueError) as error:
+            logger.debug(
+                "Could not persist mmap source-proteome cache to %s (%s); continuing in memory.",
+                disk_dir,
+                error,
+            )
         with _protein_source_snapshot_cache_lock:
-            _protein_source_snapshot_cache[cache_key] = snapshot
-        if index is not None:
-            with _protein_source_index_cache_lock:
-                _protein_source_index_cache[cache_key] = index
-    return snapshot
+            _protein_source_snapshot_cache[shared_key] = snapshot
+        with _protein_source_index_cache_lock:
+            _protein_source_index_cache[shared_key] = index
+        return snapshot
+
+    patched_info = _instance_patched_transcripts_override(genome)
+    custom_key = ensembl_dataset_cache_identity(genome) if patched_info is not None else None
+    if custom_key is not None and patched_info is not None:
+        _, instance_fn = patched_info
+        if not force_rebuild:
+            with _protein_source_snapshot_cache_lock:
+                entry = _custom_protein_source_snapshot_cache.get(genome)
+            if entry is not None and entry[0] == custom_key and entry[1] is instance_fn:
+                return entry[2]
+        snapshot = _build_in_memory_protein_source_snapshot(genome)
+        try:
+            with _protein_source_snapshot_cache_lock:
+                _custom_protein_source_snapshot_cache[genome] = (
+                    custom_key,
+                    instance_fn,
+                    snapshot,
+                )
+        except TypeError:
+            pass
+        return snapshot
+
+    return _build_in_memory_protein_source_snapshot(genome)
 
 
 def _cache_genome_source_digests(genome) -> None:
@@ -1188,20 +1250,33 @@ def _protein_source_index(genome, snapshot) -> CompactKmerIndex:
     """Return a CompactKmerIndex aligned 1-to-1 with ``snapshot`` entries."""
     if isinstance(snapshot, DiskProteinSourceSnapshot):
         return snapshot.source_index
-    cache_key = ensembl_dataset_cache_identity(genome)
-    if cache_key is not None:
+    shared_key = unmodified_genome_cache_identity(genome)
+    if shared_key is not None:
         with _protein_source_index_cache_lock:
-            cached = _protein_source_index_cache.get(cache_key)
+            cached = _protein_source_index_cache.get(shared_key)
         if cached is not None:
             return cached
+    patched_info = None if shared_key is not None else _instance_patched_transcripts_override(genome)
+    custom_key = ensembl_dataset_cache_identity(genome) if patched_info is not None else None
+    if custom_key is not None:
+        with _protein_source_index_cache_lock:
+            entry = _custom_protein_source_index_cache.get(genome)
+        if entry is not None and entry[0] == custom_key and entry[1] == id(snapshot):
+            return entry[2]
     for sequence, _ in snapshot:
         if "\x00" in sequence:
             raise ValueError("Protein sequence contains NUL byte")
     haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
     index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
-    if cache_key is not None:
+    if shared_key is not None:
         with _protein_source_index_cache_lock:
-            _protein_source_index_cache[cache_key] = index
+            _protein_source_index_cache[shared_key] = index
+    elif custom_key is not None:
+        try:
+            with _protein_source_index_cache_lock:
+                _custom_protein_source_index_cache[genome] = (custom_key, id(snapshot), index)
+        except TypeError:
+            pass
     return index
 
 
@@ -1219,10 +1294,10 @@ def prebake_reference_proteome(
     milliseconds instead of rebuilding the 4-mer index in RAM.
     """
     t0 = time.perf_counter()
-    identity = ensembl_dataset_cache_identity(genome)
+    identity = unmodified_genome_cache_identity(genome)
     if identity is None:
         raise ValueError(
-            "prebake_reference_proteome requires a concrete local pyensembl Genome "
+            "prebake_reference_proteome requires a concrete unmodified local pyensembl Genome "
             "with installed annotation and protein FASTA files."
         )
     snapshot = _protein_source_snapshot(genome, force_rebuild=force)
@@ -1336,8 +1411,10 @@ def kmer_set_index_path(genome, min_len: int, max_len: int) -> str:
 
 def _kmer_dataset_identity(genome):
     """Identify both reference content and translation-selection policy."""
-    content_identity = (ensembl_dataset_cache_identity(genome)
-                        or _protein_content_digest(genome_protein_dict(genome)))
+    content_identity = (
+        unmodified_genome_cache_identity(genome)
+        or _protein_content_digest(genome_protein_dict(genome))
+    )
     from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
     return "%s_identity-%s_%s" % (
         REFERENCE_TRANSLATION_POLICY, GENE_IDENTITY_CONTRACT_VERSION, content_identity)
@@ -1937,7 +2014,7 @@ class ReferenceProteome:
         if genome is not None:
             if (
                 load_kmer_set_index is _DEFAULT_LOAD_KMER_SET_INDEX
-                and ensembl_dataset_cache_identity(genome) is not None
+                and unmodified_genome_cache_identity(genome) is not None
             ):
                 snapshot = _protein_source_snapshot(genome)
                 source_index = _protein_source_index(genome, snapshot)
@@ -2054,8 +2131,8 @@ class ReferenceProteome:
         cta_policy_token = None
         gene_identity_contract_version: Optional[int] = None
         genome_identity = (
-            ensembl_dataset_cache_identity(genome)
-            if not exclude_fasta and _unwrap_unmodified_pyensembl_genome(genome) is not None
+            unmodified_genome_cache_identity(genome)
+            if not exclude_fasta
             else None
         )
         if exclude_cta_genes:
@@ -2085,27 +2162,67 @@ class ReferenceProteome:
 
         frozen_exclude_ids = frozenset(all_exclude_ids)
         identity_cache_key = None
+        custom_identity_cache_key = None
         cache_key = None
         kmer_set = None
 
-        if not exclude_fasta:
-            if genome_identity is None:
-                genome_identity = ensembl_dataset_cache_identity(genome)
-            if genome_identity is not None:
+        if not exclude_fasta and genome_identity is not None:
+            if gene_identity_contract_version is None and exclude_cta_genes:
+                from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
+                gene_identity_contract_version = int(GENE_IDENTITY_CONTRACT_VERSION)
+            identity_cache_key = (
+                gene_identity_contract_version,
+                "genome_identity",
+                genome_identity,
+                cta_policy_token,
+                frozen_exclude_ids,
+                min_kmer_length,
+                max_kmer_length,
+            )
+            with _filtered_kmer_set_cache_lock:
+                kmer_set = _filtered_kmer_set_cache.get(identity_cache_key)
+            if kmer_set is None and extract_kmers is _DEFAULT_EXTRACT_KMERS:
+                if exclude_cta_genes:
+                    logger.info(
+                        "Excluding %d oncoref CTA source gene IDs (policy=%s)",
+                        len(cta_gene_ids),
+                        cta_selection_policy,
+                    )
+                snapshot = _protein_source_snapshot(genome)
+                source_index = _protein_source_index(genome, snapshot)
+                kmer_set = SnapshotKmerIndex(
+                    snapshot,
+                    source_index,
+                    min_kmer_length,
+                    max_kmer_length,
+                    frozen_exclude_ids,
+                )
+        elif not exclude_fasta:
+            patched_info = _instance_patched_transcripts_override(genome)
+            custom_genome_id = (
+                ensembl_dataset_cache_identity(genome)
+                if patched_info is not None
+                else None
+            )
+            if custom_genome_id is not None and patched_info is not None:
+                _, instance_fn = patched_info
                 if gene_identity_contract_version is None and exclude_cta_genes:
                     from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
                     gene_identity_contract_version = int(GENE_IDENTITY_CONTRACT_VERSION)
-                identity_cache_key = (
+                custom_identity_cache_key = (
                     gene_identity_contract_version,
-                    "genome_identity",
-                    genome_identity,
+                    "custom_instance_identity",
+                    custom_genome_id,
+                    id(instance_fn),
                     cta_policy_token,
                     frozen_exclude_ids,
                     min_kmer_length,
                     max_kmer_length,
                 )
                 with _filtered_kmer_set_cache_lock:
-                    kmer_set = _filtered_kmer_set_cache.get(identity_cache_key)
+                    per_genome = _custom_filtered_kmer_set_cache.get(genome)
+                    if per_genome is not None:
+                        kmer_set = per_genome.get(custom_identity_cache_key)
                 if kmer_set is None and extract_kmers is _DEFAULT_EXTRACT_KMERS:
                     if exclude_cta_genes:
                         logger.info(
@@ -2164,6 +2281,12 @@ class ReferenceProteome:
             with _filtered_kmer_set_cache_lock:
                 if identity_cache_key is not None:
                     _filtered_kmer_set_cache[identity_cache_key] = kmer_set
+                if custom_identity_cache_key is not None:
+                    try:
+                        per_genome = _custom_filtered_kmer_set_cache.setdefault(genome, {})
+                        per_genome[custom_identity_cache_key] = kmer_set
+                    except TypeError:
+                        pass
                 if cache_key is not None:
                     _filtered_kmer_set_cache[cache_key] = kmer_set
 

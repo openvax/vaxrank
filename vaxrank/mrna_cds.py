@@ -35,7 +35,7 @@ import math
 import random
 import shutil
 import subprocess
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from biotite.sequence import NucleotideSequence
 from .codonfm import (
@@ -61,6 +61,90 @@ from dnachisel.biotools import reverse_translate
 logger = logging.getLogger(__name__)
 
 T7_CLASS_II_TERMINATOR = "ATCTGTT"
+CANONICAL_AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
+STANDARD_STOP_CODONS = frozenset(("TAA", "TAG", "TGA"))
+
+
+def validate_cds_inputs(
+    amino_acids: str,
+    frozen_segments: Sequence[tuple[int, int, str]] = (),
+    *,
+    stop_codon: str = "",
+) -> tuple[str, tuple[tuple[int, int, str], ...], str]:
+    """Validate canonical amino acids, frozen DNA segments, and optional stop codon.
+
+    Rejects ambiguous/non-canonical residues (such as ``X``, ``*``, ``B``, ``Z``),
+    out-of-bounds or overlapping ``frozen_segments``, non-ACGT bases, length
+    mismatches, and blessed DNA that does not translate to its target window.
+    """
+    if not isinstance(amino_acids, str):
+        raise ValueError(
+            f"amino_acids must be a string; got {type(amino_acids).__name__}"
+        )
+    invalid_aas = sorted({ch for ch in amino_acids if ch not in CANONICAL_AMINO_ACIDS})
+    if invalid_aas:
+        raise ValueError(
+            f"amino_acids contains non-canonical residue(s) {invalid_aas!r}; "
+            "only the 20 standard uppercase amino acids (ACDEFGHIKLMNPQRSTVWY) are allowed"
+        )
+    normalized_segments: list[tuple[int, int, str]] = []
+    sorted_segments = sorted(frozen_segments, key=lambda seg: (seg[0], seg[1]))
+    cursor = 0
+    for seg in sorted_segments:
+        if len(seg) != 3:
+            raise ValueError(
+                f"frozen_segments entries must be (start_aa, end_aa, blessed_dna); got {seg!r}"
+            )
+        start_aa, end_aa, blessed_dna = seg
+        if (
+            isinstance(start_aa, bool)
+            or isinstance(end_aa, bool)
+            or not isinstance(start_aa, int)
+            or not isinstance(end_aa, int)
+        ):
+            raise ValueError(
+                f"frozen_segments bounds must be integers; got ({start_aa!r}, {end_aa!r})"
+            )
+        if start_aa < 0 or end_aa < start_aa or end_aa > len(amino_acids):
+            raise ValueError(
+                f"frozen_segments window [{start_aa}:{end_aa}] is out of bounds "
+                f"for amino_acids of length {len(amino_acids)}"
+            )
+        if start_aa < cursor:
+            raise ValueError("frozen_segments must not overlap")
+        if not isinstance(blessed_dna, str):
+            raise ValueError(
+                f"frozen_segments blessed DNA must be a string; got {type(blessed_dna).__name__}"
+            )
+        cleaned_dna = blessed_dna.strip().upper().replace("U", "T")
+        expected_nt = (end_aa - start_aa) * 3
+        if len(cleaned_dna) != expected_nt:
+            raise ValueError(
+                "blessed DNA length %d does not match AA window %d:%d"
+                % (len(cleaned_dna), start_aa, end_aa)
+            )
+        if any(base not in "ACGT" for base in cleaned_dna):
+            raise ValueError(
+                f"frozen_segments [{start_aa}:{end_aa}] contains non-ACGT bases"
+            )
+        expected_aa = amino_acids[start_aa:end_aa]
+        if cleaned_dna:
+            translated = str(NucleotideSequence(cleaned_dna).translate(complete=True))
+            if translated != expected_aa:
+                raise ValueError(
+                    f"frozen_segments [{start_aa}:{end_aa}] blessed DNA translates to "
+                    f"{translated!r}, expected {expected_aa!r}"
+                )
+        normalized_segments.append((start_aa, end_aa, cleaned_dna))
+        cursor = end_aa
+
+    stop_dna = str(stop_codon or "").strip().upper().replace("U", "T")
+    if stop_dna and stop_dna not in STANDARD_STOP_CODONS:
+        raise ValueError(
+            f"stop_codon must be one of {sorted(STANDARD_STOP_CODONS)} or empty; "
+            f"got {stop_codon!r}"
+        )
+    return amino_acids, tuple(normalized_segments), stop_dna
 
 # Common IVT linearization and Golden Gate assembly recognition sites (5' -> 3').
 RESTRICTION_SITES: dict[str, str] = {
@@ -340,28 +424,24 @@ def _run_dnachisel_cds(
     solve_objectives: bool = True,
 ) -> str:
     """Run DnaChisel constraint resolution (and optionally codon objectives)."""
+    amino_acids, frozen_segments, stop_dna = validate_cds_inputs(
+        amino_acids, frozen_segments, stop_codon=stop_codon
+    )
     frozen_nt_ranges: list[tuple[int, int]] = []
     if initial_coding_override is not None:
-        initial_coding = initial_coding_override
-        for start_aa, end_aa, blessed_dna in frozen_segments:
-            if (end_aa - start_aa) * 3 != len(blessed_dna):
-                raise ValueError(
-                    "blessed DNA length %d does not match AA window %d:%d"
-                    % (len(blessed_dna), start_aa, end_aa)
-                )
+        initial_coding = _verify_cds_translation(
+            initial_coding_override,
+            amino_acids,
+            frozen_segments,
+            label="initial_coding_override",
+        )
+        for start_aa, end_aa, _blessed_dna in frozen_segments:
             frozen_nt_ranges.append((start_aa * 3, end_aa * 3))
     else:
         initial_parts = []
         cursor = 0
         nt_offset = 0
         for start_aa, end_aa, blessed_dna in frozen_segments:
-            if start_aa < cursor:
-                raise ValueError("frozen_segments must not overlap")
-            if (end_aa - start_aa) * 3 != len(blessed_dna):
-                raise ValueError(
-                    "blessed DNA length %d does not match AA window %d:%d"
-                    % (len(blessed_dna), start_aa, end_aa)
-                )
             prefix_aa = amino_acids[cursor:start_aa]
             if prefix_aa:
                 prefix_dna = reverse_translate_fn(prefix_aa)
@@ -376,7 +456,6 @@ def _run_dnachisel_cds(
             initial_parts.append(reverse_translate_fn(suffix_aa))
         initial_coding = "".join(initial_parts)
     coding_len = len(initial_coding)
-    stop_dna = str(stop_codon or "").strip().upper().replace("U", "T")
     initial = initial_coding + stop_dna
 
     hard_constraints: list[Any]
@@ -447,7 +526,12 @@ def _run_dnachisel_cds(
         problem.resolve_constraints()
         if objectives:
             problem.optimize()
-        return problem.sequence[:coding_len]
+        return _verify_cds_translation(
+            problem.sequence[:coding_len],
+            amino_acids,
+            frozen_segments,
+            label="DnaChisel",
+        )
     except NoSolutionError:
         if not extra_constraints:
             raise
@@ -470,7 +554,12 @@ def _run_dnachisel_cds(
         relaxed.resolve_constraints()
         if soft_objectives:
             relaxed.optimize()
-        return relaxed.sequence[:coding_len]
+        return _verify_cds_translation(
+            relaxed.sequence[:coding_len],
+            amino_acids,
+            frozen_segments,
+            label="DnaChisel",
+        )
 
 
 def _run_codonfm_cds(
@@ -616,9 +705,13 @@ def optimize_cds_dna(
 ) -> str:
     """Optimize coding DNA under DnaChisel, LinearDesign, or opt-in CodonFM."""
     if not amino_acids:
+        if frozen_segments:
+            validate_cds_inputs(amino_acids, frozen_segments, stop_codon=stop_codon)
         return ""
+    amino_acids, frozen_segments, stop_codon = validate_cds_inputs(
+        amino_acids, frozen_segments, stop_codon=stop_codon
+    )
     resolved = MRNACDSOptimizationPolicy.resolve(policy)
-    frozen_segments = tuple(sorted(frozen_segments))
 
     if resolved.optimizer == "lineardesign":
         species_norm = str(species or "").strip().lower()
@@ -636,13 +729,6 @@ def optimize_cds_dna(
         parts = []
         cursor = 0
         for start_aa, end_aa, blessed_dna in frozen_segments:
-            if start_aa < cursor:
-                raise ValueError("frozen_segments must not overlap")
-            if (end_aa - start_aa) * 3 != len(blessed_dna):
-                raise ValueError(
-                    "blessed DNA length %d does not match AA window %d:%d"
-                    % (len(blessed_dna), start_aa, end_aa)
-                )
             prefix_aa = amino_acids[cursor:start_aa]
             if prefix_aa:
                 parts.append(_run_lineardesign_segment(prefix_aa, resolved))
@@ -651,7 +737,12 @@ def optimize_cds_dna(
         suffix_aa = amino_acids[cursor:]
         if suffix_aa:
             parts.append(_run_lineardesign_segment(suffix_aa, resolved))
-        return "".join(parts)
+        return _verify_cds_translation(
+            "".join(parts),
+            amino_acids,
+            frozen_segments,
+            label="LinearDesign",
+        )
 
     if resolved.optimizer == "codonfm":
         return _run_codonfm_cds(

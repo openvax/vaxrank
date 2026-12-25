@@ -19,7 +19,7 @@ def _project_boundary(position, edits, *, right):
         delta = len(edit['reference_bases']) - (end - begin)
         if begin < position < end and delta:
             return None
-        if end < position or (end == position and (begin < end or right)):
+        if end < position or (end == position and (begin < end or not right)):
             shift += delta
     return position + shift
 
