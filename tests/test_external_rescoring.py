@@ -74,8 +74,13 @@ def test_fresh_contexts_are_batched_without_merging_occurrences():
     model = ContextPredictor()
     originals = [candidate('a', 'AA'), candidate('b', 'CC'), candidate('c', 'AA')]
     fresh = rescore_candidates(originals, [model], ALLELES)
-    assert len(model.calls) == 3
+    # Topiary>=6.33 (#826) packs distinct peptides (SIINFEKLA/AA + SIINFEKLV/'')
+    # into one conflict-free round and spills the conflicting SIINFEKLA/CC flank
+    # context into a second round.
+    assert len(model.calls) == 2
+    assert all(len({p for p, _, _ in batch}) == len(batch) for batch in model.calls)
     requests = [q for batch in model.calls for q in batch]
+    assert len(requests) == 3
     assert requests.count(('SIINFEKLA', 'AA', 'KK')) == 1
     assert requests.count(('SIINFEKLA', 'CC', 'KK')) == 1
     assert requests.count(('SIINFEKLV', '', '')) == 1
