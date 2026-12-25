@@ -263,8 +263,18 @@ def test_validate_candidate_models_enforces_species_for_class1_and_tapsmm():
         validate_candidate_models(Panel([human_tap]), host_taxon_id=10090)
 
     # Topiary and mhctools Class1Processing composites reject non-human hosts and alleles.
+    # Supply lightweight stub components so CI runners without DeepTAP/MHCflurry weights
+    # exercise the real composite classes without external artifact downloads.
+    stub_component = SimpleNamespace(
+        default_peptide_lengths=(9,),
+        alleles=None,
+        kind_support=lambda: {},
+    )
     for cls in (topiary.Class1Processing, mhctools.Class1Processing):
-        model = cls()
+        model = cls(
+            mhcflurry_predictor=stub_component,
+            deeptap_predictor=stub_component,
+        )
         validate_candidate_models(model, host_taxon_id=9606)
         with pytest.raises(IncompatibleCandidateModelError, match="Class1Processing"):
             validate_candidate_models(model, host_taxon_id=10090)
