@@ -1335,11 +1335,11 @@ def render_comparison_ascii(comparison: dict[str, Any]) -> str:
 
 def render_comparison_html(comparison: dict[str, Any]) -> str:
     """Render a self-contained HTML comparison report via Jinja2 template."""
-    from jinja2 import Environment, PackageLoader
+    from jinja2 import Environment, PackageLoader, select_autoescape
 
     env = Environment(
         loader=PackageLoader("vaxrank", "templates"),
-        autoescape=False,
+        autoescape=select_autoescape(("html", "xml")),
     )
     template = env.get_template("compare_report.html")
     return template.render(

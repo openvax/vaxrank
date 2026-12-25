@@ -394,6 +394,7 @@ def epitope_display(epitope, antigen, row, prediction):
     differences = [(i, i + 1) for i, (target, reference) in enumerate(zip(epitope.sequence, wt))
                    if target != reference] if (len(wt) == len(epitope.sequence)
                        and (evidence is None or evidence.get('position_aligned') is True)) else []
+    predictor_name = str(prediction.predictor_name or "").strip()
     return dict(
         values=row, version=prediction.predictor_version,
         target=marked_sequence(epitope.sequence, intervals),
@@ -401,8 +402,8 @@ def epitope_display(epitope, antigen, row, prediction):
         location_known=located,
         comparison_label=comparison_label,
         comparison_note=' '.join(comparison_notes),
-        presentation_label=('NetMHCpan Score_EL' if prediction.predictor_name.lower().startswith('netmhcpan')
-                            else prediction.predictor_name + ' presentation'),
+        presentation_label=('NetMHCpan Score_EL' if predictor_name.lower().startswith('netmhcpan')
+                            else (predictor_name + ' presentation' if predictor_name else 'Presentation')),
     )
 
 
@@ -415,7 +416,10 @@ def model_inventory(ranked, processing_predictions, processing_enabled):
         for peptide in peptides:
             for epitope in peptide.epitopes:
                 for prediction in epitope.predictions_flat():
-                    key = (prediction.predictor_name, prediction.predictor_version)
+                    key = (
+                        str(prediction.predictor_name or ''),
+                        str(prediction.predictor_version or ''),
+                    )
                     models.setdefault(key, set()).add(labels.get(prediction.kind, prediction.kind))
     rows = [dict(name=name or 'Unnamed predictor', version=version,
                  status='Recorded: ' + ', '.join(sorted(kinds)))
