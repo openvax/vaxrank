@@ -53,23 +53,47 @@ def pandas_compression(path: str | PathLike[str]) -> Literal["gzip", "infer"]:
 
 
 def native_table_separator(path, header=None):
-    """Detect tab vs comma delimiter for tabular exports (``.tsv``, ``.csv``,
-    Salmon ``quant.sf``, RSEM ``.results``, ``.tab``, ``.txt``, etc.)."""
+    """Detect the tab or comma delimiter of a tabular export.
+
+    ``.tsv`` names (in any case) are tab-delimited by definition, so the file
+    is not opened. ``.tsv.gz`` files are tab-delimited unless their header
+    shows commas and no tabs, because older Vaxrank versions wrote CSV text
+    under that name; a missing one counts as tab-delimited. Other names
+    (``.csv``, Salmon ``quant.sf``, RSEM ``.results``, ``.tab``, ``.txt``,
+    etc.) are decided by their header line.
+
+    Parameters
+    ----------
+    path : str or path-like
+        File whose delimiter is wanted. A trailing ``.gz`` is ignored.
+    header : str, optional
+        Header line, when the caller has already read it. Otherwise the first
+        line not starting with ``#`` is read from *path*, except for ``.csv``
+        names, which are then taken to be comma-delimited.
+
+    Returns
+    -------
+    str
+        ``"\\t"`` or ``","``.
+    """
     name = Path(path).name.lower()
+    if name.endswith(".tsv"):
+        return "\t"
     if name.endswith(".gz"):
         name = name[:-3]
-    if is_tsv_path(path):
-        if str(path).endswith(".tsv"):
-            return "\t"
-        if header is None:
+    is_csv = name.endswith(".csv")
+    if header is None:
+        if is_csv:
+            return ","
+        try:
             with open_text_auto(path) as stream:
                 header = next((line for line in stream if not line.startswith("#")), "")
-        return "," if "," in header and "\t" not in header else "\t"
-    if name.endswith((".sf", ".tab", ".results")):
-        if header is None:
-            with open_text_auto(path) as stream:
-                header = next((line for line in stream if not line.startswith("#")), "")
-        return "," if "," in header and "\t" not in header else "\t"
-    if header is not None and "\t" in header and "," not in header:
+        except FileNotFoundError:
+            if name.endswith(".tsv"):
+                return "\t"
+            raise
+    if "\t" in header and not (is_csv and "," in header):
+        return "\t"
+    if "," not in header and name.endswith((".tsv", ".sf", ".tab", ".results")):
         return "\t"
     return ","
