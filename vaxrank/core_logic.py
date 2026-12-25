@@ -56,7 +56,12 @@ from .mutant_protein_fragment import (
     resolve_germline_context,
 )
 from .reference_proteome import GermlineProteomeOverlay
-from .ranking import rank_constructs, SOURCE_AGNOSTIC_RANKING_RULES as SOURCE_AGNOSTIC_RANKING_RULES
+from .ranking import (
+    is_near_best_score,
+    rank_constructs,
+    SOURCE_AGNOSTIC_RANKING_RULES as SOURCE_AGNOSTIC_RANKING_RULES,
+)
+from .rna_support import slice_rna_support
 from .vaccine_antigen import VaccineAntigen
 from .vaccine_peptide import VaccinePeptide
 from .vaxrank_results import VaxrankResults
@@ -622,29 +627,21 @@ def select_vaccine_peptides_across_fragments(
 
     if has_source_windows or limit <= 1:
         best_score = max(vps[0].combined_score for vps in eligible_lists)
-        if isclose(best_score, 0.0):
-            near_best = eligible_lists
-        else:
-            threshold = best_score - abs(best_score) * (1.0 - score_fraction)
-            near_best = [
-                vps
-                for vps in eligible_lists
-                if vps[0].combined_score >= threshold
-            ]
+        near_best = [
+            vps
+            for vps in eligible_lists
+            if is_near_best_score(vps[0].combined_score, best_score, score_fraction)
+        ] or eligible_lists
         near_best.sort(key=lambda vps: VaccinePeptide.lexicographic_sort_key(vps[0]))
         return near_best[0]
 
     pooled = [vp for vps in eligible_lists for vp in vps]
     best_score = max(vp.combined_score for vp in pooled)
-    if isclose(best_score, 0.0):
-        filtered = pooled
-    else:
-        threshold = best_score - abs(best_score) * (1.0 - score_fraction)
-        filtered = [
-            vp
-            for vp in pooled
-            if vp.combined_score >= threshold
-        ]
+    filtered = [
+        vp
+        for vp in pooled
+        if is_near_best_score(vp.combined_score, best_score, score_fraction)
+    ] or pooled
     filtered.sort(key=VaccinePeptide.lexicographic_sort_key)
     deduped = []
     seen_seqs: set[str] = set()
@@ -1293,11 +1290,10 @@ def vaccine_peptides_for_antigen(
                                      preferred_length=vaccine_peptide_length)
     all_candidates = list(candidates)
     max_score = max(candidate.combined_score for candidate in candidates)
-    if not isclose(max_score, 0.0):
-        candidates = [
-            candidate for candidate in candidates
-            if candidate.combined_score / max_score >= 0.99
-        ]
+    candidates = [
+        candidate for candidate in candidates
+        if is_near_best_score(candidate.combined_score, max_score, 0.99)
+    ] or candidates
     candidates.sort(key=VaccinePeptide.lexicographic_sort_key)
     selected = candidates[:max_vaccine_peptides]
     from .window_selection import record_ranked_window_decisions
@@ -1393,8 +1389,11 @@ def vaccine_peptides_from_epitopes(
     if vaccine_config.window_selection is not None:
         from .window_selection import WindowSelection
         if WindowSelection.resolve(vaccine_config.window_selection).enumerate_lengths:
-            lengths = range(vaccine_config.min_peptide_length,
-                            vaccine_config.max_peptide_length + 1)
+            max_len = min(vaccine_config.max_peptide_length, len(long_protein_fragment))
+            if max_len >= vaccine_config.min_peptide_length:
+                lengths = range(vaccine_config.min_peptide_length, max_len + 1)
+            else:
+                lengths = [len(long_protein_fragment)]
     base_antigen = (
         (
             antigen
@@ -1452,9 +1451,18 @@ def vaccine_peptides_from_epitopes(
         if antigen is not None:
             from dataclasses import replace
             window = VaccineAntigen.from_mutant_protein_fragment(candidate_fragment)
-            candidate_antigen = replace(antigen, amino_acids=window.amino_acids,
-                targetable_mask=window.targetable_mask, rna_support=window.rna_support,
-                source_protein_offset=antigen.source_protein_offset + offset)
+            sliced_rna = slice_rna_support(
+                antigen.rna_support,
+                offset,
+                offset + len(candidate_fragment),
+            )
+            candidate_antigen = replace(
+                antigen,
+                amino_acids=window.amino_acids,
+                targetable_mask=window.targetable_mask,
+                rna_support=sliced_rna or window.rna_support,
+                source_protein_offset=antigen.source_protein_offset + offset,
+            )
         candidate_vaccine_peptide = VaccinePeptide(
             mutant_protein_fragment=candidate_fragment,
             antigen=candidate_antigen,
@@ -1495,16 +1503,13 @@ def vaccine_peptides_from_epitopes(
 
     all_candidates = list(candidate_vaccine_peptides)
     max_score = max(vp.combined_score for vp in candidate_vaccine_peptides)
-    if isclose(max_score, 0.0):
-        filtered_candidate_vaccine_peptides = candidate_vaccine_peptides
-    else:
-        # only keep candidate vaccines that are within 1% of the maximum
-        # combined score
-        filtered_candidate_vaccine_peptides = [
-            vp
-            for vp in candidate_vaccine_peptides
-            if vp.combined_score / max_score >= vaccine_config.score_fraction_of_best
-        ]
+    filtered_candidate_vaccine_peptides = [
+        vp
+        for vp in candidate_vaccine_peptides
+        if is_near_best_score(
+            vp.combined_score, max_score, vaccine_config.score_fraction_of_best
+        )
+    ] or candidate_vaccine_peptides
     n_filtered = len(filtered_candidate_vaccine_peptides)
     logger.info(
         "Keeping %d/%d vaccine peptides for %s%s", n_filtered, n_total_candidates, variant,

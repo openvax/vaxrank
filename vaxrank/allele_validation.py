@@ -7,7 +7,11 @@ from topiary import canonical_allele_name
 from topiary.ranking import KIND_ALIASES
 
 from . import cells
-from .allele_evidence import is_allele_scoped_kind
+from .allele_evidence import (
+    ALLELE_FREE_METHOD_KINDS,
+    is_allele_scoped_kind,
+    mhc_dependence_text,
+)
 
 
 @lru_cache(maxsize=4096)
@@ -15,16 +19,11 @@ def parse_prediction_allele(allele):
     return canonical_allele_name(allele)
 
 
-_ALLELE_FREE_METHOD_KINDS = frozenset({
-    ("calis", "immunogenicity"),
-    ("neoag_gbm", "immunogenicity"),
-    ("neoag-gbm", "immunogenicity"),
-    ("repitope", "immunogenicity"),
-})
+_ALLELE_FREE_METHOD_KINDS = ALLELE_FREE_METHOD_KINDS
 
 
 def _resolved_mhc_dependence(kind, predictor_name=None, kind_support=None, mhc_dependence=None):
-    dep = cells.text(mhc_dependence)
+    dep = mhc_dependence_text(mhc_dependence)
     if dep:
         return dep
     method = cells.text(predictor_name)
@@ -88,12 +87,15 @@ def validate_peptide_alleles(peptide, location, *, kind_support=None):
         )
 
 
+_UNCACHEABLE_TOKEN = object()
+
+
 def _hashable_validation_token(value):
     if value is None or isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, float):
         return None if value != value else value
-    return None
+    return _UNCACHEABLE_TOKEN
 
 
 def validate_prediction_frame(frame, location, *, kind_support=None):
@@ -127,9 +129,9 @@ def validate_prediction_frame(frame, location, *, kind_support=None):
         kind = kinds[idx]
         allele = alleles[idx]
         method = methods[idx]
-        dep = (src_deps[idx] if src_deps is not None else None) or (
-            raw_deps[idx] if raw_deps is not None else None
-        )
+        src_dep = mhc_dependence_text(src_deps[idx]) if src_deps is not None else ""
+        raw_dep = mhc_dependence_text(raw_deps[idx]) if raw_deps is not None else ""
+        dep = src_dep or raw_dep or None
         raw_key = (kind, allele, method, dep)
         try:
             if raw_key in validated_keys:
@@ -137,14 +139,18 @@ def validate_prediction_frame(frame, location, *, kind_support=None):
         except TypeError:
             cache_key = None
         else:
-            cache_key = (
+            tokens = (
                 _hashable_validation_token(kind),
                 _hashable_validation_token(allele),
                 _hashable_validation_token(method),
                 _hashable_validation_token(dep),
             )
-            if cache_key in validated_keys:
-                continue
+            if _UNCACHEABLE_TOKEN in tokens:
+                cache_key = None
+            else:
+                cache_key = tokens
+                if cache_key in validated_keys:
+                    continue
         row_number = idx + 2
         variant = variants[idx] if variants is not None else None
         peptide = peptides[idx] if peptides is not None else None

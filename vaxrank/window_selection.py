@@ -13,7 +13,7 @@ from mhctools.peptidases import get_cleavage_model
 
 from .cleavage_inference import audit_peptidase_inputs
 from .epitope_logic import slice_epitopes
-from .ranking import DEFAULT_RANKING_RULES
+from .ranking import DEFAULT_RANKING_RULES, is_near_best_score
 
 
 SERUM_PANEL = ('dpp4-qpisa', 'fap-endo-gp', 'fap-dipeptidyl',
@@ -251,9 +251,15 @@ def select_source_windows(candidates, *, limit=3, score_fraction=.99, policy=Non
     selected, used_content = [], set()
     decisions = {i: 'target_preservation' for i in range(len(candidates)) if i not in available}
     while available and len(selected) < limit:
-        best = max(candidates[i].combined_score for i in available)
-        near_best = [i for i in available if math.isclose(best, 0.) or
-                     candidates[i].combined_score >= best - abs(best) * (1 - score_fraction)]
+        finite_available = [i for i in available if not math.isnan(candidates[i].combined_score)]
+        if finite_available:
+            best = max(candidates[i].combined_score for i in finite_available)
+            near_best = [
+                i for i in finite_available
+                if is_near_best_score(candidates[i].combined_score, best, score_fraction)
+            ]
+        else:
+            near_best = list(available)
         if policy is None:
             chosen = min(near_best, key=lambda i: (candidates[i].lexicographic_sort_key(), i))
         else:

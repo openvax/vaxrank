@@ -392,11 +392,16 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
         # namespace. ``__builtins__`` is set to {} so even if a
         # validator bug let an attribute access through, the
         # surface area is empty.
-        return float(eval(
+        result = float(eval(
             compile(tree, '<combined_score_expr>', 'eval'),
             {'__builtins__': {}},
             namespace,
         ))
+        if not math.isfinite(result):
+            raise ValueError(
+                f"expression evaluated to non-finite value {result!r}"
+            )
+        return result
     except Exception as e:
         # Opinionated preview: surface the per-VP *score* axes
         # (target / self / mutation expression when available) since those are what
