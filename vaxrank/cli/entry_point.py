@@ -2062,15 +2062,80 @@ def preserve_logging_state():
 
 
 def configure_logging(args):
-    logging.config.fileConfig(
-        str(files('vaxrank').joinpath('logging.conf')),
-        defaults={'logfilename': args.log_path})
-    if getattr(args, 'verbose', False):
-        for name in ['vaxrank', 'isovar', 'varcode', 'pyensembl', 'mhctools']:
-            for handler in logging.getLogger(name).handlers:
-                if isinstance(handler, logging.StreamHandler) \
-                        and not isinstance(handler, logging.FileHandler):
-                    handler.setLevel(logging.DEBUG)
+    log_path = os.fspath(args.log_path)
+    log_dir = os.path.dirname(log_path)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+
+    console_level = "DEBUG" if getattr(args, "verbose", False) else "INFO"
+    logging.config.dictConfig(
+        {
+            "version": 1,
+            "disable_existing_loggers": True,
+            "formatters": {
+                "simpleFormatter": {
+                    "format": "%(asctime)s - %(name)s:%(lineno)s - %(levelname)s - %(message)s",
+                },
+            },
+            "handlers": {
+                "consoleHandler": {
+                    "class": "logging.StreamHandler",
+                    "level": console_level,
+                    "formatter": "simpleFormatter",
+                    "stream": "ext://sys.stderr",
+                },
+                "consoleHandlerCritical": {
+                    "class": "logging.StreamHandler",
+                    "level": "CRITICAL",
+                    "formatter": "simpleFormatter",
+                    "stream": "ext://sys.stderr",
+                },
+                "fileHandler": {
+                    "class": "logging.FileHandler",
+                    "level": "DEBUG",
+                    "formatter": "simpleFormatter",
+                    "filename": log_path,
+                    "mode": "w",
+                },
+            },
+            "root": {
+                "level": "INFO",
+                "handlers": ["consoleHandlerCritical"],
+            },
+            "loggers": {
+                "vaxrank": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler", "fileHandler"],
+                    "propagate": False,
+                },
+                "isovar": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler", "fileHandler"],
+                    "propagate": False,
+                },
+                "varcode": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler", "fileHandler"],
+                    "propagate": False,
+                },
+                "pyensembl": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler"],
+                    "propagate": False,
+                },
+                "mhctools": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler", "fileHandler"],
+                    "propagate": False,
+                },
+                "datacache": {
+                    "level": "DEBUG",
+                    "handlers": ["consoleHandler", "fileHandler"],
+                    "propagate": False,
+                },
+            },
+        }
+    )
 
 
 def resolve_ensembl_release(args):
