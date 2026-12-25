@@ -26,8 +26,11 @@ uniformly without string-prefix hacks.
 
 from __future__ import annotations
 
+import bz2
 import csv
+import gzip
 import json
+import lzma
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -40,19 +43,54 @@ import mhcgnomes
 
 VALID_ALLELE_STATUSES = ("retained", "lost", "silenced", "unresolvable", "unknown")
 VALID_WEIGHT_MODES = ("binary", "continuous_ratio")
+_COMPRESSION_SUFFIXES = frozenset({".gz", ".bz2", ".xz"})
+
+
+def effective_format_suffix(path: str | Path) -> str:
+    """Return the lowercase data-format suffix after stripping compression extensions."""
+    suffixes = [s.lower() for s in Path(path).suffixes]
+    while suffixes and suffixes[-1] in _COMPRESSION_SUFFIXES:
+        suffixes.pop()
+    return suffixes[-1] if suffixes else ""
+
+
+def open_maybe_compressed_text(path: str | Path):
+    """Open plain or ``.gz``/``.bz2``/``.xz`` text files as UTF-8."""
+    p = Path(path)
+    ext = p.suffix.lower()
+    if ext == ".gz":
+        return gzip.open(p, "rt", encoding="utf-8")
+    if ext == ".bz2":
+        return bz2.open(p, "rt", encoding="utf-8")
+    if ext == ".xz":
+        return lzma.open(p, "rt", encoding="utf-8")
+    return open(p, encoding="utf-8")
 
 
 def normalize_mhc_allele_name(allele: str) -> str:
-    """Return canonical ``mhcgnomes`` allele name across species.
+    """Return canonical 2-field protein-level ``mhcgnomes`` allele name across species.
 
-    Falls back to stripped text only when an upstream table carries a
-    non-standard label that ``mhcgnomes`` cannot parse (raising on empty).
+    Collapses synonymous 3rd/4th MHC allele fields (e.g. ``HLA-A*02:01:01:01``
+    -> ``HLA-A*02:01``) so DNA, bulk RNA, scRNA, and prediction alleles match
+    uniformly across human (HLA), canine (DLA), murine (H-2), swine (SLA), and
+    other species. Falls back to stripped text only when an upstream table
+    carries a non-standard label that ``mhcgnomes`` cannot parse (raising on
+    empty).
     """
     text = str(allele or "").strip()
     if not text:
         raise ValueError("MHC allele name must be non-empty")
     parsed = mhcgnomes.parse(text, raise_on_error=False)
     if parsed is not None:
+        allele_fields = getattr(parsed, "allele_fields", None)
+        if (
+            allele_fields is not None
+            and len(allele_fields) > 2
+            and hasattr(parsed, "restrict_allele_fields")
+        ):
+            restricted = parsed.restrict_allele_fields(2)
+            if restricted is not None:
+                return restricted.to_string()
         return parsed.to_string()
     return text
 
@@ -134,6 +172,7 @@ class MHCAlleleStatusPolicy:
     mask_unresolvable_alleles: bool = False
     expression_weight_mode: str = "binary"
     dna_loh_max_copy_number: float = 0.5
+    dna_loh_pvalue_threshold: float = 0.01
     min_scrna_resolvable_umis: int = 20
     silenced_tumor_to_immune_ratio: float = 0.1
     silenced_bulk_allele_ratio: float = 0.1
@@ -150,6 +189,7 @@ class MHCAlleleStatusPolicy:
             )
         for name, lo, hi in (
             ("dna_loh_max_copy_number", 0.0, None),
+            ("dna_loh_pvalue_threshold", 0.0, 1.0),
             ("silenced_tumor_to_immune_ratio", 0.0, 1.0),
             ("silenced_bulk_allele_ratio", 0.0, 1.0),
             ("min_purity_for_bulk_ase_call", 0.0, 1.0),
@@ -191,6 +231,7 @@ class MHCAlleleStatusPolicy:
             "mask_unresolvable_alleles": self.mask_unresolvable_alleles,
             "expression_weight_mode": self.expression_weight_mode,
             "dna_loh_max_copy_number": float(self.dna_loh_max_copy_number),
+            "dna_loh_pvalue_threshold": float(self.dna_loh_pvalue_threshold),
             "min_scrna_resolvable_umis": self.min_scrna_resolvable_umis,
             "silenced_tumor_to_immune_ratio": float(self.silenced_tumor_to_immune_ratio),
             "silenced_bulk_allele_ratio": float(self.silenced_bulk_allele_ratio),
@@ -307,9 +348,11 @@ class MHCAlleleStatus:
 
 
 _DISRUPTED_WORDS = frozenset({
-    "lost", "loss", "loh", "lof", "mutated", "deleted", "deletion",
-    "silenced", "deficient", "truncating", "frameshift", "nonsense", "homdel",
-    "knockout", "inactivating", "inactivated", "disrupted", "abrogated",
+    "lost", "loss", "loh", "lof", "mutated", "mutation", "mutations",
+    "deleted", "deletion", "deletions", "silenced", "deficient", "deficiency",
+    "truncating", "frameshift", "nonsense", "homdel", "knockout",
+    "inactivating", "inactivated", "inactivation", "disrupted", "disruption",
+    "abrogated",
 })
 _INTACT_WORDS = frozenset({
     "intact", "wildtype", "wt", "normal", "retained", "expressed",
@@ -337,16 +380,30 @@ _UNCERTAIN_PHRASES = (
     "not evaluated",
     "not tested",
 )
-_CLAUSE_SPLIT_RE = re.compile(r"[;|]+|\b(?:but|however)\b", re.IGNORECASE)
+# Pathology/protein-assay phrases where "negative"/"absent" affirms protein loss
+# rather than negating a genomic alteration (#1250).
+_PROTEIN_LOSS_PHRASES_RE = re.compile(
+    r"(?:"
+    r"\b(?:ihc|staining|stain|expression|protein)\s+"
+    r"(?:negative|absent|lost|loss|deficient|undetectable|null|depleted)\b"
+    r"|\b(?:negative|absent)\s+(?:ihc|staining|stain|expression|protein)\b"
+    r"|\b(?:loss|lack)\s+of\s+(?:ihc|staining|stain|expression|protein)\b"
+    r"|\bno\s+(?:detectable\s+)?(?:ihc|staining|stain|expression|protein)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[;,|()]+|\b(?:but|however)\b", re.IGNORECASE)
 
 
 def classify_apm_status(text: str) -> str:
     """Classify an APM gene status string into ``'disrupted'``, ``'intact'``, or ``'unknown'``.
 
     Explicitly handles multi-token negations (e.g. ``"no copy loss"``,
-    ``"no evidence of LOH"``, ``"no homozygous deletion"``) and ambiguous or
-    hedged free-text phrases (e.g. ``"possible deletion"``, ``"cannot rule out LOH"``)
-    so negated or uncertain descriptions are never promoted to affirmative APM loss (#1184).
+    ``"no evidence of LOH"``, ``"no homozygous deletion"``, ``"no mutations"``),
+    ambiguous or hedged free-text phrases (e.g. ``"possible deletion"``,
+    ``"cannot rule out LOH"``), and affirmative pathology protein-loss phrases
+    (e.g. ``"IHC negative"``, ``"protein absent"``, ``"B2M lost, IHC negative"``)
+    (#1184, #1250).
     """
     raw = (text or "").strip().lower()
     if not raw:
@@ -369,12 +426,28 @@ def classify_apm_status(text: str) -> str:
         tokens = normalized_phrase.split()
         token_set = set(tokens)
         has_uncertain = bool(token_set & _UNCERTAIN_WORDS)
-        has_disrupted = bool(token_set & _DISRUPTED_WORDS)
-        has_intact = bool(token_set & _INTACT_WORDS)
-        has_negation = bool(token_set & _NEGATION_WORDS)
-
         if has_uncertain:
             clause_outcomes.append("unknown")
+            continue
+
+        # Normalize "wild type" (two words after hyphen splitting) as intact.
+        if "wild" in token_set and "type" in token_set:
+            token_set = (token_set - {"wild", "type"}) | {"wildtype"}
+
+        # Detect affirmative protein/expression loss (e.g. "IHC negative",
+        # "protein absent", "expression absent") before negation checking.
+        has_protein_loss = bool(_PROTEIN_LOSS_PHRASES_RE.search(normalized_phrase))
+        stripped_phrase = _PROTEIN_LOSS_PHRASES_RE.sub(" ", normalized_phrase)
+        rem_tokens = set(stripped_phrase.split())
+        if "wild" in rem_tokens and "type" in rem_tokens:
+            rem_tokens = (rem_tokens - {"wild", "type"}) | {"wildtype"}
+
+        has_disrupted = bool(rem_tokens & _DISRUPTED_WORDS)
+        has_intact = bool(rem_tokens & _INTACT_WORDS)
+        has_negation = bool(rem_tokens & _NEGATION_WORDS)
+
+        if has_protein_loss and not (has_negation and has_disrupted):
+            clause_outcomes.append("disrupted")
         elif has_negation and has_disrupted:
             # Multi-token negations like "no copy loss", "no evidence of LOH",
             # "no homozygous deletion", "deletion not detected" are intact.
@@ -389,7 +462,7 @@ def classify_apm_status(text: str) -> str:
             clause_outcomes.append("disrupted")
         elif has_negation and not has_disrupted and not has_intact:
             # Bare "none" / "negative" / "absent"
-            clause_outcomes.append("intact" if token_set <= {"none", "negative", "absent", "no", "normal"} else "unknown")
+            clause_outcomes.append("intact" if rem_tokens <= {"none", "negative", "absent", "no", "normal"} else "unknown")
         else:
             # Conflicting or unrecognized free text -> unknown rather than guessing
             clause_outcomes.append("unknown")
@@ -771,10 +844,23 @@ def _classify_dna_somatic_variants(
             for k in ("impact", "effect_class", "consequence", "effect", "classification")
         ).lower()
         normalized = re.sub(r"[^a-z0-9]+", " ", raw).strip()
-        compact_tokens = set(normalized.split()) | {
+        words = normalized.split()
+        compact_tokens = set(words) | {
             t.replace("_", "") for t in re.split(r"[^a-z0-9_]+", raw) if t
         }
-        if any(tok in ("silent", "synonymous", "benign", "intronic", "noncoding") for tok in compact_tokens):
+        is_nonsynonymous = (
+            "nonsynonymous" in compact_tokens
+            or "nonsynonymoussnv" in compact_tokens
+            or ("non" in compact_tokens and "synonymous" in compact_tokens)
+            or "nonsynonymous" in normalized.replace(" ", "")
+        )
+        if not is_nonsynonymous and any(
+            tok in ("silent", "synonymous", "synonymoussnv", "benign", "intronic", "noncoding")
+            for tok in compact_tokens
+        ):
+            continue
+        if is_nonsynonymous:
+            has_missense = True
             continue
         if "inframe" in normalized.replace(" ", ""):
             has_missense = True
@@ -819,14 +905,26 @@ def resolve_effective_status(
     if record.scrna_chemistry and "3p" in record.scrna_chemistry.lower() and scrna_low_umis:
         caveats.append("scrna_3p_exon2_3_coverage_gap")
 
-    # 1. DNA axis: copy-number LOH and/or somatic truncating LoF variants
+    # 1. DNA axis: copy-number LOH and/or somatic truncating LoF variants.
+    # Respect an explicit dna_loh=False call (e.g. non-significant LOHHLA p-value)
+    # and require significant dna_loh_pvalue when inferring LOH from copy number (#1248).
     has_dna_lof, has_dna_missense = _classify_dna_somatic_variants(
         record.dna_somatic_variants
     )
-    dna_loh_confirmed = record.dna_loh is True or (
-        record.dna_copy_number is not None
-        and record.dna_copy_number <= pol.dna_loh_max_copy_number
+    pvalue_non_significant = (
+        record.dna_loh_pvalue is not None
+        and record.dna_loh_pvalue > pol.dna_loh_pvalue_threshold
     )
+    if record.dna_loh is True:
+        dna_loh_confirmed = True
+    elif record.dna_loh is False:
+        dna_loh_confirmed = False
+    else:
+        dna_loh_confirmed = (
+            record.dna_copy_number is not None
+            and record.dna_copy_number <= pol.dna_loh_max_copy_number
+            and not pvalue_non_significant
+        )
     if dna_loh_confirmed:
         dna_status = "lost"
         if has_dna_lof:
@@ -836,9 +934,13 @@ def resolve_effective_status(
     elif has_dna_missense:
         dna_status = "missense_or_inframe"
         caveats.append("dna_somatic_missense_variant")
-    elif record.dna_loh is False or (
-        record.dna_copy_number is not None
-        and record.dna_copy_number > pol.dna_loh_max_copy_number
+    elif (
+        record.dna_loh is False
+        or pvalue_non_significant
+        or (
+            record.dna_copy_number is not None
+            and record.dna_copy_number > pol.dna_loh_max_copy_number
+        )
     ):
         dna_status = "intact"
     else:
@@ -1022,15 +1124,15 @@ def load_mhc_allele_status(path: str | Path) -> MHCAlleleStatusBundle:
     if not p.is_file():
         raise FileNotFoundError(f"MHC allele status file not found: {p}")
 
-    suffix = p.suffix.lower()
+    suffix = effective_format_suffix(p)
     if suffix == ".json":
-        with open(p, encoding="utf-8") as handle:
+        with open_maybe_compressed_text(p) as handle:
             data = json.load(handle)
         return bundle_from_dict(data, source_path=str(p))
 
     delimiter = "\t" if suffix in (".tsv", ".txt") else ","
     alleles = []
-    with open(p, newline="", encoding="utf-8") as handle:
+    with open_maybe_compressed_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         for row in reader:
             if not row or not any(str(v or "").strip() for v in row.values()):

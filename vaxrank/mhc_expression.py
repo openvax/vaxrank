@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import csv
 from dataclasses import asdict, dataclass
-import gzip
 import json
 import logging
 import math
@@ -49,12 +48,16 @@ from .mhc_allele_status import (
     APMStatus,
     MHCAlleleStatus,
     MHCAlleleStatusBundle,
+    classify_apm_status,
+    effective_format_suffix,
     normalize_mhc_allele_name,
+    open_maybe_compressed_text,
 )
 
 logger = logging.getLogger(__name__)
 
 _DNA_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+_MISSING_SENTINELS = frozenset({"", "na", "n/a", "nan", "none", "null", "."})
 
 
 def _revcomp(seq: str) -> str:
@@ -62,9 +65,32 @@ def _revcomp(seq: str) -> str:
 
 
 def _open_text(path: Path):
-    if path.suffix.lower() == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8")
-    return open(path, encoding="utf-8")
+    return open_maybe_compressed_text(path)
+
+
+def first_present_value(row: Mapping[str, Any], *keys: str) -> Any:
+    """Return the first non-missing value among ``keys`` in ``row`` (#1258).
+
+    Skips ``None``, ``NaN``, empty strings, and standard missing-value sentinels
+    (``NA``, ``N/A``, ``nan``, ``None``, ``null``, ``.``) so fallback columns
+    (e.g. LOHHLA ``PVal_unique`` -> ``PVal_total``) are never short-circuited
+    by truthy ``"NA"`` strings.
+    """
+    for key in keys:
+        if key not in row:
+            continue
+        val = row[key]
+        if val is None:
+            continue
+        if isinstance(val, float) and math.isnan(val):
+            continue
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped.lower() in _MISSING_SENTINELS:
+                continue
+            return stripped
+        return val
+    return None
 
 
 def _safe_float(val: Any) -> float | None:
@@ -400,26 +426,25 @@ def load_arcashla_mhc_expression(
         raise FileNotFoundError(f"arcasHLA file not found: {p}")
 
     abundances: dict[str, float] = {}
-    if p.suffix.lower() == ".json":
+    fmt_suffix = effective_format_suffix(p)
+    if fmt_suffix == ".json":
         with _open_text(p) as handle:
             data = json.load(handle)
         if isinstance(data, dict):
             for k, v in data.items():
                 ab = _safe_float(v)
                 if ab is not None:
-                    abundances[normalize_mhc_allele_name(k)] = ab
+                    canon = normalize_mhc_allele_name(k)
+                    abundances[canon] = abundances.get(canon, 0.0) + ab
     else:
-        delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+        delimiter = "\t" if fmt_suffix in (".tsv", ".txt") else ","
         with _open_text(p) as handle:
             reader = csv.DictReader(handle, delimiter=delimiter)
             for row in reader:
                 row_l = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k is not None}
-                a_name = row_l.get("allele") or row_l.get("transcript") or row_l.get("target_id") or ""
+                a_name = first_present_value(row_l, "allele", "transcript", "target_id") or ""
                 ab = _safe_float(
-                    row_l.get("tpm")
-                    or row_l.get("abundance")
-                    or row_l.get("est_counts")
-                    or row_l.get("count")
+                    first_present_value(row_l, "tpm", "abundance", "est_counts", "count")
                 )
                 if a_name and ab is not None:
                     canon = normalize_mhc_allele_name(a_name)
@@ -447,23 +472,15 @@ def load_hlapers_mhc_expression(
     if not p.is_file():
         raise FileNotFoundError(f"HLApers file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     abundances: dict[str, float] = {}
     with _open_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         for row in reader:
             row_l = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k is not None}
-            a_name = (
-                row_l.get("allele")
-                or row_l.get("target_id")
-                or row_l.get("name")
-                or ""
-            )
+            a_name = first_present_value(row_l, "allele", "target_id", "name") or ""
             ab = _safe_float(
-                row_l.get("tpm")
-                or row_l.get("est_counts")
-                or row_l.get("numreads")
-                or row_l.get("count")
+                first_present_value(row_l, "tpm", "est_counts", "numreads", "count")
             )
             if a_name and ab is not None:
                 canon = normalize_mhc_allele_name(a_name)
@@ -502,28 +519,26 @@ def load_lohhla_dna_loh(
     if not p.is_file():
         raise FileNotFoundError(f"LOHHLA file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt", ".xls") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt", ".xls") else ","
     records_by_allele: dict[str, MHCAlleleStatus] = {}
     with _open_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         for row in reader:
             row_l = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k is not None}
-            a1 = row_l.get("hla_a_type1") or row_l.get("allele1") or row_l.get("hla_type1") or ""
-            a2 = row_l.get("hla_a_type2") or row_l.get("allele2") or row_l.get("hla_type2") or ""
+            a1 = first_present_value(row_l, "hla_a_type1", "allele1", "hla_type1") or ""
+            a2 = first_present_value(row_l, "hla_a_type2", "allele2", "hla_type2") or ""
             cn1 = _safe_float(
-                row_l.get("hla_type1copynum_withbafbin")
-                or row_l.get("hla_type1copynum_withbaf")
-                or row_l.get("cn1")
+                first_present_value(
+                    row_l, "hla_type1copynum_withbafbin", "hla_type1copynum_withbaf", "cn1"
+                )
             )
             cn2 = _safe_float(
-                row_l.get("hla_type2copynum_withbafbin")
-                or row_l.get("hla_type2copynum_withbaf")
-                or row_l.get("cn2")
+                first_present_value(
+                    row_l, "hla_type2copynum_withbafbin", "hla_type2copynum_withbaf", "cn2"
+                )
             )
             pval = _safe_float(
-                row_l.get("pval_unique")
-                or row_l.get("pval_total")
-                or row_l.get("pvalue")
+                first_present_value(row_l, "pval_unique", "pval_total", "pvalue")
             )
             for raw_a, cn in ((a1, cn1), (a2, cn2)):
                 if not raw_a:
@@ -557,19 +572,21 @@ def load_dash_dna_loh(
     if not p.is_file():
         raise FileNotFoundError(f"DASH file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     records: list[MHCAlleleStatus] = []
     with _open_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         for row in reader:
             row_l = {str(k).strip().lower(): str(v or "").strip() for k, v in row.items() if k is not None}
-            raw_a = row_l.get("allele") or row_l.get("hla_allele") or ""
+            raw_a = first_present_value(row_l, "allele", "hla_allele") or ""
             if not raw_a:
                 continue
             canon = _normalize_lohhla_allele_token(raw_a)
-            pred_del = row_l.get("predicted_deletion") or row_l.get("dash_deletion") or ""
-            del_prob = _safe_float(row_l.get("deletion_probability") or row_l.get("dash_probability"))
-            cn = _safe_float(row_l.get("copy_number") or row_l.get("tumor_copy_number"))
+            pred_del = first_present_value(row_l, "predicted_deletion", "dash_deletion") or ""
+            del_prob = _safe_float(
+                first_present_value(row_l, "deletion_probability", "dash_probability")
+            )
+            cn = _safe_float(first_present_value(row_l, "copy_number", "tumor_copy_number"))
             dna_loh = None
             if pred_del.lower() in ("true", "1", "yes", "deleted", "loh"):
                 dna_loh = True
@@ -613,7 +630,7 @@ def load_lilac_mhc_status(
     if not p.is_file():
         raise FileNotFoundError(f"LILAC file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     raw_rows: list[dict[str, str]] = []
     with _open_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
@@ -727,7 +744,7 @@ def load_polysolver_mutations(path: str | Path) -> MHCAlleleStatusBundle:
     if not p.is_file():
         raise FileNotFoundError(f"POLYSOLVER file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     vars_by_allele: dict[str, list[dict[str, Any]]] = {}
     with _open_text(p) as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
@@ -871,8 +888,10 @@ def extract_lens_mhc_allele_status(
                         notes_list.append(note)
 
         # 2. Patient-level APM integrity columns
-        for gene_name, _, mut_col, tpm_col in apm_gene_specs:
+        for gene_name, status_col, mut_col, tpm_col in apm_gene_specs:
             mut_val = _clean_cell(row_l.get(mut_col))
+            if mut_val is None:
+                mut_val = _clean_cell(row_l.get(status_col))
             if mut_val is not None:
                 apm_mut_values[gene_name].append(mut_val)
             tpm_val = _safe_float(row_l.get(tpm_col))
@@ -889,7 +908,9 @@ def extract_lens_mhc_allele_status(
         if best_pval is not None:
             is_lost = best_pval <= pol.lohhla_pvalue_threshold
             dna_loh: bool | None = is_lost
-            status = "lost" if is_lost else "retained"
+            # Leave status='unknown' when DNA LOH is not significant so RNA
+            # silencing or DNA LoF variants still resolve normally (#1249).
+            status = "lost" if is_lost else "unknown"
         else:
             dna_loh = None
             status = "unknown"
@@ -905,11 +926,10 @@ def extract_lens_mhc_allele_status(
             )
         )
 
+    from .apm_variants import classify_variant_effect_impact
+
     apm_genes: list[APMGeneStatus] = []
     legacy_fields: dict[str, str] = {}
-    neg_tokens = frozenset({
-        "0", "0.0", "none", "false", "no", "intact", "wt", "wildtype", "unmutated",
-    })
     for gene_name, legacy_attr, mut_col, tpm_col in apm_gene_specs:
         muts = apm_mut_values[gene_name]
         tpms = apm_tpm_values[gene_name]
@@ -919,26 +939,47 @@ def extract_lens_mhc_allele_status(
         dna_variants: list[dict[str, Any]] = []
         note_parts: list[str] = []
         if muts:
-            has_positive_mut = False
+            has_disrupted = False
+            has_missense = False
+            has_intact = False
+            has_unknown = False
             mut_descriptions: list[str] = []
+            missense_descriptions: list[str] = []
             for mval in muts:
                 if isinstance(mval, bool):
                     if mval:
-                        has_positive_mut = True
+                        has_disrupted = True
                         mut_descriptions.append("true")
-                else:
-                    num = _safe_float(mval)
-                    if num is not None:
-                        if num > 0:
-                            has_positive_mut = True
-                            fnum = float(num)
-                            mut_descriptions.append(str(int(fnum) if fnum.is_integer() else fnum))
                     else:
-                        text = str(mval).strip()
-                        if text.lower() not in neg_tokens:
-                            has_positive_mut = True
-                            mut_descriptions.append(text)
-            if has_positive_mut:
+                        has_intact = True
+                    continue
+                num = _safe_float(mval)
+                if num is not None:
+                    if num > 0:
+                        has_disrupted = True
+                        fnum = float(num)
+                        mut_descriptions.append(str(int(fnum) if fnum.is_integer() else fnum))
+                    else:
+                        has_intact = True
+                    continue
+                text = str(mval).strip()
+                classified = classify_apm_status(text)
+                if classified == "disrupted":
+                    has_disrupted = True
+                    mut_descriptions.append(text)
+                elif classified == "intact":
+                    has_intact = True
+                else:
+                    impact_class, _, _ = classify_variant_effect_impact({"consequence": text})
+                    if impact_class == "truncating_lof":
+                        has_disrupted = True
+                        mut_descriptions.append(text)
+                    elif impact_class == "missense_or_inframe":
+                        has_missense = True
+                        missense_descriptions.append(text)
+                    else:
+                        has_unknown = True
+            if has_disrupted:
                 dna_status = "mutated"
                 unique_desc = list(dict.fromkeys(mut_descriptions))
                 dna_variants.append({
@@ -948,9 +989,21 @@ def extract_lens_mhc_allele_status(
                 })
                 note_parts.append(f"{mut_col}={','.join(unique_desc)}")
                 legacy_fields[legacy_attr] = f"mutated ({', '.join(unique_desc)})"
-            else:
+            elif has_missense:
+                dna_status = "missense_or_inframe"
+                unique_desc = list(dict.fromkeys(missense_descriptions))
+                dna_variants.append({
+                    "consequence": "missense_or_inframe",
+                    "description": ", ".join(unique_desc),
+                    "source": f"LENS:{mut_col}",
+                })
+                note_parts.append(f"{mut_col}={','.join(unique_desc)}")
+                legacy_fields[legacy_attr] = f"missense ({', '.join(unique_desc)})"
+            elif has_intact and not has_unknown:
                 dna_status = "intact"
                 legacy_fields[legacy_attr] = "intact"
+            else:
+                dna_status = "unknown"
 
         rna_status = "unknown"
         rna_tpm: float | None = None

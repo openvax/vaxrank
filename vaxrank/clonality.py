@@ -1675,7 +1675,17 @@ def combine_spatial_and_longitudinal(
 
     ordered_tps = sorted(by_tp.keys(), key=lambda x: (x[0], x[1]))
     per_tp_spatial: list[SpatialClonality] = []
-    per_tp_clonality: list[tuple[tuple[int, str], float | None, bool | None, AntigenClonality]] = []
+    per_tp_clonality: list[tuple[
+        tuple[int, str],
+        float | None,
+        bool | None,
+        AntigenClonality,
+        float | None,
+        float | None,
+        float | None,
+        bool,
+        bool,
+    ]] = []
 
     for tp_key in ordered_tps:
         tp_idx, tp_label = tp_key
@@ -1814,21 +1824,124 @@ def combine_spatial_and_longitudinal(
         )
         per_tp_spatial.append(spatial)
 
-        # Pick representative region record (highest clonality or present-with-alt-reads)
-        # and apply spatial aggregation.
+        # Pick representative region record and compute matching CI + provenance
+        # flags for the configured spatial aggregation rule (#1251).
+        def _region_flags(clon: AntigenClonality) -> tuple[float | None, bool, bool]:
+            bottleneck = bool(
+                set(clon.divergences)
+                & {"transcriptional_silencing_or_nmd_suspected", "gene_level_expression_bottleneck"}
+            )
+            cprob = (
+                None
+                if bottleneck
+                else (clon.genomic.clonal_probability if clon.genomic is not None else None)
+            )
+            disc = bool(clon.genomic and clon.genomic.caller_discordance)
+            ab_conf = bool(
+                clon.expressional
+                and clon.expressional.abundance_confounded
+                and clon.expressional.selected_scale != "subcluster_pseudobulk"
+                and clon.combination_rule != "dna_only"
+            )
+            return cprob, disc, ab_conf
+
+        clon_entries = [
+            (
+                r[1].effective_clonality if r[1].effective_clonality is not None else 0.0,
+                r[1],
+                r[2],
+            )
+            for r in powered_regs
+            if (r[1].effective_clonality is not None or r[2] is False)
+        ]
         rep = max(
             region_results,
             key=lambda r: (r[1].effective_clonality is not None, r[2] is True, r[1].effective_clonality or -1.0),
         )[1]
-        if n_sampled > 1 and clon_vals:
-            tp_eff = min_reg if pol.multi_region_aggregation == "min" else mean_reg
+        tp_discordant = any(_region_flags(r[1])[1] for r in region_results)
+        tp_abundance_conf = any(_region_flags(r[1])[2] for r in region_results)
+        if n_sampled > 1 and clon_entries:
+            if pol.multi_region_aggregation == "min":
+                selected_val, selected_clon, selected_present = min(
+                    clon_entries,
+                    key=lambda e: (
+                        e[0],
+                        e[1].ci_lower if e[1].ci_lower is not None else e[0],
+                        e[1].ci_upper if e[1].ci_upper is not None else e[0],
+                    ),
+                )
+                tp_eff = min_reg
+                if selected_clon.effective_clonality is None and selected_present is False:
+                    tp_ci_lo, tp_ci_hi = 0.0, 0.0
+                    tp_clonal_prob = 0.0
+                else:
+                    tp_ci_lo, tp_ci_hi = selected_clon.ci_lower, selected_clon.ci_upper
+                    tp_clonal_prob = _region_flags(selected_clon)[0]
+                rep = selected_clon
+            else:
+                tp_eff = mean_reg
+                region_cis: list[tuple[float | None, float | None]] = []
+                region_probs: list[float | None] = []
+                for _val, rclon, rpres in clon_entries:
+                    if rclon.effective_clonality is None and rpres is False:
+                        region_cis.append((0.0, 0.0))
+                        region_probs.append(0.0)
+                    else:
+                        region_cis.append((rclon.ci_lower, rclon.ci_upper))
+                        region_probs.append(_region_flags(rclon)[0])
+                if all(lo is not None and hi is not None for lo, hi in region_cis):
+                    tp_ci_lo = round(
+                        _clamp01(sum(lo for lo, _ in region_cis if lo is not None) / len(region_cis)),
+                        4,
+                    )
+                    tp_ci_hi = round(
+                        _clamp01(sum(hi for _, hi in region_cis if hi is not None) / len(region_cis)),
+                        4,
+                    )
+                else:
+                    tp_ci_lo, tp_ci_hi = None, None
+                tp_clonal_prob = (
+                    round(_clamp01(sum(p for p in region_probs if p is not None) / len(region_probs)), 4)
+                    if all(p is not None for p in region_probs)
+                    else None
+                )
         else:
-            tp_eff = rep.effective_clonality if rep.effective_clonality is not None else (0.0 if (n_powered > 0 and n_present == 0) else None)
+            tp_eff = (
+                rep.effective_clonality
+                if rep.effective_clonality is not None
+                else (0.0 if (n_powered > 0 and n_present == 0) else None)
+            )
+            if rep.effective_clonality is None and n_powered > 0 and n_present == 0:
+                tp_ci_lo, tp_ci_hi = 0.0, 0.0
+                tp_clonal_prob = 0.0
+            else:
+                tp_ci_lo, tp_ci_hi = rep.ci_lower, rep.ci_upper
+                tp_clonal_prob = _region_flags(rep)[0]
         tp_present: bool | None = (n_present > 0) if n_powered > 0 else None
-        per_tp_clonality.append((tp_key, tp_eff, tp_present, rep))
+        per_tp_clonality.append((
+            tp_key,
+            tp_eff,
+            tp_present,
+            rep,
+            tp_ci_lo,
+            tp_ci_hi,
+            tp_clonal_prob,
+            tp_discordant,
+            tp_abundance_conf,
+        ))
 
     # Single timepoint -> attach spatial summary directly.
-    latest_tp_key, latest_eff, latest_present, latest_rep = per_tp_clonality[-1]
+    (
+        latest_tp_key,
+        latest_eff,
+        latest_present,
+        latest_rep,
+        latest_ci_lo,
+        latest_ci_hi,
+        latest_clonal_prob,
+        latest_discordant,
+        latest_abundance_conf,
+    ) = per_tp_clonality[-1]
     latest_spatial = per_tp_spatial[-1]
 
     if len(ordered_tps) == 1:
@@ -1836,7 +1949,15 @@ def combine_spatial_and_longitudinal(
         caveats = list(latest_rep.caveats)
         rule = latest_rep.combination_rule
         if latest_spatial.regions_sampled > 1 and latest_eff is not None:
-            status = _classify_status(latest_eff, latest_rep.ci_lower, latest_rep.ci_upper, policy=pol)
+            status = _classify_status(
+                latest_eff,
+                latest_ci_lo,
+                latest_ci_hi,
+                clonal_probability=latest_clonal_prob,
+                discordant=latest_discordant,
+                abundance_confounded=latest_abundance_conf,
+                policy=pol,
+            )
             if latest_spatial.is_spatially_ubiquitous is False:
                 caveats.append("spatially_heterogeneous_across_regions")
             rule = f"multi_region_{pol.multi_region_aggregation}_{rule}"
@@ -1849,8 +1970,8 @@ def combine_spatial_and_longitudinal(
             longitudinal=None,
             provenance=provenance,
             effective_clonality=latest_eff,
-            ci_lower=latest_rep.ci_lower,
-            ci_upper=latest_rep.ci_upper,
+            ci_lower=latest_ci_lo,
+            ci_upper=latest_ci_hi,
             clonality_status=status,
             combination_rule=rule,
             divergences=latest_rep.divergences,
@@ -1859,11 +1980,11 @@ def combine_spatial_and_longitudinal(
 
     # Directed longitudinal trajectory classification across T0 -> ... -> T_latest.
     tp_labels = tuple(k[1] for k in ordered_tps)
-    tp_powered = sum(1 for _, _, pres, _ in per_tp_clonality if pres is not None)
-    tp_present_count = sum(1 for _, _, pres, _ in per_tp_clonality if pres is True)
-    earlier_present = any(pres is True for _, _, pres, _ in per_tp_clonality[:-1])
-    earlier_absent = any(pres is False for _, _, pres, _ in per_tp_clonality[:-1])
-    measured_series = [eff for _, eff, _, _ in per_tp_clonality if eff is not None]
+    tp_powered = sum(1 for entry in per_tp_clonality if entry[2] is not None)
+    tp_present_count = sum(1 for entry in per_tp_clonality if entry[2] is True)
+    earlier_present = any(entry[2] is True for entry in per_tp_clonality[:-1])
+    earlier_absent = any(entry[2] is False for entry in per_tp_clonality[:-1])
+    measured_series = [entry[1] for entry in per_tp_clonality if entry[1] is not None]
 
     if latest_present is None:
         trajectory = "latest_unassessed"
@@ -1921,7 +2042,15 @@ def combine_spatial_and_longitudinal(
         caveats.append("latest_timepoint_lacks_adequate_depth_or_coverage")
     else:
         eff = latest_eff
-        status = _classify_status(eff, latest_rep.ci_lower, latest_rep.ci_upper, policy=pol)
+        status = _classify_status(
+            eff,
+            latest_ci_lo,
+            latest_ci_hi,
+            clonal_probability=latest_clonal_prob,
+            discordant=latest_discordant,
+            abundance_confounded=latest_abundance_conf,
+            policy=pol,
+        )
         rule = f"longitudinal_{trajectory}_{latest_rep.combination_rule}"
 
     return AntigenClonality(
@@ -1933,8 +2062,8 @@ def combine_spatial_and_longitudinal(
         longitudinal=longitudinal,
         provenance=provenance,
         effective_clonality=eff,
-        ci_lower=0.0 if trajectory == "lost_in_latest" else (latest_rep.ci_lower if eff is not None else None),
-        ci_upper=0.0 if trajectory == "lost_in_latest" else (latest_rep.ci_upper if eff is not None else None),
+        ci_lower=0.0 if trajectory == "lost_in_latest" else (latest_ci_lo if eff is not None else None),
+        ci_upper=0.0 if trajectory == "lost_in_latest" else (latest_ci_hi if eff is not None else None),
         clonality_status=status,
         combination_rule=rule,
         divergences=tuple(sorted(set(divergences))),

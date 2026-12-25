@@ -423,7 +423,7 @@ def test_extract_lens_mhc_allele_status_parses_loh_expression_and_apm():
     assert resolve_effective_status(a02).masked is True
 
     b07 = by_allele["HLA-B*07:02"]
-    assert b07.status == "retained"
+    assert b07.status == "unknown"
     assert b07.dna_loh is False
     assert b07.dna_loh_pvalue == pytest.approx(0.48)
     assert resolve_effective_status(b07).effective_status == "retained"

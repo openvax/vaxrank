@@ -267,14 +267,19 @@ def classify_gene_role(
     if upper in pol.extra_mhc_genes:
         return upper, "mhc_class_i", None
 
-    # Cross-species mhcgnomes fallback for any classical MHC gene symbol
-    # (e.g. BoLA-1, Eqca-1, Patr-A, RT1-A, etc.)
+    # Cross-species mhcgnomes fallback for any classical Class Ia MHC gene symbol
+    # (e.g. BoLA-1, Eqca-1, Patr-A, RT1-A, etc.), excluding non-classical Class Ib
+    # loci (HLA-E/F/G, H2-Q) and MHC pseudogenes (HLA-H/J/K/V) (#1261).
     if "-" in raw or upper.startswith(("HLA", "DLA", "SLA", "H2", "MAMU", "MAFA", "BOLA", "EQCA", "PATR")):
         try:
             parsed = mhcgnomes.parse(raw, raise_on_error=False)
         except Exception:
             parsed = None
-        if isinstance(parsed, mhcgnomes.Gene) and getattr(parsed, "is_class1", False):
+        if (
+            isinstance(parsed, mhcgnomes.Gene)
+            and getattr(parsed, "mhc_class", None) == "Ia"
+            and not getattr(parsed, "is_pseudogene", False)
+        ):
             sp_prefix = getattr(parsed, "species_prefix", "") or ""
             g_name = getattr(parsed, "name", "") or ""
             if sp_prefix and g_name:
@@ -303,12 +308,25 @@ def classify_variant_effect_impact(effect: Any) -> tuple[str, str, str]:
 
     token = re.sub(r"[^a-z0-9]+", "", eff_type.lower())
     desc_token = re.sub(r"[^a-z0-9]+", "", eff_desc.lower())
+    words = set(re.split(r"[^a-z0-9]+", eff_type.lower())) | set(
+        re.split(r"[^a-z0-9]+", eff_desc.lower())
+    )
 
     if token in _SILENT_EFFECT_NAMES:
         return "silent_or_noncoding", eff_type, eff_desc
     if token in _TRUNCATING_EFFECT_NAMES:
         return "truncating_lof", eff_type, eff_desc
     if token in _MISSENSE_EFFECT_NAMES:
+        return "missense_or_inframe", eff_type, eff_desc
+
+    # Check nonsynonymous BEFORE synonymous so "nonsynonymous_SNV" /
+    # "non_synonymous_coding" are never misclassified as silent (#1261).
+    is_nonsynonymous = (
+        "nonsynonymous" in token
+        or "nonsynonymous" in desc_token
+        or ("non" in words and "synonymous" in words)
+    )
+    if is_nonsynonymous:
         return "missense_or_inframe", eff_type, eff_desc
 
     # Fallback inspection on description / type substrings (negation-safe)
@@ -490,6 +508,83 @@ class APMVariantDetectionResult:
         }
 
 
+def _effect_gene_name(effect: Any) -> str:
+    """Return the gene name explicitly attached to an effect, or ``""``."""
+    if effect is None:
+        return ""
+    if isinstance(effect, dict):
+        return str(effect.get("gene_name") or effect.get("gene") or "").strip()
+    eg = getattr(effect, "gene_name", None)
+    if eg:
+        return str(eg).strip()
+    gene_obj = getattr(effect, "gene", None)
+    if gene_obj is not None and getattr(gene_obj, "name", None):
+        return str(gene_obj.name).strip()
+    return ""
+
+
+def _effect_matches_canonical_gene(
+    effect: Any,
+    target_canon: str,
+    policy: APMVariantPolicy | None = None,
+) -> bool:
+    """Return True when ``effect`` belongs to ``target_canon`` (never an overlapping non-APM gene)."""
+    gn = _effect_gene_name(effect)
+    if not gn:
+        return False
+    canon, _, _ = classify_gene_role(gn, policy)
+    return canon == target_canon or gn.upper() == target_canon.upper()
+
+
+def _select_top_effect_for_gene(
+    effects: Any,
+    target_canon: str,
+    policy: APMVariantPolicy | None = None,
+) -> Any:
+    """Select the highest-priority effect belonging specifically to ``target_canon`` (#1261)."""
+    if effects is None:
+        return None
+    try:
+        items = list(effects)
+    except TypeError:
+        items = []
+
+    matching = [e for e in items if _effect_matches_canonical_gene(e, target_canon, policy)]
+    if matching:
+        # Prefer varcode's EffectCollection.top_priority_effect() when available
+        # on a filtered collection; otherwise fall back to impact-severity order.
+        if hasattr(effects, "clone_with_new_elements"):
+            try:
+                filtered = effects.clone_with_new_elements(matching)
+                return select_varcode_effect_outcome(filtered.top_priority_effect())
+            except Exception:
+                pass
+        impact_rank = {"truncating_lof": 2, "missense_or_inframe": 1, "silent_or_noncoding": 0}
+        chosen = max(
+            matching,
+            key=lambda e: impact_rank.get(classify_variant_effect_impact(e)[0], 0),
+        )
+        return select_varcode_effect_outcome(chosen)
+
+    # If the collection had gene-tagged effects and NONE belonged to target_canon,
+    # do NOT attribute an overlapping non-APM gene's effect to target_canon.
+    if items and any(_effect_gene_name(e) for e in items):
+        return None
+
+    # Legacy stub EffectCollection exposing only top_priority_effect() without
+    # iterable items or without gene tags.
+    if hasattr(effects, "top_priority_effect"):
+        try:
+            top = select_varcode_effect_outcome(effects.top_priority_effect())
+        except Exception:
+            return None
+        top_gene = _effect_gene_name(top)
+        if top_gene and not _effect_matches_canonical_gene(top, target_canon, policy):
+            return None
+        return top
+    return None
+
+
 def _extract_variant_genes_and_effect(
     variant: Any,
     isovar_result: Any = None,
@@ -497,23 +592,19 @@ def _extract_variant_genes_and_effect(
     policy: APMVariantPolicy | None = None,
 ):
     """Extract ``(gene_names, top_effect, species)`` safely from a ``varcode.Variant``
-    or stub without crashing on unannotated contigs."""
+    or stub without crashing on unannotated contigs, ensuring effects from
+    overlapping non-APM genes are never misattributed to an APM/MHC gene (#1261)."""
     species = ""
     genome = getattr(variant, "genome", None)
     if genome is not None:
         species = str(getattr(genome, "species", "") or "")
 
-    effect = getattr(isovar_result, "predicted_effect", None) if isovar_result is not None else None
+    iso_effect = getattr(isovar_result, "predicted_effect", None) if isovar_result is not None else None
     gene_names: list[str] = []
-    if effect is not None:
-        eg = getattr(effect, "gene_name", None)
+    if iso_effect is not None:
+        eg = _effect_gene_name(iso_effect)
         if eg:
-            gene_names.append(str(eg))
-        gene_obj = getattr(effect, "gene", None)
-        if gene_obj is not None and getattr(gene_obj, "name", None):
-            gn = str(gene_obj.name)
-            if gn not in gene_names:
-                gene_names.append(gn)
+            gene_names.append(eg)
     try:
         for gn in (getattr(variant, "gene_names", None) or ()):
             if gn and str(gn) not in gene_names:
@@ -521,31 +612,62 @@ def _extract_variant_genes_and_effect(
     except Exception:
         pass
 
+    matched_canon = None
+    for gn in gene_names:
+        canon, role, _ = classify_gene_role(gn, policy)
+        if canon is not None and role is not None:
+            matched_canon = canon
+            break
+
+    # If isovar's predicted_effect is explicitly tagged with a different gene
+    # than the matched APM/MHC gene, discard it and resolve gene-scoped effects.
+    effect = iso_effect
+    if effect is not None and matched_canon is not None:
+        eg = _effect_gene_name(effect)
+        if eg and not _effect_matches_canonical_gene(effect, matched_canon, policy):
+            effect = None
+
     # Avoid expensive transcript/FASTA effect prediction for variants whose
     # overlapping genes already rule out any APM/MHC locus.
     should_compute_effect = effect is None and hasattr(variant, "effects")
     if should_compute_effect and policy is not None and gene_names:
-        should_compute_effect = any(
-            classify_gene_role(gn, policy)[0] is not None for gn in gene_names
-        )
+        should_compute_effect = matched_canon is not None
 
     if should_compute_effect:
         try:
             effects = variant.effects()
-            if effects is not None:
-                effect = effects.top_priority_effect()
-                effect = select_varcode_effect_outcome(effect)
         except Exception:
-            effect = None
+            effects = None
+        if effects is not None:
+            if matched_canon is not None:
+                effect = _select_top_effect_for_gene(effects, matched_canon, policy)
+            else:
+                # Variant had no pre-populated gene_names; inspect effects to find
+                # any APM/MHC gene first before selecting its scoped effect.
+                try:
+                    eff_list = list(effects)
+                except TypeError:
+                    eff_list = []
+                for cand in eff_list:
+                    cgn = _effect_gene_name(cand)
+                    if cgn and cgn not in gene_names:
+                        gene_names.append(cgn)
+                for gn in gene_names:
+                    canon, role, _ = classify_gene_role(gn, policy)
+                    if canon is not None and role is not None:
+                        matched_canon = canon
+                        break
+                if matched_canon is not None:
+                    effect = _select_top_effect_for_gene(effects, matched_canon, policy)
+                else:
+                    try:
+                        effect = select_varcode_effect_outcome(effects.top_priority_effect())
+                    except Exception:
+                        effect = None
         if effect is not None:
-            eg = getattr(effect, "gene_name", None)
-            if eg and str(eg) not in gene_names:
-                gene_names.append(str(eg))
-            gene_obj = getattr(effect, "gene", None)
-            if gene_obj is not None and getattr(gene_obj, "name", None):
-                gn = str(gene_obj.name)
-                if gn not in gene_names:
-                    gene_names.append(gn)
+            eg = _effect_gene_name(effect)
+            if eg and eg not in gene_names:
+                gene_names.append(eg)
     return gene_names, effect, species
 
 

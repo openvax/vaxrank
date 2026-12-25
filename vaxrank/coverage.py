@@ -63,6 +63,7 @@ from dataclasses import dataclass
 import math
 from typing import Optional
 
+from .mhc_allele_status import normalize_mhc_allele_name
 from .vaccine_library import antigen_description
 
 
@@ -162,36 +163,53 @@ def compute_coverage(
     aggregates evidence across kinds, taking the better of
     presentation and binding-affinity %-rank per (peptide, allele).
     """
-    targets = set(target_alleles or [])
-    if not targets:
+    target_list = list(target_alleles or [])
+    if not target_list:
         return {}
-    # Two passes: collect best %-ranks per (peptide, allele), then
-    # bucket into tiers. The first pass merges multi-predictor /
-    # multi-kind evidence within each CandidateEpitope.
+
+    def _safe_norm(raw: Optional[str]) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        try:
+            return normalize_mhc_allele_name(text)
+        except ValueError:
+            return text
+
+    target_norm_by_raw = {allele: _safe_norm(allele) for allele in target_list}
+    canonical_targets = {norm for norm in target_norm_by_raw.values() if norm}
+    if not canonical_targets:
+        return {}
+
+    # Two passes: collect best %-ranks per (peptide, canonical_allele), then
+    # bucket into tiers. The first pass merges multi-predictor / multi-kind
+    # evidence within each CandidateEpitope using mhcgnomes normalization (#1269).
     by_pep_allele: dict[tuple, dict] = {}
     for e in epitopes:
         peptide = e.sequence
         if not peptide:
             continue
         for p in e.predictions_flat():
-            if p.allele not in targets:
+            norm_allele = _safe_norm(p.allele)
+            if not norm_allele or norm_allele not in canonical_targets:
                 continue
             slot = by_pep_allele.setdefault(
-                (peptide, p.allele), {'pres': None, 'aff': None})
+                (peptide, norm_allele), {'pres': None, 'aff': None})
             if p.kind == 'pMHC_presentation':
                 slot['pres'] = _min(slot['pres'], p.percentile_rank)
             elif p.kind == 'pMHC_affinity':
                 slot['aff'] = _min(slot['aff'], p.percentile_rank)
 
-    # Aggregate to per-allele coverage.
+    # Aggregate to per-allele coverage, keyed by caller's target allele strings.
     out: dict[str, AlleleCoverage] = {}
-    for allele in targets:
+    for allele in dict.fromkeys(target_list):
+        norm_target = target_norm_by_raw[allele]
         peptides = []
         best_pres = None
         best_aff = None
         best_tier: Optional[str] = None
         for (peptide, a), slot in by_pep_allele.items():
-            if a != allele:
+            if a != norm_target:
                 continue
             best_pres = _min(best_pres, slot['pres'])
             best_aff = _min(best_aff, slot['aff'])
