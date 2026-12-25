@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 25, 2026** · **Vaxrank v3.160.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 25, 2026** · **Vaxrank v3.160.1** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 The T1K genotype importer now uses the quality of each allele before computing RNA abundance ratios. It rejects nonpositive or missing quality and reports unresolved allele alternatives. See the [T1K output specification](https://github.com/mourisl/T1K#inputoutput).
 
@@ -67,9 +67,9 @@ Rather than re-implementing genomics and immunology utilities inside one package
 
 *Figure 1. Overview of the Vaxrank workflow across the OpenVax stack. Primary runs start from somatic variants (VCF), tumor RNA-seq alignments (BAM), patient MHC alleles, and optional germline variants; optional import paths accept precomputed LENS or pVACseq tables, viral ORFs, or CTA expression.*
 
-**Table 1.** OpenVax libraries tested with Vaxrank `v3.160.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
+**Table 1.** OpenVax libraries tested with Vaxrank `v3.160.1` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
 
-| Layer | Library | Benchmarked (`3.112.0`) | Tested (`3.160.0`) | Responsibility |
+| Layer | Library | Benchmarked (`3.112.0`) | Tested (`3.160.1`) | Responsibility |
 | :--- | :--- | :--- | :--- | :--- |
 | **Reference & Evidence** | [PyEnsembl](https://github.com/openvax/pyensembl) | `2.44.7` | `2.48.0` | Assembly-matched Ensembl GTF/FASTA annotations, chunked `gtf_stream`, `_PAR_Y`-safe IDs, and proteomes (`GRCh38`, `GRCm38`, `CanFam3.1`). |
 | **Reference & Evidence** | [OncoRef](https://github.com/pirl-unc/oncoref) | `1.64.1` | `1.67.36` | Multi-species CTA classifications, verified sequence bundles, and normal-tissue expression profiles across HPA, GTEx, TCGA, TARGET, and Beat AML [18]. |
@@ -80,8 +80,8 @@ Rather than re-implementing genomics and immunology utilities inside one package
 | **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | `2.34.1` | Multi-worker tumor RNA-seq local translation into unified `RNACandidateSet` records across SNVs/indels, ncORFs, SVs, fusions, viral ORFs, and isoforms. |
 | **Immunogenicity** | [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) | `3.103.6` | `3.106.0` | Species-agnostic MHC allele parsing and normalization (`HLA`, `DLA`, `H2`, `Mamu`), separating expressed and null alleles. |
 | **Immunogenicity** | [MHCtools](https://github.com/openvax/mhctools) | `4.14.6` | `4.43.0` | Uniform Python interface to NetMHCpan [16], NetMHCIIpan, MHCflurry [17], MixMHCpred, Class I processing/presentation composites, TAP-SMM, DeepTAP, ERAMER, and Pepsickle. |
-| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | `6.36.0` | Shared `ProteinFragment` target space, external-source ingestion, hybrid expression lookups, RNA-conditioned class I processing composites, OncoRef `SelfProteome`, and declarative epitope scoring. |
-| **Vaccine Design** | **Vaxrank** | `3.112.0` | `3.160.0` | Antigen admission and ranking, germline-aware self-proteome screening, multi-pool SLP formulation, mRNA construct design, and reporting. |
+| **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | `6.37.0` | Shared `ProteinFragment` target space, external-source ingestion, hybrid expression lookups, RNA-conditioned class I processing composites, TAPSMM/processing species guards, OncoRef `SelfProteome`, and declarative epitope scoring. |
+| **Vaccine Design** | **Vaxrank** | `3.112.0` | `3.160.1` | Antigen admission and ranking, germline-aware self-proteome screening, multi-pool SLP formulation, mRNA construct design, and reporting. |
 
 ## Ranking Antigens, Self-Screening, and Construct Design
 

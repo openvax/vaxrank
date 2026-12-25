@@ -252,13 +252,19 @@ def test_validate_candidate_models_enforces_species_for_class1_and_tapsmm():
     with pytest.raises(IncompatibleCandidateModelError, match="Mus musculus"):
         validate_candidate_models(mouse_tap, host_taxon_id=9606)
 
-    # Cross-species sibling MHC allele mismatches raise even when host_taxon_id is omitted.
-    with pytest.raises(IncompatibleCandidateModelError, match="incompatible with Mus musculus"):
-        validate_candidate_models(TopiaryPredictor(models=[mouse_mhc, human_tap]))
-    with pytest.raises(IncompatibleCandidateModelError, match="incompatible with Homo sapiens"):
-        validate_candidate_models(TopiaryPredictor(models=[human_mhc, mouse_tap]))
+    # Cross-species sibling MHC allele mismatches are rejected eagerly by
+    # TopiaryPredictor.__init__ (topiary>=6.37.0, openvax/topiary#835) and by
+    # validate_candidate_models when wrapped in a Panel.
+    with pytest.raises(ValueError, match="HumanTAPSMM"):
+        TopiaryPredictor(models=[mouse_mhc, human_tap])
+    with pytest.raises(ValueError, match="MouseTAPSMM"):
+        TopiaryPredictor(models=[human_mhc, mouse_tap])
+    with pytest.raises(IncompatibleCandidateModelError, match="HumanTAPSMM"):
+        validate_candidate_models(Panel([mouse_mhc, human_tap]))
+    with pytest.raises(IncompatibleCandidateModelError, match="MouseTAPSMM"):
+        validate_candidate_models(Panel([human_mhc, mouse_tap]))
 
-    # Wrapped Panel models are unwrapped and validated.
+    # Wrapped Panel models are unwrapped and validated against host_taxon_id.
     with pytest.raises(IncompatibleCandidateModelError, match="Homo sapiens"):
         validate_candidate_models(Panel([human_tap]), host_taxon_id=10090)
 
