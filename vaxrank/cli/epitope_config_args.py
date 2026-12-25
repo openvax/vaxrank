@@ -121,6 +121,13 @@ def add_epitope_prediction_args(arg_parser : argparse.ArgumentParser):
         metavar="METHOD",
         help="Method name to use for unqualified foreignness DSL "
              "references (e.g. 'weirdo').")
+    default_method_args.add_argument(
+        "--default-processing-predictor",
+        default=None,
+        metavar="METHOD",
+        help="Method name to use for unqualified antigen_processing DSL "
+             "references when multiple processing models are present "
+             "(e.g. 'class1_processing', 'mhcflurry_processing', 'mhcflurry').")
 
 
 def epitope_config_from_args(args: argparse.Namespace, merged_config=None) -> "EpitopeConfig":
@@ -172,7 +179,7 @@ def epitope_config_from_args(args: argparse.Namespace, merged_config=None) -> "E
             raise ValueError("With a selection_policy, override epitopes.selection_policy.score_by instead of --scoring-mode")
         epitope_config_kwargs["scoring_mode"] = args.scoring_mode
 
-    # Merge CLI --default-{affinity,stability,presentation,immunogenicity,foreignness}-predictor
+    # Merge CLI --default-{affinity,stability,presentation,immunogenicity,foreignness,processing}-predictor
     # into default_methods. CLI values override YAML.
     cli_defaults = {}
     for cli_attr, kind in (
@@ -181,6 +188,7 @@ def epitope_config_from_args(args: argparse.Namespace, merged_config=None) -> "E
         ("default_presentation_predictor", "pMHC_presentation"),
         ("default_immunogenicity_predictor", "immunogenicity"),
         ("default_foreignness_predictor", "foreignness"),
+        ("default_processing_predictor", "antigen_processing"),
     ):
         val = getattr(args, cli_attr, None)
         if val is not None:
@@ -205,5 +213,6 @@ def has_epitope_config_overrides(args, merged_config):
             "allele_selection_axis", "default_affinity_predictor",
             "default_stability_predictor", "default_presentation_predictor",
             "default_immunogenicity_predictor", "default_foreignness_predictor",
+            "default_processing_predictor",
             "comparison_reference", "patient_background_baseline",
             "cta_sequence_bundle", "cta_target_policy"))

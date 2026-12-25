@@ -13,6 +13,12 @@ installation and allele/length support.
 | `--mhc-predictor` | Tool | MHC Class | Notes |
 |--------------------|------|-----------|-------|
 | `mhcflurry` | [MHCflurry](https://github.com/openvax/mhcflurry) | I | Open-source neural network; Python package installed with MHCtools; fetch model weights separately |
+| `mhcflurry-processing` | MHCflurry processing | I | Allele-independent flanking-context antigen processing model |
+| `class1-processing` | Topiary/MHCtools Class I processing | I | Human-calibrated class I processing composite (MHCflurry processing + DeepTAP, or Pepsickle + DeepTAP) |
+| `class1-presentation` | Topiary/MHCtools Class I presentation | I | Human-calibrated class I presentation composite (MHCflurry + NetMHCpan 4.2 + DeepTAP) |
+| `deeptap` | DeepTAP | -- | Human TAP1/TAP2 peptide transport predictor |
+| `tap-smm`, `tap-smm-human`, `tap-smm-mouse` | TAP-SMM | -- | Species-specific TAP transport predictors (Peters 2003 human; Burgevin 2008 mouse) |
+| `eramer` | ERAMER | -- | Human ERAP1 N-terminal trimming predictor |
 | `bigmhc` | [BigMHC](https://github.com/KarchinLab/bigmhc) | I | Auto-detects EL or IM model |
 | `bigmhc-el` | [BigMHC](https://github.com/KarchinLab/bigmhc) EL | I | Presentation (eluted ligand) model |
 | `bigmhc-im` | [BigMHC](https://github.com/KarchinLab/bigmhc) IM | I | Immunogenicity model |

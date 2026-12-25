@@ -273,6 +273,18 @@ def resolve_direct_dna_annotation_options(
     return enriched, output_effects_json, has_override
 
 
+def resolve_germline_window_bp(args):
+    """Resolve ``--germline-window-bp`` to an integer window or ``None`` for ``'all'``."""
+    from varcode import DEFAULT_GERMLINE_WINDOW_BP
+
+    germline_window = getattr(args, "germline_window_bp", None)
+    if germline_window is None:
+        return DEFAULT_GERMLINE_WINDOW_BP
+    if isinstance(germline_window, str) and germline_window.strip().lower() == "all":
+        return None
+    return int(germline_window)
+
+
 def build_direct_isovar_run_config(
     args,
     *,
@@ -288,15 +300,9 @@ def build_direct_isovar_run_config(
 ):
     """Build an :class:`isovar.IsovarRunConfig` mirroring the exact resolved Vaxrank run (#1192)."""
     from isovar import IsovarRunConfig, ProteinSequenceCreator, ReadCollector
-    from varcode import DEFAULT_GERMLINE_OVERLAP, DEFAULT_GERMLINE_WINDOW_BP
+    from varcode import DEFAULT_GERMLINE_OVERLAP
 
-    germline_window = getattr(args, "germline_window_bp", None)
-    if germline_window is None:
-        germline_window = DEFAULT_GERMLINE_WINDOW_BP
-    elif isinstance(germline_window, str) and germline_window.strip().lower() == "all":
-        germline_window = None
-    else:
-        germline_window = int(germline_window)
+    germline_window = resolve_germline_window_bp(args)
     kwargs: dict[str, Any] = {
         "read_collector": (
             read_collector if isinstance(read_collector, ReadCollector) else ReadCollector()
@@ -816,6 +822,11 @@ def run_direct_variants(
         }
     )
 
+    from varcode import DEFAULT_GERMLINE_OVERLAP
+
+    germline_window_val = resolve_germline_window_bp(args)
+    germline_overlap_val = getattr(args, "germline_overlap", DEFAULT_GERMLINE_OVERLAP)
+
     input_dna_annotation = None
     phase_refined_annotation = None
     written_upstream: dict[str, Path] = {}
@@ -827,7 +838,6 @@ def run_direct_variants(
     if need_input_dna_annotation:
         from isovar import annotate_input_dna_effects
         from isovar.main import matched_germline_context
-        from varcode import DEFAULT_GERMLINE_OVERLAP, DEFAULT_GERMLINE_WINDOW_BP
 
         if output_effects_json is not None:
             hook_ensure_parent(output_effects_json)
@@ -836,20 +846,13 @@ def run_direct_variants(
             if len(loaded_variants) > 0
             else (references[0] if references else getattr(args, "genome", None))
         )
-        germline_window_arg = getattr(args, "germline_window_bp", DEFAULT_GERMLINE_WINDOW_BP)
-        if isinstance(germline_window_arg, str) and germline_window_arg.strip().lower() == "all":
-            germline_window_val = None
-        elif germline_window_arg is None:
-            germline_window_val = DEFAULT_GERMLINE_WINDOW_BP
-        else:
-            germline_window_val = int(germline_window_arg)
         dna_germline_ctx = (
             matched_germline_context(
                 germline_variants,
                 loaded_variants,
                 dna_genome,
                 window_bp=germline_window_val,
-                overlap_policy=getattr(args, "germline_overlap", DEFAULT_GERMLINE_OVERLAP),
+                overlap_policy=germline_overlap_val,
             )
             if germline_variants is not None
             else None
@@ -955,6 +958,11 @@ def run_direct_variants(
                     dna_annotation_options=dna_options if has_dna_override else None,
                 )
 
+            reusable_dna = (
+                input_dna_annotation
+                if input_dna_annotation is not None and not cis_combined_applied
+                else None
+            )
             use_execute_isovar = (
                 hook_run_isovar is run_isovar
                 and (
@@ -968,11 +976,6 @@ def run_direct_variants(
 
                 if output_phase_refined_effects is not None:
                     hook_ensure_parent(output_phase_refined_effects)
-                reusable_dna = (
-                    input_dna_annotation
-                    if input_dna_annotation is not None and not cis_combined_applied
-                    else None
-                )
                 exec_kwargs = dict(isovar_kwargs)
                 if effective_sample_id is not None:
                     exec_kwargs["sample_id"] = effective_sample_id
@@ -983,6 +986,8 @@ def run_direct_variants(
                 isovar_results, executed_dna_annotation, phase_refined_annotation = execute_isovar_run(
                     variants=variants,
                     germline_variants=germline_variants,
+                    germline_window_bp=germline_window_val,
+                    germline_overlap=germline_overlap_val,
                     alignment_file=alignment_file,
                     read_collector=resolved_read_collector,
                     protein_sequence_creator=protein_sequence_creator,
@@ -1008,6 +1013,12 @@ def run_direct_variants(
             else:
                 if effective_sample_id and _callable_accepts_kwarg(hook_run_isovar, "sample_id"):
                     isovar_kwargs["sample_id"] = effective_sample_id
+                if _callable_accepts_kwarg(hook_run_isovar, "germline_window_bp"):
+                    isovar_kwargs["germline_window_bp"] = germline_window_val
+                if _callable_accepts_kwarg(hook_run_isovar, "germline_overlap"):
+                    isovar_kwargs["germline_overlap"] = germline_overlap_val
+                if reusable_dna is not None and _callable_accepts_kwarg(hook_run_isovar, "dna_annotation"):
+                    isovar_kwargs["dna_annotation"] = reusable_dna
                 isovar_results = hook_run_isovar(
                     variants=variants,
                     germline_variants=germline_variants,

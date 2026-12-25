@@ -10,19 +10,23 @@ osteosarc>=0.15.18,<0.16
 # hitlist.condition_categories, hitlist.perturbation_schema (mixed/exposed/unprofiled arm
 # gating), samples.parquet attach_sample_context, ci-corpus-v12, and oncoref>=1.67.15 alignment.
 hitlist>=2.151.0,<3
-# 2.45.0 provides _PAR_Y-safe normalize_ensembl_id / parse_gencode_fasta_id and bulk
-# Genome.transcript_to_gene_map().
-pyensembl>=2.47.0,<3.0.0
-# Paired initiation comparisons, shared DNA annotation archive, and live-run RNA candidate exports.
-varcode>=15.17.0,<16
-isovar>=2.31.0,<3
-mhcgnomes>=3.64.4,<4.0.0
-# Pepsickle cleavage_batch returns scores and their verified worker metadata together.
-mhctools>=4.32.0,<5
-# Windowed fusion fragments with source offsets, strict junction validation, and deduplicated ncORF IDs.
-topiary>=6.30.0,<7.0.0
-# 1.67.15+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
-oncoref>=1.67.15,<2.0.0
+# 2.48.0 adds chunked gtf_stream, faster cold-start sequence indexing, and
+# _PAR_Y-safe Ensembl/GENCODE helpers + Genome.transcript_to_gene_map().
+pyensembl>=2.48.0,<3.0.0
+# VCF 4.5 SVLEN/SVCLAIM handling, breakend pairing, matched-normal validation,
+# paired initiation comparisons, and shared DNA annotation archive.
+varcode>=15.21.1,<16
+# Persistent multi-worker RNA pool, precomputed DNA effect reuse, and SNV/CIGAR fast paths.
+isovar>=2.34.1,<3
+mhcgnomes>=3.104.1,<4.0.0
+# Class1Processing, Class1Presentation, DeepTAP, ERAMER, TAPSMM (human/mouse),
+# MHCflurry_Processing, and verified Pepsickle cleavage batches.
+mhctools>=4.43.0,<5
+# RNA-conditioned class I processing/presentation composites, species guards,
+# single-pass RNA/DNA effects export, and windowed fusion fragments.
+topiary>=6.36.0,<7.0.0
+# 1.67.18+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
+oncoref>=1.67.18,<2.0.0
 # Competing starts and stable comparisons of identical TITER windows.
 orfdata>=0.77.0,<1.0.0
 serializable>=1.1.0,<2.0.0
