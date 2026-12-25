@@ -344,6 +344,8 @@ def test_normalize_ensembl_gene_id_preserves_par_y_suffix():
     assert normalize_ensembl_gene_id(" ENSG00000169093.15_PAR_Y ") == "ENSG00000169093_PAR_Y"
     assert normalize_ensembl_gene_id("ENSG00000169093.15") == "ENSG00000169093"
     assert normalize_ensembl_gene_id("ENSG00000169093_PAR_Y") == "ENSG00000169093_PAR_Y"
+    assert normalize_ensembl_gene_id("ENSG_SAFE.4") == "ENSG_SAFE"
+    assert normalize_ensembl_gene_id("ENSG_SAFE.4_PAR_Y") == "ENSG_SAFE_PAR_Y"
     assert (
         normalize_ensembl_gene_id("ENSG00000169093.15_PAR_Y")
         != normalize_ensembl_gene_id("ENSG00000169093.15")

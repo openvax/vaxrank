@@ -17,7 +17,9 @@ def normalize_ensembl_gene_id(value: Optional[str]) -> str:
     if not cleaned:
         return ""
     if cleaned.startswith("ENS"):
-        return normalize_ensembl_id(cleaned, preserve_par_y=True)
+        normalized = normalize_ensembl_id(cleaned, preserve_par_y=True)
+        if normalized != cleaned:
+            return normalized
     if cleaned.endswith("_PAR_Y"):
         stem = cleaned[:-6].split(".", 1)[0]
         return f"{stem}_PAR_Y"
