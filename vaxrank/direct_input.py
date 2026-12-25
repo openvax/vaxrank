@@ -85,6 +85,65 @@ def filter_unannotatable_variants(variants):
     return variants
 
 
+def resolve_variants_genome(variants, references=(), fallback_genome=None):
+    """Resolve a reference genome from a variant collection, its elements, or a fallback."""
+    direct = getattr(variants, "genome", None)
+    if direct is not None:
+        return direct
+    for variant in variants or ():
+        genome = getattr(variant, "genome", None)
+        if genome is not None:
+            return genome
+    for reference in references or ():
+        if reference is not None:
+            return reference
+    return fallback_genome
+
+
+def recombine_variant_collections(
+    small_variants,
+    sv_variants,
+    *,
+    base_collection=None,
+    variant_collection_cls=None,
+):
+    """Recombine cis-merged small variants and SVs while preserving VCF metadata."""
+    from varcode import VariantCollection
+
+    target_cls = VariantCollection if variant_collection_cls is None else variant_collection_cls
+    elements = [*small_variants, *sv_variants]
+    if not isinstance(target_cls, type) or not issubclass(target_cls, VariantCollection):
+        return target_cls(elements)
+    template = (
+        base_collection
+        if isinstance(base_collection, VariantCollection)
+        else (small_variants if isinstance(small_variants, VariantCollection) else None)
+    )
+    if template is None:
+        return target_cls(elements)
+    merged_metadata = {}
+    for collection in (base_collection, sv_variants, small_variants):
+        src_map = getattr(collection, "source_to_metadata_dict", None)
+        if isinstance(src_map, dict):
+            for source, meta_dict in src_map.items():
+                if isinstance(meta_dict, dict):
+                    merged_metadata.setdefault(source, {}).update(meta_dict)
+    sources = list(dict.fromkeys([
+        *(getattr(template, "sources", None) or ()),
+        *(getattr(small_variants, "sources", None) or ()),
+        *(getattr(sv_variants, "sources", None) or ()),
+    ]))
+    return target_cls(
+        variants=elements,
+        distinct=template.distinct,
+        sort_key=template.sort_key,
+        sources=sources or None,
+        source_to_metadata_dict=merged_metadata or None,
+        declared_samples=getattr(template, "declared_samples", ()),
+        spanning_deletion_records=getattr(template, "spanning_deletion_records", ()),
+    )
+
+
 def maybe_combine_cis_snvs(variants, args):
     """Optionally combine phased cis in-codon SNVs into MNVs via varcode (#898)."""
     if not getattr(args, "combine_cis_snvs", False) or len(variants) == 0:
@@ -694,11 +753,18 @@ def run_direct_variants(
         len(small_variants) != len(pre_combine_small)
         or list(small_variants) != pre_combine_small
     )
-    variants = (
-        filtered_variants
-        if (len(sv_variants_from_vcf) > 0 and not getattr(args, 'bam', None))
-        else small_variants
-    )
+    if len(sv_variants_from_vcf) > 0 and not getattr(args, 'bam', None):
+        if cis_combined_applied:
+            variants = recombine_variant_collections(
+                small_variants,
+                sv_variants_from_vcf,
+                base_collection=filtered_variants,
+                variant_collection_cls=hook_variant_collection_cls,
+            )
+        else:
+            variants = filtered_variants
+    else:
+        variants = small_variants
     if getattr(args, 'host_reference', None):
         raise ValueError('Use --host-reference with native antigen inputs or saved --external-input epitopes')
     references = list({id(v.genome): v.genome for v in loaded_variants}.values())
@@ -774,10 +840,13 @@ def run_direct_variants(
             [getattr(p, '__class__', type(p)).__name__
              for p in predictors_list])
 
+    resolved_host_genome = resolve_variants_genome(
+        variants, references=references, fallback_genome=getattr(args, 'genome', None)
+    )
     host_taxon_id = (
-        resolve_host_scope(InputScope(), variants.genome).host_taxon_id
-        if getattr(variants, 'genome', None) is not None
-        else None
+        resolve_host_scope(InputScope(), resolved_host_genome).host_taxon_id
+        if resolved_host_genome is not None
+        else state.input_species_scope.get('host_taxon_id')
     )
     validate_candidate_models(mhc_predictor, host_taxon_id=host_taxon_id)
 
@@ -841,10 +910,10 @@ def run_direct_variants(
 
         if output_effects_json is not None:
             hook_ensure_parent(output_effects_json)
-        dna_genome = (
-            getattr(loaded_variants, "genome", None)
-            if len(loaded_variants) > 0
-            else (references[0] if references else getattr(args, "genome", None))
+        dna_genome = resolve_variants_genome(
+            loaded_variants,
+            references=references,
+            fallback_genome=getattr(args, "genome", None),
         )
         dna_germline_ctx = (
             matched_germline_context(
@@ -879,15 +948,11 @@ def run_direct_variants(
         # Forward all inherited Isovar SV search limits and exploratory ORF flags (#1191).
         isovar_kwargs = dict(sv_kwargs_from_args(args))
         if sv_inputs:
-            sv_genome = (
-                getattr(filtered_variants, "genome", None)
-                if len(filtered_variants) > 0
-                else None
+            sv_genome = resolve_variants_genome(
+                filtered_variants,
+                references=references,
+                fallback_genome=getattr(args, "genome", None),
             )
-            if sv_genome is None and references:
-                sv_genome = references[0]
-            if sv_genome is None:
-                sv_genome = getattr(args, "genome", None)
             if sv_genome is None:
                 raise ValueError(
                     "SV RNA reconstruction requires a reference genome "
@@ -1157,10 +1222,10 @@ def run_direct_variants(
 
     run_policy = write_run_policy(args, policy_evaluations, epitope_config, vaccine_config, state=state)
     if epitope_dataset is not None:
-        direct_genome = (
-            getattr(variants, "genome", None)
-            if len(variants) > 0
-            else (references[0] if references else getattr(args, "genome", None))
+        direct_genome = resolve_variants_genome(
+            variants,
+            references=references,
+            fallback_genome=getattr(args, "genome", None),
         )
         attach_direct_nc_orf_candidates(
             epitope_dataset,

@@ -107,7 +107,11 @@ def snapshot_cta_annotation(genome, *, candidate_gene_ids=None, legacy=False):
     species, assembly, release = cta_annotation_identity(genome)
     from oncoref import cta_annotation_gene_identities
     from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
-    from .reference_proteome import ensembl_dataset_cache_identity, _protein_source_snapshot
+    from .identifiers import normalize_ensembl_gene_id
+    from .reference_proteome import (
+        unmodified_genome_cache_identity,
+        _protein_source_snapshot,
+    )
 
     if candidate_gene_ids is None:
         from .cta_targeting import load_cta_selection
@@ -116,7 +120,9 @@ def snapshot_cta_annotation(genome, *, candidate_gene_ids=None, legacy=False):
             candidate_gene_ids = selection["published_nomination_gene_ids"]
         else:
             candidate_gene_ids = selection["direct_cta_gene_ids"]
-    raw_candidates = tuple(sorted({str(g).split(".")[0] for g in candidate_gene_ids if str(g).strip()}))
+    raw_candidates = tuple(sorted({
+        normalize_ensembl_gene_id(g) for g in candidate_gene_ids if str(g).strip()
+    }))
     records = tuple(
         record.as_dict()
         for record in cta_annotation_gene_identities(genome, candidates=raw_candidates)
@@ -125,7 +131,7 @@ def snapshot_cta_annotation(genome, *, candidate_gene_ids=None, legacy=False):
     excluded = tuple(sorted(record["source_gene_id"] for record in records
                             if record["status"] in {"canonical", "alias"}
                             and record["canonical_gene_id"] in candidates))
-    annotation_hash = ensembl_dataset_cache_identity(genome)
+    annotation_hash = unmodified_genome_cache_identity(genome)
     hash_kind = "pyensembl-source-files"
     if annotation_hash is None:
         # Custom in-memory annotations have no source files. Fingerprint the
