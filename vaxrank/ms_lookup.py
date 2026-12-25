@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pandas as pd
 
 from .file_digest import file_sha256
-from .ms_evidence import _texts
+from .ms_evidence import _texts, mhc_species_compatible
 
 
 from hitlist.condition_categories import (
@@ -30,11 +31,23 @@ _UNPERTURBED_CONDITION_CATEGORIES = frozenset({
 _UNPERTURBED_PERTURBATION_TEXTS = frozenset({
     '', 'none', _HITLIST_UNPERTURBED, 'untreated', 'control', 'baseline',
 })
-_PERTURBATION_FACTOR_TYPES = frozenset({
+_PERTURBATION_FACTOR_TYPES = frozenset(
+    col.removeprefix('condition_') for col in _HITLIST_INTERVENTION_COLUMNS
+) | frozenset({
+    # Legacy aliases preserved for archived bundles / tests
     'drug', 'drug_treatment', 'chemical', 'perturbation', 'gene_perturbation',
     'genetic_perturbation', 'knockout', 'knockdown', 'crispr', 'sirna', 'shrna',
     'cytokine', 'cytokine_exposure', 'stimulus', 'treatment', 'apm_perturbation',
 })
+_ABSENT_CLAIM_STATUSES = frozenset({
+    'absent', 'explicit_absence', 'negative', 'control', 'unperturbed',
+})
+_GENE_PERTURBATION_FACTOR_TYPES = frozenset({
+    'knockout_genes', 'knockdown_genes', 'overexpression_genes', 'genetic_variants',
+    'knockout', 'knockdown', 'crispr', 'sirna', 'shrna', 'gene_perturbation',
+    'genetic_perturbation', 'apm_perturbation',
+})
+_CYTOKINE_FACTOR_TYPES = frozenset({'cytokines', 'cytokine', 'cytokine_exposure'})
 _INTERVENTION_CONDITION_COLUMNS = tuple(sorted(_HITLIST_INTERVENTION_COLUMNS))
 _ACTIVE_INTERVENTION_TYPES = frozenset(_HITLIST_INTERVENTION_TYPES) - frozenset({
     'unperturbed_control', 'unresolved',
@@ -72,11 +85,27 @@ _SOURCE_ORIGIN_FLAG_COLUMNS = (
 )
 
 
-def _is_truthy_flag(value):
-    if value is True:
+def _is_bool_true(value) -> bool:
+    return isinstance(value, (bool, np.bool_)) and bool(value)
+
+
+def _is_bool_false(value) -> bool:
+    return isinstance(value, (bool, np.bool_)) and not bool(value)
+
+
+def _is_truthy_flag(value) -> bool:
+    if _is_bool_true(value):
         return True
     if isinstance(value, str):
         return value.strip().lower() == 'true'
+    return False
+
+
+def _is_falsy_flag(value) -> bool:
+    if _is_bool_false(value):
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == 'false'
     return False
 
 
@@ -114,7 +143,7 @@ def _normalize_lineage_fields(row):
     unresolved (no ``unit_id``). Original/reanalysis connectivity is preserved
     via ``reuse_ids``.
     """
-    engineered = row.get('is_engineered_mhc') is True
+    engineered = _is_bool_true(row.get('is_engineered_mhc'))
     donor_status = text_or_empty(row.get('donor_status'))
     specimen_status = text_or_empty(row.get('specimen_status'))
     origin_status = text_or_empty(row.get('experimental_origin_status'))
@@ -169,13 +198,14 @@ def normalize_observation(row):
     """Normalize a Hitlist positive-MS row without inventing source identity."""
     from .cells import text
     reasons = []
-    if row.get('has_ptm') is not False:
+    has_ptm_raw = row.get('has_ptm')
+    if not _is_bool_false(has_ptm_raw):
         reasons.append('modified_or_unknown_chemical_form')
-    if row.get('is_non_peptide_ligand') is True:
+    if _is_bool_true(row.get('is_non_peptide_ligand')):
         reasons.append('non_peptide_ligand')
-    if row.get('is_potential_contaminant') is True:
+    if _is_bool_true(row.get('is_potential_contaminant')):
         reasons.append('potential_contaminant')
-    if row.get('mhc_species_context_disagrees') is True:
+    if _is_bool_true(row.get('mhc_species_context_disagrees')):
         reasons.append('species_context_disagrees')
     outcome_status = text(row.get('ms_outcome_status') or row.get('outcome_status')).lower()
     if outcome_status in _NON_POSITIVE_OUTCOME_STATUSES:
@@ -185,7 +215,7 @@ def normalize_observation(row):
         reasons.append('excluded_elution_condition')
     profiled_raw = row.get('profiled')
     profiled_text = text(profiled_raw).lower() if profiled_raw is not None else ''
-    if profiled_raw is False or profiled_text == 'false':
+    if _is_falsy_flag(profiled_raw):
         reasons.append('unprofiled_arm')
     condition_status = text(row.get('condition_status')).lower()
     intervention_type = text(row.get('intervention_type')).lower()
@@ -195,6 +225,7 @@ def normalize_observation(row):
         if tok.strip()
     ]
     is_mixed_condition = (condition_status == 'mixed') or ('mixed' in intervention_type_tokens)
+    is_perturbed_status = condition_status == 'perturbed'
     active_intervention_types = [
         tok for tok in intervention_type_tokens if tok in _ACTIVE_INTERVENTION_TYPES
     ]
@@ -206,9 +237,20 @@ def normalize_observation(row):
     condition_control = text(row.get('condition_control')).lower()
     apm_perturbed_raw = row.get('apm_perturbed')
     apm_perturbed = _is_truthy_flag(apm_perturbed_raw)
+    explicit_gene_perturbation = bool(
+        gene_perturbation and gene_perturbation.lower() not in _UNPERTURBED_PERTURBATION_TEXTS
+    )
+    explicit_cytokine_exposure = bool(
+        cytokine_exposure and cytokine_exposure.lower() not in _UNPERTURBED_PERTURBATION_TEXTS
+    )
+    explicit_perturbation_present = (
+        apm_perturbed or explicit_gene_perturbation or explicit_cytokine_exposure
+    )
     is_control_arm = (
         not is_mixed_condition
+        and not is_perturbed_status
         and not active_intervention_types
+        and not explicit_perturbation_present
         and (
             _is_truthy_flag(row.get('is_control_arm'))
             or condition_control in ('vehicle', 'untreated')
@@ -250,7 +292,13 @@ def normalize_observation(row):
             condition_category = inferred_cat
     if is_mixed_condition:
         reasons.append('mixed_condition_status')
-    if intervention_fields or active_intervention_types or is_mixed_condition:
+    if (
+        intervention_fields
+        or active_intervention_types
+        or is_mixed_condition
+        or is_perturbed_status
+        or explicit_perturbation_present
+    ):
         if apm_detected:
             reasons.append('apm_perturbed')
         reasons.append('perturbed_condition')
@@ -261,7 +309,7 @@ def normalize_observation(row):
                 or bool(perturbation_texts)):
             reasons.append('perturbed_condition')
     references = []
-    pmid = text(row.get('pmid') if row.get('pmid') is not None else row.get('source_pmid'))
+    pmid = text(row.get('pmid')) or text(row.get('source_pmid'))
     if pmid:
         try:
             pmid = str(int(float(pmid)))
@@ -319,11 +367,11 @@ def normalize_observation(row):
         typing, restriction, basis = None, None, 'unknown'
 
     monoallelic_verified = (
-        (row.get('is_monoallelic') is True or text(row.get('mhc_claim_role')) == 'monoallelic_host')
+        (_is_bool_true(row.get('is_monoallelic')) or text(row.get('mhc_claim_role')) == 'monoallelic_host')
         and basis == 'monoallelic'
         and bool(restriction)
     )
-    source_prediction_qualified = bool(row.get('source_prediction_qualified') is True)
+    source_prediction_qualified = _is_bool_true(row.get('source_prediction_qualified'))
     peptide_seq = row.get('peptide') if row.get('peptide') is not None else row['peptide_sequence']
     result = dict(
         observation_id=identity,
@@ -342,7 +390,7 @@ def normalize_observation(row):
         context_weight=1.,
         source_dataset=text(row.get('source') or row.get('source_dataset')),
         source_assay_id=text(row.get('assay_iri') or row.get('source_assay_id')),
-        chemical_form_status='unmodified' if row.get('has_ptm') is False else 'modified_or_unknown',
+        chemical_form_status='unmodified' if _is_bool_false(has_ptm_raw) else 'modified_or_unknown',
     )
     if condition_category:
         result['condition_category'] = condition_category
@@ -519,6 +567,16 @@ def _summarize_coverage_diagnostics(
     return summary
 
 
+def _filter_current_curation_revision(df: pd.DataFrame) -> pd.DataFrame:
+    """Restrict curated arm tables to ``curation_revision == 'current'`` when revisioned (#1310)."""
+    if df.empty or 'curation_revision' not in df.columns:
+        return df
+    rev = df['curation_revision']
+    if rev.isna().all():
+        return df
+    return df.loc[rev.astype(str).str.strip() == 'current']
+
+
 def _capture_evidence_store_package(directory, digest, peptides, species):
     """Capture mhc_positive_ms + reviewed typing/lineage from a verified EvidenceStore."""
     store = verified_evidence_store(str(directory), digest)
@@ -575,7 +633,7 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     material_arms_by_id = {}
     if arm_ids and 'curated_material_arm' in bindings:
-        arm_df = _query_store_df(store, 'curated_material_arm')
+        arm_df = _filter_current_curation_revision(_query_store_df(store, 'curated_material_arm'))
         if not arm_df.empty and 'arm_id' in arm_df.columns:
             arm_df = arm_df.loc[arm_df['arm_id'].astype(str).isin(arm_ids)]
             for rec in json.loads(arm_df.to_json(orient='records')):
@@ -583,7 +641,7 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     lineage_by_arm = {}
     if arm_ids and 'reviewed_lineage' in bindings:
-        lin_df = _query_store_df(store, 'reviewed_lineage')
+        lin_df = _filter_current_curation_revision(_query_store_df(store, 'reviewed_lineage'))
         if not lin_df.empty and 'arm_id' in lin_df.columns:
             lin_df = lin_df.loc[lin_df['arm_id'].astype(str).isin(arm_ids)]
             for rec in json.loads(lin_df.to_json(orient='records')):
@@ -591,7 +649,7 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     mhc_claims_by_arm = {}
     if arm_ids and 'arm_mhc_claim' in bindings:
-        claim_df = _query_store_df(store, 'arm_mhc_claim')
+        claim_df = _filter_current_curation_revision(_query_store_df(store, 'arm_mhc_claim'))
         if not claim_df.empty and 'arm_id' in claim_df.columns:
             claim_df = claim_df.loc[claim_df['arm_id'].astype(str).isin(arm_ids)]
             for rec in json.loads(claim_df.to_json(orient='records')):
@@ -599,7 +657,7 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     factors_by_arm = {}
     if arm_ids and 'arm_factor' in bindings:
-        factor_df = _query_store_df(store, 'arm_factor')
+        factor_df = _filter_current_curation_revision(_query_store_df(store, 'arm_factor'))
         if not factor_df.empty and 'arm_id' in factor_df.columns:
             factor_df = factor_df.loc[factor_df['arm_id'].astype(str).isin(arm_ids)]
             for rec in json.loads(factor_df.to_json(orient='records')):
@@ -607,13 +665,12 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     control_arm_ids = set()
     if arm_ids and 'arm_control_link' in bindings:
-        ctrl_df = _query_store_df(store, 'arm_control_link')
+        ctrl_df = _filter_current_curation_revision(_query_store_df(store, 'arm_control_link'))
         if not ctrl_df.empty and 'control_arm_id' in ctrl_df.columns:
             control_arm_ids = {
                 str(v) for v in ctrl_df['control_arm_id'].dropna() if str(v).strip()
             }
 
-    species_set = set(species)
     rows_by_species = {sp: [] for sp in species}
     normalized_for_diag = []
     raw_obs_rows = json.loads(obs_df.to_json(orient='records')) if not obs_df.empty else []
@@ -649,32 +706,60 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
                 if mat_arm.get(key) is not None and not merged.get(key):
                     merged[key] = mat_arm[key]
 
-        # Apply reviewed arm MHC claims (experimental vs predicted, monoallelic host, genotype uncertainty).
+        # Apply reviewed arm MHC claims (Hitlist _MHC_CLAIM_SCHEMA + legacy aliases, #1310).
         claims = mhc_claims_by_arm.get(arm_id, ())
         if claims:
             typed_alleles = list(_texts(merged.get('cellular_mhc_genotype')))
             complete_loci = set()
             for claim in claims:
-                role = text_or_empty(claim.get('mhc_claim_role'))
-                basis = text_or_empty(claim.get('evidence_basis'))
+                role = text_or_empty(claim.get('mhc_claim_role') or claim.get('role'))
+                basis = text_or_empty(claim.get('evidence_basis') or claim.get('basis'))
+                reported_val = (
+                    claim.get('reported_mhc')
+                    if claim.get('reported_mhc') is not None
+                    else claim.get('raw_value')
+                )
+                loci_val = (
+                    claim.get('genotype_complete_loci')
+                    if claim.get('genotype_complete_loci') is not None
+                    else claim.get('complete_loci_raw')
+                )
                 if role == 'monoallelic_host':
                     merged['mhc_claim_role'] = 'monoallelic_host'
                     merged['is_monoallelic'] = True
                     merged['is_engineered_mhc'] = True
                     if basis:
                         merged['restriction_evidence'] = basis
-                    if claim.get('reported_mhc') and not merged.get('peptide_mhc_restriction'):
-                        merged['peptide_mhc_restriction'] = claim['reported_mhc']
-                elif role == 'restriction' and basis and not text_or_empty(merged.get('restriction_evidence')):
-                    merged['restriction_evidence'] = basis
+                    if reported_val and not merged.get('peptide_mhc_restriction'):
+                        merged['peptide_mhc_restriction'] = reported_val
+                elif role in ('restriction', 'selected_restriction'):
+                    if basis and not text_or_empty(merged.get('restriction_evidence')):
+                        merged['restriction_evidence'] = basis
+                    if reported_val and not text_or_empty(merged.get('peptide_mhc_restriction')):
+                        merged['peptide_mhc_restriction'] = reported_val
+                elif role == 'cellular_mhc_genotype':
+                    geno_src = claim.get('cellular_mhc_genotype') or reported_val
+                    if geno_src:
+                        typed_alleles.extend(_texts(geno_src))
+                        merged['mhc_allele_provenance'] = 'reviewed_arm_genotype'
+                elif role == 'presenting_sample_candidates':
+                    cand_src = claim.get('candidate_mhc_set') or reported_val
+                    if cand_src:
+                        typed_alleles.extend(_texts(cand_src))
+                        merged['mhc_allele_provenance'] = 'reviewed_arm_genotype'
                 if claim.get('cellular_mhc_genotype'):
                     typed_alleles.extend(_texts(claim['cellular_mhc_genotype']))
                     merged['mhc_allele_provenance'] = 'reviewed_arm_genotype'
                 elif claim.get('candidate_mhc_set'):
                     typed_alleles.extend(_texts(claim['candidate_mhc_set']))
                     merged['mhc_allele_provenance'] = 'reviewed_arm_genotype'
-                if claim.get('genotype_complete_loci'):
-                    complete_loci.update(_texts(claim['genotype_complete_loci']))
+                if loci_val:
+                    if isinstance(loci_val, str) and ',' in loci_val and not loci_val.lstrip().startswith('['):
+                        complete_loci.update(
+                            tok.strip() for tok in loci_val.replace(';', ',').split(',') if tok.strip()
+                        )
+                    else:
+                        complete_loci.update(_texts(loci_val))
             if typed_alleles:
                 merged['cellular_mhc_genotype'] = sorted(set(typed_alleles))
             if complete_loci:
@@ -727,21 +812,47 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
                     | axis_ids.get('original_study', set())
                 )
 
-        # Apply reviewed perturbation factors & control-arm links.
+        # Apply reviewed perturbation factors & control-arm links (#1309, #1312).
         if arm_id and arm_id in control_arm_ids:
             merged['is_control_arm'] = True
         arm_factors = factors_by_arm.get(arm_id, ())
         if arm_factors:
             pert_vals = []
+            gene_pert_vals = []
+            cytokine_vals = []
             for factor in arm_factors:
                 ftype = text_or_empty(factor.get('factor_type')).lower()
-                fval = text_or_empty(factor.get('factor_value'))
+                fval = text_or_empty(
+                    factor.get('factor_value')
+                    or factor.get('token')
+                    or factor.get('raw_value')
+                )
                 fstatus = text_or_empty(factor.get('claim_status')).lower()
-                if fstatus in ('absent', 'negative', 'control', 'unperturbed'):
+                if fstatus in _ABSENT_CLAIM_STATUSES:
                     continue
-                if ftype in _PERTURBATION_FACTOR_TYPES and fval and fval.lower() not in _UNPERTURBED_PERTURBATION_TEXTS:
+                if (
+                    ftype in _PERTURBATION_FACTOR_TYPES
+                    and fval
+                    and fval.lower() not in _UNPERTURBED_PERTURBATION_TEXTS
+                ):
                     pert_vals.append(f'{ftype}:{fval}')
-            if pert_vals and not merged.get('is_control_arm'):
+                    cond_col = f'condition_{ftype}'
+                    if cond_col in _HITLIST_INTERVENTION_COLUMNS:
+                        prev = text_or_empty(merged.get(cond_col))
+                        merged[cond_col] = f'{prev}; {fval}' if prev else fval
+                    if ftype in _GENE_PERTURBATION_FACTOR_TYPES:
+                        gene_pert_vals.append(f'{ftype}:{fval}')
+                    if ftype in _CYTOKINE_FACTOR_TYPES:
+                        cytokine_vals.append(fval)
+            if gene_pert_vals:
+                prev_gp = text_or_empty(merged.get('gene_perturbation'))
+                joined_gp = '; '.join(sorted(set(gene_pert_vals)))
+                merged['gene_perturbation'] = f'{prev_gp}; {joined_gp}' if prev_gp else joined_gp
+            if cytokine_vals:
+                prev_cy = text_or_empty(merged.get('cytokine_exposure'))
+                joined_cy = '; '.join(sorted(set(cytokine_vals)))
+                merged['cytokine_exposure'] = f'{prev_cy}; {joined_cy}' if prev_cy else joined_cy
+            if pert_vals:
                 merged['perturbation'] = '; '.join(sorted(set(pert_vals)))
                 if not merged.get('condition_category'):
                     merged['condition_category'] = 'perturbed'
@@ -759,8 +870,10 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
                 merged['mhc_species'] = row_species
             if inferred_class and not merged.get('mhc_class'):
                 merged['mhc_class'] = inferred_class
-        if row_species in species_set:
-            rows_by_species[row_species].append(merged)
+        matched_species = [sp for sp in species if mhc_species_compatible(row_species, sp)]
+        if matched_species:
+            for sp in matched_species:
+                rows_by_species[sp].append(merged)
             normalized_for_diag.append(normalize_observation(merged))
 
     # Capture optional curated T-cell and MHC-binding evidence separately from
@@ -858,8 +971,9 @@ def capture_package(directory, sequences, alleles):
 
     manifest = verified_package(str(directory), digest)
     before = legacy_path.stat()
-    frame = ds.dataset(legacy_path, format='parquet').to_table(filter=(
-        ds.field('peptide').isin(peptides) & ds.field('mhc_species').isin(species))).to_pandas()
+    frame = ds.dataset(legacy_path, format='parquet').to_table(
+        filter=ds.field('peptide').isin(peptides)
+    ).to_pandas()
     # Current package verification establishes the positive-ligand partition's
     # modality/outcome contract. Retain every field and the package identity.
     after = legacy_path.stat()
@@ -867,11 +981,19 @@ def capture_package(directory, sequences, alleles):
             after.st_ino, after.st_mtime_ns, after.st_size) or (
                 file_sha256(manifest_path) != digest):
         raise ValueError('Hitlist package changed during capture')
-    species_observations = {
-        species_name: dict(columns=list(frame), rows=json.loads(
-            frame.loc[frame.mhc_species.eq(species_name)].to_json(orient='records')))
-        for species_name in species
-    }
+    species_observations = {}
+    for species_name in species:
+        if 'mhc_species' in frame.columns:
+            mask = frame['mhc_species'].map(
+                lambda val, _sp=species_name: mhc_species_compatible(text_or_empty(val), _sp)
+            )
+            subset = frame.loc[mask]
+        else:
+            subset = frame.iloc[0:0]
+        species_observations[species_name] = dict(
+            columns=list(frame),
+            rows=json.loads(subset.to_json(orient='records')),
+        )
     normalized_for_diag = [
         normalize_observation(row)
         for table in species_observations.values()
@@ -912,8 +1034,8 @@ class MSLookup:
             evidence = capture_package(self.config['package'], rows.peptide, rows.allele.fillna(''))
         else:
             evidence = capture_local_hitlist_evidence(rows.peptide, rows.allele.fillna(''))
-        if self.queries:
-            previous = self.queries[0]
+        previous = next((q for q in self.queries if q.get('status') != 'no_candidates'), None)
+        if previous is not None and evidence.get('status') != 'no_candidates':
             identity = ('status', 'hitlist_version', 'data_directory', 'index_metadata_sha256')
             if any(evidence.get(key) != previous.get(key) for key in identity):
                 raise ValueError('Hitlist data changed between MS queries')
@@ -942,8 +1064,39 @@ class MSLookup:
         frame['hitlist_ms_availability'] = evidence['status']
 
     def annotate_captured(self, frame):
+        from mhcgnomes import parse as parse_mhc
+        from .allele_validation import parse_prediction_allele
+
+        has_allele = 'allele' in frame
+        if has_allele:
+            def _row_species(raw_allele: Any) -> str:
+                if not raw_allele or not isinstance(raw_allele, str):
+                    return ''
+                try:
+                    return cast(
+                        Any,
+                        parse_mhc(parse_prediction_allele(raw_allele), infer_class2_pairing=False),
+                    ).species.name
+                except Exception:
+                    return ''
+
+            row_species = frame['allele'].fillna('').map(_row_species)
+        else:
+            row_species = pd.Series('', index=frame.index)
+
         for evidence in self.queries:
-            selected = frame.peptide.isin(evidence['query']['peptides'])
+            query = evidence.get('query') or {}
+            query_species = list(query.get('mhc_species') or ())
+            selected = frame.peptide.isin(query.get('peptides') or ())
+            if has_allele and query_species:
+                species_mask = row_species.map(
+                    lambda sp, _qsp=query_species: (
+                        sp == '' or any(mhc_species_compatible(sp, q) for q in _qsp)
+                    )
+                )
+                selected = selected & species_mask
+            if not selected.any():
+                continue
             rows = frame.loc[selected].copy()
             self._annotate_records(rows, evidence)
             for name in (RECORDS_COLUMN, 'hitlist_ms_availability'):

@@ -9,6 +9,7 @@ import pandas as pd
 from mhcgnomes import parse
 
 from .allele_validation import parse_prediction_allele
+from .ms_evidence import mhc_species_compatible
 
 
 def capture_local_hitlist_evidence(sequences, alleles):
@@ -51,10 +52,20 @@ def capture_local_hitlist_evidence(sequences, alleles):
         before = path.stat()
         if has_samples:
             from hitlist.bundle_tables import attach_sample_context
+        all_obs = load_ms_observations(peptide=peptides)
+        if has_samples and not all_obs.empty:
+            all_obs = attach_sample_context(all_obs, compute_if_missing=False)
         for name in species:
-            frame = load_ms_observations(peptide=peptides, species=name)
-            if has_samples:
-                frame = attach_sample_context(frame, compute_if_missing=False)
+            if 'mhc_species' in all_obs.columns and not all_obs.empty:
+                mask = all_obs['mhc_species'].map(
+                    lambda val, _sp=name: mhc_species_compatible(
+                        '' if val is None or (isinstance(val, float) and pd.isna(val)) else str(val),
+                        _sp,
+                    )
+                )
+                frame = all_obs.loc[mask]
+            else:
+                frame = all_obs
             evidence['species_observations'][name] = dict(
                 columns=list(frame.columns), rows=json.loads(frame.to_json(orient='records') or '[]'))
         after = path.stat()
@@ -107,14 +118,18 @@ def hitlist_annotations(sequences, bundle, alleles=None, *, local_evidence=None)
     if bundle:
         for row in bundle['artifacts'].get('presentation.parquet', {}).get('rows', []):
             observations.setdefault(row['peptide'], []).append(row)
-    local_observations = {}
+    local_observations: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     queried_peptides, queried_species, species_by_allele = set(), set(), {}
     if local_evidence and local_evidence['status'] == 'captured':
         queried_peptides = set(local_evidence['query']['peptides'])
         queried_species = set(local_evidence['query']['mhc_species'])
-        for species, table in local_evidence['species_observations'].items():
+        for sp_key, table in local_evidence['species_observations'].items():
             for record in table['rows']:
-                local_observations.setdefault((species, record['peptide']), []).append(record)
+                pep = record.get('peptide') or record.get('peptide_sequence')
+                if not pep:
+                    continue
+                rec_species = str(record.get('mhc_species') or sp_key or '').strip()
+                local_observations.setdefault(pep, []).append((rec_species, record))
     rows = []
     for sequence, allele in zip(sequences, alleles if alleles is not None else [''] * len(sequences)):
         allele = parse_prediction_allele(allele) if allele else ''
@@ -124,8 +139,14 @@ def hitlist_annotations(sequences, bundle, alleles=None, *, local_evidence=None)
             if allele not in species_by_allele:
                 species_by_allele[allele] = cast(Any, parse(allele, infer_class2_pairing=False)).species.name
             species = species_by_allele[allele]
-            if sequence in queried_peptides and species in queried_species:
-                measured = local_observations.get((species, sequence), ())
+            if sequence in queried_peptides and any(
+                mhc_species_compatible(qsp, species) for qsp in queried_species
+            ):
+                measured = [
+                    rec
+                    for rec_sp, rec in local_observations.get(sequence, ())
+                    if mhc_species_compatible(rec_sp, species)
+                ]
                 summary = dict(n_ms_observations=len(measured))
         row = dict(zip(columns, (summary.get(k) if summary is not None else None
                                  for k in source_fields)))
@@ -136,8 +157,15 @@ def hitlist_annotations(sequences, bundle, alleles=None, *, local_evidence=None)
                       hitlist_ms_predicted_restriction=0, hitlist_ms_donor_hla_candidate=0,
                       hitlist_ms_coarse_or_untyped=0, hitlist_ms_unknown_restriction_evidence=0)
         for observation in measured:
+            raw_restriction = (
+                observation.get('peptide_mhc_restriction')
+                or observation.get('mhc_restriction')
+                or observation.get('reported_mhc')
+                or observation.get('tested_mhc')
+                or ''
+            )
             try:
-                restriction = parse_prediction_allele(observation.get('mhc_restriction', ''))
+                restriction = parse_prediction_allele(raw_restriction)
             except (ParseError, TypeError, ValueError):
                 restriction = None  # Coarse/untyped restriction remains in captured raw evidence.
             evidence = observation.get('restriction_evidence')
@@ -149,13 +177,35 @@ def hitlist_annotations(sequences, bundle, alleles=None, *, local_evidence=None)
                        'predicted': 'hitlist_ms_predicted_restriction'}.get(evidence)
                 if key:
                     counts[key] += 1
-            if observation.get('mhc_allele_provenance') in {'sample_allele_match', 'sample_locus_match'}:
-                candidates = observation.get('mhc_allele_set') or []
-                if isinstance(candidates, str):
-                    # Portable bundles encode a JSON list; the local index uses
-                    # Hitlist's semicolon-delimited candidate set.
-                    candidates = json.loads(candidates) if bundle else candidates.split(';')
-                counts['hitlist_ms_donor_hla_candidate'] += int(allele in candidates)
+            raw_candidates: Any = None
+            provenance = observation.get('mhc_allele_provenance')
+            if observation.get('cellular_mhc_genotype') is not None:
+                raw_candidates = observation.get('cellular_mhc_genotype')
+            elif provenance in {'sample_allele_match', 'sample_locus_match', 'reviewed_arm_genotype'}:
+                raw_candidates = observation.get('mhc_allele_set')
+            elif observation.get('candidate_mhc_set') is not None and provenance != 'restriction':
+                raw_candidates = observation.get('candidate_mhc_set')
+            if raw_candidates is not None:
+                if isinstance(raw_candidates, str):
+                    stripped = raw_candidates.strip()
+                    if not stripped:
+                        candidate_tokens: list[Any] = []
+                    elif stripped.startswith('['):
+                        candidate_tokens = json.loads(stripped)
+                    else:
+                        candidate_tokens = stripped.split(';')
+                else:
+                    candidate_tokens = list(raw_candidates)
+                canonical_candidates = set()
+                for token in candidate_tokens:
+                    tok = str(token or '').strip()
+                    if not tok:
+                        continue
+                    try:
+                        canonical_candidates.add(parse_prediction_allele(tok))
+                    except (ParseError, TypeError, ValueError):
+                        canonical_candidates.add(tok)
+                counts['hitlist_ms_donor_hla_candidate'] += int(allele in canonical_candidates)
         row.update({k: v if summary is not None else None for k, v in counts.items()})
         rows.append(row)
     return pd.DataFrame(rows)
@@ -211,7 +261,13 @@ class LocalHitlistLookup:
                                            infer_class2_pairing=False)).species.name if allele else '')
         for evidence in self.queries:
             query = evidence['query']
-            selected = frame.peptide.isin(query['peptides']) & (species.isin(query['mhc_species']) | species.eq(''))
+            q_species = list(query.get('mhc_species') or ())
+            species_match = species.map(
+                lambda sp, _qsp=q_species: (
+                    sp == '' or any(mhc_species_compatible(sp, q) for q in _qsp)
+                )
+            )
+            selected = frame.peptide.isin(query['peptides']) & species_match
             rows = frame.loc[selected].copy()
             if rows.empty:
                 continue

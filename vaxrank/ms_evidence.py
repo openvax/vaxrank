@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
-from typing import Any, cast
+from typing import Any, Optional, cast
 
+from mhcgnomes import Species
 from topiary import canonical_allele_name
 
 
@@ -50,6 +51,29 @@ class MSParameters:
         if 'weights' in value:
             value['weights'] = {**FACET_WEIGHTS, **value['weights']}
         return cls(**value)
+
+
+@lru_cache(maxsize=1024)
+def mhc_species_compatible(species_a: Optional[str], species_b: Optional[str]) -> bool:
+    """Return True when two MHC species strings match or are compatible via mhcgnomes (#1311).
+
+    Handles genus-level MHC prefixes (e.g. ``'Canis sp.'`` for ``DLA-*``,
+    ``'Bos sp.'`` for ``BoLA-*``, ``'Sus sp.'`` for ``SLA-*``, ``'Rattus sp.'``
+    for ``RT1-*``) against full taxonomic species names in Hitlist
+    (``'Canis lupus familiaris'``, ``'Bos taurus'``, ``'Sus scrofa'``,
+    ``'Rattus norvegicus'``).
+    """
+    a = str(species_a or '').strip()
+    b = str(species_b or '').strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    sp_a = Species.get(a)
+    sp_b = Species.get(b)
+    if sp_a is None or sp_b is None:
+        return False
+    return bool(sp_a.compatible_with(sp_b))
 
 
 @lru_cache(maxsize=8192)
@@ -301,14 +325,37 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
 
     # The lookup annotation is occurrence-invariant but tied to exact peptide
     # and MHC species. Group expansion for the patient genotype must preserve it.
-    captured = {}
+    captured: dict[tuple[str, str], str] = {}
+    captured_by_peptide: dict[str, str] = {}
+    has_allele_col = 'allele' in frame
     if 'hitlist_ms_records_json' in frame:
-        for peptide, text in frame[['peptide', 'hitlist_ms_records_json']].itertuples(index=False, name=None):
-            if not isinstance(text, str):
-                continue
-            if peptide in captured and captured[peptide] != text:
-                raise ValueError('Conflicting captured MS observations for one peptide')
-            captured[peptide] = text
+        if has_allele_col:
+            iter_rows = frame[['peptide', 'allele', 'hitlist_ms_records_json']].itertuples(
+                index=False, name=None
+            )
+            for peptide, raw_allele, text in iter_rows:
+                if not isinstance(text, str):
+                    continue
+                sp_key = ''
+                if raw_allele and isinstance(raw_allele, str):
+                    try:
+                        sp_key = cast(Any, parse_mhc(raw_allele, infer_class2_pairing=False)).species.name
+                    except Exception:
+                        sp_key = ''
+                pair_key = (peptide, sp_key)
+                if pair_key in captured and captured[pair_key] != text:
+                    raise ValueError('Conflicting captured MS observations for one peptide')
+                captured[pair_key] = text
+                captured_by_peptide.setdefault(peptide, text)
+        else:
+            for peptide, text in frame[['peptide', 'hitlist_ms_records_json']].itertuples(
+                index=False, name=None
+            ):
+                if not isinstance(text, str):
+                    continue
+                if peptide in captured_by_peptide and captured_by_peptide[peptide] != text:
+                    raise ValueError('Conflicting captured MS observations for one peptide')
+                captured_by_peptide[peptide] = text
     availability_by_peptide = {}
     if 'hitlist_ms_availability' in frame:
         for peptide, avail in frame[['peptide', 'hitlist_ms_availability']].itertuples(index=False, name=None):
@@ -328,10 +375,17 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
         if not allele:
             continue
         molecule = cast(Any, parse_mhc(allele, infer_class2_pairing=False))
-        observed = json.loads(captured.get(peptide, '[]'))
+        mol_species = molecule.species.name
+        raw_json = captured.get((peptide, mol_species))
+        if raw_json is None:
+            raw_json = captured.get((peptide, ''), captured_by_peptide.get(peptide, '[]'))
+        observed = json.loads(raw_json)
         # A viral source organism does not change the restricting molecule's species.
-        observations = [o for o in observed if o.get('mhc_species') == molecule.species.name
-                        and o.get('mhc_class') in (None, '', 'I' if molecule.is_class1 else 'II')]
+        observations = [
+            o for o in observed
+            if mhc_species_compatible(o.get('mhc_species'), mol_species)
+            and o.get('mhc_class') in (None, '', 'I' if molecule.is_class1 else 'II')
+        ]
         qualifies = (molecule.is_class1 and
                      qualification.get(key) is not pd.NA and
                      pd.notna(qualification.get(key)) and bool(qualification.get(key)))
@@ -400,7 +454,7 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
         b0 = float(b) if passed else 0.
         peptide_seq = key[peptide_index]
         avail_status = availability_by_peptide.get(
-            peptide_seq, 'captured' if peptide_seq in captured else 'unqueried'
+            peptide_seq, 'captured' if peptide_seq in captured_by_peptide else 'unqueried'
         )
         affected_elig = bool(
             (not passed)
