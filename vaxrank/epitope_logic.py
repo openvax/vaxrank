@@ -160,6 +160,105 @@ def predict_candidate_sequences(
     return topiary_predictor.predict_from_named_sequences(name_to_sequence)
 
 
+def predictor_uses_fragment_path(predictor: Any) -> bool:
+    """Return True when *predictor* should run through ``predict_from_fragments``.
+
+    Real :class:`topiary.TopiaryPredictor` instances (and subclasses that do not
+    override ``predict_from_named_sequences`` exclusively) route through
+    ``predict_from_fragments`` so direct and saved inputs share one Topiary
+    prediction path (#1193). Custom stubs overriding only
+    ``predict_from_named_sequences`` keep working on the sequence path.
+    """
+    if not callable(getattr(predictor, "predict_from_fragments", None)):
+        return False
+    if isinstance(predictor, TopiaryPredictor):
+        cls = type(predictor)
+        custom_named = (
+            "predict_from_named_sequences" in getattr(predictor, "__dict__", {})
+            or cls.predict_from_named_sequences is not TopiaryPredictor.predict_from_named_sequences
+        )
+        custom_fragments = (
+            "predict_from_fragments" in getattr(predictor, "__dict__", {})
+            or cls.predict_from_fragments is not TopiaryPredictor.predict_from_fragments
+        )
+        if custom_named and not custom_fragments:
+            return False
+    return True
+
+
+def build_prediction_fragment(
+    antigen: VaccineAntigen,
+    *,
+    protein_fragment: Optional[MutantProteinFragment] = None,
+    fragment_id: Optional[str] = None,
+    sample_name: Optional[str] = None,
+    window_scope: Optional[str] = None,
+    context_source: Optional[str] = None,
+) -> Any:
+    """Project a Vaxrank antigen/fragment onto a Topiary :class:`~topiary.ProteinFragment`."""
+    return antigen.to_protein_fragment(
+        fragment_id=fragment_id,
+        sample_name=sample_name,
+        protein_fragment=protein_fragment,
+        window_scope=window_scope,
+        context_source=context_source,
+    )
+
+
+def build_pre_ranking_topiary_result(
+    frames: Sequence[pd.DataFrame],
+    *,
+    consumer_mode: Optional[str] = None,
+    sample_name: Optional[str] = None,
+    context_source: Optional[str] = None,
+    window_scope: Optional[str] = None,
+) -> Any:
+    """Combine pre-ranking Topiary prediction frames into a native :class:`topiary.TopiaryResult`."""
+    from topiary import Metadata, TopiaryResult, concat_frames, from_predictions
+    from .version import __version__ as vaxrank_version
+
+    non_empty = [f for f in frames if f is not None and not f.empty]
+    if not non_empty:
+        df = from_predictions([])
+    elif len(non_empty) == 1:
+        df = non_empty[0].reset_index(drop=True)
+    else:
+        df = concat_frames(non_empty).reset_index(drop=True)
+
+    extra: dict[str, Any] = {
+        "producer": "vaxrank",
+        "vaxrank_version": vaxrank_version,
+        "prediction_stage": "pre_ranking_topiary",
+    }
+    if consumer_mode:
+        extra["execution_mode"] = str(consumer_mode)
+    if sample_name:
+        extra["sample_name"] = str(sample_name)
+    if context_source:
+        extra["vaxrank_context_source"] = str(context_source)
+    if window_scope:
+        extra["vaxrank_window_scope"] = str(window_scope)
+    return TopiaryResult(df, metadata=Metadata(extra=extra))
+
+
+def write_topiary_result(result: Any, path: Any) -> Any:
+    """Write a pre-ranking :class:`topiary.TopiaryResult` to TSV/CSV via Topiary's writer."""
+    from pathlib import Path
+    from topiary import to_csv, to_tsv
+    from .epitope_io import ensure_parent_dir
+
+    out_path = Path(path).expanduser()
+    ensure_parent_dir(str(out_path))
+    suffixes = [s.lower() for s in out_path.suffixes]
+    if suffixes and suffixes[-1] == ".gz":
+        suffixes = suffixes[:-1]
+    if suffixes and suffixes[-1] == ".csv":
+        to_csv(result, out_path)
+    else:
+        to_tsv(result, out_path)
+    return out_path
+
+
 def predict_candidate_fragments(
     topiary_predictor: TopiaryPredictor,
     fragments: Sequence[Any],
@@ -265,6 +364,9 @@ class EpitopePredictionRequest:
     genome: Optional[Genome] = None
     patient_background: Any = None
     germline_variants: Any = None
+    sample_name: Optional[str] = None
+    window_scope: Optional[str] = None
+    context_source: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1118,6 +1220,11 @@ def predict_epitopes(
     patient_background=None,
     annotate=None,
     germline_variants=None,
+    *,
+    sample_name: Optional[str] = None,
+    window_scope: Optional[str] = None,
+    context_source: Optional[str] = None,
+    raw_predictions_out: Optional[list[pd.DataFrame]] = None,
 ) -> list[CandidateEpitope]:
     """
     Parameters
@@ -1150,6 +1257,10 @@ def predict_epitopes(
         Optional callback enriching prediction rows in place before filtering
         and scoring, for example ``LocalHitlistLookup``.
 
+    raw_predictions_out
+        Optional list collecting the native pre-ranking Topiary DataFrame
+        produced before Vaxrank filtering, scoring, self-checks, or ranking.
+
     Returns
     -------
     list[CandidateEpitope]
@@ -1168,7 +1279,7 @@ def predict_epitopes(
     )
     topiary_predictor = resolve_topiary_predictor(mhc_predictor)
 
-    # Run predictions via Topiary
+    # Run predictions via Topiary's fragment path (common with saved inputs, #1193).
     logger.info(
         "Predicting MHC epitopes for %s (%d aa); this is the slow step of a run",
         source_name,
@@ -1176,12 +1287,27 @@ def predict_epitopes(
     )
     host_taxon_id = _resolve_host_taxon_id(genome)
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
+    use_fragments = predictor_uses_fragment_path(topiary_predictor)
     try:
-        predictions_df = predict_candidate_sequences(
-            topiary_predictor,
-            {source_name: antigen.amino_acids},
-            host_taxon_id=host_taxon_id,
-        )
+        if use_fragments:
+            fragment = build_prediction_fragment(
+                antigen,
+                protein_fragment=protein_fragment,
+                sample_name=sample_name,
+                window_scope=window_scope,
+                context_source=context_source,
+            )
+            predictions_df = predict_candidate_fragments(
+                topiary_predictor,
+                [fragment],
+                host_taxon_id=host_taxon_id,
+            )
+        else:
+            predictions_df = predict_candidate_sequences(
+                topiary_predictor,
+                {source_name: antigen.amino_acids},
+                host_taxon_id=host_taxon_id,
+            )
     except IncompatibleCandidateModelError:
         raise
     except Exception:
@@ -1193,6 +1319,13 @@ def predict_epitopes(
             traceback.format_exc(),
         )
         return []
+
+    if raw_predictions_out is not None and not predictions_df.empty:
+        raw_predictions_out.append(predictions_df.copy())
+
+    if use_fragments and not predictions_df.empty:
+        predictions_df = predictions_df.copy()
+        predictions_df["source_sequence_name"] = source_name
 
     scored = score_prediction_frame(
         predictions_df,
@@ -1229,14 +1362,17 @@ def predict_epitopes_batch(
     epitope_config: Optional[EpitopeConfig] = None,
     policy_evaluations=None,
     annotate=None,
+    *,
+    raw_predictions_out: Optional[list[pd.DataFrame]] = None,
 ) -> list[list[CandidateEpitope]]:
     """Predict and score candidate epitopes for multiple antigens in batched MHC calls.
 
-    Instead of invoking the underlying MHC predictor twice per variant (mutant
-    and wild-type comparators), this executes one deduplicated
-    ``predict_from_named_sequences`` call for all mutant sequences followed by
-    one deduplicated ``predict_from_named_peptides`` call for all surviving
-    wild-type comparators across the batch.
+    Routes through Topiary's :meth:`~topiary.TopiaryPredictor.predict_from_fragments`
+    path (shared with saved inputs) so sample, transcript, ORF, target-interval,
+    and RNA-support identity stay intact across distinct fragments while MHCTools
+    deduplicates unique peptide/flank inference in a single batch call (#1193),
+    followed by one deduplicated ``predict_from_named_peptides`` call for all
+    surviving wild-type comparators across the batch.
 
     Parameters
     ----------
@@ -1250,6 +1386,9 @@ def predict_epitopes_batch(
         Optional list collecting per-request policy evaluations in order.
     annotate
         Optional callback enriching each per-request prediction frame in place.
+    raw_predictions_out
+        Optional list collecting the native pre-ranking Topiary DataFrame
+        produced before Vaxrank filtering, scoring, self-checks, or ranking.
 
     Returns
     -------
@@ -1273,33 +1412,57 @@ def predict_epitopes_batch(
                 patient_background=req.patient_background,
                 annotate=annotate,
                 germline_variants=req.germline_variants,
+                sample_name=req.sample_name,
+                window_scope=req.window_scope,
+                context_source=req.context_source,
+                raw_predictions_out=raw_predictions_out,
             )
         ]
 
+    topiary_predictor = resolve_topiary_predictor(mhc_predictor)
+    use_fragments = predictor_uses_fragment_path(topiary_predictor)
+
     resolved_items: list[tuple[EpitopePredictionRequest, VaccineAntigen, str]] = []
+    request_batch_keys: list[str] = []
+    unique_fragments: list[Any] = []
+    seen_fragment_keys: set[tuple[Any, str]] = set()
     seq_to_batch_key: dict[str, str] = {}
     batch_key_to_seq: dict[str, str] = {}
-    request_batch_keys: list[str] = []
+
     for req in requests:
         antigen, source_name = resolve_antigen_and_source_name(
             protein_fragment=req.protein_fragment,
             antigen=req.antigen,
         )
         resolved_items.append((req, antigen, source_name))
-        seq = antigen.amino_acids
-        batch_key = seq_to_batch_key.get(seq)
-        if batch_key is None:
-            batch_key = f"__vaxrank_batch_{len(seq_to_batch_key)}__"
-            seq_to_batch_key[seq] = batch_key
-            batch_key_to_seq[batch_key] = seq
-        request_batch_keys.append(batch_key)
+        if use_fragments:
+            fragment = build_prediction_fragment(
+                antigen,
+                protein_fragment=req.protein_fragment,
+                sample_name=req.sample_name,
+                window_scope=req.window_scope,
+                context_source=req.context_source,
+            )
+            dedup_key = (fragment.sample_name, fragment.fragment_id)
+            if dedup_key not in seen_fragment_keys:
+                seen_fragment_keys.add(dedup_key)
+                unique_fragments.append(fragment)
+            request_batch_keys.append(fragment.fragment_id)
+        else:
+            seq = antigen.amino_acids
+            batch_key = seq_to_batch_key.get(seq)
+            if batch_key is None:
+                batch_key = f"__vaxrank_batch_{len(seq_to_batch_key)}__"
+                seq_to_batch_key[seq] = batch_key
+                batch_key_to_seq[batch_key] = seq
+            request_batch_keys.append(batch_key)
 
-    topiary_predictor = resolve_topiary_predictor(mhc_predictor)
+    unique_seq_count = len({antigen.amino_acids for _req, antigen, _src in resolved_items})
     logger.info(
         "Predicting MHC epitopes in batch for %d antigens (%d unique sequences); "
         "this is the slow step of a run",
         len(resolved_items),
-        len(batch_key_to_seq),
+        unique_seq_count,
     )
     host_taxon_id = next(
         (
@@ -1311,11 +1474,18 @@ def predict_epitopes_batch(
     )
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     try:
-        batch_df = predict_candidate_sequences(
-            topiary_predictor,
-            batch_key_to_seq,
-            host_taxon_id=host_taxon_id,
-        )
+        if use_fragments:
+            batch_df = predict_candidate_fragments(
+                topiary_predictor,
+                unique_fragments,
+                host_taxon_id=host_taxon_id,
+            )
+        else:
+            batch_df = predict_candidate_sequences(
+                topiary_predictor,
+                batch_key_to_seq,
+                host_taxon_id=host_taxon_id,
+            )
     except IncompatibleCandidateModelError:
         raise
     except Exception:
@@ -1338,9 +1508,16 @@ def predict_epitopes_batch(
                 patient_background=req.patient_background,
                 annotate=annotate,
                 germline_variants=req.germline_variants,
+                sample_name=req.sample_name,
+                window_scope=req.window_scope,
+                context_source=req.context_source,
+                raw_predictions_out=raw_predictions_out,
             )
             for req, antigen, _source_name in resolved_items
         ]
+
+    if raw_predictions_out is not None and not batch_df.empty:
+        raw_predictions_out.append(batch_df.copy())
 
     shared_annotate = annotate
     if epitope_config.ms_evidence is not None and shared_annotate is None:

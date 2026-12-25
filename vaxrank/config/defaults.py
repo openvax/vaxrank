@@ -105,6 +105,8 @@ PRIMARY_OUTPUT_FLAGS = (
         "complete pre-selection Varcode DNA effects archive (.json)"),
     ("--output-phase-refined-effects-json", "output_phase_refined_effects_json",
         "RNA phase-refined Varcode DNA effects archive (.json)"),
+    ("--output-topiary-tsv",            "output_topiary_tsv",
+        "pre-ranking native Topiary prediction table (.tsv/.csv, optional .gz)"),
     ("--output-epitopes",               "output_epitopes",
         "native prediction dataset and replay evidence"),
     ("--output-antigens",               "output_antigens",

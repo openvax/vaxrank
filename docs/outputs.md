@@ -29,6 +29,7 @@ classification rule.
 | `--output-rna-candidates` | Direct-run replayable Isovar `RNACandidateSet` (`.json` or `.json.gz`, reloadable with `--input-isovar`) |
 | `--output-effects-json` | Direct-run complete pre-selection Varcode DNA effects archive (`varcode.dna.v1`, `stage="input"`) |
 | `--output-phase-refined-effects-json` | Direct-run RNA phase-refined Varcode DNA effects archive (`varcode.dna.v1`, `stage="phase_refined"`) |
+| `--output-topiary-tsv` | Native pre-ranking Topiary prediction table (`.tsv`/`.csv`, optional `.gz`) before Vaxrank scoring, self-checks, admission, and ranking |
 | `--output-tumor-board-dossier` | Machine-readable 6-layer `tumor_board_dossier.json` with deterministic hard safety gates and soft review flags |
 | `--interactive-review-html` | Embed self-contained offline tumor-board review UI into HTML report (exports `tumor_board_overrides.json` for `--selection-overrides` replay) |
 

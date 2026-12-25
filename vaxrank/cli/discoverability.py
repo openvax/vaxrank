@@ -273,6 +273,7 @@ OUTPUT_LABELS = (
     ("Isovar RNA candidates", "output_rna_candidates"),
     ("Varcode DNA effects", "output_effects_json"),
     ("phase-refined DNA effects", "output_phase_refined_effects_json"),
+    ("Topiary predictions", "output_topiary_tsv"),
     ("JSON data", "output_json_file"),
     ("ASCII report", "output_ascii_report"),
     ("HTML report", "output_html_report"),

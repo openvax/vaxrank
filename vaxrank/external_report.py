@@ -88,6 +88,7 @@ class ExternalReport:
     rows: tuple = ()
     input_provenance: InputProvenance | None = None
     dataset: EpitopeDataset | None = None
+    topiary_frames: tuple[pd.DataFrame, ...] = ()
     mhc_allele_status: Any = None
     external_source: Any = None
     fragments: tuple = ()

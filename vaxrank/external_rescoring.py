@@ -1460,6 +1460,41 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
             'rna_reconstruction': 'unavailable_imported_report',
             'rna_phase_refinement': 'unavailable_imported_report',
         }
+    collected_topiary_frames = [
+        raw_df
+        for r in loaded_reports
+        for raw_df in getattr(r, 'topiary_frames', ())
+        if raw_df is not None and not raw_df.empty
+    ]
+    if collected_topiary_frames:
+        from .epitope_logic import build_pre_ranking_topiary_result
+        run_mode = (
+            'direct_and_saved'
+            if (direct and len(loaded_reports) > 1)
+            else ('direct_rna' if direct and getattr(args, 'bam', None)
+                  else ('direct_dna_only' if direct else 'saved_input'))
+        )
+        state.topiary_result = build_pre_ranking_topiary_result(
+            collected_topiary_frames,
+            consumer_mode=run_mode,
+            sample_name=state.input_species_scope.get('sample_id') or None,
+            context_source=getattr(args, 'vaxrank_context_source', None) or ('saved_input' if not direct else None),
+            window_scope=getattr(args, 'vaxrank_window_scope', None) or ('saved_input' if not direct else None),
+        )
+    elif state.topiary_result is None:
+        from .epitope_logic import build_pre_ranking_topiary_result
+        fallback_frames = []
+        if dataset is not None and dataset.result is not None and not dataset.result.long_df.empty:
+            fallback_frames.append(dataset.result.long_df.copy())
+        state.topiary_result = build_pre_ranking_topiary_result(
+            fallback_frames,
+            consumer_mode='imported_report' if not direct else (
+                'direct_rna' if getattr(args, 'bam', None) else 'direct_dna_only'
+            ),
+            sample_name=state.input_species_scope.get('sample_id') or None,
+            context_source=getattr(args, 'vaxrank_context_source', None),
+            window_scope=getattr(args, 'vaxrank_window_scope', None),
+        )
     from .construct_replay import initialize_construct_replay
     initialize_construct_replay(
         args, dataset, options.vaccine_config, options.manufacturability_config, state=state

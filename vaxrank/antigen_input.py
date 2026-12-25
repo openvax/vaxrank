@@ -357,7 +357,9 @@ def _batched_self_matches(frame, antigens, genome):
 
 def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
                      annotate=None, self_matcher=None, host_reference=None, source_evidence=None,
-                     patient_backgrounds=None, cta_bundle=None, allow_empty_predictions=False):
+                     patient_backgrounds=None, cta_bundle=None, allow_empty_predictions=False,
+                     raw_predictions_out=None, window_scope='saved_input',
+                     context_source='saved_input'):
     """Shared native-protein prediction for source-specific admission adapters.
 
     ``annotate`` may add source evidence columns to the prediction frame before
@@ -399,10 +401,19 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
         if config.comparison_reference == 'patient_background':
             attach_antigen_backgrounds(dataset, predictor, patient_backgrounds, source_evidence)
         return dataset
-    from .epitope_logic import predict_candidate_fragments, predict_candidate_sequences
-    if callable(getattr(predictor, 'predict_from_fragments', None)):
+    from .epitope_logic import (
+        predict_candidate_fragments,
+        predict_candidate_sequences,
+        predictor_uses_fragment_path,
+    )
+    if predictor_uses_fragment_path(predictor):
         fragments = [
-            antigen.to_protein_fragment(name, sample_name=provenance.scope.sample_id)
+            antigen.to_protein_fragment(
+                name,
+                sample_name=provenance.scope.sample_id,
+                window_scope=window_scope,
+                context_source=context_source,
+            )
             for name, antigen in antigens.items()
         ]
         frame = predict_candidate_fragments(
@@ -416,6 +427,8 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
             {name: a.amino_acids for name, a in antigens.items()},
             host_taxon_id=provenance.scope.host_taxon_id,
         )
+    if raw_predictions_out is not None and not frame.empty:
+        raw_predictions_out.append(frame.copy())
     if config.ms_evidence is not None:
         from .ms_lookup import complete_candidate_frame
         frame = complete_candidate_frame(frame, {n: a.amino_acids for n, a in antigens.items()},
@@ -575,10 +588,13 @@ def antigen_report(inputs, predictor, *, genome, provenance, config=None, host_r
                    patient_backgrounds=None, cta_bundle=None, allow_empty_predictions=False):
     """Adapt validated sequences into the common report representation."""
     from .external_report import ExternalReport
+    raw_frames = []
     dataset = predict_antigens(inputs.antigens, predictor, genome=genome,
                                provenance=provenance, config=config, host_reference=host_reference,
                                source_evidence=inputs.source_evidence, patient_backgrounds=patient_backgrounds,
-                               cta_bundle=cta_bundle, allow_empty_predictions=allow_empty_predictions)
+                               cta_bundle=cta_bundle, allow_empty_predictions=allow_empty_predictions,
+                               raw_predictions_out=raw_frames)
     return ExternalReport(provenance.source_format, provenance.path, report_df=dataset.report_frame(),
                           epitopes=dataset.epitopes, dataset=dataset,
-                          input_provenance=provenance)
+                          input_provenance=provenance,
+                          topiary_frames=tuple(raw_frames))

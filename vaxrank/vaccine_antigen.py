@@ -691,32 +691,252 @@ class VaccineAntigen(DataclassSerializable):
         fragment_id: str | None = None,
         *,
         sample_name: str | None = None,
+        protein_fragment: Any = None,
+        window_scope: str | None = None,
+        context_source: str | None = None,
     ) -> Any:
-        """Project this antigen onto a Topiary :class:`~topiary.ProteinFragment`."""
-        from topiary import ProteinFragment
+        """Project this antigen onto a Topiary :class:`~topiary.ProteinFragment`.
+
+        Preserves sample, variant, effect, transcript, ORF, target-interval,
+        RNA-support, and window-scope identity across direct and saved inputs (#1193).
+        """
+        import json
+        from topiary import ProteinFragment, make_fragment_id
 
         metadata = dict(self.source_metadata)
-        source_type = metadata.get("topiary_source_type") or {
-            ANTIGEN_KIND_MUTATION: "variant:rna_assembled",
-            ANTIGEN_KIND_SV: "variant:sv_rna_assembled",
-            ANTIGEN_KIND_FUSION: "sv:fusion_rna_assembled",
-            ANTIGEN_KIND_VIRAL: "viral:rna_assembled",
-            ANTIGEN_KIND_ISOFORM: "cta:isoform_rna_assembled",
-            ANTIGEN_KIND_CTA: "cta:reference",
-            ANTIGEN_KIND_SPLICE: "splice:rna_assembled",
-            ANTIGEN_KIND_ERV: "erv:reference",
-        }.get(self.kind, f"custom:{self.kind}")
-        resolved_id = str(fragment_id or self.source_identifier or self.amino_acids)
+        isovar_candidate: dict[str, Any] = {}
+        raw_isovar_candidate = metadata.get("isovar_candidate")
+        if isinstance(raw_isovar_candidate, str) and raw_isovar_candidate:
+            try:
+                parsed_meta = json.loads(raw_isovar_candidate)
+                if isinstance(parsed_meta, dict):
+                    isovar_candidate = parsed_meta
+            except ValueError:
+                pass
+
+        seq_source = str(getattr(protein_fragment, "sequence_source", "") or "")
+        source_type = metadata.get("topiary_source_type")
+        if not source_type:
+            if seq_source == "predicted_effect_rna_alt_confirmed":
+                source_type = "variant:rna_alt_confirmed"
+            elif seq_source == "varcode_translation":
+                source_type = "variant:varcode_translation"
+            else:
+                source_type = {
+                    ANTIGEN_KIND_MUTATION: "variant:rna_assembled",
+                    ANTIGEN_KIND_SV: "variant:sv_rna_assembled",
+                    ANTIGEN_KIND_FUSION: "sv:fusion_rna_assembled",
+                    ANTIGEN_KIND_VIRAL: "viral:rna_assembled",
+                    ANTIGEN_KIND_ISOFORM: "cta:isoform_rna_assembled",
+                    ANTIGEN_KIND_CTA: "cta:reference",
+                    ANTIGEN_KIND_SPLICE: "splice:rna_assembled",
+                    ANTIGEN_KIND_ERV: "erv:reference",
+                }.get(self.kind, f"custom:{self.kind}")
+
+        variant_str: str | None = None
+        if protein_fragment is not None and getattr(protein_fragment, "variant", None) is not None:
+            variant_obj = protein_fragment.variant
+            variant_str = str(getattr(variant_obj, "short_description", "") or variant_obj or "") or None
+        elif self.origin is not None and self.origin.variants:
+            first_var = self.origin.variants[0]
+            if first_var.contig and first_var.start is not None and first_var.ref and first_var.alt:
+                contig = (
+                    str(first_var.contig)
+                    if str(first_var.contig).startswith("chr")
+                    else f"chr{first_var.contig}"
+                )
+                variant_str = f"{contig}:g.{first_var.start}{first_var.ref}>{first_var.alt}"
+            elif first_var.event_id:
+                variant_str = first_var.event_id
+        elif isinstance(isovar_candidate.get("variant"), dict):
+            raw_v = isovar_candidate["variant"]
+            if all(raw_v.get(k) is not None for k in ("contig", "start", "ref", "alt")):
+                raw_contig = str(raw_v["contig"])
+                contig = raw_contig if raw_contig.startswith("chr") else f"chr{raw_contig}"
+                variant_str = f"{contig}:g.{raw_v['start']}{raw_v['ref']}>{raw_v['alt']}"
+
+        effect_str: str | None = None
+        effect_type_str: str | None = None
+        if protein_fragment is not None:
+            annotated_eff = getattr(protein_fragment, "annotated_effect", None)
+            if annotated_eff is not None:
+                effect_str = str(getattr(annotated_eff, "short_description", "") or "") or None
+                effect_type_str = type(annotated_eff).__name__
+            elif isinstance(getattr(protein_fragment, "dna_effect_selection", None), dict):
+                sel = protein_fragment.dna_effect_selection
+                effect_type_str = str(sel.get("effect_type") or "") or None
+
+        coding_ref = (
+            self.origin.coding_references[0]
+            if self.origin is not None and self.origin.coding_references
+            else None
+        )
+        orf_id = (
+            (coding_ref.orf_id if coding_ref is not None and coding_ref.orf_id else None)
+            or (
+                str(isovar_candidate["coding_reference"].get("orf_id") or "") or None
+                if isinstance(isovar_candidate.get("coding_reference"), dict)
+                else None
+            )
+            or (str(isovar_candidate.get("orf_id") or "") or None)
+        )
+        source_transcript_id = (
+            (
+                coding_ref.source_transcript_id
+                if coding_ref is not None and coding_ref.source_transcript_id
+                else None
+            )
+            or (
+                str(isovar_candidate["coding_reference"].get("source_transcript_id") or "") or None
+                if isinstance(isovar_candidate.get("coding_reference"), dict)
+                else None
+            )
+        )
+        orf_type = (
+            coding_ref.orf_type
+            if coding_ref is not None and coding_ref.orf_type
+            else None
+        )
+
+        ref_transcripts = (
+            tuple(getattr(protein_fragment, "supporting_reference_transcripts", ()) or ())
+            if protein_fragment is not None
+            else ()
+        )
+        transcript_id = (
+            (self.transcript_ids[0] if self.transcript_ids else None)
+            or source_transcript_id
+            or (
+                str(getattr(ref_transcripts[0], "id", "") or getattr(ref_transcripts[0], "transcript_id", "") or "")
+                or None
+                if ref_transcripts
+                else None
+            )
+        )
+        transcript_name = (
+            str(getattr(ref_transcripts[0], "name", "") or getattr(ref_transcripts[0], "transcript_name", "") or "")
+            or None
+            if ref_transcripts
+            else None
+        )
+
+        target_intervals = [
+            (interval.start, interval.end)
+            for interval in self.targetable_mask.intervals
+        ]
+        target_intervals_json = json.dumps(target_intervals)
+
+        rna_kwargs: dict[str, Any] = {}
+        if protein_fragment is not None:
+            rna_method = str(getattr(protein_fragment, "rna_evidence_method", "") or "")
+            has_rna_counts = bool(
+                rna_method
+                or getattr(protein_fragment, "n_alt_fragments", None) is not None
+                or seq_source in (
+                    "isovar_assembly",
+                    "isovar_assembly_with_reference_flank",
+                    "predicted_effect_rna_alt_confirmed",
+                )
+            )
+            if has_rna_counts:
+                for src_attr, dst_attr in (
+                    ("n_overlapping_reads", "n_rna_overlapping_reads"),
+                    ("n_alt_reads", "n_rna_alt_reads"),
+                    ("n_ref_reads", "n_rna_ref_reads"),
+                    (
+                        "n_alt_reads_supporting_protein_sequence",
+                        "n_rna_alt_reads_supporting_protein_sequence",
+                    ),
+                    ("n_overlapping_fragments", "n_rna_overlapping_fragments"),
+                    ("n_alt_fragments", "n_rna_alt_fragments"),
+                    ("n_ref_fragments", "n_rna_ref_fragments"),
+                    (
+                        "n_alt_fragments_supporting_protein_sequence",
+                        "n_rna_alt_fragments_supporting_protein_sequence",
+                    ),
+                ):
+                    val = getattr(protein_fragment, src_attr, None)
+                    if isinstance(val, int) and not isinstance(val, bool):
+                        rna_kwargs[dst_attr] = val
+        elif isinstance(isovar_candidate.get("rna_support"), dict):
+            sup = isovar_candidate["rna_support"]
+            if isinstance(sup.get("reads"), int) and not isinstance(sup.get("reads"), bool):
+                rna_kwargs["n_rna_alt_reads_supporting_protein_sequence"] = sup["reads"]
+            if isinstance(sup.get("fragments"), int) and not isinstance(sup.get("fragments"), bool):
+                rna_kwargs["n_rna_alt_fragments_supporting_protein_sequence"] = sup["fragments"]
+
+        annotations: dict[str, Any] = {
+            "antigen_kind": self.kind,
+            "target_intervals_json": target_intervals_json,
+        }
+        if self.source_identifier:
+            annotations["source_identifier"] = self.source_identifier
+        if orf_id:
+            annotations["orf_id"] = orf_id
+        if source_transcript_id:
+            annotations["source_transcript_id"] = source_transcript_id
+        if orf_type:
+            annotations["orf_type"] = orf_type
+        if self.transcript_ids:
+            annotations["transcript_ids"] = ",".join(self.transcript_ids)
+        if self.protein_ids:
+            annotations["protein_ids"] = ",".join(self.protein_ids)
+        if seq_source:
+            annotations["sequence_source"] = seq_source
+        if protein_fragment is not None:
+            rna_method = str(getattr(protein_fragment, "rna_evidence_method", "") or "")
+            rna_subject = str(getattr(protein_fragment, "rna_evidence_subject", "") or "")
+            if rna_method:
+                annotations["rna_evidence_method"] = rna_method
+            if rna_subject:
+                annotations["rna_evidence_subject"] = rna_subject
+        if metadata.get("topiary_fragment_id"):
+            annotations["isovar_fragment_id"] = str(metadata["topiary_fragment_id"])
+        if metadata.get("isovar_family"):
+            annotations["isovar_family"] = str(metadata["isovar_family"])
+        if window_scope:
+            annotations["vaxrank_window_scope"] = str(window_scope)
+        if context_source:
+            annotations["vaxrank_context_source"] = str(context_source)
+        if seq_source == "isovar_assembly_with_reference_flank":
+            annotations["vaxrank_flank_extended"] = True
+        elif window_scope is not None:
+            annotations["vaxrank_flank_extended"] = False
+
+        if fragment_id is not None:
+            resolved_id = str(fragment_id)
+        else:
+            prefix = self.source_identifier or variant_str or self.gene_name or self.kind
+            qualifiers = (
+                sample_name or None,
+                source_type,
+                self.gene_id or self.gene_name or None,
+                transcript_id,
+                orf_id,
+                target_intervals_json,
+                seq_source or None,
+                ",".join(self.transcript_ids) if len(self.transcript_ids) > 1 else None,
+            )
+            resolved_id = make_fragment_id(
+                prefix,
+                self.amino_acids,
+                variant=variant_str,
+                qualifiers=qualifiers,
+            )
+
         return ProteinFragment(
             fragment_id=resolved_id,
             source_type=source_type,
             sequence=self.amino_acids,
-            target_intervals=[
-                (interval.start, interval.end)
-                for interval in self.targetable_mask.intervals
-            ],
+            target_intervals=target_intervals,
+            variant=variant_str,
+            effect=effect_str,
+            effect_type=effect_type_str,
             gene=self.gene_name or None,
             gene_id=self.gene_id or None,
-            transcript_id=self.transcript_ids[0] if self.transcript_ids else None,
+            transcript_id=transcript_id,
+            transcript_name=transcript_name,
             sample_name=sample_name or None,
+            annotations=annotations,
+            **rna_kwargs,
         )
