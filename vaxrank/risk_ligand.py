@@ -554,6 +554,18 @@ def resolve_tissue_risk_protein_sequences(
     )
 
 
+def _risk_prediction_strength_key(pred: RiskLigandPrediction) -> tuple:
+    """Order risk predictions so strongest (worst-case) binding/presentation wins."""
+    return (
+        pred.percentile_rank is None,
+        pred.percentile_rank if pred.percentile_rank is not None else float("inf"),
+        pred.score is None,
+        -(pred.score if pred.score is not None else float("-inf")),
+        pred.value is None,
+        pred.value if pred.value is not None else float("inf"),
+    )
+
+
 def risk_ligand_index_from_prediction_frame(
     predictions_df,
     *,
@@ -590,6 +602,12 @@ def risk_ligand_index_from_prediction_frame(
     if predictions_df is not None:
         for _, row in predictions_df.iterrows():
             total_rows += 1
+            raw_kind = str(row.get("kind") or "").strip()
+            if raw_kind and raw_kind not in thresholds:
+                # Filter non-configured / non-MHC prediction kinds (such as
+                # mhctools.MHCflurry's allele-free 'antigen_processing' rows)
+                # before allele normalization (#1307).
+                continue
             source_name = str(row.get("source_sequence_name") or "")
             source = sources_by_name.get(source_name)
             if source is None:
@@ -652,16 +670,31 @@ def risk_ligand_index_from_prediction_frame(
                 (peptide, allele),
                 {
                     "predictions": {},
+                    "occurrence_predictions": {},
                     "passing_kinds": set(),
                     "sources": {},
                 },
             )
-            existing_prediction = group["predictions"].get(prediction.identity)
-            if existing_prediction is not None and existing_prediction != prediction:
+            occ_key = (prediction.identity, source_name, offset)
+            existing_occ = group["occurrence_predictions"].get(occ_key)
+            if existing_occ is not None and existing_occ != prediction:
                 raise RiskLigandError(
                     "Conflicting risk predictions for one model/allele/peptide"
                 )
-            group["predictions"][prediction.identity] = prediction
+            group["occurrence_predictions"][occ_key] = prediction
+
+            existing_prediction = group["predictions"].get(prediction.identity)
+            if existing_prediction is None:
+                group["predictions"][prediction.identity] = prediction
+            elif existing_prediction != prediction:
+                # Flank-aware models (e.g. MHCflurry pMHC_presentation) legitimately
+                # produce distinct scores when the same peptide appears across
+                # different source proteins or offsets; retain the worst-case risk
+                # prediction rather than crashing (#1306).
+                if _risk_prediction_strength_key(prediction) < _risk_prediction_strength_key(
+                    existing_prediction
+                ):
+                    group["predictions"][prediction.identity] = prediction
             if passed:
                 group["passing_kinds"].add(prediction.kind)
             source_slot = group["sources"].setdefault(
@@ -682,7 +715,7 @@ def risk_ligand_index_from_prediction_frame(
             continue
         sources = tuple(
             RiskLigandSource(
-                source_sequence_name=source_name,
+                source_sequence_name=src_name,
                 protein_sequence_sha256=hashlib.sha256(
                     slot["source"].amino_acids.encode("ascii")
                 ).hexdigest(),
@@ -693,7 +726,7 @@ def risk_ligand_index_from_prediction_frame(
                 protein_offsets=tuple(slot["offsets"]),
                 tissue_evidence=slot["source"].tissue_evidence,
             )
-            for slot in group["sources"].values()
+            for src_name, slot in group["sources"].items()
         )
         ligands.append(RiskLigand(
             peptide=peptide,

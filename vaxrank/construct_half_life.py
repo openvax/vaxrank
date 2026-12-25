@@ -587,6 +587,14 @@ def rank_construct_audits_with_half_life(
     if not audit_list:
         return []
 
+    for audit in audit_list:
+        construct = audit.construct
+        if construct.name not in base_scores:
+            raise ValueError(f"Missing base_score for construct {construct.name!r}")
+        base_val = float(base_scores[construct.name])
+        if not math.isfinite(base_val):
+            raise ValueError(f"Base score for construct {construct.name!r} must be finite")
+
     projected_by_identity: dict[str, tuple[Optional[float], tuple[str, ...], str]] = {}
     if weight > 0.0 and normalized_kind is not None:
         rows: list[dict[str, Any]] = []
@@ -628,7 +636,9 @@ def rank_construct_audits_with_half_life(
                 if predictor_name and obs.predictor_name.lower() != predictor_name.lower():
                     continue
                 if half_life_field == "value":
-                    if obs.value is None or (require_verified_hours and not obs.value_is_verified_hours):
+                    if obs.value is None:
+                        continue
+                    if require_verified_hours and not obs.value_is_verified_hours:
                         unverified_identities.add(cid)
                         continue
                 rows.append(obs.to_topiary_row(source_sequence_name=cid))

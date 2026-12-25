@@ -45,6 +45,35 @@ _COMPARTMENT_ALIASES = {
 }
 
 
+def _cleavage_profile_matches_construct_chemistry(
+    profile: CleavageProfile,
+    construct: ConstructSequence,
+) -> bool:
+    """Verify that ``profile.peptide`` chemistry matches ``construct.chemical_modifications`` (#1315)."""
+    peptide = profile.peptide
+    mods = construct.chemical_modifications
+    if not mods:
+        return (
+            peptide.n_term == "free"
+            and peptide.c_term == "free"
+            and not peptide.attachments
+        )
+    seq_len = len(construct.sequence)
+    if peptide.n_term == "free" and peptide.c_term == "free" and not peptide.attachments:
+        return False
+    for mod in mods:
+        if mod.start == 0 and mod.end == 0:
+            if peptide.n_term == "free" and not peptide.attachments:
+                return False
+        elif mod.start == seq_len and mod.end == seq_len:
+            if peptide.c_term == "free" and not peptide.attachments:
+                return False
+        else:
+            if not peptide.attachments:
+                return False
+    return True
+
+
 def _assessed_compartments(cleavage_profiles: tuple[CleavageProfile, ...]) -> set[str]:
     observed: set[str] = set()
     for profile in cleavage_profiles:
@@ -127,6 +156,10 @@ class ConstructAudit(DataclassSerializable):
                 raise ValueError("Construct audit cleavage_profiles must contain CleavageProfile records")
             if profile.peptide.sequence != self.construct.sequence:
                 raise ValueError("Cleavage profile does not describe the complete final construct")
+            if not _cleavage_profile_matches_construct_chemistry(profile, self.construct):
+                raise ValueError(
+                    "Cleavage profile peptide chemistry disagrees with construct chemical modifications"
+                )
         if self.near_self_assessment is not None:
             if not isinstance(self.near_self_assessment, AntigenSafetyAssessment):
                 raise ValueError(
@@ -161,12 +194,19 @@ def _classify_construct_ligands(
             if ligand.peptide in seen:
                 continue
             seen.add(ligand.peptide)
+            # Non-target construct-edit/junction artifacts (overlaps_targetable=False
+            # or crossing a construct boundary) must never be mislabeled as on_target_* (#1316).
+            on_target_antigen = (
+                construct.native_antigen
+                if (ligand.overlaps_targetable and not ligand.crosses_construct_boundary)
+                else None
+            )
             classifications.append(
                 ligand_source(
                     ligand.peptide,
                     viral_catalog=viral_catalog,
                     self_reference_match=ligand.self_reference_match,
-                    antigen=construct.native_antigen,
+                    antigen=on_target_antigen,
                 )
             )
     elif construct.sequence:
