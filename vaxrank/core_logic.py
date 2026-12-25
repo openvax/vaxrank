@@ -44,9 +44,10 @@ from .manufacturability_config import ManufacturabilityConfig
 from .progress import progress, redirect_logging_for_progress
 from .epitope_logic import (
     EpitopePredictionRequest,
+    index_epitopes_by_offset,
     predict_epitopes,
     predict_epitopes_batch,
-    slice_epitopes,
+    slice_indexed_epitopes,
 )
 from .mutant_protein_fragment import (
     MutantProteinFragment,
@@ -1262,6 +1263,7 @@ def vaccine_peptides_for_antigen(
         return []
     sequence_length = len(antigen.amino_acids)
     window_length = min(vaccine_peptide_length, sequence_length)
+    indexed_epitopes = index_epitopes_by_offset(epitopes)
     candidates = []
     mfg = manufacturability_config or ManufacturabilityConfig()
     for start in range(sequence_length - window_length + 1):
@@ -1269,7 +1271,7 @@ def vaccine_peptides_for_antigen(
         if not antigen.interval_is_targetable(start, end):
             continue
         candidate_antigen = antigen.sliced(start, end)
-        candidate_epitopes = slice_epitopes(epitopes, start, end)
+        candidate_epitopes = slice_indexed_epitopes(indexed_epitopes, start, end)
         if not candidate_epitopes:
             continue
         candidate = VaccinePeptide(
@@ -1393,12 +1395,21 @@ def vaccine_peptides_from_epitopes(
         if WindowSelection.resolve(vaccine_config.window_selection).enumerate_lengths:
             lengths = range(vaccine_config.min_peptide_length,
                             vaccine_config.max_peptide_length + 1)
+    base_antigen = (
+        (
+            antigen
+            if antigen is not None
+            else VaccineAntigen.from_mutant_protein_fragment(long_protein_fragment)
+        )
+        if vaccine_config.window_selection is not None
+        else None
+    )
+    indexed_epitopes = index_epitopes_by_offset(epitopes)
     windows = (pair for length in lengths for pair in
                long_protein_fragment.sorted_subsequences(subsequence_length=length))
     for offset, candidate_fragment in windows:
-        if vaccine_config.window_selection is not None and not (
-                (antigen or VaccineAntigen.from_mutant_protein_fragment(long_protein_fragment))
-                .interval_is_targetable(offset, offset + len(candidate_fragment))):
+        if base_antigen is not None and not (
+                base_antigen.interval_is_targetable(offset, offset + len(candidate_fragment))):
             continue
         # Isovar can legitimately return a shorter protein when no full
         # context meets its support/coverage requirements. Window generation
@@ -1411,8 +1422,8 @@ def vaccine_peptides_from_epitopes(
                 variant.short_description)
             continue
 
-        subsequence_epitopes = slice_epitopes(
-            epitopes,
+        subsequence_epitopes = slice_indexed_epitopes(
+            indexed_epitopes,
             start_offset=offset,
             end_offset=offset + len(candidate_fragment),
         )

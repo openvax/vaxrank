@@ -13,7 +13,7 @@
 
 import logging
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from serializable import DataclassSerializable
@@ -524,6 +524,14 @@ class MutantProteinFragment(DataclassSerializable):
     # (e.g. split MNV VCF lines phased in RNA or DNA). Defaults to () for
     # compatibility with earlier serialized fragments.
     co_somatic_variants: tuple = ()
+    # Non-serialized caches avoiding repeated varcode.effect_on_transcript
+    # resolution and log storms across sliding peptide windows (#1215).
+    _predicted_effect_cache: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _global_start_pos_cache: dict = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
 
     def __post_init__(self):
         self.rna_support = validate_rna_support(self.rna_support, len(self.amino_acids))
@@ -1039,6 +1047,13 @@ class MutantProteinFragment(DataclassSerializable):
                                           else self.protein_start_offset + subsequence_start_offset),
                     mutant_amino_acid_start_offset=mutant_amino_acid_start_offset,
                     mutant_amino_acid_end_offset=mutant_amino_acid_end_offset)
+                if self.dna_effect_selection is None:
+                    subsequence_mutant_protein_fragment._predicted_effect_cache = (
+                        self._predicted_effect_cache
+                    )
+                    subsequence_mutant_protein_fragment._global_start_pos_cache = (
+                        self._global_start_pos_cache
+                    )
                 yield subsequence_start_offset, subsequence_mutant_protein_fragment
 
     def sorted_subsequences(
@@ -1098,57 +1113,92 @@ class MutantProteinFragment(DataclassSerializable):
                 OUTCOME_SELECTION_MOST_LIKELY,
                 OUTCOME_SELECTION_MULTI_OUTCOME}:
             select_varcode_effect_outcome(None, outcome_selection)
+        transcripts = self.supporting_reference_transcripts or ()
+        # DNA fallback fragments dynamically validate saved dna_effect_selection
+        # against live variant.effects(), so only cache RNA/annotated fragments.
+        cache_key = None
+        if self.dna_effect_selection is None:
+            cache_key = (
+                outcome_selection,
+                id(self.annotated_effect),
+                tuple(id(t) for t in transcripts),
+            )
+            if cache_key in self._predicted_effect_cache:
+                return self._predicted_effect_cache[cache_key]
+
+        result = None
         if self.dna_effect_selection is not None:
             supplied = ([self.annotated_effect] if self.annotated_effect is not None else None)
             for outcomes, effect, _protein, provenance in _dna_protein_candidates(self.variant, supplied):
                 if provenance == self.dna_effect_selection:
                     if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME:
-                        return outcomes
-                    if outcome_selection == OUTCOME_SELECTION_MOST_LIKELY:
-                        return select_varcode_effect_outcome(outcomes, outcome_selection)
-                    return effect
-            # Annotation or candidate provenance changed: do not silently attach
-            # another outcome to the saved protein.
-            return None
-        if self.annotated_effect is not None:
-            return select_varcode_effect_outcome(self.annotated_effect, outcome_selection)
-        if not self.supporting_reference_transcripts:
-            return None
-        # Imported here to keep the module-load cost down and avoid a
-        # circular-ish import (varcode is heavy).
-        from varcode.errors import ReferenceMismatchError
-        effect_pairs = []
-        selection = (
-            OUTCOME_SELECTION_HIGHEST_PRIORITY
-            if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME
-            else outcome_selection)
-        for t in self.supporting_reference_transcripts:
-            try:
-                effect = self.variant.effect_on_transcript(t)
-                selected = select_varcode_effect_outcome(
-                    effect,
-                    outcome_selection=selection)
-                if selected is not None:
-                    effect_pairs.append((effect, selected))
-            except (ReferenceMismatchError, ValueError, KeyError) as e:
-                logger.debug(
-                    "varcode.effect_on_transcript failed for %s on %s: "
-                    "%s — skipping that transcript.",
-                    self.variant, t, e)
-        if not effect_pairs:
-            return None
-        best = top_priority_effect([selected for _, selected in effect_pairs])
-        if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME:
-            # Rank the same concrete effects as the default peptide path,
-            # then return the selected transcript's full outcome set. Passing
-            # a splice set directly to top_priority_effect can collapse it to
-            # its normal-splicing coding alternate and discard report data.
-            return next(original for original, selected in effect_pairs if selected is best)
-        return best
+                        result = outcomes
+                    elif outcome_selection == OUTCOME_SELECTION_MOST_LIKELY:
+                        result = select_varcode_effect_outcome(outcomes, outcome_selection)
+                    else:
+                        result = effect
+                    break
+            # If annotation or candidate provenance changed, keep result=None
+            # rather than silently attaching another outcome.
+        elif self.annotated_effect is not None:
+            result = select_varcode_effect_outcome(self.annotated_effect, outcome_selection)
+        elif self.supporting_reference_transcripts:
+            # Imported here to keep the module-load cost down and avoid a
+            # circular-ish import (varcode is heavy).
+            from varcode.errors import ReferenceMismatchError
+            effect_pairs = []
+            selection = (
+                OUTCOME_SELECTION_HIGHEST_PRIORITY
+                if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME
+                else outcome_selection)
+            for t in self.supporting_reference_transcripts:
+                try:
+                    effect = self.variant.effect_on_transcript(t)
+                    selected = select_varcode_effect_outcome(
+                        effect,
+                        outcome_selection=selection)
+                    if selected is not None:
+                        effect_pairs.append((effect, selected))
+                except (ReferenceMismatchError, ValueError, KeyError) as e:
+                    logger.debug(
+                        "varcode.effect_on_transcript failed for %s on %s: "
+                        "%s — skipping that transcript.",
+                        self.variant, t, e)
+            if effect_pairs:
+                best = top_priority_effect([selected for _, selected in effect_pairs])
+                if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME:
+                    # Rank the same concrete effects as the default peptide path,
+                    # then return the selected transcript's full outcome set. Passing
+                    # a splice set directly to top_priority_effect can collapse it to
+                    # its normal-splicing coding alternate and discard report data.
+                    result = next(original for original, selected in effect_pairs if selected is best)
+                else:
+                    result = best
+        if cache_key is not None:
+            self._predicted_effect_cache[cache_key] = result
+        return result
 
     def global_start_pos(self):
         if self.protein_start_offset is not None:
             return self.protein_start_offset
+        transcripts = self.supporting_reference_transcripts or ()
+        cache_key = None
+        missing_key = None
+        if self.dna_effect_selection is None:
+            missing_key = (
+                id(self.annotated_effect),
+                tuple(id(t) for t in transcripts),
+                None,
+            )
+            if missing_key in self._global_start_pos_cache:
+                return self._global_start_pos_cache[missing_key]
+            cache_key = (
+                id(self.annotated_effect),
+                tuple(id(t) for t in transcripts),
+                self.mutant_amino_acid_start_offset,
+            )
+            if cache_key in self._global_start_pos_cache:
+                return self._global_start_pos_cache[cache_key]
         # position of mutation start relative to the full amino acid sequence
         effect = self.predicted_effect()
         if effect is None:
@@ -1158,19 +1208,29 @@ class MutantProteinFragment(DataclassSerializable):
             # AttributeError from deep inside the expression.
             logger.error(
                 'No predicted effect available for variant %s', self.variant)
+            if missing_key is not None:
+                self._global_start_pos_cache[missing_key] = -1
             return -1
         global_mutation_start_pos = effect.aa_mutation_start_offset
         if global_mutation_start_pos is None:
-            logger.error(
-                'Could not find mutation start pos for variant %s',
-                self.variant)
+            if getattr(self.variant, "sv_type", None) is not None:
+                logger.debug(
+                    'No single amino acid mutation start offset for structural variant %s',
+                    self.variant)
+            else:
+                logger.error(
+                    'Could not find mutation start pos for variant %s',
+                    self.variant)
+            if missing_key is not None:
+                self._global_start_pos_cache[missing_key] = -1
             return -1
 
         # get the global position of the mutant protein fragment: shift left by the amount of
         # the relative mutant start position
-        return (
-            global_mutation_start_pos - self.mutant_amino_acid_start_offset
-        )
+        pos = global_mutation_start_pos - self.mutant_amino_acid_start_offset
+        if cache_key is not None:
+            self._global_start_pos_cache[cache_key] = pos
+        return pos
 
     def _upstream_mismatches_explained_by_cis_edits(
         self, effect, reference, start, offset, upstream
