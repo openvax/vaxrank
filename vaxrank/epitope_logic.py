@@ -107,6 +107,31 @@ def _resolve_host_taxon_id(genome) -> Optional[int]:
         return None
 
 
+def iter_candidate_models(mhc_predictor) -> tuple[Any, ...]:
+    """Flatten ``TopiaryPredictor``, ``mhctools.Panel``, and ``CachedPredictor`` wrappers."""
+    import mhctools
+
+    topiary_predictor = resolve_topiary_predictor(mhc_predictor)
+    panel_cls = getattr(mhctools, "Panel", None)
+    queue = list(getattr(topiary_predictor, "models", ()) or ())
+    leaves: list[Any] = []
+    seen: set[int] = set()
+    while queue:
+        model = queue.pop(0)
+        if model is None or id(model) in seen:
+            continue
+        seen.add(id(model))
+        if isinstance(panel_cls, type) and isinstance(model, panel_cls):
+            for _, step in getattr(model, "steps", ()) or ():
+                queue.append(step)
+            continue
+        fallback = getattr(model, "fallback", None)
+        if fallback is not None:
+            queue.append(fallback)
+        leaves.append(model)
+    return tuple(leaves)
+
+
 def validate_candidate_models(
     mhc_predictor,
     *,
@@ -115,11 +140,22 @@ def validate_candidate_models(
     """Fail early when a candidate predictor is incompatible with epitope scanning or host.
 
     Rejects whole-construct PK/half-life/CPP models passed to epitope window
-    scanning and prevents host-specific foreignness models (e.g. human-only
-    WEIRDO ``human-self-complement-v1``) from scoring non-human hosts.
+    scanning, enforces host-species compatibility for human-only foreignness
+    (WEIRDO) and species-specific TAPSMM predictors (``openvax/topiary#835``),
+    and delegates composite/processing species checks to
+    :func:`topiary.class1_processing.check_predictor_species`.
     """
+    import mhctools
+    import mhcgnomes
+    from orfdata.reference import species_name_for_taxon, species_taxon
+    from topiary.class1_processing import check_predictor_species
+
     topiary_predictor = resolve_topiary_predictor(mhc_predictor)
-    for model in getattr(topiary_predictor, "models", ()) or ():
+    models = tuple(getattr(topiary_predictor, "models", ()) or ())
+    leaf_models = iter_candidate_models(topiary_predictor)
+
+    collected_alleles: list[str] = []
+    for model in leaf_models:
         kinds = _model_supported_kinds(model)
         if kinds and kinds <= WHOLE_CONSTRUCT_PREDICTION_KINDS:
             raise IncompatibleCandidateModelError(
@@ -139,6 +175,61 @@ def validate_candidate_models(
                 f"{type(model).__name__} uses reference host taxon {model_host} "
                 f"and cannot be applied to host taxon {host_taxon_id}."
             )
+        model_alleles = getattr(model, "alleles", None)
+        if model_alleles:
+            collected_alleles.extend(str(a) for a in model_alleles if a)
+
+    host_species_name = (
+        species_name_for_taxon(int(host_taxon_id))
+        if host_taxon_id is not None
+        else None
+    )
+    if models:
+        try:
+            check_predictor_species(
+                models,
+                alleles=collected_alleles,
+                species=host_species_name,
+            )
+        except ValueError as error:
+            raise IncompatibleCandidateModelError(str(error)) from error
+
+    # Temporary guard for mhctools>=4.43.0 TAPSMM until openvax/topiary#835
+    # validates TAPSMM inside topiary.class1_processing.check_predictor_species.
+    tap_smm_cls = getattr(mhctools, "TAPSMM", None)
+    if isinstance(tap_smm_cls, type):
+        for model in leaf_models:
+            if not isinstance(model, tap_smm_cls):
+                continue
+            model_species = getattr(model, "species", None)
+            if not model_species:
+                continue
+            model_taxon = species_taxon(str(model_species))
+            if (
+                model_taxon is not None
+                and host_taxon_id is not None
+                and int(model_taxon) != int(host_taxon_id)
+            ):
+                raise IncompatibleCandidateModelError(
+                    f"{type(model).__name__} models {model_species} TAP transport "
+                    f"(taxon {model_taxon}) and cannot be applied to host taxon {host_taxon_id}."
+                )
+            expected_species = mhcgnomes.Species.get(str(model_species))
+            if expected_species is not None:
+                for raw_allele in collected_alleles:
+                    parsed = mhcgnomes.parse(
+                        raw_allele,
+                        infer_class2_pairing=False,
+                        raise_on_error=False,
+                    )
+                    allele_species = getattr(parsed, "species", None)
+                    if allele_species is not None and not expected_species.compatible_with(
+                        allele_species
+                    ):
+                        raise IncompatibleCandidateModelError(
+                            f"{type(model).__name__} models {model_species} TAP transport "
+                            f"and is incompatible with {allele_species.latin_name} allele {raw_allele!r}."
+                        )
 
 
 def predict_candidate_sequences(
