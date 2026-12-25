@@ -22,9 +22,9 @@ mhcgnomes>=3.104.1,<4.0.0
 # Class1Processing, Class1Presentation, DeepTAP, ERAMER, TAPSMM (human/mouse),
 # MHCflurry_Processing, and verified Pepsickle cleavage batches.
 mhctools>=4.43.0,<5
-# RNA-conditioned class I processing/presentation composites, species guards,
-# single-pass RNA/DNA effects export, and windowed fusion fragments.
-topiary>=6.36.0,<7.0.0
+# RNA-conditioned class I processing/presentation composites, TAPSMM/processing species
+# guards (#835), single-pass RNA/DNA effects export, and windowed fusion fragments.
+topiary>=6.37.0,<7.0.0
 # 1.67.18+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.18,<2.0.0
 # Competing starts and stable comparisons of identical TITER windows.
