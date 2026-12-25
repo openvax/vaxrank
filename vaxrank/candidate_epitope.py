@@ -549,7 +549,10 @@ class Peptide(DataclassSerializable):
             for records in by_version.values()
             for p in records)
         return tuple(sorted(flat, key=lambda p: (
-            p.kind, p.predictor_name, p.predictor_version, p.allele,
+            stated_or_blank(p.kind),
+            stated_or_blank(p.predictor_name),
+            stated_or_blank(p.predictor_version),
+            stated_or_blank(p.allele),
             _nan_safe(p.score), _nan_safe(p.value),
             _nan_safe(p.percentile_rank))))
 

@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 JINJA_ENVIRONMENT = jinja2.Environment(
     loader=jinja2.FileSystemLoader(os.path.dirname(__file__)),
     extensions=[],
-    autoescape=False,
+    autoescape=jinja2.select_autoescape(("html", "xml")),
     trim_blocks=True,
     lstrip_blocks=True,
 )
@@ -958,16 +958,25 @@ class TemplateDataCreator(object):
                 presentation = sibling_presentation
             epitope_data['Presentation score'] = (
                 '%.3f' % presentation.score
-                if presentation is not None else '—')
+                if (
+                    presentation is not None
+                    and presentation.score is not None
+                    and math.isfinite(presentation.score)
+                ) else '—')
             epitope_data['Presentation %ile'] = (
                 '%.3f' % presentation.percentile_rank
                 if (
                     presentation is not None
                     and presentation.percentile_rank is not None
+                    and math.isfinite(presentation.percentile_rank)
                 ) else '—')
             epitope_data['Integrated processing score'] = (
                 '%.3f' % antigen_processing.score
-                if antigen_processing is not None else '—')
+                if (
+                    antigen_processing is not None
+                    and antigen_processing.score is not None
+                    and math.isfinite(antigen_processing.score)
+                ) else '—')
         if include_stability:
             epitope_data['Stability'] = format_supplementary_prediction_summary(
                 epitope, 'pMHC_stability', row_allele)

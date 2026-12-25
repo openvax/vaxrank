@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from numbers import Real
 from pathlib import Path
@@ -295,6 +296,205 @@ def assign_candidate_ids(
     return entries
 
 
+def _status_by_allele_from_audit(mhc_allele_status: Any) -> dict[str, dict[str, Any]]:
+    status_by_allele: dict[str, dict[str, Any]] = {}
+    if isinstance(mhc_allele_status, dict):
+        for row in mhc_allele_status.get("alleles") or ():
+            if isinstance(row, dict) and row.get("allele"):
+                status_by_allele[normalize_mhc_allele_name(row["allele"])] = row
+    return status_by_allele
+
+
+def _is_class2_allele(allele: str) -> bool:
+    try:
+        import mhcgnomes
+
+        parsed = mhcgnomes.parse(
+            allele,
+            infer_class2_pairing=False,
+            raise_on_error=False,
+        )
+        return bool(getattr(parsed, "is_class2", False))
+    except Exception:
+        return False
+
+
+def prediction_is_restricting_binder(pred: Any) -> bool:
+    """Return True when a per-allele MHC prediction represents a restricting binder.
+
+    Supports rank-based binders (Class I <= 2%, Class II <= 10%, or <= 5% when
+    neither score nor affinity is present), scored weak binders (``score > 0.1``),
+    and IC50-only affinity predictions (``0 <= ic50 <= 5000`` nM), while still
+    excluding clear non-binders (e.g., 40,000 nM / 65%ile / score 0.002).
+    """
+    allele = getattr(pred, "allele", None)
+    if not allele:
+        return False
+    kind = str(getattr(pred, "kind", "") or "")
+    if kind not in ("pMHC_affinity", "pMHC_presentation", "pMHC_stability", ""):
+        return False
+    pr = _finite_or_none(getattr(pred, "percentile_rank", None))
+    score = _finite_or_none(getattr(pred, "score", None))
+    ic50: float | None = None
+    if kind == "pMHC_affinity":
+        ic50 = _finite_or_none(getattr(pred, "value", None))
+        if ic50 is None:
+            ic50 = _finite_or_none(getattr(pred, "affinity", None))
+    if pr is not None:
+        if _is_class2_allele(str(allele)):
+            if pr <= 10.0:
+                return True
+        elif pr <= 2.0:
+            return True
+        elif score is None and ic50 is None and pr <= 5.0:
+            return True
+    if score is not None and score > 0.1:
+        return True
+    if ic50 is not None and 0.0 <= ic50 <= 5000.0:
+        return True
+    return False
+
+
+def window_mhc_allele_binding_summary(
+    vp: Any,
+    status_by_allele: dict[str, dict[str, Any]],
+) -> tuple[set[str], bool]:
+    """Summarize restricting alleles and whether all restricting alleles are lost/silenced."""
+    binding_alleles_set: set[str] = set()
+    raw_positive_alleles: set[str] = set()
+    retained_positive_alleles: set[str] = set()
+    for ep in vp.target_epitopes:
+        for allele, sc in (ep.per_allele_scores or {}).items():
+            norm_a = normalize_mhc_allele_name(allele)
+            binding_alleles_set.add(norm_a)
+            sc_val = _finite_or_none(sc)
+            if sc_val is not None and sc_val > 0.0:
+                if status_by_allele.get(norm_a, {}).get("masked", False):
+                    raw_positive_alleles.add(norm_a)
+                else:
+                    retained_positive_alleles.add(norm_a)
+        for pred in ep.predictions_flat():
+            if pred.allele:
+                norm_a = normalize_mhc_allele_name(pred.allele)
+                binding_alleles_set.add(norm_a)
+                if prediction_is_restricting_binder(pred):
+                    raw_positive_alleles.add(norm_a)
+
+    if retained_positive_alleles:
+        all_lost = False
+    elif raw_positive_alleles:
+        all_lost = all(
+            status_by_allele.get(a, {}).get("masked", False)
+            for a in raw_positive_alleles
+        )
+    elif binding_alleles_set:
+        all_lost = all(
+            status_by_allele.get(a, {}).get("masked", False)
+            for a in binding_alleles_set
+        )
+    else:
+        all_lost = False
+    return binding_alleles_set, all_lost
+
+
+def _hard_gates_from_signals(
+    *,
+    only_exact_self: bool,
+    normal_alt_vaf: float | None,
+    all_mhc_lost_or_silenced: bool,
+    retained_score: float | None,
+    policy: TumorBoardPolicy,
+) -> list[dict[str, str]]:
+    hard_gates: list[dict[str, str]] = []
+    if policy.forbid_override_exact_unsafe_self and only_exact_self:
+        hard_gates.append({
+            "gate": "exact_unsafe_self_only",
+            "detail": "Candidate has exact self-proteome epitopes and zero targetable epitopes.",
+            "evidence_key": "safety_and_autoimmunity.only_exact_self_epitopes",
+        })
+    if normal_alt_vaf is not None and normal_alt_vaf > policy.max_normal_alt_vaf:
+        hard_gates.append({
+            "gate": "normal_alt_leakage",
+            "detail": (
+                f"Normal alt VAF {normal_alt_vaf:.4f} exceeds policy maximum "
+                f"{policy.max_normal_alt_vaf:.4f}."
+            ),
+            "evidence_key": "genomic_telemetry.normal_alt_vaf",
+        })
+    if policy.forbid_override_all_mhc_lost and all_mhc_lost_or_silenced:
+        hard_gates.append({
+            "gate": "all_restricting_mhc_lost_or_silenced",
+            "detail": "All binding MHC alleles for this candidate are confirmed lost or silenced.",
+            "evidence_key": "tumor_evolution_and_mhc.all_restricting_mhc_lost_or_silenced",
+        })
+    if policy.min_retained_mhc_score > 0.0 and (
+        retained_score is None or retained_score < policy.min_retained_mhc_score
+    ):
+        score_desc = (
+            "non-finite/missing"
+            if retained_score is None
+            else f"{retained_score:.3f}"
+        )
+        hard_gates.append({
+            "gate": "below_min_retained_mhc_score",
+            "detail": (
+                f"Retained MHC epitope score ({score_desc}) < "
+                f"policy minimum {policy.min_retained_mhc_score:.3f}."
+            ),
+            "evidence_key": "immunogenicity_and_geometry.target_epitope_count",
+        })
+    return hard_gates
+
+
+def evaluate_window_hard_gates(
+    vp: Any,
+    *,
+    status_by_allele: dict[str, dict[str, Any]],
+    policy: TumorBoardPolicy,
+    normal_alt_vaf: float | None = None,
+) -> list[dict[str, str]]:
+    """Evaluate all deterministic hard safety gates on a single ``VaccinePeptide`` window."""
+    only_exact_self = bool(len(vp.self_epitopes) > 0 and len(vp.target_epitopes) == 0)
+    _, all_mhc_lost = window_mhc_allele_binding_summary(vp, status_by_allele)
+    retained_score = _finite_or_none(vp.target_epitope_score)
+    return _hard_gates_from_signals(
+        only_exact_self=only_exact_self,
+        normal_alt_vaf=normal_alt_vaf,
+        all_mhc_lost_or_silenced=all_mhc_lost,
+        retained_score=retained_score,
+        policy=policy,
+    )
+
+
+def evaluate_candidate_hard_gates(
+    cand: dict[str, Any],
+    policy: TumorBoardPolicy,
+) -> list[dict[str, str]]:
+    """Re-evaluate deterministic hard safety gates from a dossier candidate under ``policy``."""
+    safety = cand.get("safety_and_autoimmunity") or {}
+    genomic = cand.get("genomic_telemetry") or {}
+    mhc = cand.get("tumor_evolution_and_mhc") or {}
+    return _hard_gates_from_signals(
+        only_exact_self=bool(safety.get("only_exact_self_epitopes", False)),
+        normal_alt_vaf=_finite_or_none(genomic.get("normal_alt_vaf")),
+        all_mhc_lost_or_silenced=bool(mhc.get("all_restricting_mhc_lost_or_silenced", False)),
+        retained_score=_finite_or_none(cand.get("target_epitope_score")),
+        policy=policy,
+    )
+
+
+def _merge_hard_gates(*gate_lists: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for gates in gate_lists:
+        for gate in gates or ():
+            name = str(gate.get("gate", ""))
+            if name and name not in seen:
+                seen.add(name)
+                merged.append(gate)
+    return merged
+
+
 def build_tumor_board_dossier(
     ranked_variants_with_vaccine_peptides,
     *,
@@ -317,11 +517,7 @@ def build_tumor_board_dossier(
     dna_vaf_by_variant = dna_vaf_by_variant or {}
     products = products or {}
 
-    status_by_allele: dict[str, dict[str, Any]] = {}
-    if isinstance(mhc_allele_status, dict):
-        for row in mhc_allele_status.get("alleles") or ():
-            if isinstance(row, dict) and row.get("allele"):
-                status_by_allele[normalize_mhc_allele_name(row["allele"])] = row
+    status_by_allele = _status_by_allele_from_audit(mhc_allele_status)
     apm_disrupted = (
         list((mhc_allele_status or {}).get("apm", {}).get("disrupted_genes", ()))
         if isinstance((mhc_allele_status or {}).get("apm"), dict)
@@ -432,28 +628,9 @@ def build_tumor_board_dossier(
         }
 
         # Layer 3: Tumor evolution & MHC presentation competence
-        binding_alleles_set: set[str] = set()
-        raw_positive_alleles: set[str] = set()
-        retained_positive_alleles: set[str] = set()
-        for ep in vp.target_epitopes:
-            for allele, sc in (ep.per_allele_scores or {}).items():
-                norm_a = normalize_mhc_allele_name(allele)
-                binding_alleles_set.add(norm_a)
-                if sc and float(sc) > 0:
-                    retained_positive_alleles.add(norm_a)
-            for pred in ep.predictions_flat():
-                if pred.allele:
-                    norm_a = normalize_mhc_allele_name(pred.allele)
-                    binding_alleles_set.add(norm_a)
-                    if (
-                        (pred.percentile_rank is not None and pred.percentile_rank <= 2.0)
-                        or (
-                            pred.percentile_rank is None
-                            and pred.score is not None
-                            and pred.score > 0.1
-                        )
-                    ):
-                        raw_positive_alleles.add(norm_a)
+        binding_alleles_set, all_mhc_lost_or_silenced = window_mhc_allele_binding_summary(
+            vp, status_by_allele
+        )
 
         allele_statuses_here = {
             a: {
@@ -468,14 +645,6 @@ def build_tumor_board_dossier(
             for a in sorted(binding_alleles_set)
             if a in status_by_allele
         }
-        all_mhc_lost_or_silenced = bool(
-            raw_positive_alleles
-            and not retained_positive_alleles
-            and all(
-                status_by_allele.get(a, {}).get("masked", False)
-                for a in raw_positive_alleles
-            )
-        )
         tumor_evolution_and_mhc = {
             "source_species": getattr(antigen, "species", None),
             "mhc_alleles_binding": sorted(binding_alleles_set),
@@ -642,38 +811,28 @@ def build_tumor_board_dossier(
         }
 
         # Deterministic hard safety/technical gates
-        hard_gates: list[dict[str, str]] = []
-        if pol.forbid_override_exact_unsafe_self and safety_and_autoimmunity["only_exact_self_epitopes"]:
-            hard_gates.append({
-                "gate": "exact_unsafe_self_only",
-                "detail": "Candidate has exact self-proteome epitopes and zero targetable epitopes.",
-                "evidence_key": "safety_and_autoimmunity.only_exact_self_epitopes",
-            })
-        if normal_alt_vaf is not None and normal_alt_vaf > pol.max_normal_alt_vaf:
-            hard_gates.append({
-                "gate": "normal_alt_leakage",
-                "detail": (
-                    f"Normal alt VAF {normal_alt_vaf:.4f} exceeds policy maximum "
-                    f"{pol.max_normal_alt_vaf:.4f}."
-                ),
-                "evidence_key": "genomic_telemetry.normal_alt_vaf",
-            })
-        if pol.forbid_override_all_mhc_lost and all_mhc_lost_or_silenced:
-            hard_gates.append({
-                "gate": "all_restricting_mhc_lost_or_silenced",
-                "detail": "All binding MHC alleles for this candidate are confirmed lost or silenced.",
-                "evidence_key": "tumor_evolution_and_mhc.all_restricting_mhc_lost_or_silenced",
-            })
-        retained_score = vp.target_epitope_score if vp.target_epitope_score is not None else 0.0
-        if pol.min_retained_mhc_score > 0.0 and retained_score < pol.min_retained_mhc_score:
-            hard_gates.append({
-                "gate": "below_min_retained_mhc_score",
-                "detail": (
-                    f"Retained MHC epitope score {retained_score:.3f} < "
-                    f"policy minimum {pol.min_retained_mhc_score:.3f}."
-                ),
-                "evidence_key": "immunogenicity_and_geometry.target_epitope_count",
-            })
+        retained_score = _finite_or_none(vp.target_epitope_score)
+        hard_gates = _hard_gates_from_signals(
+            only_exact_self=bool(safety_and_autoimmunity["only_exact_self_epitopes"]),
+            normal_alt_vaf=normal_alt_vaf,
+            all_mhc_lost_or_silenced=all_mhc_lost_or_silenced,
+            retained_score=retained_score,
+            policy=pol,
+        )
+        secondary_window_hard_gates = []
+        for win_idx, sec_vp in enumerate(vaccine_peptides[1:], start=1):
+            sec_gates = evaluate_window_hard_gates(
+                sec_vp,
+                status_by_allele=status_by_allele,
+                policy=pol,
+                normal_alt_vaf=normal_alt_vaf,
+            )
+            if sec_gates:
+                secondary_window_hard_gates.append({
+                    "window_index": win_idx,
+                    "amino_acids": sec_vp.amino_acids,
+                    "hard_gate_failures": sec_gates,
+                })
 
         # Nuanced soft review flags (trade-offs for human ITB or AI review)
         review_flags: list[dict[str, str]] = []
@@ -762,7 +921,7 @@ def build_tumor_board_dossier(
         else:
             default_rec = "Accept"
 
-        candidates.append({
+        cand_record: dict[str, Any] = {
             "candidate_id": candidate_id,
             "rank": rank_idx,
             "gene_name": gene_name,
@@ -781,7 +940,10 @@ def build_tumor_board_dossier(
             "review_flags": review_flags,
             "evidence_keys": _flatten_evidence_keys(layers),
             **layers,
-        })
+        }
+        if secondary_window_hard_gates:
+            cand_record["secondary_window_hard_gate_failures"] = secondary_window_hard_gates
+        candidates.append(cand_record)
 
     # Compute dossier_sha256 over the candidate evidence preimage excluding
     # post-assembly product/pool annotations so pre-assembly validation and
@@ -832,6 +994,16 @@ def write_tumor_board_dossier(dossier: dict[str, Any], path: str | Path) -> str:
     return str(p)
 
 
+def _require_optional_str(value: Any, field_name: str, source_label: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TumorBoardValidationError(
+            f"Expected string for {field_name!r} in {source_label}; got {type(value).__name__}"
+        )
+    return value
+
+
 def overrides_from_dict(
     data: dict[str, Any],
     *,
@@ -843,24 +1015,68 @@ def overrides_from_dict(
     raw_decisions = data.get("decisions")
     if not isinstance(raw_decisions, list):
         raise TumorBoardValidationError(f"'decisions' must be a list in {source_label}")
-    decisions = tuple(
-        TumorBoardDecision(
-            candidate_id=item.get("candidate_id", ""),
-            decision=item.get("decision", ""),
-            rationale=item.get("rationale", ""),
-            confidence=item.get("confidence"),
-            cited_evidence_keys=tuple(item.get("cited_evidence_keys") or ()),
+    parsed_decisions: list[TumorBoardDecision] = []
+    for idx, item in enumerate(raw_decisions, start=1):
+        if not isinstance(item, dict):
+            raise TumorBoardValidationError(
+                f"Decision #{idx} in {source_label} must be a JSON object; got {type(item).__name__}"
+            )
+        raw_keys = item.get("cited_evidence_keys")
+        if raw_keys is None:
+            cited_keys: tuple[str, ...] = ()
+        elif isinstance(raw_keys, (list, tuple)):
+            bad_items = [k for k in raw_keys if not isinstance(k, str)]
+            if bad_items:
+                raise TumorBoardValidationError(
+                    f"Decision #{idx} 'cited_evidence_keys' in {source_label} must contain only strings"
+                )
+            cited_keys = tuple(raw_keys)
+        else:
+            raise TumorBoardValidationError(
+                f"Decision #{idx} 'cited_evidence_keys' in {source_label} must be a list of strings; "
+                f"got {type(raw_keys).__name__}"
+            )
+        parsed_decisions.append(
+            TumorBoardDecision(
+                candidate_id=_require_optional_str(
+                    item.get("candidate_id"), "candidate_id", source_label
+                ),
+                decision=_require_optional_str(
+                    item.get("decision"), "decision", source_label
+                ),
+                rationale=_require_optional_str(
+                    item.get("rationale"), "rationale", source_label
+                ),
+                confidence=item.get("confidence"),
+                cited_evidence_keys=cited_keys,
+            )
         )
-        for item in raw_decisions
-    )
+    schema = data.get("schema", OVERRIDES_SCHEMA)
+    if not isinstance(schema, str):
+        raise TumorBoardValidationError(
+            f"Expected string for 'schema' in {source_label}; got {type(schema).__name__}"
+        )
+    reviewer_kind = data.get("reviewer_kind", "human")
+    if reviewer_kind is None:
+        reviewer_kind = "human"
+    elif not isinstance(reviewer_kind, str):
+        raise TumorBoardValidationError(
+            f"Expected string for 'reviewer_kind' in {source_label}; got {type(reviewer_kind).__name__}"
+        )
     return TumorBoardOverrides(
-        schema=data.get("schema", OVERRIDES_SCHEMA),
-        dossier_sha256=data.get("dossier_sha256", ""),
-        reviewer_id=data.get("reviewer_id", ""),
-        reviewer_kind=data.get("reviewer_kind", "human"),
-        policy_sha256=data.get("policy_sha256", ""),
-        notes=data.get("notes", ""),
-        decisions=decisions,
+        schema=schema,
+        dossier_sha256=_require_optional_str(
+            data.get("dossier_sha256"), "dossier_sha256", source_label
+        ),
+        reviewer_id=_require_optional_str(
+            data.get("reviewer_id"), "reviewer_id", source_label
+        ),
+        reviewer_kind=reviewer_kind,
+        policy_sha256=_require_optional_str(
+            data.get("policy_sha256"), "policy_sha256", source_label
+        ),
+        notes=_require_optional_str(data.get("notes"), "notes", source_label),
+        decisions=tuple(parsed_decisions),
     )
 
 
@@ -957,6 +1173,29 @@ def validate_and_apply_overrides(
                 f"({cand['rank']!r}) and ranked list ({entry.rank!r})."
             )
 
+    status_by_allele = _status_by_allele_from_audit(dossier.get("mhc_allele_status"))
+    effective_hard_gates_by_id: dict[str, list[dict[str, str]]] = {}
+    for entry in assigned_entries:
+        cand = by_id[entry.candidate_id]
+        cand_vaf = _finite_or_none((cand.get("genomic_telemetry") or {}).get("normal_alt_vaf"))
+        policy_gates = evaluate_candidate_hard_gates(cand, pol)
+        live_primary_gates = evaluate_window_hard_gates(
+            entry.vaccine_peptides[0],
+            status_by_allele=status_by_allele,
+            policy=pol,
+            normal_alt_vaf=cand_vaf,
+        )
+        recorded_gates = (
+            list(cand.get("hard_gate_failures") or ())
+            if policy is None
+            else []
+        )
+        effective_hard_gates_by_id[entry.candidate_id] = _merge_hard_gates(
+            policy_gates,
+            live_primary_gates,
+            recorded_gates,
+        )
+
     decisions_by_id: dict[str, TumorBoardDecision] = {}
 
     for dec in overrides.decisions:
@@ -972,7 +1211,7 @@ def validate_and_apply_overrides(
             )
 
         # Hard safety gates cannot be bypassed by Accept OR Review
-        hard_gates = cand.get("hard_gate_failures") or []
+        hard_gates = effective_hard_gates_by_id.get(dec.candidate_id) or []
         if hard_gates and dec.decision != "Reject":
             gate_names = ", ".join(g["gate"] for g in hard_gates)
             raise TumorBoardValidationError(
@@ -1006,12 +1245,13 @@ def validate_and_apply_overrides(
     auto_rejected_hard_gate_ids: list[str] = []
     accepted_ids: list[str] = []
     review_ids: list[str] = []
+    filtered_secondary_windows: list[dict[str, Any]] = []
 
     for entry in assigned_entries:
         cid = entry.candidate_id
         dec = decisions_by_id.get(cid)
         cand_entry = by_id[cid]
-        cand_hard_gates = cand_entry.get("hard_gate_failures") or []
+        cand_hard_gates = effective_hard_gates_by_id.get(cid) or []
         if dec is not None and dec.decision == "Reject":
             rejected_ids.append(cid)
             continue
@@ -1024,7 +1264,25 @@ def validate_and_apply_overrides(
             accepted_ids.append(cid)
         elif dec is not None and dec.decision == "Review":
             review_ids.append(cid)
-        filtered_ranked.append((entry.source, list(entry.vaccine_peptides)))
+        cand_vaf = _finite_or_none((cand_entry.get("genomic_telemetry") or {}).get("normal_alt_vaf"))
+        surviving_windows = [entry.vaccine_peptides[0]]
+        for win_idx, sec_vp in enumerate(entry.vaccine_peptides[1:], start=1):
+            sec_gates = evaluate_window_hard_gates(
+                sec_vp,
+                status_by_allele=status_by_allele,
+                policy=pol,
+                normal_alt_vaf=cand_vaf,
+            )
+            if sec_gates:
+                filtered_secondary_windows.append({
+                    "candidate_id": cid,
+                    "window_index": win_idx,
+                    "amino_acids": sec_vp.amino_acids,
+                    "hard_gate_failures": sec_gates,
+                })
+            else:
+                surviving_windows.append(sec_vp)
+        filtered_ranked.append((entry.source, surviving_windows))
 
     audit = {
         "schema": "vaxrank.tumor_board_override_audit.v1",
@@ -1038,6 +1296,7 @@ def validate_and_apply_overrides(
         "review_ids": review_ids,
         "rejected_ids": rejected_ids,
         "auto_rejected_hard_gate_ids": auto_rejected_hard_gate_ids,
+        "filtered_secondary_windows": filtered_secondary_windows,
         "decisions": [d.to_dict() for d in overrides.decisions],
     }
     return filtered_ranked, audit
