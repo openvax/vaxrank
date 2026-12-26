@@ -235,6 +235,10 @@ class NativeReferences:
         def native(value):
             if value is None:
                 return None
+            # Native CandidateEpitope dicts store predictions/provenance directly
+            # without pyensembl.Genome wrappers (#1331).
+            if isinstance(value, dict):
+                return value
             # Only pyensembl Genome / EnsemblRelease dicts are transformed by
             # _walk. Skipping JSON parse+walk+dump for payloads without them
             # avoids hundreds of thousands of no-op round-trips on large runs.

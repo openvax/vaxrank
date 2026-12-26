@@ -28,7 +28,13 @@ from .epitope_config import EpitopeConfig
 from .epitope_dsl import epitopes_to_topiary_df
 from .input_scope import InputProvenance
 from .native_references import SHARED_RECORD_FIELD, is_shared_record_ref
-from .native_serialization import WindowAuditArchive, _json_loads, from_native_json, to_native_json
+from .native_serialization import (
+    EpitopeFieldArchive,
+    WindowAuditArchive,
+    _json_loads,
+    from_native_json,
+    to_native_json,
+)
 from .text_io import DATASET_METADATA, is_tsv_path, native_table_separator
 from .vaccine_antigen import VaccineAntigen
 
@@ -666,9 +672,16 @@ class EpitopeDataset:
             }
             for report in deepcopy(self.construction_reports)
         ]
+        epitope_fields = EpitopeFieldArchive()
+        encoded_epitopes = [
+            archive.encode_tree(epitope_fields.encode_epitope(e))
+            if e.input_evidence
+            else epitope_fields.encode_epitope(e)
+            for e in self.epitopes
+        ]
         metadata = {
             "schema": DATASET_SCHEMA,
-            "epitopes": [archive.encode_json(to_native_json(e)) for e in self.epitopes],
+            "epitopes": encoded_epitopes,
             "provenance": [to_native_json(p) for p in self.provenance],
             "config": msgspec.to_builtins(self.config) if self.config is not None else None,
             "antigens": inline_antigens,
@@ -679,6 +692,7 @@ class EpitopeDataset:
             "direct_sources": self.direct_sources,
             "policy_evidence": encode_evaluations(self.policy_evaluations),
         }
+        epitope_fields.write_to_payload(metadata)
         if shared_antigens:
             metadata["shared_antigens"] = shared_antigens
         if shared_fragments:
@@ -723,13 +737,20 @@ class EpitopeDataset:
             raise ValueError("Expected a native Vaxrank epitope dataset")
         _verify_shared_tables(payload)
         windows = WindowAuditArchive(payload=payload)
+        epitope_fields = EpitopeFieldArchive(payload=payload)
         payload["selection"] = transform_selection(payload["selection"], windows.transform_json)
         from .native_references import NativeReferences
         references = NativeReferences(path)
         payload = references.transform(payload, decode=True)
         archive = RNASupportArchive.from_payload(payload)
+        has_rna_archive = bool(archive.measurements or archive.unions or archive.profiles)
         epitopes = tuple(
             from_native_json(archive.decode_json(e), CandidateEpitope)
+            if isinstance(e, str)
+            else epitope_fields.decode_epitope(
+                archive.decode_tree(e) if has_rna_archive else e,
+                CandidateEpitope,
+            )
             for e in payload["epitopes"]
         )
         for epitope in epitopes:

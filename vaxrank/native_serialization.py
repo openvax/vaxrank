@@ -19,6 +19,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from functools import lru_cache
+from typing import Any
 
 from serializable.helpers import to_serializable_repr
 
@@ -638,32 +639,53 @@ def _migrate_state(class_object, state):
 
 
 _PREDICTION_CLASS_META = {"__module__": "mhctools.pred", "__name__": "Prediction"}
+_ALLELE_ATTR_CLASS_META = {"__module__": "vaxrank.allele_evidence", "__name__": "AlleleAttribution"}
 _TUPLE_CLASS_META = {"__module__": "builtins", "__name__": "tuple"}
 _SET_CLASS_META = {"__module__": "builtins", "__name__": "set"}
 _FROZENSET_CLASS_META = {"__module__": "builtins", "__name__": "frozenset"}
 _MEASUREMENT_CONTEXT_CACHE: dict = {}
 _MEASUREMENT_CONTEXT_CACHE_LOCK = threading.Lock()
+_NO_DEFAULT = object()
+
+
+def _field_default_value(field_obj):
+    if field_obj.default is not dataclasses.MISSING:
+        return field_obj.default
+    if field_obj.default_factory is not dataclasses.MISSING:
+        try:
+            default_val = field_obj.default_factory()
+        except Exception:
+            return _NO_DEFAULT
+        if isinstance(default_val, (dict, list, tuple, set, frozenset)) and len(default_val) == 0:
+            return default_val
+    return _NO_DEFAULT
+
+
+def _is_dataclass_default(val, default) -> bool:
+    return default is not _NO_DEFAULT and type(val) is type(default) and val == default
 
 
 @lru_cache(maxsize=1)
 def _prediction_serialization_schema():
     from mhctools.pred import Prediction
 
-    field_names = tuple(f.name for f in dataclasses.fields(Prediction))
-    return Prediction, field_names
+    field_specs = tuple((f.name, _field_default_value(f)) for f in dataclasses.fields(Prediction))
+    return Prediction, field_specs
 
 
-@lru_cache(maxsize=8)
-def _dataclass_field_names(cls):
-    return tuple(f.name for f in dataclasses.fields(cls))
+@lru_cache(maxsize=16)
+def _dataclass_field_specs(cls):
+    return tuple((f.name, _field_default_value(f)) for f in dataclasses.fields(cls))
 
 
 def _serialize_prediction_fast(prediction, registry, graph_registry):
-    """Serialize an mhctools.Prediction without dataclasses.asdict deepcopy overhead (mhctools#742)."""
-    _, field_names = _prediction_serialization_schema()
+    """Serialize an mhctools.Prediction concisely without dataclasses.asdict overhead (mhctools#742, #1331)."""
+    _, field_specs = _prediction_serialization_schema()
     result = {}
-    for name in field_names:
+    for name, default in field_specs:
         val = getattr(prediction, name)
+        if _is_dataclass_default(val, default):
+            continue
         if val is None or type(val) in (str, int, float, bool):
             result[name] = val
         elif name == "measurement_context" and dataclasses.is_dataclass(val):
@@ -673,9 +695,18 @@ def _serialize_prediction_fast(prediction, registry, graph_registry):
             if cached is not None:
                 result[name] = cached
             else:
-                mc_fields = _dataclass_field_names(mc_cls)
-                mc_dict = {k: getattr(val, k) for k in mc_fields}
-                if all(v is None or type(v) in (str, int, float, bool) for v in mc_dict.values()):
+                mc_specs = _dataclass_field_specs(mc_cls)
+                mc_dict = {}
+                all_primitive = True
+                for k, mc_default in mc_specs:
+                    v = getattr(val, k)
+                    if _is_dataclass_default(v, mc_default):
+                        continue
+                    if not (v is None or type(v) in (str, int, float, bool)):
+                        all_primitive = False
+                        break
+                    mc_dict[k] = v
+                if all_primitive:
                     with _MEASUREMENT_CONTEXT_CACHE_LOCK:
                         if len(_MEASUREMENT_CONTEXT_CACHE) < 1024:
                             _MEASUREMENT_CONTEXT_CACHE[val] = mc_dict
@@ -734,12 +765,15 @@ def _serialize_native_value(value, registry, graph_registry):
     if class_key in registry and class_key in {
         ("vaxrank.candidate_epitope", "CandidateEpitope"),
         ("vaxrank.candidate_epitope", "Peptide"),
+        ("vaxrank.allele_evidence", "AlleleAttribution"),
     }:
+        field_defaults = dict(_dataclass_field_specs(val_type))
         state = value.to_dict()
-        serialized = {
-            k: _serialize_native_value(v, registry, graph_registry)
-            for k, v in state.items()
-        }
+        serialized = {}
+        for k, v in state.items():
+            if _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
+                continue
+            serialized[k] = _serialize_native_value(v, registry, graph_registry)
         serialized[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
         return serialized
     repr_obj = to_serializable_repr(value)
@@ -778,9 +812,8 @@ def to_native_json(value):
     return json.dumps(to_native_repr(value), allow_nan=False)
 
 
-def from_native_json(payload, expected_type):
-    """Decode one allowlisted native object and enforce its root type."""
-    node = _json_loads(payload)
+def from_native_repr(node, expected_type):
+    """Decode one already-parsed native object graph and enforce its root type."""
     if isinstance(node, dict) and "final_product_audit" in node:
         archive = WindowAuditArchive(payload=node)
         archive.transform(node["final_product_audit"])
@@ -793,3 +826,172 @@ def from_native_json(payload, expected_type):
             % (type(value).__name__, " or ".join(t.__name__ for t in expected_types))
         )
     return value
+
+
+def from_native_json(payload, expected_type):
+    """Decode one allowlisted native object and enforce its root type."""
+    return from_native_repr(_json_loads(payload), expected_type)
+
+
+class EpitopeFieldArchive:
+    """Share repeated heavy CandidateEpitope fields within one native dataset (#1331).
+
+    Deduplicates repeated immutable ``CandidateEpitope`` fields
+    (``input_provenance``, ``self_reference_match``, ``host_reference_match``,
+    ``allele_attributions``, ``patient_alleles``, ``source_sequence``) into one
+    checksummed table so large datasets avoid repeating identical multi-kilobyte
+    metadata across tens of thousands of epitopes and decode each shared value
+    only once on replay.
+    """
+
+    table = "shared_epitope_fields"
+    checksum_field = "shared_epitope_fields_sha256"
+    marker = "__vaxrank_field_ref__"
+    shared_fields = frozenset({
+        "input_provenance",
+        "self_reference_match",
+        "host_reference_match",
+        "allele_attributions",
+        "patient_alleles",
+        "source_sequence",
+    })
+
+    def __init__(self, *, payload=None):
+        self.reading = payload is not None
+        self._registry = _native_serializable_classes()
+        self._graph_registry = native_graph_node_classes()
+        self._by_digest: dict[str, int] = {}
+        self._by_obj: dict[tuple[str, Any], int] = {}
+        self._by_id: dict[tuple[str, int], tuple[Any, int]] = {}
+        self._decoded: dict[int, Any] = {}
+        if payload is None:
+            self.records: list[Any] = []
+            return
+        has_table = self.table in payload
+        has_checksum = self.checksum_field in payload
+        if has_table != has_checksum:
+            raise ValueError("Incomplete native shared epitope field table metadata")
+        if not has_table:
+            self.records = []
+            return
+        records = payload.pop(self.table)
+        expected_checksum = payload.pop(self.checksum_field)
+        if not isinstance(records, list) or not isinstance(expected_checksum, str):
+            raise ValueError("Invalid native shared epitope field table")
+        if canonical_json_sha256(records) != expected_checksum:
+            raise ValueError("Native shared epitope fields checksum mismatch")
+        self.records = records
+
+    def _intern_value(self, field_name: str, value: Any) -> dict[str, int]:
+        # Fast path for hashable immutable objects (str, tuple, SelfReferenceMatch).
+        hash_key = None
+        if isinstance(value, (str, tuple)) or field_name in ("self_reference_match", "host_reference_match"):
+            try:
+                hash(value)
+                hash_key = (field_name, value)
+            except TypeError:
+                hash_key = None
+        if hash_key is not None:
+            existing = self._by_obj.get(hash_key)
+            if existing is not None:
+                return {self.marker: existing}
+        else:
+            id_key = (field_name, id(value))
+            cached = self._by_id.get(id_key)
+            if cached is not None and cached[0] is value:
+                return {self.marker: cached[1]}
+
+        repr_val = _serialize_native_value(value, self._registry, self._graph_registry)
+        if isinstance(repr_val, dict) and self.marker in repr_val:
+            raise ValueError("Reserved shared epitope field reference in unencoded payload")
+        digest = canonical_json_sha256(repr_val)
+        idx = self._by_digest.get(digest)
+        if idx is None:
+            idx = len(self.records)
+            self.records.append(repr_val)
+            self._by_digest[digest] = idx
+        if hash_key is not None:
+            self._by_obj[hash_key] = idx
+        else:
+            self._by_id[(field_name, id(value))] = (value, idx)
+        return {self.marker: idx}
+
+    def encode_epitope(self, epitope) -> dict[str, Any]:
+        """Serialize one CandidateEpitope to a native dict with shared heavy fields interned."""
+        val_type = type(epitope)
+        field_defaults = dict(_dataclass_field_specs(val_type))
+        state = epitope.to_dict()
+        encoded: dict[str, Any] = {}
+        for k, v in state.items():
+            if _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
+                continue
+            if k in self.shared_fields:
+                encoded[k] = self._intern_value(k, v)
+            else:
+                encoded[k] = _serialize_native_value(v, self._registry, self._graph_registry)
+        encoded[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
+        return encoded
+
+    def write_to_payload(self, payload: dict[str, Any]) -> None:
+        if self.records:
+            payload[self.table] = self.records
+            payload[self.checksum_field] = canonical_json_sha256(self.records)
+
+    def _resolve_ref(self, pointer: dict[str, Any]) -> Any:
+        if set(pointer) != {self.marker}:
+            raise ValueError("Malformed native shared epitope field reference")
+        idx = pointer[self.marker]
+        if type(idx) is not int or not 0 <= idx < len(self.records):
+            raise ValueError("Missing or invalid native shared epitope field reference")
+        if idx in self._decoded:
+            return self._decoded[idx]
+        raw = self.records[idx]
+        if isinstance(raw, dict) and self.marker in raw:
+            raise ValueError("Nested native shared epitope field reference")
+        decoded = _decode_native_repr(raw, self._registry, self._graph_registry)
+        self._decoded[idx] = decoded
+        return decoded
+
+    def decode_epitope(self, node: dict[str, Any], expected_type):
+        """Decode one native CandidateEpitope dict, reusing decoded immutable shared fields."""
+        if not isinstance(node, dict):
+            raise TypeError("Expected a native epitope object")
+        class_metadata = node.get(_CLASS_FIELD)
+        class_object = (
+            _class_from_metadata(class_metadata, self._registry)
+            if class_metadata is not None else None
+        )
+        expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
+        if class_object is None or class_object not in expected_types:
+            raise ValueError(
+                "Native payload decoded to %s, expected %s"
+                % (
+                    class_object.__name__ if class_object is not None else "dict",
+                    " or ".join(t.__name__ for t in expected_types),
+                )
+            )
+        if _SERIALIZED_KEYS_FIELD in node:
+            # Delegate unusual non-string-key dicts to full decoder after resolving refs.
+            expanded = {
+                k: (
+                    self.records[v[self.marker]]
+                    if isinstance(v, dict) and self.marker in v and set(v) == {self.marker}
+                    and type(v[self.marker]) is int and 0 <= v[self.marker] < len(self.records)
+                    else v
+                )
+                for k, v in node.items()
+            }
+            return from_native_repr(expanded, expected_type)
+        state = {}
+        for key, item in node.items():
+            if key == _CLASS_FIELD:
+                continue
+            if key.startswith(_SERIALIZED_KEY_PREFIX):
+                raise ValueError("Invalid native serialized dictionary key reference %r" % key)
+            if isinstance(item, dict) and self.marker in item:
+                state[key] = self._resolve_ref(item)
+            else:
+                state[key] = _decode_native_repr(item, self._registry, self._graph_registry)
+        if hasattr(class_object, "from_dict"):
+            return class_object.from_dict(state)
+        return class_object(**state)

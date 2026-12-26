@@ -141,8 +141,9 @@ def detect_external_input_format(path):
     opener = gzip.open if is_gz else open
 
     header_line = ''
+    prefix_limit = 4096
     with opener(file_path, 'rt', encoding='utf-8', errors='replace') as fh:
-        first_line = fh.readline()
+        first_line = fh.readline(prefix_limit)
         stripped_first = first_line.lstrip()
         if stripped_first.startswith(('{', '[')):
             full_text = first_line + fh.read()
@@ -171,8 +172,24 @@ def detect_external_input_format(path):
             if line.startswith('#'):
                 if DATASET_SCHEMA in line:
                     return 'epitopes'
-                line = fh.readline()
+                # Drain very long '#' metadata lines in bounded chunks rather than
+                # buffering multi-GB JSON headers just to inspect format (#1331).
+                if not line.endswith('\n'):
+                    overlap = len(DATASET_SCHEMA)
+                    tail = line[-overlap:]
+                    while True:
+                        chunk = fh.readline(65536)
+                        if not chunk:
+                            break
+                        if DATASET_SCHEMA in (tail + chunk):
+                            return 'epitopes'
+                        if chunk.endswith('\n'):
+                            break
+                        tail = chunk[-overlap:]
+                line = fh.readline(prefix_limit)
                 continue
+            if not line.endswith('\n'):
+                line += fh.readline()
             header_line = line.strip()
             break
 

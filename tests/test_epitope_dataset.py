@@ -476,3 +476,148 @@ def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path
     run_cli(['--external-input', str(native), '--output-neoepitope-report', str(again),
              '--no-processing-aware-annotation'])
     assert pd.read_csv(again, sep='\t').vaxrank_score.tolist() == [0.2]
+
+
+def test_epitope_field_archive_deduplicates_verifies_checksum_and_reads_legacy(tmp_path):
+    """Regression for #1331: compact native epitope dicts share repeated fields and stay v1-compatible."""
+    from mhctools.pred import MeasurementContext, Prediction
+    from topiary import read_tsv
+    from vaxrank.allele_evidence import AlleleAttribution
+    from vaxrank.input_scope import InputProvenance, InputScope
+    from vaxrank.vaccine_antigen import SelfReferenceMatch, SelfReferenceSource
+
+    source_seq = 'M' + ('ACDEFGHIKLMNPQRSTVWY' * 15)
+    provenance = InputProvenance(
+        input_id='vcf_bam:test-shared-prov',
+        source_format='vcf_bam',
+        path='/work/coding.vcf.gz; /work/rna.bam',
+        content_sha256='a' * 64,
+        scope=InputScope(
+            patient_id='COLO829',
+            reference_assembly='GRCh38',
+            mhc_alleles=('HLA-A*01:01', 'HLA-B*08:01'),
+        ),
+    )
+    self_match = SelfReferenceMatch(
+        peptide='ACDEFGHI',
+        occurs=True,
+        antigen_kind='mutation',
+        sources=(
+            SelfReferenceSource(
+                gene_id='ENSG000001',
+                transcript_id='ENST000001',
+                protein_id='ENSP000001',
+                gene_name='TEST1',
+                species='homo_sapiens',
+                transcript_biotype='protein_coding',
+            ),
+        ),
+    )
+    attrs = (
+        AlleleAttribution(allele='HLA-A*01:01', source='from_input'),
+        AlleleAttribution(allele='HLA-B*08:01', source='from_input'),
+    )
+    mc_aff = MeasurementContext(estimate_type='ml_predicted', unit='nM', transform='linear')
+    mc_proc = MeasurementContext(estimate_type='ml_predicted')
+    epitopes = []
+    for i in range(60):
+        pep = source_seq[i:i + 8]
+        preds = (
+            Prediction(
+                kind='pMHC_affinity',
+                score=0.5,
+                value=120.0,
+                percentile_rank=0.4,
+                peptide=pep,
+                allele='HLA-A*01:01',
+                predictor_name='mhcflurry',
+                predictor_version='2.5.45',
+                measurement_context=mc_aff,
+            ),
+            Prediction(
+                kind='antigen_processing',
+                score=0.2,
+                peptide=pep,
+                allele='',
+                predictor_name='mhcflurry',
+                predictor_version='2.5.45',
+                measurement_context=mc_proc,
+            ),
+        )
+        epitopes.append(
+            CandidateEpitope(
+                sequence=pep,
+                source_sequence=source_seq,
+                offset=i,
+                predictions=preds,
+                source_class='mutation',
+                overlaps_mutation=(i == 20),
+                overlaps_targetable=(i == 20),
+                occurs_in_reference=True,
+                occurs_in_non_CTA_reference=True,
+                self_reference_match=self_match,
+                patient_alleles=('HLA-A*01:01', 'HLA-B*08:01'),
+                prediction_id=f'direct:test:{i}:{pep}',
+                input_provenance=provenance,
+                per_allele_scores={'HLA-A*01:01': 0.5},
+                allele_attributions=attrs,
+            )
+        )
+
+    dataset = EpitopeDataset.from_predictions(epitopes)
+    path = tmp_path / 'compact.tsv.gz'
+    dataset.save(path)
+
+    table = read_tsv(path)
+    metadata = table.extra['vaxrank_epitope_dataset']
+    assert isinstance(metadata['epitopes'][0], dict)
+    assert 'shared_epitope_fields' in metadata
+    assert 'shared_epitope_fields_sha256' in metadata
+    # Shared fields (provenance, self_match, attrs, patient_alleles, source_seq) stored once.
+    assert len(metadata['shared_epitope_fields']) == 5
+
+    loaded = EpitopeDataset.load(path)
+    assert len(loaded.epitopes) == len(epitopes)
+    assert list(loaded.epitopes) == epitopes
+    assert loaded.epitopes[0].input_provenance is loaded.epitopes[-1].input_provenance
+    assert loaded.epitopes[0].allele_attributions is loaded.epitopes[-1].allele_attributions
+
+    # Tampering with shared_epitope_fields must fail loudly on checksum mismatch.
+    metadata['shared_epitope_fields'][0] = 'tampered'
+    tampered_path = tmp_path / 'tampered.tsv.gz'
+    table.to_tsv(tampered_path)
+    with pytest.raises(ValueError, match='shared epitope fields checksum'):
+        EpitopeDataset.load(tampered_path)
+
+    # Legacy double-encoded JSON string epitope lists still load cleanly.
+    table = read_tsv(path)
+    legacy_meta = table.extra['vaxrank_epitope_dataset']
+    legacy_meta.pop('shared_epitope_fields')
+    legacy_meta.pop('shared_epitope_fields_sha256')
+    legacy_meta['epitopes'] = [to_native_json(e) for e in epitopes[:3]]
+    legacy_path = tmp_path / 'legacy.tsv.gz'
+    table.to_tsv(legacy_path)
+    legacy_loaded = EpitopeDataset.load(legacy_path)
+    assert list(legacy_loaded.epitopes) == epitopes[:3]
+
+
+def test_detect_external_input_format_handles_huge_metadata_comment_line(tmp_path):
+    """Regression for #1331: detect_external_input_format does not read multi-MB comment lines."""
+    import gzip
+    from vaxrank.external_rescoring import detect_external_input_format
+
+    huge = tmp_path / 'huge_header.tsv.gz'
+    with gzip.open(huge, 'wt', encoding='utf-8') as fh:
+        fh.write('#topiary_version=6.37.0\n')
+        fh.write('#vaxrank_epitope_dataset=json:{"schema":"vaxrank.epitope_dataset.v1","pad":"')
+        fh.write('x' * 500_000)
+        fh.write('"}\n')
+        fh.write('peptide\tallele\nSIINFEKL\tHLA-A*02:01\n')
+    assert detect_external_input_format(huge) == 'epitopes'
+
+    # Also test a huge non-matching comment followed by a native epitope table header.
+    other = tmp_path / 'huge_other_comment.tsv.gz'
+    with gzip.open(other, 'wt', encoding='utf-8') as fh:
+        fh.write('#custom_blob=' + ('y' * 200_000) + '\n')
+        fh.write('allele\tpeptide_sequence\tic50\nHLA-A*02:01\tSIINFEKL\t50.0\n')
+    assert detect_external_input_format(other) == 'epitopes'
