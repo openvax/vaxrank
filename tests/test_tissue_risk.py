@@ -73,7 +73,11 @@ def test_default_policy_is_resolved_from_oncoref_not_copied():
     table = oncoref.safety_tissue_mapping_table()
     hpa = table.loc[table["source_name"] == "hpa_normal_tissue"]
     expected = {
-        str(group): set(sub["requested_tissue"].dropna().astype(str))
+        str(group): {
+            str(t).strip()
+            for t in sub["source_tissue"].dropna()
+            if str(t).strip()
+        }
         for group, sub in hpa.groupby("safety_group")
     }
 

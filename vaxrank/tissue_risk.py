@@ -206,7 +206,7 @@ class TissueRiskAssessment(DataclassSerializable):
 
 
 def safety_tissue_groups_from_oncoref() -> dict[str, tuple[str, ...]]:
-    """Return safety-tissue group -> HPA requested-tissue tuples from OncoRef's public mapping table."""
+    """Return safety-tissue group -> HPA source-tissue tuples from OncoRef's public mapping table."""
     import oncoref
 
     table = oncoref.safety_tissue_mapping_table()
@@ -216,7 +216,7 @@ def safety_tissue_groups_from_oncoref() -> dict[str, tuple[str, ...]]:
         tissues = tuple(
             dict.fromkeys(
                 str(t).strip()
-                for t in sub["requested_tissue"].dropna()
+                for t in sub["source_tissue"].dropna()
                 if str(t).strip()
             )
         )

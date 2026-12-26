@@ -345,9 +345,10 @@ def resolve_peptide_offset(source, peptide, mutant_context):
 
     Returns the offset (int) or None when the peptide isn't in the source.
     """
-    declared = mutant_context.offset or 0
+    declared = mutant_context.offset if mutant_context.offset is not None else 0
     length = len(peptide)
-    if (declared + length <= len(source)
+    if (declared >= 0
+            and declared + length <= len(source)
             and source[declared:declared + length] == peptide):
         return declared
     found = None

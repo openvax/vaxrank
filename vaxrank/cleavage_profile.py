@@ -67,14 +67,26 @@ class CleavageProfile(DataclassSerializable):
             hash((self.peptide, self.model, self.sites))
         except TypeError as error:
             raise ValueError("Cleavage input/model/site metadata must be immutable") from error
-        # Upstream owns bond bounds, duplicate sites and native score semantics.
-        CleavageResult(self.peptide, self.model, self.sites)
         if bool(self.sites) != (self.status == "observations_returned"):
             raise ValueError("Cleavage status disagrees with returned sites")
         if self.status != "observations_returned" and not self.reason_codes:
             raise ValueError("Missing cleavage observations require an explanation")
         if self.status == "failed" and not self.error_message:
             raise ValueError("Failed cleavage assessment requires its error")
+        # Upstream owns bond bounds, duplicate sites and native score semantics.
+        # Forward unsupported_reason for unassessed/failed profiles so attached
+        # PeptideInputs validate cleanly (#1313).
+        unsupported_reason = (
+            self.reason_codes[0]
+            if self.status in {"unassessed", "failed"}
+            else None
+        )
+        CleavageResult(
+            self.peptide,
+            self.model,
+            self.sites,
+            unsupported_reason=unsupported_reason,
+        )
         if self.model_asset_sha256 and not is_sha256_digest(self.model_asset_sha256):
             raise ValueError("Invalid cleavage model asset SHA-256")
         if self.raw_residue_scores:
