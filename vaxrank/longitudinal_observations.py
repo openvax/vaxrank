@@ -406,7 +406,9 @@ def sample_observations(target_id, sample, policy):
         yield dict(common, assay="bulk_dna", target_resolution=common.get("target_resolution", "allele"),
                    measurement_type="heteroplasmy" if mt else "dna_ccf", unit="fraction",
                    value=value, numerator=alt, denominator=depth, coverage_or_power=depth,
-                   minimum_power=policy.min_latest_depth_for_loss, explicit_state=state,
+                   minimum_power=policy.min_latest_depth_for_loss,
+                   threshold=0.02 if not mt else None,
+                   explicit_state=state,
                    presence_only_ccf_unknown=bool(value is None and not mt and (alt or 0) > 0),
                    ci_lower=getattr(dna, "ci_lower", None), ci_upper=getattr(dna, "ci_upper", None))
     if rna:
@@ -415,6 +417,7 @@ def sample_observations(target_id, sample, policy):
                    measurement_type="scrna_clonality", unit=rna.selected_scale,
                    value=rna.selected_clonality, coverage_or_power=rna.detection_power,
                    numerator=rna.n_expressing_tumor_cells if covered else None, denominator=covered,
+                   threshold=0.02,
                    ci_lower=rna.selected_ci_lower, ci_upper=rna.selected_ci_upper,
                    minimum_power=policy.min_scrna_detection_power)
 
@@ -466,8 +469,13 @@ def candidate_assessments(report, antigen, source):
     for target in (genes | transcripts | sources | {sequence}) - {"", None}:
         for series in targets.get(target, ()):
             resolution = series["target_resolution"]
-            if resolution == "gene":
-                match = target in genes
+            if resolution in (
+                "gene",
+                "malignant_cell_expression",
+                "subcluster_pseudobulk",
+                "bulk_gene_expression",
+            ):
+                match = target in genes or target in sources
             elif resolution in ("transcript", "isoform"):
                 match = target in transcripts
             elif resolution in ("shared_sequence", "exact_window"):
