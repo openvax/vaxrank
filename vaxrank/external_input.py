@@ -66,8 +66,10 @@ from .vaccine_antigen import (
 from .config.defaults import DEFAULT_NUM_MUTANT_EPITOPES_TO_KEEP
 from .vaccine_config import (
     DEFAULT_COMBINED_SCORE_EXPR,
-    SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR,
     DEFAULT_INCLUDED_ANTIGEN_SOURCES,
+    MIXED_EXPRESSION_COMBINED_SCORE_EXPR,
+    PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
+    SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR,
 )
 from .vaccine_library import truncate_at_stop_codon
 from .vaccine_peptide import VaccinePeptide
@@ -973,13 +975,19 @@ class ExternalConstructOptions:
 def source_agnostic_construct_options(options):
     """Use safe defaults for antigens with no mutation read-count fields.
 
-    A source-agnostic expression supplied by the user is retained. The legacy
-    mutation defaults are translated to their antigen equivalents; custom
-    expressions that name mutation-only fields still fail explicitly in
-    :class:`VaccinePeptide` instead of being silently rewritten.
+    A source-agnostic expression supplied by the user is retained. The
+    built-in mutation/expression CLI defaults are translated to their
+    antigen equivalents; custom expressions that name mutation-only fields
+    still fail explicitly in :class:`VaccinePeptide` instead of being
+    silently rewritten.
     """
     expression = options.combined_score_expr
-    if expression in (None, DEFAULT_COMBINED_SCORE_EXPR):
+    if expression in (
+        None,
+        DEFAULT_COMBINED_SCORE_EXPR,
+        MIXED_EXPRESSION_COMBINED_SCORE_EXPR,
+        PROXY_EXPRESSION_COMBINED_SCORE_EXPR,
+    ):
         expression = SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR
     elif expression == 'sqrt(n_rna_alt) * window_epitope_score':
         expression = 'window_epitope_score'

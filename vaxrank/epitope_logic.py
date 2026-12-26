@@ -409,6 +409,35 @@ def slice_epitopes(epitopes, start_offset, end_offset):
     sliced = (e.sliced(start_offset, end_offset) for e in epitopes)
     return [e for e in sliced if e is not None]
 
+
+def index_epitopes_by_offset(epitopes):
+    """Group ``CandidateEpitope`` objects by start offset while preserving input order.
+
+    Enables O(window_length) sliding-window slicing via
+    :func:`slice_indexed_epitopes` instead of scanning every epitope on every
+    window of a long SV or fusion protein (#1215).
+    """
+    by_offset: dict[int, list[tuple[int, CandidateEpitope]]] = {}
+    for idx, epitope in enumerate(epitopes):
+        by_offset.setdefault(epitope.offset, []).append((idx, epitope))
+    return by_offset
+
+
+def slice_indexed_epitopes(indexed_epitopes, start_offset, end_offset):
+    """Slice pre-indexed epitopes within ``[start_offset, end_offset)`` in input order."""
+    matched: list[tuple[int, CandidateEpitope]] = []
+    for pos in range(start_offset, end_offset):
+        bucket = indexed_epitopes.get(pos)
+        if not bucket:
+            continue
+        for idx, epitope in bucket:
+            sliced = epitope.sliced(start_offset, end_offset)
+            if sliced is not None:
+                matched.append((idx, sliced))
+    if len(matched) > 1:
+        matched.sort(key=lambda pair: pair[0])
+    return [epitope for _, epitope in matched]
+
 @dataclass(frozen=True)
 class EpitopePredictionRequest:
     """Single antigen/fragment input for :func:`predict_epitopes_batch`."""
@@ -1148,19 +1177,19 @@ def assemble_candidate_epitopes(
                     wt_peptide = scored.wt_peptides.get(peptide)
                     if wt_peptide is None:
                         if protein_fragment is None:
-                            logger.info(
+                            logger.debug(
                                 "No inferred WT comparator for explicit assembled "
                                 "mutation antigen peptide %s",
                                 peptide,
                             )
                         else:
-                            logger.info(
+                            logger.debug(
                                 "No position-aligned WT comparator for %s: the variant "
                                 "shifts reference coordinates across this window",
                                 peptide,
                             )
                     elif len(wt_peptide) < scored.min_peptide_length:
-                        logger.info(
+                        logger.debug(
                             "No prediction for too-short WT epitope %s: possible stop-loss variant",
                             wt_peptide,
                         )
@@ -1235,6 +1264,11 @@ def assemble_candidate_epitopes(
             }
         )
 
+    if logged_missing_wt:
+        logger.info(
+            "%d peptide(s) lacked a position-aligned WT comparator",
+            len(logged_missing_wt),
+        )
     logger.info(
         "%d total peptides: %d occur in reference, %d failed score threshold",
         num_total,
