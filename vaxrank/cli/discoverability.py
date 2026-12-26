@@ -248,7 +248,7 @@ def resolve_command_line(args_list):
         if word == "replay":
             if not rest or rest[0].startswith("-"):
                 _command_error("replay needs the saved run first: vaxrank replay FILE [flags]")
-            flag = ("--input-json-file" if rest[0].lower().endswith(".json")
+            flag = ("--input-json-file" if rest[0].lower().endswith((".json", ".json.gz"))
                     else "--external-input")
             return False, [flag, rest[0]] + rest[1:]
         _command_error(

@@ -12,6 +12,7 @@
 
 
 
+import math
 import sys
 import os
 from functools import partial
@@ -1256,7 +1257,7 @@ def check_args(args):
     if min_rna_alt_reads is not None and min_rna_alt_reads < 1:
         raise ValueError(f"--min-rna-alt-reads must be a positive integer; got {min_rna_alt_reads!r}.")
     if min_proxy_expression_tpm is not None and (
-        min_proxy_expression_tpm < 0 or min_proxy_expression_tpm != min_proxy_expression_tpm
+        not math.isfinite(min_proxy_expression_tpm) or min_proxy_expression_tpm < 0
     ):
         raise ValueError(
             f"--min-proxy-expression-tpm must be a finite non-negative number; "
@@ -1289,7 +1290,11 @@ def check_args(args):
                 "--cancer-type requires direct somatic variant input "
                 "(--vcf, --maf, --variant, or --json-variants)."
             )
-        if ref_fallback in (None, 'never'):
+        if ref_fallback == 'never':
+            raise ValueError(
+                "--cancer-type conflicts with --reference-fallback never."
+            )
+        if ref_fallback is None:
             args.reference_fallback = 'always'
             ref_fallback = 'always'
     if gene_expr_table and has_direct_variants:

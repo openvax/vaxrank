@@ -143,10 +143,82 @@ def _build_parser(prog: str = "vaxrank mhc-status") -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_mhc_status_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if (args.scrna_counts or args.scrna_clusters) and not (args.scrna_counts and args.scrna_clusters):
+        parser.error("--scrna-counts and --scrna-clusters must be supplied together.")
+
+    scrna_dependent = [
+        flag
+        for flag, value in (
+            ("--scrna-somatic-barcodes", args.scrna_somatic_barcodes),
+            ("--scrna-mhc-umis", args.scrna_mhc_umis),
+            ("--scrna-chemistry", args.scrna_chemistry),
+            ("--scrna-tumor-markers", args.scrna_tumor_markers),
+            ("--output-tumor-ntpm", args.output_tumor_ntpm),
+            ("--output-scrna-summary", args.output_scrna_summary),
+        )
+        if value
+    ]
+    if scrna_dependent and not (args.scrna_counts and args.scrna_clusters):
+        parser.error(
+            f"{', '.join(scrna_dependent)} require both --scrna-counts and --scrna-clusters."
+        )
+
+    output_specs: list[tuple[str, Path]] = [
+        ("--output", Path(args.output).resolve(strict=False)),
+    ]
+    if args.output_tumor_ntpm:
+        output_specs.append(("--output-tumor-ntpm", Path(args.output_tumor_ntpm).resolve(strict=False)))
+    if args.output_scrna_summary:
+        output_specs.append(("--output-scrna-summary", Path(args.output_scrna_summary).resolve(strict=False)))
+
+    seen_outputs: dict[Path, str] = {}
+    for flag, resolved in output_specs:
+        if resolved.exists() and resolved.is_dir():
+            parser.error(f"Output path {flag} points to an existing directory: {resolved}")
+        if resolved in seen_outputs:
+            parser.error(
+                f"Output path collision: {seen_outputs[resolved]} and {flag} both resolve to {resolved}."
+            )
+        seen_outputs[resolved] = flag
+
+    input_specs: list[tuple[str, Path]] = []
+    if args.config and not str(args.config).startswith("builtin:"):
+        input_specs.append(("--config", Path(args.config).resolve(strict=False)))
+    for flag, attr in (
+        ("--base-status", "base_status"),
+        ("--from-t1k", "from_t1k"),
+        ("--from-arcashla", "from_arcashla"),
+        ("--from-hlapers", "from_hlapers"),
+        ("--from-lohhla", "from_lohhla"),
+        ("--from-dash", "from_dash"),
+        ("--from-lilac", "from_lilac"),
+        ("--from-polysolver", "from_polysolver"),
+        ("--allele-fasta", "allele_fasta"),
+        ("--scrna-counts", "scrna_counts"),
+        ("--scrna-clusters", "scrna_clusters"),
+        ("--scrna-somatic-barcodes", "scrna_somatic_barcodes"),
+        ("--scrna-mhc-umis", "scrna_mhc_umis"),
+    ):
+        val = getattr(args, attr, None)
+        if val:
+            input_specs.append((flag, Path(val).resolve(strict=False)))
+    for read_path in args.bulk_rna_reads or ():
+        input_specs.append(("--bulk-rna-reads", Path(read_path).resolve(strict=False)))
+
+    for out_flag, out_path in output_specs:
+        for in_flag, in_path in input_specs:
+            if out_path == in_path:
+                parser.error(
+                    f"Output path {out_flag} ({out_path}) collides with input {in_flag}."
+                )
+
+
 def run(argv: list[str] | None = None, prog: str = "vaxrank mhc-status") -> int:
     parser = _build_parser(prog=prog)
     argcomplete.autocomplete(parser)
     args = parser.parse_args(argv)
+    _validate_mhc_status_args(parser, args)
 
     from ..config.loader import load_vaxrank_config
     from ..mhc_allele_status import (

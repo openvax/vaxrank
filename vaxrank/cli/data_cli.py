@@ -175,23 +175,52 @@ def _kmer_index_files(cache_dir: str | Path) -> list[dict]:
 
 def _resolve_prebake_genome(args):
     from pyensembl import EnsemblRelease, genome_for_reference_name
+    from pyensembl.species import find_species_by_name
 
     species = args.species
+    requested_species = find_species_by_name(species) if species else None
+    ref_genome = None
+    if args.genome is not None:
+        raw = str(args.genome).strip()
+        if not raw.isdigit():
+            ref_genome = genome_for_reference_name(raw)
+            if requested_species is not None and ref_genome.species != requested_species:
+                raise ValueError(
+                    f"--species {species!r} ({requested_species.latin_name}) conflicts with "
+                    f"--genome {args.genome!r} ({ref_genome.species.latin_name})."
+                )
     if args.ensembl_release is not None:
-        if species is None and args.genome is not None:
-            raw = str(args.genome).strip()
-            if not raw.isdigit():
-                ref_genome = genome_for_reference_name(raw)
-                species = getattr(getattr(ref_genome, "species", None), "latin_name", None)
-        return EnsemblRelease(
-            release=int(args.ensembl_release),
-            species=species or "homo_sapiens",
+        if args.genome is not None and str(args.genome).strip().isdigit():
+            if int(str(args.genome).strip()) != int(args.ensembl_release):
+                raise ValueError(
+                    f"--genome {args.genome!r} conflicts with --ensembl-release {args.ensembl_release!r}."
+                )
+        resolved_species = (
+            requested_species.latin_name
+            if requested_species is not None
+            else getattr(getattr(ref_genome, "species", None), "latin_name", None)
+            or "homo_sapiens"
         )
+        resolved = EnsemblRelease(
+            release=int(args.ensembl_release),
+            species=resolved_species,
+        )
+        if ref_genome is not None:
+            if resolved.reference_name.lower() != ref_genome.reference_name.lower():
+                raise ValueError(
+                    f"--genome {args.genome!r} ({ref_genome.reference_name}) conflicts with "
+                    f"--ensembl-release {args.ensembl_release} ({resolved.reference_name})."
+                )
+        return resolved
     if args.genome is not None:
         raw = str(args.genome).strip()
         if raw.isdigit():
-            return EnsemblRelease(release=int(raw), species=species or "homo_sapiens")
-        return genome_for_reference_name(raw)
+            return EnsemblRelease(
+                release=int(raw),
+                species=requested_species.latin_name if requested_species is not None else "homo_sapiens",
+            )
+        assert ref_genome is not None
+        return ref_genome
     raise ValueError("Specify --genome (e.g. GRCh38) or --ensembl-release (e.g. 112).")
 
 

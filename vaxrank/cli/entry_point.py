@@ -2446,7 +2446,7 @@ def _run_parsed_cli(args, args_list):
     # can force either way via the explicit flags. Reuse
     # ``resolve_vaccine_types`` so the shape-tolerance and dedup
     # logic lives in exactly one place.
-    if getattr(args, 'manufacturability', None) is None:
+    if getattr(args, 'manufacturability', None) is None and not getattr(args, 'input_json_file', None):
         args.manufacturability = 'peptide' in resolve_vaccine_types(args)
     # When ``--output-dir`` is set, auto-fill the canonical
     # CSV / JSON output paths inside the directory so a user
@@ -3236,14 +3236,58 @@ def ranked_vaccine_peptides_with_metadata_from_parsed_args(args, *, state=None):
                         validate_peptide_alleles(
                             epitope, f"{args.input_json_file}, variant {variant_index}, "
                             f"vaccine peptide {peptide_index}")
-            # Merge only public output/report options from this replay run onto
-            # the saved args dict, stripping any private runtime keys (#1163, #1164).
+            # Merge only explicit replay overrides / newly populated outputs onto
+            # the saved args dict so parser defaults never clobber saved
+            # vaccine_type, manufacturability, wt_epitopes, or construct settings
+            # (#1163, #1164, #1291).
             saved_args = data.get('args')
             if isinstance(saved_args, dict):
                 merged_args = public_serializable_args(saved_args)
             else:
                 merged_args = {}
-            merged_args.update(public_serializable_args(args))
+            explicit_cli = set(getattr(args, '_explicit_cli_args', ()))
+            parser_defaults = getattr(args, '_parser_defaults', None)
+            has_parser_metadata = bool(explicit_cli or parser_defaults)
+            defaults_map = dict(parser_defaults) if isinstance(parser_defaults, dict) else {}
+            restorable_keys = {
+                'vaccine_type', 'manufacturability', 'wt_epitopes',
+                'antigen_content', 'epitopes_per_antigen', 'candidates_per_slot',
+                'min_antigen_length_aa', 'max_antigen_length_aa',
+                'max_constructs', 'antigens_per_construct',
+                'cancer_type', 'cancer_lineage',
+            }
+            replay_public = public_serializable_args(args)
+            for key, value in replay_public.items():
+                if not has_parser_metadata:
+                    if (
+                        key == 'input_json_file'
+                        or (key.startswith('output_') and value)
+                        or key not in merged_args
+                    ):
+                        merged_args[key] = value
+                    continue
+                if (
+                    key in explicit_cli
+                    or key == 'input_json_file'
+                    or key not in merged_args
+                    or (key in defaults_map and value != defaults_map[key])
+                ):
+                    merged_args[key] = value
+                elif hasattr(args, key) and (
+                    key in restorable_keys
+                    or key.startswith(('peptide_', 'mrna_'))
+                ):
+                    saved_val = merged_args[key]
+                    setattr(args, key, saved_val)
+                    if isinstance(parser_defaults, dict) and key in parser_defaults:
+                        parser_defaults[key] = saved_val
+            if merged_args.get('manufacturability') is None:
+                resolved_mfg = 'peptide' in resolve_vaccine_types(
+                    merged_args.get('vaccine_type')
+                )
+                merged_args['manufacturability'] = resolved_mfg
+                if getattr(args, 'manufacturability', None) is None:
+                    args.manufacturability = resolved_mfg
             data['args'] = merged_args
 
             max_sources = getattr(args, 'max_sources', None)

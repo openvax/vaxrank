@@ -211,11 +211,15 @@ def rank_inputs(
     -------
     RankedRun
     """
+    import msgspec
+
     from .config.loader import (
+        extract_epitope_config_kwargs,
         extract_manufacturability_config_kwargs,
         extract_vaccine_config_kwargs,
         load_vaxrank_config,
     )
+    from .epitope_config import EpitopeConfig
     from .external_input import ExternalConstructOptions
     from .external_rescoring import load_unified_run
     from .manufacturability_config import ManufacturabilityConfig
@@ -288,6 +292,11 @@ def rank_inputs(
         _parser_defaults={},
     )
     merged_config = load_vaxrank_config(request) if config_paths else {}
+    effective_epitope = epitope_config
+    if effective_epitope is None:
+        epitope_kwargs = extract_epitope_config_kwargs(merged_config)
+        if epitope_kwargs:
+            effective_epitope = msgspec.convert(epitope_kwargs, EpitopeConfig)
     effective_vaccine = vaccine_config
     if effective_vaccine is None:
         effective_vaccine = VaccineConfig(**extract_vaccine_config_kwargs(merged_config))
@@ -304,7 +313,7 @@ def rank_inputs(
     state = RunState(external_vaccine_overrides=SimpleNamespace(**vars(request)))
     return load_unified_run(
         request,
-        epitope_config,
+        effective_epitope,
         options,
         genome,
         state=state,

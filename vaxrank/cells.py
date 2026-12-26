@@ -26,6 +26,8 @@ the same row and aborted the run with an opaque duplicate-identity error.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -87,12 +89,15 @@ def values(*cells) -> tuple[str, ...]:
 
 def number(value, default=None):
     """Return a cell as ``float``, or *default* when missing/unparseable."""
-    if missing(value):
+    if isinstance(value, (bool, np.bool_)) or missing(value):
         return default
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(parsed):
+        return default
+    return parsed
 
 
 def integer(value, default=0) -> int:
