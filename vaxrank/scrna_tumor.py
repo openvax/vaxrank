@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import csv
 from dataclasses import asdict, dataclass, field
-import gzip
 import json
 import logging
 import math
@@ -49,7 +48,9 @@ from .mhc_allele_status import (
     APMStatus,
     MHCAlleleStatus,
     MHCAlleleStatusBundle,
+    effective_format_suffix,
     normalize_mhc_allele_name,
+    open_maybe_compressed_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,9 +71,7 @@ STROMAL_LINEAGE_MARKERS = frozenset({
 
 
 def _open_text(path: Path):
-    if path.suffix.lower() == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8")
-    return open(path, encoding="utf-8")
+    return open_maybe_compressed_text(path)
 
 
 def _safe_float(val: Any) -> float | None:
@@ -306,7 +305,7 @@ def load_scrna_counts(path: str | Path) -> SCRNACountMatrix:
 
     # Wide TSV/CSV: either genes-as-rows (first col named gene/gene_name/symbol)
     # or barcodes-as-rows (first col named barcode/cell/cell_id).
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") or p.name.endswith(".tsv.gz") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     with _open_text(p) as fh:
         reader = csv.reader(fh, delimiter=delimiter)
         header = next(reader, None)
@@ -366,7 +365,7 @@ def load_cluster_assignments(path: str | Path) -> dict[str, str]:
     p = Path(path).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Cluster assignments file not found: {p}")
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") or p.name.endswith(".tsv.gz") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     mapping: dict[str, str] = {}
     with _open_text(p) as fh:
         reader = csv.DictReader(fh, delimiter=delimiter)
@@ -392,7 +391,7 @@ def load_somatic_barcode_calls(path: str | Path) -> dict[str, tuple[int, int]]:
     p = Path(path).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Somatic barcode calls file not found: {p}")
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") or p.name.endswith(".tsv.gz") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     calls: dict[str, list[int]] = {}
     with _open_text(p) as fh:
         reader = csv.DictReader(fh, delimiter=delimiter)
@@ -454,7 +453,7 @@ def load_scrna_mhc_allele_umis(path: str | Path) -> dict[str, dict[str, float]]:
     if not p.is_file():
         raise FileNotFoundError(f"scRNA MHC allele UMI file not found: {p}")
 
-    delimiter = "\t" if p.suffix.lower() in (".tsv", ".txt") or p.name.endswith(".tsv.gz") else ","
+    delimiter = "\t" if effective_format_suffix(p) in (".tsv", ".txt") else ","
     with _open_text(p) as fh:
         reader = csv.reader(fh, delimiter=delimiter)
         header = next(reader, None)
