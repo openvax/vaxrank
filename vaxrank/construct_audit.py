@@ -53,20 +53,36 @@ def _cleavage_profile_matches_construct_chemistry(
     peptide = profile.peptide
     mods = construct.chemical_modifications
     if not mods:
+        allowed_terms = (
+            {"free"}
+            if profile.status == "observations_returned"
+            else {"free", "unknown"}
+        )
         return (
-            peptide.n_term == "free"
-            and peptide.c_term == "free"
+            peptide.n_term in allowed_terms
+            and peptide.c_term in allowed_terms
             and not peptide.attachments
         )
+    if (
+        profile.status != "observations_returned"
+        and peptide.n_term == "unknown"
+        and peptide.c_term == "unknown"
+        and not peptide.attachments
+    ):
+        return True
     seq_len = len(construct.sequence)
-    if peptide.n_term == "free" and peptide.c_term == "free" and not peptide.attachments:
+    if (
+        peptide.n_term in ("free", "unknown")
+        and peptide.c_term in ("free", "unknown")
+        and not peptide.attachments
+    ):
         return False
     for mod in mods:
         if mod.start == 0 and mod.end == 0:
-            if peptide.n_term == "free" and not peptide.attachments:
+            if peptide.n_term in ("free", "unknown") and not peptide.attachments:
                 return False
         elif mod.start == seq_len and mod.end == seq_len:
-            if peptide.c_term == "free" and not peptide.attachments:
+            if peptide.c_term in ("free", "unknown") and not peptide.attachments:
                 return False
         else:
             if not peptide.attachments:
