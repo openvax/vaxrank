@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from mhcgnomes import parse as parse_mhc
 
-from .ms_evidence import exact_allele, support_features
+from .ms_evidence import exact_allele, mhc_species_compatible, support_features
 from .ms_lookup import normalize_observation
 
 
@@ -128,9 +128,19 @@ def captured_summaries(selection, source_evidence, alleles):
         traces = {}
         for allele in exact:
             species, cls = _allele_scope(allele)
-            states = species_states.get(species, species_states.get('', {'unqueried'}))
+            matched_states = set()
+            for queried_sp, st_set in species_states.items():
+                if queried_sp and mhc_species_compatible(queried_sp, species):
+                    matched_states.update(st_set)
+            states = matched_states or species_states.get('', {'unqueried'})
             status = 'captured' if 'captured' in states else sorted(states)[0]
-            obs = [o for o in captures[seq].get(species, ()) if o.get('mhc_class') in (None, '', cls)]
+            obs = [
+                o
+                for captured_sp, group in captures[seq].items()
+                if mhc_species_compatible(captured_sp, species)
+                for o in group
+                if o.get('mhc_class') in (None, '', cls)
+            ]
             features = support_features(obs, allele)
             traces[allele] = dict(features, availability=status, affected_eligibility=False)
         if not traces:
