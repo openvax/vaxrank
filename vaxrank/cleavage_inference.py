@@ -93,8 +93,10 @@ def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
         ("downstream_context", "8"),
         ("isolate_subprocess", "True"),
     )
-    eligible = tuple(dict.fromkeys(p.sequence for p in peptides
-                                  if p.n_term == p.c_term == "free"))
+    eligible = tuple(dict.fromkeys(
+        p.sequence for p in peptides
+        if p.n_term == p.c_term == "free" and not p.attachments
+    ))
     outputs, batch_error, identity = {}, None, None
     if eligible and status.available:
         try:
@@ -110,7 +112,11 @@ def audit_pepsickle_inputs(peptides, *, human_only=False, threshold=.5):
     digest = identity["weights_sha256"] if identity else ""
     profiles = []
     for peptide in peptides:
-        if peptide.n_term != "free" or peptide.c_term != "free":
+        if peptide.attachments:
+            profile = CleavageProfile(
+                peptide, model, "unassessed", reason_codes=("unsupported_attachments",),
+                backend_version=backend_version, model_asset_sha256=digest, settings=settings)
+        elif peptide.n_term != "free" or peptide.c_term != "free":
             profile = CleavageProfile(
                 peptide, model, "unassessed", reason_codes=("unsupported_terminal_chemistry",),
                 backend_version=backend_version, model_asset_sha256=digest, settings=settings)

@@ -701,6 +701,39 @@ def assess_antigen_safety(
     )
 
 
+_NON_MHC_SAFETY_KINDS = frozenset({
+    "antigen_processing",
+    "proteasome_cleavage",
+    "processing",
+    "cleavage",
+    "half_life",
+    "peptide_half_life",
+    "foreignness",
+})
+
+
+def _is_non_mhc_prediction_row(row: Any) -> bool:
+    """Return True for allele-free/non-MHC predictor rows such as MHCflurry
+    ``antigen_processing`` or allele-free ``immunogenicity`` (#1307)."""
+    raw_kind = str(row.get("kind") or "").strip()
+    if raw_kind in _NON_MHC_SAFETY_KINDS:
+        return True
+    raw_allele = row.get("allele")
+    allele_missing = (
+        raw_allele is None
+        or (isinstance(raw_allele, float) and math.isnan(raw_allele))
+        or not str(raw_allele).strip()
+    )
+    if not allele_missing:
+        return False
+    mhc_dep = str(row.get("mhc_dependence") or "").strip().lower()
+    if mhc_dep == "none":
+        return True
+    if raw_kind and not raw_kind.lower().startswith(("pmhc", "mhc")):
+        return True
+    return False
+
+
 def prediction_occurrences_from_frame(predictions_df, sequence, *, expected_source_name=None):
     """Validate unfiltered Topiary rows without assuming one antigen or gene.
 
@@ -713,6 +746,8 @@ def prediction_occurrences_from_frame(predictions_df, sequence, *, expected_sour
         raise SafetyAssessmentError("Prediction frame has duplicate column names")
     groups, coverage_records = {}, {}
     for _, row in predictions_df.iterrows():
+        if _is_non_mhc_prediction_row(row):
+            continue
         if (expected_source_name is not None
                 and row.get("source_sequence_name") != expected_source_name):
             raise SafetyAssessmentError("Prediction source does not match the scanned window")
