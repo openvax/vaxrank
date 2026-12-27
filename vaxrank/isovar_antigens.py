@@ -539,21 +539,45 @@ def antigens_from_fragments(
     if not sample:
         raise ValueError('Isovar result requires a sample_id')
     resolved_scope = combine_scopes(scope or InputScope(), InputScope(sample_id=sample), 'Isovar result')
-    references: list[str] = []
+    from .file_digest import is_sha256_digest
+
+    def _reference_sha256_digest(name: str) -> str | None:
+        prefix = 'reference-sha256-'
+        if name.startswith(prefix):
+            digest = name[len(prefix):]
+            if is_sha256_digest(digest):
+                return digest
+        return None
+
+    # Reconcile named reference assemblies (e.g. GRCh37/GRCh38) separately from
+    # anonymous FASTA content digests (``reference-sha256-<hex>`` emitted by
+    # Varcode/Isovar for local FASTA slices), so a local FASTA digest does not
+    # falsely conflict with a declared named assembly while real assembly or
+    # digest mismatches still fail loudly (#1239).
+    named_assemblies: list[str] = []
+    reference_digests: list[str] = []
+
+    def _record_reference(raw_ref) -> None:
+        if not raw_ref:
+            return
+        text = str(raw_ref)
+        digest = _reference_sha256_digest(text)
+        if digest is not None:
+            if digest not in reference_digests:
+                reference_digests.append(digest)
+        elif text not in named_assemblies:
+            named_assemblies.append(text)
+
     if isinstance(source_result, Mapping):
-        top_ref = (
+        _record_reference(
             source_result.get('reference_name')
             or (source_result.get('variant') or {}).get('reference_name')
         )
-        if top_ref:
-            references.append(str(top_ref))
     for f in fragments:
-        frag_ref = (getattr(f, 'annotations', None) or {}).get('reference_name')
-        if frag_ref and str(frag_ref) not in references:
-            references.append(str(frag_ref))
-    if len(references) > 1:
+        _record_reference((getattr(f, 'annotations', None) or {}).get('reference_name'))
+    if len(named_assemblies) > 1 or len(reference_digests) > 1:
         raise ValueError('Isovar result contains conflicting reference assemblies')
-    reference = references[0] if references else None
+    reference = named_assemblies[0] if named_assemblies else None
     if reference and resolved_scope.reference_assembly and reference != resolved_scope.reference_assembly:
         raise ValueError('Isovar result and host scope reference assemblies disagree')
     if reference:
@@ -562,6 +586,12 @@ def antigens_from_fragments(
             InputScope(reference_assembly=reference),
             'Isovar result',
         )
+    if (
+        reference_digests
+        and resolved_scope.host_reference_sha256
+        and reference_digests[0] != resolved_scope.host_reference_sha256
+    ):
+        raise ValueError('Isovar result and host scope reference assemblies disagree')
 
     if evidence_identity is not None:
         identity = evidence_identity

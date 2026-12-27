@@ -281,6 +281,34 @@ def test_antigens_from_fragments_reconciles_per_fragment_reference_on_mapping():
             scope=InputScope(sample_id="S1", reference_assembly="GRCh38"),
         )
 
+    # An anonymous local-FASTA digest (reference-sha256-<hex>) must not conflict
+    # with a declared named assembly, while mismatched host_reference_sha256 still fails.
+    digest_a = "1" * 64
+    digest_b = "2" * 64
+    digest_frag = ProteinFragment(
+        fragment_id="frag_digest",
+        source_type="variant",
+        sequence="AAAASIINFEKLAAA",
+        gene="TP53",
+        sample_name="S1",
+        target_intervals=[(4, 12)],
+        annotations={"reference_name": f"reference-sha256-{digest_a}", "isovar_candidate_id": "frag_digest"},
+    )
+    ds = antigens_from_fragments(
+        [digest_frag],
+        source_result=mapping_doc,
+        source_family="variant_orfs",
+        scope=InputScope(sample_id="S1", reference_assembly="GRCh38"),
+    )
+    assert ds.scope.reference_assembly == "GRCh38"
+    with pytest.raises(ValueError, match="reference assemblies disagree"):
+        antigens_from_fragments(
+            [digest_frag],
+            source_result=mapping_doc,
+            source_family="variant_orfs",
+            scope=InputScope(sample_id="S1", host_reference_sha256=digest_b),
+        )
+
 
 # ---------------------------------------------------------------------------
 # #1241: lens_source_antigen_vaccine_entry syncs occurs_in_reference flags
