@@ -1791,28 +1791,14 @@ def lens_ranking_result(report, epitopes, genome=None, options=None):
 
 
 
+# Match explicit ``-`` indel placeholders (e.g. ``chr1-200000-AT--``) before
+# empty-allele forms (e.g. ``chr1-200000-AT-``) so ``--`` cannot split ambiguously.
 _PVACSEQ_DASHED_VARIANT_RE = re.compile(
     r"^(.+?)-(\d+(?:\.0+)?)(?:-(\d+(?:\.0+)?))?-([ACGTNacgtn]+|-)-([ACGTNacgtn]+|-)$"
 )
 _PVACSEQ_DASHED_EMPTY_VARIANT_RE = re.compile(
     r"^(.+?)-(\d+(?:\.0+)?)(?:-(\d+(?:\.0+)?))?-([ACGTNacgtn]*)-([ACGTNacgtn]*)$"
 )
-
-
-def _pvacseq_int_coord(raw):
-    text = cells.text(raw)
-    if not text:
-        return None
-    if text.isdigit():
-        val = int(text)
-        return val if val > 0 else None
-    try:
-        parsed = float(text)
-    except (TypeError, ValueError):
-        return None
-    if parsed > 0 and parsed.is_integer():
-        return int(parsed)
-    return None
 
 
 def _build_pvacseq_variant(contig, pos, ref, alt, genome=None):
@@ -1868,7 +1854,9 @@ def parse_pvacseq_variant(variant_id, genome=None):
             contig, pos_s, ref, alt = parts
     if contig is None or pos_s is None:
         return None
-    pos = _pvacseq_int_coord(pos_s)
+    from .epitope_io import parse_positive_coord
+
+    pos = parse_positive_coord(pos_s)
     if pos is None:
         return None
     return _build_pvacseq_variant(contig, pos, ref, alt, genome=genome)
@@ -1912,9 +1900,11 @@ def pvacseq_genomic_variant(variant_id, group_rows, genome=None):
     if genome is None:
         genome = next((cells.text(row.get('input_reference_assembly'))
                        for row in group_rows if cells.text(row.get('input_reference_assembly'))), None)
+    from .epitope_io import parse_positive_coord
+
     for row in group_rows:
         chrom = cells.text(row.get("Chromosome"))
-        start = _pvacseq_int_coord(row.get("Start"))
+        start = parse_positive_coord(row.get("Start"))
         ref = cells.text(row.get("Reference"))
         alt = cells.text(row.get("Variant"))
         if chrom and start is not None and ref and alt:

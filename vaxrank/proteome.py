@@ -92,18 +92,19 @@ _SV_IDENTITY_FIELDS = (
     "mate_start",
     "mate_orientation",
 )
+_VARIANT_IDENTITY_FIELDS = (
+    "reference_name",
+    "contig",
+    "start",
+    "ref",
+    "alt",
+    *_SV_IDENTITY_FIELDS,
+)
 
 
 def _variant_fields(variant):
     fields = {}
-    for name in (
-        "reference_name",
-        "contig",
-        "start",
-        "ref",
-        "alt",
-        *_SV_IDENTITY_FIELDS,
-    ):
+    for name in _VARIANT_IDENTITY_FIELDS:
         value = getattr(variant, name, None)
         if value is not None:
             fields[name] = value
@@ -118,14 +119,7 @@ def _same_variant(recorded, variant):
         return False
     current = _variant_fields(variant)
     compared = False
-    for name in (
-        "reference_name",
-        "contig",
-        "start",
-        "ref",
-        "alt",
-        *_SV_IDENTITY_FIELDS,
-    ):
+    for name in _VARIANT_IDENTITY_FIELDS:
         if name in recorded and name in current:
             compared = True
             if recorded[name] != current[name]:

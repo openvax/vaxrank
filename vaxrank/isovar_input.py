@@ -14,6 +14,7 @@ from .input_scope import InputScope, combine_scopes, scope_from_mapping
 from .isovar_antigens import (
     antigens_from_fragments,
     antigens_from_isovar,
+    fragments_for_isovar_result,
     is_isovar_result_document,
     isovar_result_family,
 )
@@ -393,8 +394,6 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
     result = AntigenDataset({}, scope=scope)
     records_by_tid = _catalog_records_by_transcript(catalog)
     cram_ref = resolve_cram_reference_input(inputs, base)
-    from topiary import fragments_from_isovar
-
     all_attestations = adapter.get('candidate_attestations')
     all_normals = adapter.get('candidate_normal_observations')
     seen_candidate_ids: set[str] = set()
@@ -423,15 +422,22 @@ def _reconstruct_catalog_input(inputs, genome, base, options, adapter):
             raw_result, resolved_controls, parsed_options = _run_isovar_producer(
                 'variant_orfs', inputs=call_inputs, options=options
             )
-            variant_cids = _fragment_candidate_ids(fragments_from_isovar(raw_result))
+            # Convert once (keeping partial/ambiguous candidates) so per-variant
+            # attestation scoping sees the exact candidate set adapted below.
+            fragments, raw_dict, source_family = fragments_for_isovar_result(
+                raw_result, sample_hint=scope.sample_id
+            )
+            variant_cids = _fragment_candidate_ids(fragments)
             seen_candidate_ids.update(variant_cids)
             per_variant_adapter = dict(
                 adapter,
                 candidate_attestations=_scope_candidate_mapping(all_attestations, variant_cids),
                 candidate_normal_observations=_scope_candidate_mapping(all_normals, variant_cids),
             )
-            dataset = antigens_from_isovar(
-                raw_result,
+            dataset = antigens_from_fragments(
+                fragments,
+                source_result=raw_dict,
+                source_family=source_family,
                 options=IsovarSourceOptions(admission=parsed_options.admission),
                 **per_variant_adapter,
             )
@@ -538,7 +544,7 @@ def nc_orf_antigens_from_isovar_results(
     :func:`topiary.nc_orf_fragments_from_isovar_result` and adapted through
     :func:`antigens_from_fragments`.
     """
-    from topiary import fragments_from_isovar, nc_orf_fragments_from_isovar_result
+    from topiary import nc_orf_fragments_from_isovar_result
     from .antigen_input import AntigenDataset
 
     resolved_scope = scope or InputScope()
@@ -549,49 +555,38 @@ def nc_orf_antigens_from_isovar_results(
         nc_orf_result = getattr(isovar_result, 'nc_orf_result', None)
         inner = nc_orf_result.get('result') if isinstance(nc_orf_result, dict) else None
         if isinstance(inner, dict):
-            result_cids = _fragment_candidate_ids(fragments_from_isovar(inner))
-            seen_candidate_ids.update(result_cids)
-            dataset = antigens_from_isovar(
-                inner,
-                scope=resolved_scope,
-                species=species,
-                somatic=somatic,
-                options=options,
-                tumor_specificity=tumor_specificity,
-                candidate_attestations=_scope_candidate_mapping(
-                    candidate_attestations, result_cids
-                ),
-                normal_observations=normal_observations,
-                candidate_normal_observations=_scope_candidate_mapping(
-                    candidate_normal_observations, result_cids
-                ),
-                normal_conflict_policy=normal_conflict_policy,
+            fragments, raw_dict, source_family = fragments_for_isovar_result(
+                inner, sample_hint=resolved_scope.sample_id or None
             )
+            source_result_arg: Any = raw_dict
         elif getattr(isovar_result, 'nc_orf_protein_candidates', None):
-            fragments = nc_orf_fragments_from_isovar_result(isovar_result)
+            fragments = list(nc_orf_fragments_from_isovar_result(isovar_result))
             if not fragments:
                 continue
-            result_cids = _fragment_candidate_ids(fragments)
-            seen_candidate_ids.update(result_cids)
-            dataset = antigens_from_fragments(
-                fragments,
-                source_family='variant_orfs',
-                scope=resolved_scope,
-                species=species,
-                somatic=somatic,
-                options=options,
-                tumor_specificity=tumor_specificity,
-                candidate_attestations=_scope_candidate_mapping(
-                    candidate_attestations, result_cids
-                ),
-                normal_observations=normal_observations,
-                candidate_normal_observations=_scope_candidate_mapping(
-                    candidate_normal_observations, result_cids
-                ),
-                normal_conflict_policy=normal_conflict_policy,
-            )
+            source_result_arg = None
+            source_family = 'variant_orfs'
         else:
             continue
+        result_cids = _fragment_candidate_ids(fragments)
+        seen_candidate_ids.update(result_cids)
+        dataset = antigens_from_fragments(
+            fragments,
+            source_result=source_result_arg,
+            source_family=source_family,
+            scope=resolved_scope,
+            species=species,
+            somatic=somatic,
+            options=options,
+            tumor_specificity=tumor_specificity,
+            candidate_attestations=_scope_candidate_mapping(
+                candidate_attestations, result_cids
+            ),
+            normal_observations=normal_observations,
+            candidate_normal_observations=_scope_candidate_mapping(
+                candidate_normal_observations, result_cids
+            ),
+            normal_conflict_policy=normal_conflict_policy,
+        )
         combined_scope = combine_scopes(combined_scope, dataset.scope, 'Isovar ncORF results')
         for name, antigen in dataset.antigens.items():
             if name in combined.antigens and combined.antigens[name] != antigen:

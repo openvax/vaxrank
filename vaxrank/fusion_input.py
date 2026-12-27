@@ -762,6 +762,8 @@ def separate_target_antigens(
                         policy=policy,
                     ).tumor_specificity
                 else:
+                    # Without an explicit policy, preserve any stricter junction
+                    # hold reasons rather than re-evaluating under permissive defaults.
                     remaining_reasons = [
                         reason
                         for reason in att.rationale_code.split(",")
@@ -1243,7 +1245,10 @@ def _antigens_from_fusions_impl(
                     intervals = tuple(clamped_intervals)
                     window_offset += lead_x
                     if junction_pos is not None:
-                        junction_pos = int(junction_pos) - lead_x
+                        shifted_junc = int(junction_pos) - lead_x
+                        junction_pos = (
+                            shifted_junc if 0 <= shifted_junc <= len(amino_acids) else None
+                        )
                     is_cropped = True
 
         hint = row_hints.get((fragment.gene or "", full_sequence))
@@ -1499,7 +1504,7 @@ def load_fusion_input(
     if genome is not None and getattr(genome, "species", None) is not None:
         species = str(getattr(genome.species, "latin_name", "") or "")
 
-    include_frameshifts = cells.parse_strict_bool(
+    include_frameshifts = cells.strict_boolean(
         opts.get("include_frameshifts", True),
         name="include_frameshifts",
     )

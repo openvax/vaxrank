@@ -19,7 +19,11 @@ from .epitope_io import (
     normalize_hla_allele, read_lens_report, read_pvacseq_report, save_predictions,
 )
 from .external_report import ExternalRecord
-from .epitope_dataset import EpitopeDataset, read_epitope_report
+from .epitope_dataset import (
+    EpitopeDataset,
+    filter_epitopes_to_representatives,
+    read_epitope_report,
+)
 from .file_digest import file_sha256
 from .input_scope import (
     InputProvenance, SHARED_FIELDS, SPECIES_FIELDS, combine_scopes, normalize_alleles, provenance_columns,
@@ -1245,7 +1249,15 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                 catalogs[identity] = records
     if catalogs:
         dataset.selection['antigen_inputs'] = catalogs
-    source_evidence = {}
+    def _merge_evidence_entry(target: dict, incoming: dict, identity: str) -> None:
+        for ev_key, ev_val in incoming.items():
+            if ev_key in target and target[ev_key] != ev_val:
+                raise ValueError(
+                    f'Conflicting retained source evidence key {ev_key!r} for {identity}'
+                )
+            target[ev_key] = ev_val
+
+    source_evidence: dict[str, dict] = {}
     for report in updated:
         if report.dataset is None:
             continue
@@ -1257,22 +1269,9 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         if evidence:
             provenance = report.dataset.provenance
             identity = provenance[0].input_id if len(provenance) == 1 else report.input_provenance.input_id
-            existing = retained.setdefault(identity, {})
-            for ev_key, ev_val in evidence.items():
-                if ev_key in existing and existing[ev_key] != ev_val:
-                    raise ValueError(
-                        f'Conflicting retained source evidence key {ev_key!r} for {identity}'
-                    )
-                existing[ev_key] = ev_val
+            _merge_evidence_entry(retained.setdefault(identity, {}), evidence, identity)
         for identity, evidence in retained.items():
-            if identity in source_evidence:
-                merged = source_evidence[identity]
-                for ev_key, ev_val in evidence.items():
-                    if ev_key in merged and merged[ev_key] != ev_val:
-                        raise ValueError('Conflicting retained source evidence for ' + identity)
-                    merged[ev_key] = ev_val
-            else:
-                source_evidence[identity] = dict(evidence)
+            _merge_evidence_entry(source_evidence.setdefault(identity, {}), evidence, identity)
     for identity, captured in hitlist_captures.items():
         retained = source_evidence.setdefault(identity, {})
         retained['hitlist_local_queries'] = [
@@ -1584,20 +1583,11 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
             for key in ('duplicates', 'representatives'):
                 if key in dataset.selection:
                     report.dataset.selection[key] = dataset.selection[key]
-        ranking_candidates = epitopes_for_ranking(report.epitopes, epitope_config)
-        if selected is not None:
-            filtered_candidates = []
-            for e in ranking_candidates:
-                if e.prediction_group_source in generalized_ids:
-                    kept_scores = {
-                        a: score for a, score in e.per_allele_scores.items()
-                        if (e.prediction_group_source, a) in selected
-                    }
-                    if not kept_scores:
-                        continue
-                    e = replace(e, per_allele_scores=kept_scores)
-                filtered_candidates.append(e)
-            ranking_candidates = filtered_candidates
+        ranking_candidates = filter_epitopes_to_representatives(
+            epitopes_for_ranking(report.epitopes, epitope_config),
+            selected,
+            generalized_ids,
+        )
         outcomes.append(ranker(report, ranking_candidates,
                                genome=genome, options=options))
     # A discovery in two tables is not two variants or twice the RNA support.

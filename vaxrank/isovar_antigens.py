@@ -729,6 +729,57 @@ def antigens_from_fragments(
     return AntigenDataset(antigens, scope=resolved_scope, source_evidence={identity: evidence})
 
 
+def fragments_for_isovar_result(
+    result,
+    *,
+    sample_hint: str | None = None,
+) -> tuple[list[Any], dict[str, Any], str]:
+    """Convert any supported Isovar result into ``(fragments, raw_dict, source_family)``.
+
+    Retains partial and ambiguous candidates (``allow_partial=True``,
+    ``allow_ambiguous=True``) so Vaxrank's own admission policy and candidate
+    attestation maps see every candidate Isovar emitted.
+    """
+    from isovar import RNACandidateSet, candidates_from_result
+    from topiary import fragments_from_isovar
+
+    if isinstance(result, RNACandidateSet):
+        candidate_set = result
+        raw_dict = result.to_dict()
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+    elif isinstance(result, Mapping):
+        raw_dict = json.loads(_json(result))
+        assert raw_dict is not None
+        if not is_isovar_result_document(raw_dict):
+            raise ValueError(
+                'Unsupported Isovar result schema: ' + str(raw_dict.get('schema'))
+            )
+        reconstruction = (
+            sv_audit_reconstruction(raw_dict)
+            if raw_dict.get('schema') == SV_AUDIT_SCHEMA
+            else raw_dict
+        )
+        candidate_set = candidates_from_result(reconstruction)
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+    else:
+        candidate_set = candidates_from_result(result, sample_id=sample_hint)
+        raw_dict = candidate_set.to_dict()
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+
+    fragments = fragments_from_isovar(
+        candidate_set,
+        allow_partial=True,
+        allow_ambiguous=True,
+    )
+    return list(fragments), raw_dict, source_family
+
+
 def antigens_from_isovar(
     result,
     *,
@@ -751,8 +802,7 @@ def antigens_from_isovar(
     own sequence normalization. For an SV audit, ``extra_scorers`` supplies
     optional local ORFdata models such as TITER for each assessed path.
     """
-    from isovar import RNACandidateSet, candidates_from_result
-    from topiary import ProteinFragment, fragments_from_isovar
+    from topiary import ProteinFragment
 
     if isinstance(result, Sequence) and not isinstance(result, (str, bytes)) and result and all(
         isinstance(item, ProteinFragment) for item in result
@@ -771,37 +821,9 @@ def antigens_from_isovar(
             extra_scorers=extra_scorers,
         )
 
-    raw_dict: dict[str, Any] | None = None
-    if isinstance(result, RNACandidateSet):
-        candidate_set = result
-        raw_dict = result.to_dict()
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-    elif isinstance(result, Mapping):
-        raw_dict = json.loads(_json(result))
-        assert raw_dict is not None
-        if not is_isovar_result_document(raw_dict):
-            raise ValueError(
-                'Unsupported Isovar result schema: ' + str(raw_dict.get('schema'))
-            )
-        reconstruction = sv_audit_reconstruction(raw_dict) if raw_dict.get('schema') == SV_AUDIT_SCHEMA else raw_dict
-        candidate_set = candidates_from_result(reconstruction)
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-    else:
-        sample_hint = scope.sample_id if scope and scope.sample_id else None
-        candidate_set = candidates_from_result(result, sample_id=sample_hint)
-        raw_dict = candidate_set.to_dict()
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-
-    fragments = fragments_from_isovar(
-        candidate_set,
-        allow_partial=True,
-        allow_ambiguous=True,
+    sample_hint = scope.sample_id if scope and scope.sample_id else None
+    fragments, raw_dict, source_family = fragments_for_isovar_result(
+        result, sample_hint=sample_hint
     )
     return antigens_from_fragments(
         fragments,

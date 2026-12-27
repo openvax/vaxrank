@@ -697,20 +697,26 @@ def _build_pvacseq_report_row(row):
 _PVACSEQ_COORDINATE_COLUMNS = ("Chromosome", "Start", "Reference", "Variant")
 
 
-def _normalize_pvacseq_start(raw) -> str:
-    """Return a positive integer coordinate string from a pVACseq Start cell, or ``""``."""
+def parse_positive_coord(raw) -> int | None:
+    """Parse a positive 1-based genomic coordinate from a TSV/pandas cell.
+
+    Accepts integer strings and float-formatted whole numbers (e.g. ``"12345.0"``
+    produced when pandas promotes a coordinate column containing a blank row),
+    returning ``None`` for missing, non-positive, fractional, or non-finite values.
+    """
     text = cells.text(raw)
     if not text:
-        return ""
+        return None
     if text.isdigit():
-        return text if int(text) > 0 else ""
+        val = int(text)
+        return val if val > 0 else None
     try:
         parsed = float(text)
     except (TypeError, ValueError):
-        return ""
+        return None
     if parsed > 0 and parsed.is_integer():
-        return str(int(parsed))
-    return ""
+        return int(parsed)
+    return None
 
 
 def pvacseq_genomic_coordinates(path):
@@ -751,10 +757,10 @@ def pvacseq_genomic_coordinates(path):
         if not variant_id:
             continue
         chrom = cells.text(row.get("Chromosome"))
-        start = _normalize_pvacseq_start(row.get("Start"))
+        start = parse_positive_coord(row.get("Start"))
         ref = cells.text(row.get("Reference"))
         alt = cells.text(row.get("Variant"))
-        if chrom and start and ref and alt:
+        if chrom and start is not None and ref and alt:
             coordinates.setdefault(variant_id, f"{chrom}-{start}-{ref}-{alt}")
     return coordinates
 

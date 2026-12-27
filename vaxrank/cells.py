@@ -125,13 +125,14 @@ def boolean(value, default=False) -> bool:
     return bool(value)
 
 
-def parse_strict_bool(value, *, name: str = "value") -> bool:
+def strict_boolean(value, *, name: str = "value") -> bool:
     """Parse a boolean strictly, rejecting ambiguous strings or non-boolean types.
 
-    Unlike ``bool("false")`` (which silently evaluates to ``True``), this
-    recognizes standard case-insensitive boolean strings (``true``/``false``,
-    ``yes``/``no``, ``t``/``f``, ``y``/``n``, ``1``/``0``) and raises
-    ``ValueError`` on anything else.
+    Unlike :func:`boolean` (which falls back to *default*) or Python's
+    ``bool("false")`` (which silently evaluates to ``True``), this accepts
+    only real booleans, ``0``/``1`` integers, or standard case-insensitive
+    boolean strings (``true``/``false``, ``yes``/``no``, ``t``/``f``,
+    ``y``/``n``, ``1``/``0``), raising ``ValueError`` on anything else.
     """
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
