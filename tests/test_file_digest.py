@@ -96,6 +96,49 @@ def test_text_and_canonical_json_sha256():
         canonical_json_sha256({"bad": float("nan")})
 
 
+def test_canonical_json_sha256_shared_containers_match_json_dumps():
+    import json
+
+    shared_source = {
+        "gene_name": "PRAME",
+        "gene_id": "ENSG00000185686",
+        "species": "Homo sapiens",
+        "source_metadata": {"note": "caf\u00e9", "values": [1, 2.5, True, False, None]},
+    }
+    shared_rules = ["combined_score", "sequence"]
+    shared_alternatives = [
+        {
+            "sequence": f"PEPTIDE{i}",
+            "source": shared_source,
+            "ranking_rules": shared_rules,
+            "score": i * 0.25,
+            "eligible": i % 2 == 0,
+        }
+        for i in range(25)
+    ]
+    payload = {
+        "z": (shared_alternatives, {"nested": shared_alternatives}),
+        "a": [shared_alternatives, {"only": shared_source}, {}],
+        "empty": [],
+        "tuple": (1, shared_rules, ()),
+    }
+    expected = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    assert canonical_json_sha256(payload) == expected
+
+    # NaN nested inside a shared container must still raise ValueError.
+    bad_shared = {"x": float("inf")}
+    with pytest.raises(ValueError):
+        canonical_json_sha256([bad_shared, bad_shared])
+
+    # Circular reference must still raise ValueError.
+    cyclic = []
+    cyclic.append(cyclic)
+    with pytest.raises(ValueError, match="Circular"):
+        canonical_json_sha256(cyclic)
+
+
 @pytest.mark.parametrize("number,expected", [
     (1, "I"),
     (4, "IV"),

@@ -57,12 +57,10 @@ def capture_local_hitlist_evidence(sequences, alleles):
             all_obs = attach_sample_context(all_obs, compute_if_missing=False)
         for name in species:
             if 'mhc_species' in all_obs.columns and not all_obs.empty:
-                mask = all_obs['mhc_species'].map(
-                    lambda val, _sp=name: mhc_species_compatible(
-                        '' if val is None or (isinstance(val, float) and pd.isna(val)) else str(val),
-                        _sp,
-                    )
-                )
+                compat_by_value: dict[Any, bool] = {}
+                for val in all_obs['mhc_species'].dropna().unique():
+                    compat_by_value[val] = mhc_species_compatible(str(val), name)
+                mask = all_obs['mhc_species'].map(compat_by_value).fillna(False).astype(bool)
                 frame = all_obs.loc[mask]
             else:
                 frame = all_obs

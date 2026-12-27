@@ -123,6 +123,30 @@ def window_metrics(peptide, policy, *, n_term='free', c_term='free'):
                                    if p.status in ('unassessed', 'failed')])
 
 
+def _antigen_source_summary(antigen, cache):
+    key = (
+        antigen.source_identifier,
+        antigen.gene_name,
+        antigen.gene_id,
+        antigen.transcript_ids,
+        antigen.protein_ids,
+        antigen.species,
+        id(antigen.source_metadata),
+    )
+    cached = cache.get(key)
+    if cached is not None and cached[0] is antigen.source_metadata:
+        return cached[1]
+    summary = {
+        field: getattr(antigen, field)
+        for field in (
+            'source_identifier', 'gene_name', 'gene_id', 'transcript_ids',
+            'protein_ids', 'species', 'source_metadata',
+        )
+    }
+    cache[key] = (antigen.source_metadata, summary)
+    return summary
+
+
 def select_windows(candidates, policy, *, preferred_length, limit,
                    n_term='free', c_term='free', audit_out=None):
     """Retain target content first, then minimize self/degradation burden."""
@@ -131,22 +155,27 @@ def select_windows(candidates, policy, *, preferred_length, limit,
         return []
     metrics = [window_metrics(vp, policy, n_term=n_term, c_term=c_term) for vp in candidates]
     best_target = max(m['target_score'] for m in metrics)
+    policy_dict = asdict(policy)
+    source_cache = {}
+    rules_cache = {}
     alternatives = []
     retained = []
     for index, (vp, metric) in enumerate(zip(candidates, metrics)):
-        metric['source'] = {key: getattr(vp.antigen, key) for key in (
-            'source_identifier', 'gene_name', 'gene_id', 'transcript_ids',
-            'protein_ids', 'species', 'source_metadata')}
+        metric['source'] = _antigen_source_summary(vp.antigen, source_cache)
         eligible = (best_target > 0 and metric['target_score'] >= best_target * policy.min_target_fraction
                     and not metric['unassessed_models'])
         parent_window = vp.window_selection_audit.get('parent_window')
-        vp.window_selection_audit = dict(policy=asdict(policy), **metric)
+        vp.window_selection_audit = dict(policy=policy_dict, **metric)
         ordering_key = ([-metric['utility'], abs(len(vp.amino_acids) - preferred_length),
                          list(vp.lexicographic_sort_key()), index] if eligible else None)
+        rules_key = vp.ranking_rules if vp.ranking_rules is not None else DEFAULT_RANKING_RULES
+        ranking_rules = rules_cache.get(rules_key)
+        if ranking_rules is None:
+            ranking_rules = list(rules_key)
+            rules_cache[rules_key] = ranking_rules
         alternatives.append(dict(sequence=vp.amino_acids, eligible=eligible,
                                  input_order=index, ordering_key=ordering_key,
-                                 ranking_rules=list(vp.ranking_rules if vp.ranking_rules is not None
-                                                    else DEFAULT_RANKING_RULES),
+                                 ranking_rules=ranking_rules,
                                  ineligibility_reason=('unassessed_serum_model' if metric['unassessed_models']
                                                        else 'target_retention' if not eligible else None),
                                  **{k: v for k, v in metric.items() if k not in (
@@ -172,7 +201,7 @@ def select_windows(candidates, policy, *, preferred_length, limit,
     for vp in selected:
         vp.window_selection_audit['alternatives'] = alternatives
     if audit_out is not None:
-        audit_out.append(dict(policy=asdict(policy), alternatives=alternatives,
+        audit_out.append(dict(policy=policy_dict, alternatives=alternatives,
                               preferred_length=preferred_length, limit=limit,
                               selected=[vp.amino_acids for vp in selected]))
     return selected
@@ -283,27 +312,47 @@ def select_source_windows(candidates, *, limit=3, score_fraction=.99, policy=Non
         available = remaining
     for i in available:
         decisions[i] = 'source_window_limit'
-    alternatives = [dict(sequence=vp.amino_acids, parent_window=parents[i], input_order=i,
-        eligible=decisions[i] not in ('window_policy', 'target_preservation'), selected=i in selected,
-        selection_rank=selected.index(i) + 1 if i in selected else None,
-        decision_reason=decisions[i], combined_score=vp.combined_score, target_score=vp.target_epitope_score,
-        utility=vp.window_selection_audit.get('utility'),
-        source={key: getattr(vp.antigen, key) for key in (
-            'source_identifier', 'gene_name', 'gene_id', 'transcript_ids', 'protein_ids', 'species', 'source_metadata')},
-        ranking_rules=list(vp.ranking_rules if vp.ranking_rules is not None else DEFAULT_RANKING_RULES),
-        ordering_key=[list(vp.lexicographic_sort_key()), i]) for i, vp in enumerate(candidates)]
+    selected_ranks = {idx: rank for rank, idx in enumerate(selected, 1)}
+    source_cache = {}
+    rules_cache = {}
+    alternatives = []
+    for i, vp in enumerate(candidates):
+        rules_key = vp.ranking_rules if vp.ranking_rules is not None else DEFAULT_RANKING_RULES
+        ranking_rules = rules_cache.get(rules_key)
+        if ranking_rules is None:
+            ranking_rules = list(rules_key)
+            rules_cache[rules_key] = ranking_rules
+        alternatives.append(dict(
+            sequence=vp.amino_acids,
+            parent_window=parents[i],
+            input_order=i,
+            eligible=decisions[i] not in ('window_policy', 'target_preservation'),
+            selected=i in selected_ranks,
+            selection_rank=selected_ranks.get(i),
+            decision_reason=decisions[i],
+            combined_score=vp.combined_score,
+            target_score=vp.target_epitope_score,
+            utility=vp.window_selection_audit.get('utility'),
+            source=_antigen_source_summary(vp.antigen, source_cache),
+            ranking_rules=ranking_rules,
+            ordering_key=[list(vp.lexicographic_sort_key()), i],
+        ))
+    positioned_contents = [target_content(vp, positioned=True) for vp in candidates]
+    resolved_policy_dict = asdict(WindowSelection.resolve(policy)) if policy is not None else {}
+    policy_payload = {**resolved_policy_dict, 'score_fraction_of_best': score_fraction}
     result = []
     for rank, i in enumerate(selected, 1):
         vp = candidates[i]
-        required = target_content(vp, positioned=True)
-        manufacturing = [dict(sequence=alt.amino_acids, parent_window=parents[j])
-            for j, alt in enumerate(candidates) if j != i and required
-            and required <= target_content(alt, positioned=True)
-            and not any(overlapping_windows(parents[j], parents[k]) for k in selected if k != i)]
+        required = positioned_contents[i]
+        manufacturing = [
+            dict(sequence=alt.amino_acids, parent_window=parents[j])
+            for j, alt in enumerate(candidates)
+            if j != i and required and required <= positioned_contents[j]
+            and not any(overlapping_windows(parents[j], parents[k]) for k in selected if k != i)
+        ]
         vp.window_selection_audit.update(
             algorithm='non_overlapping_source_windows',
-            policy={**(asdict(WindowSelection.resolve(policy)) if policy is not None else {}),
-                    'score_fraction_of_best': score_fraction},
+            policy=dict(policy_payload),
             limit=limit, preferred_length=preferred_length, parent_window=parents[i],
             source_window=dict(index=rank, start=parents[i]['start'], end=parents[i]['end'],
                                required_targets=[list(item) for item in sorted(required)]),

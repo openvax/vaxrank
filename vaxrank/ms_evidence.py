@@ -54,6 +54,7 @@ class MSParameters:
 
 
 @lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)
 def mhc_species_compatible(species_a: Optional[str], species_b: Optional[str]) -> bool:
     """Return True when two MHC species strings match or are compatible via mhcgnomes (#1311).
 

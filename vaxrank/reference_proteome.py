@@ -31,9 +31,10 @@ import tempfile
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from collections.abc import Sequence, Set as AbstractSet
 from functools import lru_cache
-from typing import Any, Iterable, Optional, cast
+from typing import Any, Iterable, Optional, TypeVar, cast
 
 import msgspec
 import numpy as np
@@ -350,25 +351,62 @@ def cta_source_gene_ids_for_genome(
             )
     return result
 
-# In-memory cache for loaded kmer indexes to avoid repeated disk reads
+_CacheKey = TypeVar("_CacheKey")
+_CacheValue = TypeVar("_CacheValue")
+
+
+class BoundedCache(OrderedDict[_CacheKey, _CacheValue]):
+    """LRU dict with a fixed maximum entry count to bound in-memory proteome caches.
+
+    Callers hold the cache's ``threading.Lock`` around lookups and updates.
+    """
+
+    def __init__(self, maxsize: int) -> None:
+        if maxsize < 1:
+            raise ValueError("maxsize must be >= 1")
+        super().__init__()
+        self.maxsize = maxsize
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        if key in self:
+            typed_key = cast(_CacheKey, key)
+            self.move_to_end(typed_key)
+            return super().__getitem__(typed_key)
+        return default
+
+    def __getitem__(self, key: _CacheKey) -> _CacheValue:
+        value = super().__getitem__(key)
+        self.move_to_end(key)
+        return value
+
+    def __setitem__(self, key: _CacheKey, value: _CacheValue) -> None:
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        while len(self) > self.maxsize:
+            self.popitem(last=False)
+
+
+# In-memory cache for loaded kmer indexes to avoid repeated disk reads.
+# Bounded so switching across multiple Ensembl releases does not accumulate
+# every genome's proteome index in RAM simultaneously.
 # Key: (content identity, min_len, max_len) -> AbstractSet[str]
-_kmer_set_cache: dict[tuple, AbstractSet[str]] = {}
+_kmer_set_cache: BoundedCache[tuple, AbstractSet[str]] = BoundedCache(maxsize=2)
 _kmer_set_cache_lock = threading.Lock()
 
 # Filtered indexes are shared within a run. Their keys describe the retained
 # protein content and filtering policy, so equivalent inputs can share work
 # while distinct genome objects or releases cannot contaminate one another.
-_filtered_kmer_set_cache: dict[tuple, AbstractSet[str]] = {}
+_filtered_kmer_set_cache: BoundedCache[tuple, AbstractSet[str]] = BoundedCache(maxsize=3)
 _filtered_kmer_set_cache_lock = threading.Lock()
 
 # Protein/source snapshots avoid reconstructing every pyensembl Transcript for
 # each antigen. Only concrete pyensembl genomes are cached, using their public
 # serialized definition and resolved local source-file identities.
-_annotated_protein_records_cache: dict[str, tuple] = {}
+_annotated_protein_records_cache: BoundedCache[str, tuple] = BoundedCache(maxsize=2)
 _annotated_protein_records_cache_lock = threading.Lock()
-_protein_source_snapshot_cache: dict[str, Any] = {}
+_protein_source_snapshot_cache: BoundedCache[str, Any] = BoundedCache(maxsize=2)
 _protein_source_snapshot_cache_lock = threading.Lock()
-_protein_source_index_cache: dict[str, CompactKmerIndex] = {}
+_protein_source_index_cache: BoundedCache[str, CompactKmerIndex] = BoundedCache(maxsize=2)
 _protein_source_index_cache_lock = threading.Lock()
 # Per-instance isolation for standard pyensembl Genomes whose ``transcripts``
 # attribute has been monkeypatched on a single instance (never shared with

@@ -290,11 +290,33 @@ _CLASS_PREDICTION = {"__module__": "mhctools.pred", "__name__": "Prediction"}
 _EMPTY_TUPLE_DICT = {"__class__": _CLASS_TUPLE, "__value__": []}
 
 
-def _canonical_native(value):
+def _canonical_native(value, _memo=None):
+    if _memo is None:
+        _memo = {}
     if isinstance(value, list):
-        return [_canonical_native(item) for item in value]
+        if value:
+            cached = _memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return cached[1]
+        out_list = None
+        for idx, item in enumerate(value):
+            if isinstance(item, (dict, list)):
+                new_item = _canonical_native(item, _memo)
+                if new_item is not item:
+                    if out_list is None:
+                        out_list = list(value)
+                    out_list[idx] = new_item
+        result = value if out_list is None else out_list
+        if value:
+            _memo[id(value)] = (value, result)
+        return result
     if not isinstance(value, dict):
         return value
+    if value:
+        cached = _memo.get(id(value))
+        if cached is not None and cached[0] is value:
+            return cached[1]
+    original = value
     metadata = value.get('__class__')
     if metadata == _CLASS_PREDICTION:
         # MHCtools 4.32 added four empty defaults to older predictions.
@@ -305,10 +327,23 @@ def _canonical_native(value):
                 del value[key]
         mc = value.get('measurement_context')
         if value.get('peptide_input') is None and (mc is None or (isinstance(mc, dict) and '__class__' not in mc)):
+            _memo[id(original)] = (original, value)
             return value
-    result = {key: _canonical_native(item) for key, item in value.items()}
+    out_dict = None
+    for key, item in value.items():
+        if isinstance(item, (dict, list)):
+            new_item = _canonical_native(item, _memo)
+            if new_item is not item:
+                if out_dict is None:
+                    out_dict = dict(value)
+                out_dict[key] = new_item
+    result = value if out_dict is None else out_dict
     if metadata is None:
+        if original:
+            _memo[id(original)] = (original, result)
         return result
+    if result is value:
+        result = dict(value)
     if metadata == _CLASS_CANDIDATE_EPITOPE:
         if result.get('host_reference_match') is None:
             result.pop('host_reference_match', None)
@@ -357,14 +392,20 @@ def _canonical_native(value):
     elif metadata == _CLASS_SET:
         items = result['__value__']
         if len(items) > 1:
-            items.sort(key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False))
+            result['__value__'] = sorted(
+                items, key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False)
+            )
     elif metadata == _CLASS_TUPLE:
         items = result['__value__']
         if len(items) > 1 and all(
             isinstance(item, dict) and item.get('__class__') == _CLASS_PREDICTION
             for item in items
         ):
-            items.sort(key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False))
+            result['__value__'] = sorted(
+                items, key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False)
+            )
+    if original:
+        _memo[id(original)] = (original, result)
     return result
 
 
@@ -427,6 +468,11 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
     )
     # Explanatory metadata added in 3.47.24 is protected by the payload
     # checksum, but does not change assembly inputs or invalidate old designs.
+    stripped_alternatives_cache = {}
+    _ALT_EXCLUDED_KEYS = frozenset((
+        'input_order', 'ordering_key', 'ranking_rules', 'selection_rank',
+        'selected', 'decision_reason', 'parent_window',
+    ))
     for source in graph:
         for candidate in source['candidates']:
             # Display coordinates and source-protein completeness provenance do
@@ -446,9 +492,17 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
                 audit = {key: value for key, value in audit.items() if key not in (
                     'decision', 'parent_window', 'preferred_length', 'limit')}
                 if 'alternatives' in audit:
-                    audit['alternatives'] = [{key: value for key, value in item.items() if key not in (
-                        'input_order', 'ordering_key', 'ranking_rules', 'selection_rank',
-                        'selected', 'decision_reason', 'parent_window')} for item in audit['alternatives']]
+                    raw_alts = audit['alternatives']
+                    cached_alts = stripped_alternatives_cache.get(id(raw_alts))
+                    if cached_alts is not None and cached_alts[0] is raw_alts:
+                        audit['alternatives'] = cached_alts[1]
+                    else:
+                        stripped = [
+                            {key: value for key, value in item.items() if key not in _ALT_EXCLUDED_KEYS}
+                            for item in raw_alts
+                        ]
+                        stripped_alternatives_cache[id(raw_alts)] = (raw_alts, stripped)
+                        audit['alternatives'] = stripped
                 candidate['window_selection'] = audit
     policy_source = (
         state.construct_policy

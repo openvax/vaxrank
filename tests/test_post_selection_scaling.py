@@ -572,6 +572,36 @@ def test_single_pass_native_serialization_matches_serializable_and_rejects_metad
     assert to_native_repr(ep) == to_serializable_repr(ep)
     assert from_native_json(to_native_json(ep), CandidateEpitope) == ep
 
+    from vaxrank.mrna import RNAConstruct
+    from vaxrank.peptide import PeptideConstruct
+
+    shared_alts = [{"sequence": f"PEPTIDE{i}", "score": float(i)} for i in range(12)]
+    peptide_construct = PeptideConstruct(
+        name="p1",
+        sequence="SIINFEKL",
+        antigen_names=["PRAME"],
+        components={"mode": "slp", "window_selection": {"alternatives": shared_alts}},
+        manufacturability={"cterm_7mer_gravy_score": 0.1},
+    )
+    rna_construct = RNAConstruct(
+        name="r1",
+        antigen_names=["PRAME"],
+        sequence="AUGUAA",
+        components={"window_selection": {"alternatives": shared_alts}},
+        cds_aa="M",
+        cds_nt="AUGUAA",
+    )
+    assert to_native_repr(peptide_construct) == to_serializable_repr(peptide_construct)
+    assert to_native_repr(rna_construct) == to_serializable_repr(rna_construct)
+    assert from_native_json(to_native_json(peptide_construct), PeptideConstruct) == peptide_construct
+    assert from_native_json(to_native_json(rna_construct), RNAConstruct) == rna_construct
+    # Shared alternatives preserve identity across constructs within one to_native_repr call.
+    pair_repr = to_native_repr([peptide_construct, rna_construct])
+    assert (
+        pair_repr[0]["components"]["window_selection"]["alternatives"]
+        is pair_repr[1]["components"]["window_selection"]["alternatives"]
+    )
+
     # Serializable 2.0 escaped dicts, OrderedDicts, and Varcode ProteinCompleteness enums round-trip cleanly.
     wire_v2 = {
         "plain": {

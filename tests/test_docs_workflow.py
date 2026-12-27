@@ -1,4 +1,4 @@
-"""Regression checks for documentation CI triggers and cancellation (#748, #1136)."""
+"""Regression checks for documentation CI validation and Pages deployment."""
 
 from pathlib import Path
 
@@ -6,43 +6,32 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS_WORKFLOW = ROOT / ".github" / "workflows" / "docs.yml"
+TESTS_WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
 
 
-def _load_docs_workflow():
-    workflow = yaml.safe_load(DOCS_WORKFLOW.read_text(encoding="utf-8"))
+def _load_workflow(path):
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     # PyYAML 1.1 parses bare `on:` as boolean True.
     triggers = workflow.get("on", workflow.get(True))
     return workflow, triggers
 
 
-def test_docs_workflow_triggers_on_retarget_and_ready_for_review():
-    """#748: retargeting a stacked PR to main/master or marking ready must run Docs."""
-    workflow, triggers = _load_docs_workflow()
-    pr_trigger = triggers["pull_request"]
-    assert pr_trigger["branches"] == ["main", "master"]
-    assert set(pr_trigger["types"]) == {
-        "opened",
-        "synchronize",
-        "reopened",
-        "edited",
-        "ready_for_review",
-    }
-
-    build_if = workflow["jobs"]["build"]["if"]
-    assert "github.event_name != 'pull_request'" in build_if
-    assert "github.event.pull_request.state == 'open'" in build_if
+def test_docs_workflow_deploys_only_on_main_pushes():
+    """Docs Pages workflow deploys on main/master pushes without spawning extra PR jobs."""
+    workflow, triggers = _load_workflow(DOCS_WORKFLOW)
+    assert set(triggers) == {"push"}
+    assert triggers["push"]["branches"] == ["main", "master"]
 
     deploy_job = workflow["jobs"]["deploy"]
     assert deploy_job["needs"] == "build"
     assert deploy_job["if"] == "github.ref == 'refs/heads/main'"
 
 
-def test_skipped_pr_edits_cannot_cancel_an_eligible_docs_build():
-    """A description edit starts a workflow but must never claim the PR's build slot."""
-    workflow, _ = _load_docs_workflow()
-    assert "concurrency" not in workflow
-    build = workflow["jobs"]["build"]
-    assert "github.event.action != 'edited' || github.event.changes.base != null" in build["if"]
-    concurrency = build["concurrency"]
-    assert concurrency["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
-    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+def test_tests_workflow_validates_strict_docs_build_on_prs():
+    """PRs still validate strict mkdocs builds inside the 4-job Python test matrix."""
+    workflow, _ = _load_workflow(TESTS_WORKFLOW)
+    assert set(workflow["jobs"]) == {"build"}
+    build_steps = workflow["jobs"]["build"]["steps"]
+    docs_step = next(step for step in build_steps if step.get("name") == "Build documentation")
+    assert "mkdocs build --strict" in docs_step["run"]
+    assert "scripts/prepare_docs.py" in docs_step["run"]
