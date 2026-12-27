@@ -644,6 +644,7 @@ _TUPLE_CLASS_META = {"__module__": "builtins", "__name__": "tuple"}
 _SET_CLASS_META = {"__module__": "builtins", "__name__": "set"}
 _FROZENSET_CLASS_META = {"__module__": "builtins", "__name__": "frozenset"}
 _MEASUREMENT_CONTEXT_CACHE: dict = {}
+_MEASUREMENT_CONTEXT_COMPACT_CACHE: dict = {}
 _MEASUREMENT_CONTEXT_CACHE_LOCK = threading.Lock()
 _NO_DEFAULT = object()
 
@@ -678,20 +679,21 @@ def _dataclass_field_specs(cls):
     return tuple((f.name, _field_default_value(f)) for f in dataclasses.fields(cls))
 
 
-def _serialize_prediction_fast(prediction, registry, graph_registry):
-    """Serialize an mhctools.Prediction concisely without dataclasses.asdict overhead (mhctools#742, #1331)."""
+def _serialize_prediction_fast(prediction, registry, graph_registry, *, compact: bool = False):
+    """Serialize an mhctools.Prediction without dataclasses.asdict overhead (mhctools#742, #1331)."""
     _, field_specs = _prediction_serialization_schema()
+    mc_cache = _MEASUREMENT_CONTEXT_COMPACT_CACHE if compact else _MEASUREMENT_CONTEXT_CACHE
     result = {}
     for name, default in field_specs:
         val = getattr(prediction, name)
-        if _is_dataclass_default(val, default):
+        if compact and _is_dataclass_default(val, default):
             continue
         if val is None or type(val) in (str, int, float, bool):
             result[name] = val
         elif name == "measurement_context" and dataclasses.is_dataclass(val):
             mc_cls = type(val)
             with _MEASUREMENT_CONTEXT_CACHE_LOCK:
-                cached = _MEASUREMENT_CONTEXT_CACHE.get(val)
+                cached = mc_cache.get(val)
             if cached is not None:
                 result[name] = cached
             else:
@@ -700,7 +702,7 @@ def _serialize_prediction_fast(prediction, registry, graph_registry):
                 all_primitive = True
                 for k, mc_default in mc_specs:
                     v = getattr(val, k)
-                    if _is_dataclass_default(v, mc_default):
+                    if compact and _is_dataclass_default(v, mc_default):
                         continue
                     if not (v is None or type(v) in (str, int, float, bool)):
                         all_primitive = False
@@ -708,43 +710,43 @@ def _serialize_prediction_fast(prediction, registry, graph_registry):
                     mc_dict[k] = v
                 if all_primitive:
                     with _MEASUREMENT_CONTEXT_CACHE_LOCK:
-                        if len(_MEASUREMENT_CONTEXT_CACHE) < 1024:
-                            _MEASUREMENT_CONTEXT_CACHE[val] = mc_dict
+                        if len(mc_cache) < 1024:
+                            mc_cache[val] = mc_dict
                     result[name] = mc_dict
                 else:
                     raw = to_serializable_repr(val)
                     validate_native_repr(raw, registry, graph_registry)
                     result[name] = raw
         else:
-            result[name] = _serialize_native_value(val, registry, graph_registry)
+            result[name] = _serialize_native_value(val, registry, graph_registry, compact=compact)
     result[_CLASS_FIELD] = _PREDICTION_CLASS_META
     return result
 
 
-def _serialize_native_value(value, registry, graph_registry):
+def _serialize_native_value(value, registry, graph_registry, *, compact: bool = False):
     """Single-pass validated native serialization with fast paths for hot epitope graphs."""
     val_type = type(value)
     if value is None or val_type in (str, int, float, bool):
         return value
     pred_cls, _ = _prediction_serialization_schema()
     if val_type is pred_cls:
-        return _serialize_prediction_fast(value, registry, graph_registry)
+        return _serialize_prediction_fast(value, registry, graph_registry, compact=compact)
     if val_type is list:
-        return [_serialize_native_value(item, registry, graph_registry) for item in value]
+        return [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value]
     if val_type is tuple:
         return {
             _CLASS_FIELD: _TUPLE_CLASS_META,
-            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry) for item in value],
+            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value],
         }
     if val_type is set:
         return {
             _CLASS_FIELD: _SET_CLASS_META,
-            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry) for item in value],
+            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value],
         }
     if val_type is frozenset:
         return {
             _CLASS_FIELD: _FROZENSET_CLASS_META,
-            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry) for item in value],
+            _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value],
         }
     if val_type is dict:
         if all(
@@ -755,7 +757,7 @@ def _serialize_native_value(value, registry, graph_registry):
             for k in value
         ):
             return {
-                k: _serialize_native_value(v, registry, graph_registry)
+                k: _serialize_native_value(v, registry, graph_registry, compact=compact)
                 for k, v in value.items()
             }
         repr_obj = to_serializable_repr(value)
@@ -767,13 +769,13 @@ def _serialize_native_value(value, registry, graph_registry):
         ("vaxrank.candidate_epitope", "Peptide"),
         ("vaxrank.allele_evidence", "AlleleAttribution"),
     }:
-        field_defaults = dict(_dataclass_field_specs(val_type))
+        field_defaults = dict(_dataclass_field_specs(val_type)) if compact else {}
         state = value.to_dict()
         serialized = {}
         for k, v in state.items():
-            if _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
+            if compact and _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
                 continue
-            serialized[k] = _serialize_native_value(v, registry, graph_registry)
+            serialized[k] = _serialize_native_value(v, registry, graph_registry, compact=compact)
         serialized[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
         return serialized
     repr_obj = to_serializable_repr(value)
@@ -901,7 +903,7 @@ class EpitopeFieldArchive:
             if cached is not None and cached[0] is value:
                 return {self.marker: cached[1]}
 
-        repr_val = _serialize_native_value(value, self._registry, self._graph_registry)
+        repr_val = _serialize_native_value(value, self._registry, self._graph_registry, compact=True)
         if isinstance(repr_val, dict) and self.marker in repr_val:
             raise ValueError("Reserved shared epitope field reference in unencoded payload")
         digest = canonical_json_sha256(repr_val)
@@ -928,7 +930,7 @@ class EpitopeFieldArchive:
             if k in self.shared_fields:
                 encoded[k] = self._intern_value(k, v)
             else:
-                encoded[k] = _serialize_native_value(v, self._registry, self._graph_registry)
+                encoded[k] = _serialize_native_value(v, self._registry, self._graph_registry, compact=True)
         encoded[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
         return encoded
 
