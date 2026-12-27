@@ -41,6 +41,365 @@ from .vaccine_antigen import VaccineAntigen
 
 DATASET_SCHEMA = "vaxrank.epitope_dataset.v1"
 ANTIGEN_COLUMN = "vaxrank_antigen_json"
+CONSTANT_COLUMNS_FIELD = "constant_table_columns"
+CONSTANT_COLUMN_ORDER_FIELD = "constant_table_column_order"
+SHARED_TABLE_COLUMNS_FIELD = "shared_table_column_values"
+SHARED_SELECTION_GRAPHS_FIELD = "shared_selection_graphs"
+
+# Heavy per-row provenance/context columns that are constant or very low
+# cardinality across a saved dataset (for example 2.0 KB ``input_provenance_json``
+# with 1-2 unique values across 475k rows = ~1 GB). Constant columns are lifted
+# completely into metadata; low-cardinality heavy columns (<=64 unique values)
+# are dictionary-encoded with compact integer codes and transparently restored
+# by ``read_table`` / ``EpitopeDataset.load`` (#1346).
+_CONSTANT_TABLE_CANDIDATE_COLUMNS = frozenset({
+    "input_provenance_json",
+    "input_path",
+    "input_mhc_alleles",
+    "input_observed_mhc_alleles",
+    "input_source",
+    "source_label",
+    "source",
+    "measurement_context",
+    "proxy_expression_source",
+    "source_predictor_version",
+    "predictor_version",
+    "sequence_source",
+    "input_reference_assembly",
+    "input_annotation",
+    "input_patient_id",
+    "input_sample_id",
+    "input_host_taxon_id",
+    "input_mhc_species",
+    "input_host_reference_sha256",
+    "input_rna_evidence_extent",
+})
+_MAX_DICT_CARDINALITY = 64
+_MIN_DICT_AVG_CHARS = 16
+
+
+def _extract_constant_table_columns(
+    df: pd.DataFrame,
+) -> tuple[pd.DataFrame, dict[str, Any], dict[str, list[Any]], list[str]]:
+    """Lift constant and low-cardinality heavy provenance/context columns into metadata (#1346)."""
+    if len(df) < 2:
+        return df, {}, {}, []
+    constant_cols: dict[str, Any] = {}
+    shared_cols: dict[str, list[Any]] = {}
+    encoded_series: dict[str, list[int]] = {}
+    for col in df.columns:
+        if col not in _CONSTANT_TABLE_CANDIDATE_COLUMNS:
+            continue
+        series = df[col]
+        first = series.iloc[0]
+        # Fast vectorized check for constant string/scalar/null columns first.
+        if isinstance(first, str) and (series == first).fillna(False).all():
+            constant_cols[col] = first
+            continue
+        if pd.api.types.is_scalar(first) and pd.isna(first) and series.isna().all():
+            constant_cols[col] = None
+            continue
+        if isinstance(first, (bool, int, float)) and not pd.isna(first) and (series == first).fillna(False).all():
+            constant_cols[col] = first.item() if hasattr(first, "item") else first
+            continue
+
+        # Bounded low-cardinality scan (stops immediately once > _MAX_DICT_CARDINALITY unique values).
+        palette: list[Any] = []
+        key_to_idx: dict[Any, int] = {}
+        id_to_idx: dict[int, tuple[Any, int]] = {}
+        codes: list[int] = []
+        too_many = False
+        has_unserializable = False
+        for val in series:
+            if isinstance(val, (dict, list)):
+                cached = id_to_idx.get(id(val))
+                if cached is not None and cached[0] is val:
+                    codes.append(cached[1])
+                    continue
+                try:
+                    k: Any = ("json", json.dumps(val, sort_keys=True, separators=(",", ":")))
+                except (TypeError, ValueError):
+                    has_unserializable = True
+                    break
+                idx = key_to_idx.get(k)
+                if idx is None:
+                    if len(palette) >= _MAX_DICT_CARDINALITY:
+                        too_many = True
+                        break
+                    idx = len(palette)
+                    key_to_idx[k] = idx
+                    palette.append(deepcopy(val))
+                id_to_idx[id(val)] = (val, idx)
+                codes.append(idx)
+            else:
+                if val is None or (pd.api.types.is_scalar(val) and pd.isna(val)):
+                    norm_val: Any = None
+                    k = ("null", None)
+                elif isinstance(val, str):
+                    norm_val = val
+                    k = ("str", val)
+                elif isinstance(val, (bool, int, float)):
+                    norm_val = val.item() if hasattr(val, "item") else val
+                    k = (type(norm_val).__name__, norm_val)
+                else:
+                    has_unserializable = True
+                    break
+                idx = key_to_idx.get(k)
+                if idx is None:
+                    if len(palette) >= _MAX_DICT_CARDINALITY:
+                        too_many = True
+                        break
+                    idx = len(palette)
+                    key_to_idx[k] = idx
+                    palette.append(norm_val)
+                codes.append(idx)
+        if too_many or has_unserializable or not palette:
+            continue
+        if len(palette) == 1:
+            constant_cols[col] = palette[0]
+            continue
+        # Only dictionary-encode multi-value columns when doing so actually saves bytes.
+        non_null = [v for v in palette if v is not None]
+        if not non_null:
+            continue
+        avg_chars = sum(
+            len(json.dumps(v, separators=(",", ":"))) if isinstance(v, (dict, list)) else len(str(v))
+            for v in non_null
+        ) / len(non_null)
+        if avg_chars >= _MIN_DICT_AVG_CHARS:
+            shared_cols[col] = palette
+            encoded_series[col] = codes
+
+    if not constant_cols and not shared_cols:
+        return df, {}, {}, []
+    original_order = list(df.columns)
+    trimmed = df.drop(columns=list(constant_cols)) if constant_cols else df.copy()
+    if encoded_series:
+        if trimmed is df:
+            trimmed = df.copy()
+        for col, codes in encoded_series.items():
+            trimmed[col] = pd.Series(codes, index=trimmed.index, dtype="int64")
+    return trimmed, constant_cols, shared_cols, original_order
+
+
+def _copy_if_mutable(val: Any) -> Any:
+    if isinstance(val, dict):
+        if all(v is None or isinstance(v, (bool, int, float, str)) for v in val.values()):
+            return dict(val)
+        return deepcopy(val)
+    if isinstance(val, list):
+        return deepcopy(val)
+    return val
+
+
+def _restore_constant_table_columns(result: TopiaryResult) -> None:
+    """Restore any metadata-lifted or dictionary-encoded table columns back onto ``result.df``."""
+    payload = result.extra.get(DATASET_METADATA)
+    if not isinstance(payload, dict):
+        return
+    has_const = CONSTANT_COLUMNS_FIELD in payload
+    has_shared = SHARED_TABLE_COLUMNS_FIELD in payload
+    if not has_const and not has_shared:
+        return
+    df = result.df
+    n_rows = len(df)
+    if has_const:
+        constant_cols = payload.get(CONSTANT_COLUMNS_FIELD)
+        if not isinstance(constant_cols, dict):
+            raise ValueError("Invalid constant_table_columns metadata in native epitope dataset")
+        for col, val in constant_cols.items():
+            if col in df.columns:
+                continue
+            if isinstance(val, dict) and all(
+                v is None or isinstance(v, (bool, int, float, str)) for v in val.values()
+            ):
+                df[col] = pd.Series([dict(val) for _ in range(n_rows)], index=df.index, dtype=object)
+            elif isinstance(val, (dict, list)):
+                df[col] = pd.Series([deepcopy(val) for _ in range(n_rows)], index=df.index, dtype=object)
+            elif isinstance(val, str):
+                df[col] = pd.Series([val] * n_rows, index=df.index, dtype="str")
+            elif val is None:
+                df[col] = pd.Series([None] * n_rows, index=df.index, dtype=object)
+            else:
+                df[col] = val
+    if has_shared:
+        shared_cols = payload.get(SHARED_TABLE_COLUMNS_FIELD)
+        if not isinstance(shared_cols, dict):
+            raise ValueError("Invalid shared_table_column_values metadata in native epitope dataset")
+        for col, palette in shared_cols.items():
+            if col not in df.columns:
+                continue
+            if not isinstance(palette, list) or not palette:
+                raise ValueError(f"Invalid shared column palette for {col!r}")
+            codes = df[col].tolist()
+            has_mutable = any(isinstance(v, (dict, list)) for v in palette)
+            all_str_or_none = all(v is None or isinstance(v, str) for v in palette)
+            restored: list[Any] = []
+            pal_len = len(palette)
+            for raw_code in codes:
+                try:
+                    idx = int(raw_code)
+                except (TypeError, ValueError):
+                    raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}") from None
+                if not 0 <= idx < pal_len:
+                    raise ValueError(f"Out-of-range shared column index {idx} in {col!r}")
+                val = palette[idx]
+                restored.append(_copy_if_mutable(val) if has_mutable else val)
+            if has_mutable:
+                df[col] = pd.Series(restored, index=df.index, dtype=object)
+            elif all_str_or_none and all(isinstance(v, str) for v in palette):
+                df[col] = pd.Series(restored, index=df.index, dtype="str")
+            else:
+                df[col] = pd.Series(restored, index=df.index, dtype=object)
+    col_order = payload.get(CONSTANT_COLUMN_ORDER_FIELD)
+    if isinstance(col_order, list) and col_order:
+        ordered = [c for c in col_order if c in df.columns]
+        extra_cols = [c for c in df.columns if c not in ordered]
+        result.df = df[ordered + extra_cols]
+
+
+def _deduplicate_selection_graphs(selection: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Share identical ``source_graph`` strings and repeated ``source_graph["inputs"]`` across modalities (#1346)."""
+    if not isinstance(selection, dict):
+        return selection, {}
+    graph_slots: list[tuple[str, str, str]] = []
+    counts: dict[str, int] = {}
+    for group_key in ("construct_assembly", "cta_assembly"):
+        group = selection.get(group_key)
+        if not isinstance(group, dict):
+            continue
+        for mod, saved in group.items():
+            if isinstance(saved, dict):
+                sg = saved.get("source_graph")
+                if isinstance(sg, str) and len(sg) >= 1024 and not is_shared_record_ref(sg):
+                    counts[sg] = counts.get(sg, 0) + 1
+                    graph_slots.append((group_key, mod, sg))
+
+    shared_graphs: dict[str, str] = {}
+    pointer_by_raw: dict[str, str] = {}
+    for sg, cnt in counts.items():
+        if cnt >= 2:
+            digest = _sha256(sg)
+            shared_graphs[digest] = sg
+            pointer_by_raw[sg] = _canonical_json({SHARED_RECORD_FIELD: digest})
+
+    # When multiple modalities have distinct source_graphs (e.g. peptide vs mrna differing only
+    # in assembly_decisions/products while sharing 100+ MB of identical `inputs` antigen graphs),
+    # deduplicate repeated heavy entries inside `source_graph["inputs"]`.
+    distinct_slots = [(gk, mod, sg) for gk, mod, sg in graph_slots if sg not in pointer_by_raw]
+    rewritten_graphs: dict[tuple[str, str], str] = {}
+    if len(distinct_slots) >= 2:
+        parsed_by_slot: list[tuple[str, str, dict[str, Any], list[tuple[int, str]]]] = []
+        input_counts: dict[str, int] = {}
+        for gk, mod, sg in distinct_slots:
+            if '"inputs"' not in sg:
+                continue
+            try:
+                node = _json_loads(sg)
+            except ValueError:
+                continue
+            if not isinstance(node, dict) or not isinstance(node.get("inputs"), list):
+                continue
+            item_jsons: list[tuple[int, str]] = []
+            for idx, item in enumerate(node["inputs"]):
+                if isinstance(item, dict) and SHARED_RECORD_FIELD not in item:
+                    raw_item = _canonical_json(item)
+                    if len(raw_item) >= 1024:
+                        input_counts[raw_item] = input_counts.get(raw_item, 0) + 1
+                        item_jsons.append((idx, raw_item))
+            parsed_by_slot.append((gk, mod, node, item_jsons))
+        repeated_inputs: dict[str, str] = {}
+        for raw_item, cnt in input_counts.items():
+            if cnt >= 2:
+                digest = _sha256(raw_item)
+                shared_graphs[digest] = raw_item
+                repeated_inputs[raw_item] = digest
+        if repeated_inputs:
+            for gk, mod, node, item_jsons in parsed_by_slot:
+                changed = False
+                inputs_list = list(node["inputs"])
+                for idx, raw_item in item_jsons:
+                    digest = repeated_inputs.get(raw_item)
+                    if digest is not None:
+                        inputs_list[idx] = {SHARED_RECORD_FIELD: digest}
+                        changed = True
+                if changed:
+                    node["inputs"] = inputs_list
+                    rewritten_graphs[(gk, mod)] = json.dumps(node, allow_nan=False)
+
+    if not shared_graphs:
+        return selection, {}
+    updated = dict(selection)
+    for group_key in ("construct_assembly", "cta_assembly"):
+        group = updated.get(group_key)
+        if not isinstance(group, dict):
+            continue
+        new_group = {}
+        for mod, saved in group.items():
+            if isinstance(saved, dict):
+                sg = saved.get("source_graph")
+                if sg in pointer_by_raw:
+                    new_group[mod] = {**saved, "source_graph": pointer_by_raw[sg]}
+                elif (group_key, mod) in rewritten_graphs:
+                    new_group[mod] = {**saved, "source_graph": rewritten_graphs[(group_key, mod)]}
+                else:
+                    new_group[mod] = saved
+            else:
+                new_group[mod] = saved
+        updated[group_key] = new_group
+    return updated, shared_graphs
+
+
+def _restore_selection_graphs(selection: dict[str, Any], shared_graphs: dict[str, str]) -> dict[str, Any]:
+    """Expand shared ``source_graph`` and shared ``inputs`` references back into ``selection``."""
+    if not shared_graphs or not isinstance(selection, dict):
+        return selection
+    decoded_cache: dict[str, Any] = {}
+    updated = dict(selection)
+    for group_key in ("construct_assembly", "cta_assembly"):
+        group = updated.get(group_key)
+        if not isinstance(group, dict):
+            continue
+        new_group = {}
+        for mod, saved in group.items():
+            if isinstance(saved, dict):
+                sg = saved.get("source_graph")
+                digest = _shared_ref_digest(sg)
+                if digest is not None:
+                    if digest not in shared_graphs:
+                        raise ValueError("Unknown native shared selection graph reference")
+                    new_group[mod] = {**saved, "source_graph": shared_graphs[digest]}
+                elif isinstance(sg, str) and SHARED_RECORD_FIELD in sg:
+                    node = _json_loads(sg)
+                    if isinstance(node, dict) and isinstance(node.get("inputs"), list):
+                        restored_inputs = []
+                        changed = False
+                        for item in node["inputs"]:
+                            if isinstance(item, dict) and set(item) == {SHARED_RECORD_FIELD}:
+                                item_digest = item[SHARED_RECORD_FIELD]
+                                if not isinstance(item_digest, str) or item_digest not in shared_graphs:
+                                    raise ValueError("Unknown native shared selection input reference")
+                                decoded = decoded_cache.get(item_digest)
+                                if decoded is None:
+                                    decoded = _json_loads(shared_graphs[item_digest])
+                                    decoded_cache[item_digest] = decoded
+                                restored_inputs.append(decoded)
+                                changed = True
+                            else:
+                                restored_inputs.append(item)
+                        if changed:
+                            node["inputs"] = restored_inputs
+                            new_group[mod] = {**saved, "source_graph": json.dumps(node, allow_nan=False)}
+                        else:
+                            new_group[mod] = saved
+                    else:
+                        new_group[mod] = saved
+                else:
+                    new_group[mod] = saved
+            else:
+                new_group[mod] = saved
+        updated[group_key] = new_group
+    return updated
 
 
 def read_table(path):
@@ -48,6 +407,7 @@ def read_table(path):
     from .input_scope import normalize_scope_columns
 
     result = (read_tsv if native_table_separator(path) == "\t" else read_csv)(path)
+    _restore_constant_table_columns(result)
     normalize_scope_columns(result.df, str(path))
     return result
 
@@ -59,12 +419,27 @@ def _value(row, name, default=None):
 
 def _stage_record_map(records, archive):
     by_id = {}
-    by_json = {}
+    by_bucket: dict[Any, list[tuple[Any, str]]] = {}
+    by_json: dict[str, list[Any]] = {}
     for key, obj in records.items():
         obj_id = id(obj)
-        if obj_id not in by_id:
-            by_id[obj_id] = to_native_json(obj)
-        by_json.setdefault(by_id[obj_id], []).append(key)
+        raw = by_id.get(obj_id)
+        if raw is None:
+            bkey = (
+                type(obj),
+                getattr(obj, "amino_acids", None),
+                getattr(obj, "gene_name", None),
+                getattr(obj, "source_identifier", None),
+            )
+            for prev_obj, prev_raw in by_bucket.get(bkey, ()):
+                if prev_obj == obj:
+                    raw = prev_raw
+                    break
+            if raw is None:
+                raw = to_native_json(obj)
+                by_bucket.setdefault(bkey, []).append((obj, raw))
+            by_id[obj_id] = raw
+        by_json.setdefault(raw, []).append(key)
     inline, shared, shared_keys = {}, {}, {}
     for index, (raw, keys) in enumerate(by_json.items()):
         encoded = archive.encode_json(raw)
@@ -117,7 +492,7 @@ def _shared_ref_digest(serialized):
 
 
 def _verify_shared_tables(payload):
-    for shared_field in ("shared_antigens", "shared_fragments"):
+    for shared_field in ("shared_antigens", "shared_fragments", SHARED_SELECTION_GRAPHS_FIELD):
         if shared_field not in payload:
             continue
         table = payload[shared_field]
@@ -704,6 +1079,11 @@ class EpitopeDataset:
         metadata = NativeReferences(path, self.native_references).transform(metadata)
         windows = WindowAuditArchive()
         metadata["selection"] = transform_selection(metadata["selection"], windows.transform_json)
+        metadata["selection"], shared_selection_graphs = _deduplicate_selection_graphs(
+            metadata["selection"]
+        )
+        if shared_selection_graphs:
+            metadata[SHARED_SELECTION_GRAPHS_FIELD] = shared_selection_graphs
         if windows.records:
             metadata[windows.table] = windows.records
         for map_field, shared_field, keys_by_slot in (
@@ -720,9 +1100,18 @@ class EpitopeDataset:
                 for key in keys_by_slot[slot]:
                     metadata[map_field][key] = pointer
             metadata[shared_field] = by_digest
+        df_to_write, constant_cols, shared_cols, col_order = _extract_constant_table_columns(
+            self.result.df
+        )
+        if constant_cols:
+            metadata[CONSTANT_COLUMNS_FIELD] = constant_cols
+        if shared_cols:
+            metadata[SHARED_TABLE_COLUMNS_FIELD] = shared_cols
+        if constant_cols or shared_cols:
+            metadata[CONSTANT_COLUMN_ORDER_FIELD] = col_order
         extra = OrderedDict(self.result.extra)
         extra[DATASET_METADATA] = metadata
-        result = TopiaryResult(self.result.df.copy(), metadata=self.result.metadata)
+        result = TopiaryResult(df_to_write.copy(), metadata=self.result.metadata)
         result.extra = extra
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         (result.to_tsv if is_tsv_path(path) else result.to_csv)(path)
@@ -735,7 +1124,15 @@ class EpitopeDataset:
         payload = result.extra.pop(DATASET_METADATA, None)
         if not isinstance(payload, dict) or payload.get("schema") != DATASET_SCHEMA:
             raise ValueError("Expected a native Vaxrank epitope dataset")
+        payload.pop(CONSTANT_COLUMNS_FIELD, None)
+        payload.pop(CONSTANT_COLUMN_ORDER_FIELD, None)
+        payload.pop(SHARED_TABLE_COLUMNS_FIELD, None)
         _verify_shared_tables(payload)
+        shared_selection_graphs = payload.pop(SHARED_SELECTION_GRAPHS_FIELD, {})
+        if shared_selection_graphs:
+            payload["selection"] = _restore_selection_graphs(
+                payload["selection"], shared_selection_graphs
+            )
         windows = WindowAuditArchive(payload=payload)
         epitope_fields = EpitopeFieldArchive(payload=payload)
         payload["selection"] = transform_selection(payload["selection"], windows.transform_json)

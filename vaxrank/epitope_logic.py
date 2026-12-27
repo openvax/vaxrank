@@ -11,6 +11,7 @@
 # limitations under the License.
 
 
+import time
 import traceback
 import logging
 from collections.abc import Mapping, Sequence
@@ -1738,6 +1739,7 @@ def predict_epitopes_batch(
         for taxon in distinct_host_taxa:
             validate_candidate_models(topiary_predictor, host_taxon_id=taxon)
     host_taxon_id = distinct_host_taxa[0] if len(distinct_host_taxa) == 1 else None
+    t_batch_start = time.monotonic()
     try:
         if use_fragments:
             batch_df = predict_candidate_fragments(
@@ -1780,6 +1782,7 @@ def predict_epitopes_batch(
             )
             for req, antigen, _source_name in resolved_items
         ]
+    t_after_predict = time.monotonic()
 
     if slice_offset_by_key and not batch_df.empty:
         batch_df = rebase_windowed_prediction_frame(
@@ -2072,6 +2075,7 @@ def predict_epitopes_batch(
                 for wt_pep in scored.valid_wt_peptides.values():
                     unique_wt_peptides[wt_pep] = wt_pep
 
+    t_after_score = time.monotonic()
     wt_rows_by_wt_seq: Optional[dict[str, list[tuple[tuple[str, str, str, str], Any]]]] = None
     if unique_wt_peptides:
         from .allele_validation import validate_prediction_frame
@@ -2105,6 +2109,7 @@ def predict_epitopes_batch(
                 )
                 wt_rows_by_wt_seq.setdefault(wt_seq, []).append((suffix, row))
 
+    t_after_wt = time.monotonic()
     results: list[list[CandidateEpitope]] = []
     for (req, _antigen, source_name), scored in zip(resolved_items, scored_items):
         if scored is None:
@@ -2132,6 +2137,18 @@ def predict_epitopes_batch(
                 patient_background=req.patient_background,
             )
         )
+    t_after_assemble = time.monotonic()
+    logger.info(
+        "Batched MHC prediction phases (%d antigens, %d rows, %d WT peptides): "
+        "predict=%.1fs, score+self+wt_collect=%.1fs, wt_predict=%.1fs, assemble=%.1fs",
+        len(resolved_items),
+        len(batch_df),
+        len(unique_wt_peptides),
+        t_after_predict - t_batch_start,
+        t_after_score - t_after_predict,
+        t_after_wt - t_after_score,
+        t_after_assemble - t_after_wt,
+    )
     return results
 
 

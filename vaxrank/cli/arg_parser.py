@@ -593,12 +593,14 @@ def add_output_args(arg_parser):
         default="python.log",
         help="File path to write the vaxrank Python log to (default: python.log)")
     output_args_group.add_argument(
+        "--output-tumor-board-report",
         "--output-tumor-board-dossier",
+        dest="output_tumor_board_dossier",
         default=None,
         metavar="PATH",
-        help="Write the structured, AI-ready tumor_board_dossier.json bundle "
-             "(6-layer evidence, deterministic hard safety gates, review flags, "
-             "and cryptographic dossier_sha256).")
+        help="Write the structured tumor board report bundle as YAML (.yaml/.yml) "
+             "or JSON (.json) (6-layer evidence, explicit MHC LOH masking, "
+             "deterministic safety gates, review flags, and content SHA-256).")
 
     design_group.add_argument(
         "--max-sources", "--max-mutations-in-report",
