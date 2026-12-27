@@ -573,8 +573,9 @@ def test_epitope_field_archive_deduplicates_verifies_checksum_and_reads_legacy(t
     assert isinstance(metadata['epitopes'][0], dict)
     assert 'shared_epitope_fields' in metadata
     assert 'shared_epitope_fields_sha256' in metadata
-    # Shared fields (provenance, self_match, attrs, patient_alleles, source_seq) stored once.
-    assert len(metadata['shared_epitope_fields']) == 5
+    # Shared fields (provenance, self_match, attrs, patient_alleles, source_seq,
+    # and the two distinct MeasurementContext dicts) stored once.
+    assert len(metadata['shared_epitope_fields']) == 7
 
     loaded = EpitopeDataset.load(path)
     assert len(loaded.epitopes) == len(epitopes)

@@ -375,7 +375,11 @@ def _resolve_protein_completeness(
         isovar_comp = _clean_text(annotations.get("isovar_completeness")).lower()
         starts_at_ref = annotations.get("isovar_starts_at_reference_start")
         ends_with_stop = annotations.get("isovar_ends_with_stop_codon")
-        if isovar_partial is True or isovar_comp == "partial" or starts_at_ref is False:
+        if isovar_comp == "partial" or starts_at_ref is False or ends_with_stop is False:
+            base = SOURCE_PROTEIN_PARTIAL
+        elif isovar_comp == "unknown":
+            base = SOURCE_PROTEIN_UNASSESSED
+        elif isovar_partial is True:
             base = SOURCE_PROTEIN_PARTIAL
         elif (
             isovar_comp == "complete"

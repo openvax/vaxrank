@@ -1524,7 +1524,14 @@ def write_neoepitope_table(frame, path):
     """Write a prediction table, including its empty schema, by file extension."""
     ensure_parent_dir(path)
     if str(path).lower().endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
-        frame.to_csv(path, sep="\t" if is_tsv_path(path) else ",", index=False)
+        lower_path = str(path).lower()
+        compression = {"method": "gzip", "compresslevel": 1} if lower_path.endswith(".gz") else "infer"
+        frame.to_csv(
+            path,
+            sep="\t" if is_tsv_path(path) else ",",
+            index=False,
+            compression=compression,
+        )
     else:
         excel_frame = frame.copy()
         for col in excel_frame.columns:

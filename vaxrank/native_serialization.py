@@ -13,6 +13,7 @@
 """Allowlisted JSON serialization for native epitope object graphs."""
 
 import dataclasses
+from enum import Enum
 import json
 import os
 import threading
@@ -81,6 +82,7 @@ def native_graph_node_classes():
             OrderedDict,
         )
     })
+    registry[("builtins", "dict")] = dict
     registry[("builtins", "frozenset")] = frozenset
     registry[("builtins", "set")] = set
     registry[("builtins", "tuple")] = tuple
@@ -208,6 +210,7 @@ def _native_serializable_classes():
             CTARestrictionAssessment, CTARestrictionEvidence, CTARestrictionFinding,
             CTARestrictionObservation, CTARestrictionOccurrence, CTARestrictionPolicy)},
         (CTAAnnotationReference.__module__, CTAAnnotationReference.__name__): CTAAnnotationReference,
+        ("builtins", "dict"): dict,
         ("builtins", "frozenset"): frozenset,
         ("builtins", "set"): set,
         ("builtins", "tuple"): tuple,
@@ -367,11 +370,18 @@ class WindowAuditArchive:
 
     def transform_json(self, payload):
         """Transform an embedded native JSON string without touching unrelated records."""
-        if (self.marker if self.reading else '"alternatives"') not in payload:
+        if '"window_selection"' not in payload or (self.marker if self.reading else '"alternatives"') not in payload:
             return payload
+        if not hasattr(self, "_json_cache"):
+            self._json_cache = {}
+        cached = self._json_cache.get(payload)
+        if cached is not None:
+            return cached
         node = _json_loads(payload)
         self.transform(node)
-        return json.dumps(node, allow_nan=False)
+        transformed = json.dumps(node, allow_nan=False)
+        self._json_cache[payload] = transformed
+        return transformed
 
 
 def _class_from_metadata(metadata, registry):
@@ -488,10 +498,37 @@ def _decode_native_repr(value, registry, graph_registry=None):
 
     if class_object is None:
         return state
+    if issubclass(class_object, Enum):
+        if "__member__" in state and len(state) == 1:
+            member = state["__member__"]
+            if not isinstance(member, str):
+                raise ValueError("Invalid enum member %r for %s" % (member, class_object.__name__))
+            try:
+                return class_object[member]
+            except KeyError:
+                raise ValueError(
+                    "%s has no member named %r" % (class_object.__name__, member)
+                ) from None
+        if _VALUE_FIELD in state and len(state) == 1:
+            return class_object(state[_VALUE_FIELD])
+        if "__member__" in state or _VALUE_FIELD in state:
+            raise ValueError("Malformed native serialized enum %s" % class_object.__name__)
     if class_object in (frozenset, set, tuple):
         if set(state) != {_VALUE_FIELD}:
             raise ValueError("Malformed native serialized collection")
         return class_object(state[_VALUE_FIELD])
+    if class_object in (dict, OrderedDict):
+        if set(state) != {_VALUE_FIELD} or not isinstance(state[_VALUE_FIELD], list):
+            raise ValueError("Malformed native serialized mapping")
+        restored_map = class_object()
+        for entry in state[_VALUE_FIELD]:
+            if not isinstance(entry, list) or len(entry) != 2:
+                raise ValueError("Expected [key, value] pair in native serialized mapping")
+            k, v = entry
+            if k in restored_map:
+                raise ValueError("Duplicate decoded native dictionary key %r" % (k,))
+            restored_map[k] = v
+        return restored_map
     if _VALUE_FIELD in state:
         raise ValueError("Unexpected value wrapper for native serialized class")
     if class_metadata == {"__module__": "mhctools.cleavage", "__name__": "CleavageInput"}:
@@ -537,9 +574,21 @@ def validate_native_repr(value, registry, graph_registry=None):
 
     if _SERIALIZED_KEYS_FIELD not in value:
         # Fast path: plain dict (keys are already unique in Python / _json_loads).
+        if class_object is not None and issubclass(class_object, Enum):
+            if len(value) == 2 and ("__member__" in value or _VALUE_FIELD in value):
+                val_key = "__member__" if "__member__" in value else _VALUE_FIELD
+                validate_native_repr(value[val_key], registry, graph_registry)
+                return class_object
+            if "__member__" in value or _VALUE_FIELD in value:
+                raise ValueError("Malformed native serialized enum")
         if class_object in (frozenset, set, tuple):
             if len(value) != 2 or _VALUE_FIELD not in value:
                 raise ValueError("Malformed native serialized collection")
+            validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
+            return class_object
+        if class_object in (dict, OrderedDict):
+            if len(value) != 2 or _VALUE_FIELD not in value or not isinstance(value[_VALUE_FIELD], list):
+                raise ValueError("Malformed native serialized mapping")
             validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
             return class_object
         if class_object is not None and _VALUE_FIELD in value:
@@ -594,9 +643,18 @@ def validate_native_repr(value, registry, graph_registry=None):
 
     if class_object is None:
         return dict
+    if issubclass(class_object, Enum):
+        if seen_keys == {"__member__"} or seen_keys == {_VALUE_FIELD}:
+            return class_object
+        if "__member__" in seen_keys or _VALUE_FIELD in seen_keys:
+            raise ValueError("Malformed native serialized enum")
     if class_object in (frozenset, set, tuple):
         if seen_keys != {_VALUE_FIELD}:
             raise ValueError("Malformed native serialized collection")
+        return class_object
+    if class_object in (dict, OrderedDict):
+        if seen_keys != {_VALUE_FIELD}:
+            raise ValueError("Malformed native serialized mapping")
         return class_object
     if _VALUE_FIELD in seen_keys:
         raise ValueError("Unexpected value wrapper for native serialized class")
@@ -749,6 +807,8 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
             _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value],
         }
     if val_type is dict:
+        if "__module__" in value or "__name__" in value:
+            _class_from_metadata(value, graph_registry)
         if all(
             type(k) is str and k not in {
                 _CLASS_FIELD, _SERIALIZED_KEYS_FIELD, "__module__", "__name__",
@@ -865,7 +925,9 @@ class EpitopeFieldArchive:
         self._by_digest: dict[str, int] = {}
         self._by_obj: dict[tuple[str, Any], int] = {}
         self._by_id: dict[tuple[str, int], tuple[Any, int]] = {}
+        self._by_mc_key: dict[tuple[tuple[str, Any], ...], dict[str, int]] = {}
         self._decoded: dict[int, Any] = {}
+        self._decoded_mc: dict[int, Any] = {}
         if payload is None:
             self.records: list[Any] = []
             return
@@ -918,6 +980,130 @@ class EpitopeFieldArchive:
             self._by_id[(field_name, id(value))] = (value, idx)
         return {self.marker: idx}
 
+    def _intern_repr_value(self, repr_val: Any) -> dict[str, int]:
+        if isinstance(repr_val, dict) and self.marker in repr_val:
+            raise ValueError("Reserved shared epitope field reference in unencoded payload")
+        digest = canonical_json_sha256(repr_val)
+        idx = self._by_digest.get(digest)
+        if idx is None:
+            idx = len(self.records)
+            self.records.append(repr_val)
+            self._by_digest[digest] = idx
+        return {self.marker: idx}
+
+    def _intern_mc_dict(self, mc: dict[str, Any]) -> dict[str, int]:
+        try:
+            key = tuple(mc.items())
+            cached = self._by_mc_key.get(key)
+            if cached is not None:
+                return cached
+        except TypeError:
+            key = None
+        ref = self._intern_repr_value(mc)
+        if key is not None:
+            self._by_mc_key[key] = ref
+        return ref
+
+    def _intern_measurement_contexts(self, node: Any) -> Any:
+        """Intern repeated Prediction.measurement_context dicts into shared_epitope_fields (#1346)."""
+        if isinstance(node, list):
+            return [self._intern_measurement_contexts(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if node.get(_CLASS_FIELD) == _PREDICTION_CLASS_META:
+            mc = node.get("measurement_context")
+            if isinstance(mc, dict) and mc:
+                updated = dict(node)
+                updated["measurement_context"] = self._intern_mc_dict(mc)
+                return updated
+            return node
+        out = {}
+        changed = False
+        for k, v in node.items():
+            nv = self._intern_measurement_contexts(v)
+            if nv is not v:
+                changed = True
+            out[k] = nv
+        return out if changed else node
+
+    def _resolve_mc_ref(self, pointer: dict[str, Any]) -> Any:
+        if set(pointer) != {self.marker}:
+            raise ValueError("Malformed native shared epitope field reference")
+        idx = pointer[self.marker]
+        if type(idx) is not int or not 0 <= idx < len(self.records):
+            raise ValueError("Missing or invalid native shared epitope field reference")
+        cached = self._decoded_mc.get(idx)
+        if cached is not None:
+            return cached
+        raw = self.records[idx]
+        if isinstance(raw, dict) and self.marker in raw:
+            raise ValueError("Nested native shared epitope field reference")
+        decoded = _decode_native_repr(raw, self._registry, self._graph_registry)
+        from mhctools.pred import MeasurementContext
+
+        mc_obj = MeasurementContext.from_dict(decoded) if isinstance(decoded, dict) else decoded
+        self._decoded_mc[idx] = mc_obj
+        return mc_obj
+
+    def _decode_prediction_dict(self, node: dict[str, Any]) -> Any:
+        from mhctools.pred import Prediction
+
+        state = {}
+        for k, v in node.items():
+            if k == _CLASS_FIELD:
+                continue
+            if k == "measurement_context" and isinstance(v, dict) and self.marker in v:
+                state[k] = self._resolve_mc_ref(v)
+            elif v is None or isinstance(v, (bool, float, int, str)):
+                state[k] = v
+            else:
+                state[k] = _decode_native_repr(v, self._registry, self._graph_registry)
+        return Prediction.from_dict(state)
+
+    def _decode_prediction_tree(self, node: Any) -> Any:
+        """Fast-path recursive decoder for predictions/comparators resolving interned MeasurementContext."""
+        if node is None or isinstance(node, (bool, float, int, str)):
+            return node
+        if isinstance(node, list):
+            return [self._decode_prediction_tree(item) for item in node]
+        if not isinstance(node, dict):
+            return _decode_native_repr(node, self._registry, self._graph_registry)
+        cls_meta = node.get(_CLASS_FIELD)
+        if cls_meta == _PREDICTION_CLASS_META and _SERIALIZED_KEYS_FIELD not in node:
+            return self._decode_prediction_dict(node)
+        if cls_meta is None and _SERIALIZED_KEYS_FIELD not in node and "__module__" not in node and "__name__" not in node:
+            return {k: self._decode_prediction_tree(v) for k, v in node.items()}
+        if (
+            cls_meta == {"__module__": "builtins", "__name__": "tuple"}
+            and set(node) == {_CLASS_FIELD, _VALUE_FIELD}
+            and isinstance(node.get(_VALUE_FIELD), list)
+        ):
+            return tuple(self._decode_prediction_tree(item) for item in node[_VALUE_FIELD])
+        if (
+            cls_meta == {"__module__": "vaxrank.candidate_epitope", "__name__": "Peptide"}
+            and _SERIALIZED_KEYS_FIELD not in node
+        ):
+            from .candidate_epitope import Peptide
+
+            p_state = {}
+            for pk, pv in node.items():
+                if pk == _CLASS_FIELD:
+                    continue
+                if pk == "predictions":
+                    p_state[pk] = self._decode_prediction_tree(pv)
+                elif pv is None or isinstance(pv, (bool, float, int, str)):
+                    p_state[pk] = pv
+                else:
+                    p_state[pk] = _decode_native_repr(pv, self._registry, self._graph_registry)
+            return Peptide.from_dict(p_state)
+        return _decode_native_repr(node, self._registry, self._graph_registry)
+
+    def _decode_predictions_field(self, node: Any) -> Any:
+        return self._decode_prediction_tree(node)
+
+    def _decode_comparators_field(self, node: Any) -> Any:
+        return self._decode_prediction_tree(node)
+
     def encode_epitope(self, epitope) -> dict[str, Any]:
         """Serialize one CandidateEpitope to a native dict with shared heavy fields interned."""
         val_type = type(epitope)
@@ -930,7 +1116,10 @@ class EpitopeFieldArchive:
             if k in self.shared_fields:
                 encoded[k] = self._intern_value(k, v)
             else:
-                encoded[k] = _serialize_native_value(v, self._registry, self._graph_registry, compact=True)
+                ser = _serialize_native_value(v, self._registry, self._graph_registry, compact=True)
+                if k in ("predictions", "comparators"):
+                    ser = self._intern_measurement_contexts(ser)
+                encoded[k] = ser
         encoded[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
         return encoded
 
@@ -992,6 +1181,12 @@ class EpitopeFieldArchive:
                 raise ValueError("Invalid native serialized dictionary key reference %r" % key)
             if isinstance(item, dict) and self.marker in item:
                 state[key] = self._resolve_ref(item)
+            elif key == "predictions":
+                state[key] = self._decode_predictions_field(item)
+            elif key == "comparators":
+                state[key] = self._decode_comparators_field(item)
+            elif item is None or isinstance(item, (bool, float, int, str)):
+                state[key] = item
             else:
                 state[key] = _decode_native_repr(item, self._registry, self._graph_registry)
         if hasattr(class_object, "from_dict"):

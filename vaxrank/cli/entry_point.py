@@ -981,6 +981,8 @@ def emit_outputs(args, ranked, source, *, state=None):
         _lazy("make_csv_report")(ranked, excel_report_path=args.output_xlsx_report,
                         csv_report_path=args.output_csv,
                         source_evidence=(dataset.selection.get('source_evidence', {})
+                            if dataset is not None else None),
+                        mhc_allele_status=(dataset.selection.get('mhc_allele_status')
                             if dataset is not None else None))
 
     if args.output_neoepitope_report and source == 'pipeline':
@@ -1082,18 +1084,27 @@ _OUTPUT_FILE_FLAGS = tuple(
 ) + _SECONDARY_OUTPUT_FILE_FLAGS
 
 
+_PRIMARY_OUTPUT_FLAG_BY_ATTR = {
+    attr: flag for flag, attr, _ in _PRIMARY_OUTPUT_FLAGS
+}
+
+
+def _output_flag_name(attr):
+    return _PRIMARY_OUTPUT_FLAG_BY_ATTR.get(attr, '--' + attr.replace('_', '-'))
+
+
 def _collect_output_destinations(args):
     """Return ``(dir_targets, file_targets)`` as ``(flag, path)`` pairs for *args*."""
     dir_targets = []
     for attr in _OUTPUT_DIRECTORY_FLAGS:
         path = getattr(args, attr, None)
         if path and isinstance(path, str):
-            dir_targets.append(('--' + attr.replace('_', '-'), path))
+            dir_targets.append((_output_flag_name(attr), path))
     file_targets = []
     for attr in _OUTPUT_FILE_FLAGS:
         path = getattr(args, attr, None)
         if path and isinstance(path, str):
-            file_targets.append(('--' + attr.replace('_', '-'), path))
+            file_targets.append((_output_flag_name(attr), path))
     return dir_targets, file_targets
 
 
@@ -1172,7 +1183,7 @@ def collect_planned_output_files(args):
     for attr in _OUTPUT_FILE_FLAGS:
         path = getattr(args, attr, None)
         if path and isinstance(path, str):
-            file_owners.append(('--' + attr.replace('_', '-'), path))
+            file_owners.append((_output_flag_name(attr), path))
 
     log_path = getattr(args, 'log_path', None)
     if log_path and isinstance(log_path, str):
@@ -1935,7 +1946,7 @@ def write_run_summary(
             ("native evidence", "output_epitopes"),
             ("policy exports", "output_policy_dir"),
             ("input predictions", "output_input_predictions"),
-            ("tumor board dossier", "output_tumor_board_dossier"),
+            ("tumor board report", "output_tumor_board_dossier"),
             ("JSON data", "output_json_file"),
             ("HTML report", "output_html_report"),
             ("ASCII report", "output_ascii_report"),
@@ -3037,7 +3048,7 @@ def _run_parsed_cli(args, args_list):
             )
         if dossier_path and tumor_board_dossier is not None:
             write_tumor_board_dossier(tumor_board_dossier, dossier_path)
-            logger.info("Wrote tumor board dossier to %s", dossier_path)
+            logger.info("Wrote tumor board report to %s", dossier_path)
     prediction_configuration = effective_prediction_configuration(
         args, ranked_variants_with_vaccine_peptides, predictions, products,
         processing_predictions_by_key, state=state)

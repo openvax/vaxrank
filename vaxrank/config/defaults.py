@@ -81,8 +81,8 @@ PRIMARY_OUTPUT_FLAGS = (
     # (CLI flag, args attribute, one-line purpose)
     ("--output-csv",                    "output_csv",
         "ranked candidate windows as CSV"),
-    ("--output-tumor-board-dossier",    "output_tumor_board_dossier",
-        "AI-ready tumor_board_dossier.json bundle"),
+    ("--output-tumor-board-report",     "output_tumor_board_dossier",
+        "structured tumor board report (.yaml/.yml or .json)"),
     ("--output-xlsx-report",            "output_xlsx_report",
         "ranked candidate windows as XLSX"),
     ("--output-ascii-report",           "output_ascii_report",

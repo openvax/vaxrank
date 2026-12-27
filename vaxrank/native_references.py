@@ -239,11 +239,17 @@ class NativeReferences:
             # without pyensembl.Genome wrappers (#1331).
             if isinstance(value, dict):
                 return value
-            # Only pyensembl Genome / EnsemblRelease dicts are transformed by
-            # _walk. Skipping JSON parse+walk+dump for payloads without them
-            # avoids hundreds of thousands of no-op round-trips on large runs.
-            if isinstance(value, str) and "pyensembl." not in value:
-                return value
+            # Only records carrying a native reference manifest (on decode) or
+            # custom pyensembl.genome.Genome / EnsemblRelease(genome_fasta=...)
+            # paths (on encode) are modified by _walk. Skipping JSON parse+walk
+            # +dump for standard EnsemblRelease payloads avoids walking hundreds
+            # of megabytes of no-op JSON on large runs (#1346).
+            if isinstance(value, str):
+                if decode:
+                    if REFERENCE_FIELD not in value:
+                        return value
+                elif "pyensembl.genome" not in value and '"genome_fasta"' not in value:
+                    return value
             parsed = _json_loads(value)
             return json.dumps(self.restore_value(parsed) if decode else self._walk(parsed, self._encode_genome))
         host_reference = payload.get('host_reference')
