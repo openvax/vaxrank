@@ -807,6 +807,8 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
             _VALUE_FIELD: [_serialize_native_value(item, registry, graph_registry, compact=compact) for item in value],
         }
     if val_type is dict:
+        if "__module__" in value or "__name__" in value:
+            _class_from_metadata(value, graph_registry)
         if all(
             type(k) is str and k not in {
                 _CLASS_FIELD, _SERIALIZED_KEYS_FIELD, "__module__", "__name__",
