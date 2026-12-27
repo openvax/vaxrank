@@ -24,7 +24,12 @@ from topiary import TopiaryPredictor
 from topiary.ranking import EvalContext, apply_filter
 
 from .epitope_config import EpitopeConfig
-from .allele_evidence import apply_attribution, attribute_frame, is_peptide_level_kind
+from .allele_evidence import (
+    apply_attribution,
+    attribute_frame,
+    mhc_dependence_text,
+    resolved_mhc_dependence,
+)
 from .epitope_dsl import (
     build_filter_node, build_score_node, prediction_group_columns,
 )
@@ -35,6 +40,7 @@ from .prediction_input import (
 from .candidate_epitope import (
     CandidateEpitope,
     candidate_epitopes_from_rows,
+    stated_or_blank,
 )
 from .reference_proteome import ReferenceProteome, self_reference_matches
 from .vaccine_antigen import (
@@ -440,12 +446,12 @@ def _physical_value(row, kind):
 
 def _prediction_from_row(row, *, peptide, score, percentile_rank):
     """Rebuild one mhctools prediction without dropping value semantics."""
-    kind = row.get("kind") or "pMHC_affinity"
+    kind = stated_or_blank(row.get("kind")) or "pMHC_affinity"
     return Prediction(
         kind=kind,
-        predictor_name=row.get("prediction_method_name", "") or "",
-        predictor_version=row.get("predictor_version", "") or "",
-        allele=row["allele"],
+        predictor_name=stated_or_blank(row.get("prediction_method_name")),
+        predictor_version=stated_or_blank(row.get("predictor_version")),
+        allele=stated_or_blank(row.get("allele")),
         peptide=peptide,
         value=_physical_value(row, kind),
         score=score,
@@ -564,6 +570,14 @@ def resolve_antigen_and_source_name(
     return antigen, source_name
 
 
+def _lookup_group_score(score_map, src, pep, off, raw_allele, norm_allele):
+    """Look up a DSL group score whether indexed by raw allele (e.g. ``NaN``/``None``) or normalized ``""``."""
+    raw_score = score_map.get((src, pep, off, raw_allele))
+    if raw_score is None and raw_allele != norm_allele:
+        raw_score = score_map.get((src, pep, off, norm_allele))
+    return raw_score
+
+
 def _filter_frame_by_min_score(
     predictions_df,
     score_series,
@@ -578,20 +592,22 @@ def _filter_frame_by_min_score(
     pep_col = predictions_df["peptide"].tolist()
     off_col = predictions_df["peptide_offset"].tolist()
     allele_col = predictions_df["allele"].tolist()
+    norm_alleles = [stated_or_blank(a) for a in allele_col]
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
-    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-        raw_score = score_map.get((src, pep, off, allele))
+    for src, pep, off, allele, norm_allele in zip(
+        src_col, pep_col, off_col, allele_col, norm_alleles
+    ):
+        raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
         if raw_score is not None and float(raw_score) >= min_score:
             surviving_occurrences.add((src, pep, off))
     keep_mask: list[bool] = []
-    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-        raw_score = score_map.get((src, pep, off, allele))
-        if raw_score is None:
-            keep_mask.append(False)
-            continue
-        if float(raw_score) >= min_score:
+    for src, pep, off, allele, norm_allele in zip(
+        src_col, pep_col, off_col, allele_col, norm_alleles
+    ):
+        raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
+        if raw_score is not None and float(raw_score) >= min_score:
             keep_mask.append(True)
-        elif not allele and (src, pep, off) in surviving_occurrences:
+        elif not norm_allele and (src, pep, off) in surviving_occurrences:
             keep_mask.append(True)
         else:
             keep_mask.append(False)
@@ -822,6 +838,8 @@ def score_prediction_frame(
         policy,
         genotype=genotype,
         default_methods=default_methods,
+        default_versions=default_versions,
+        kind_support=kind_support,
         group_columns=group_cols,
     )
     predictions_df = apply_attribution(
@@ -829,6 +847,7 @@ def score_prediction_frame(
         allele_attributions,
         policy,
         group_columns=group_cols,
+        kind_support=kind_support,
     )
     if predictions_df.empty:
         return None
@@ -893,6 +912,7 @@ def score_prediction_frame(
             predictions_df,
             group_keys=group_cols,
             default_methods=default_methods,
+            default_versions=default_versions,
             kind_support=kind_support,
         )
         score_series = score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
@@ -993,10 +1013,10 @@ def index_wt_predictions(wt_df) -> dict[tuple[str, str, str, str, str], Any]:
     ):
         key = (
             source_name,
-            allele,
-            kind or "pMHC_affinity",
-            method or "",
-            version or "",
+            stated_or_blank(allele),
+            stated_or_blank(kind) or "pMHC_affinity",
+            stated_or_blank(method),
+            stated_or_blank(version),
         )
         grouped[key] = record
     return grouped
@@ -1093,11 +1113,30 @@ def assemble_candidate_epitopes(
         else [None] * n_rows
     )
 
+    from .epitope_dsl import effective_kind_support
+
+    effective_ks = effective_kind_support(
+        df, getattr(topiary_predictor, "kind_support", None)
+    )
+    src_dep_col = (
+        df["source_prediction_mhc_dependence"].tolist()
+        if "source_prediction_mhc_dependence" in df.columns
+        else [None] * n_rows
+    )
+    mhc_dep_col = (
+        df["mhc_dependence"].tolist()
+        if "mhc_dependence" in df.columns
+        else [None] * n_rows
+    )
+    norm_allele_col = [stated_or_blank(a) for a in allele_col]
+
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
     min_score = epitope_config.min_epitope_score
     if enforce_min_score:
-        for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-            raw_score = score_map.get((src, pep, off, allele))
+        for src, pep, off, allele, norm_allele in zip(
+            src_col, pep_col, off_col, allele_col, norm_allele_col
+        ):
+            raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
             if raw_score is not None and float(raw_score) >= min_score:
                 surviving_occurrences.add((src, pep, off))
 
@@ -1134,6 +1173,7 @@ def assemble_candidate_epitopes(
         peptide,
         peptide_start_offset,
         peptide_length,
+        raw_allele,
         allele,
         raw_kind,
         raw_method,
@@ -1143,12 +1183,15 @@ def assemble_candidate_epitopes(
         raw_aff,
         raw_score_val,
         raw_ctx,
+        raw_src_dep,
+        raw_mhc_dep,
     ) in zip(
         src_col,
         pep_col,
         off_col,
         len_col,
         allele_col,
+        norm_allele_col,
         kind_col,
         method_col,
         version_col,
@@ -1157,6 +1200,8 @@ def assemble_candidate_epitopes(
         aff_col,
         score_col,
         ctx_col,
+        src_dep_col,
+        mhc_dep_col,
     ):
         peptide_end_offset = peptide_start_offset + peptide_length
 
@@ -1171,15 +1216,19 @@ def assemble_candidate_epitopes(
             logger.debug("Peptide %s occurs in reference", peptide)
             num_occurs_in_reference += 1
 
-        group_key = (src, peptide, peptide_start_offset, allele)
-        raw_group_score = score_map.get(group_key)
-        if raw_group_score is None:
-            num_low_scoring += 1
-            continue
-        epitope_score = float(raw_group_score)
+        raw_group_score = _lookup_group_score(
+            score_map, src, peptide, peptide_start_offset, raw_allele, allele
+        )
         is_allele_free_companion = (
             not allele and (src, peptide, peptide_start_offset) in surviving_occurrences
         )
+        if raw_group_score is None:
+            if not is_allele_free_companion:
+                num_low_scoring += 1
+                continue
+            epitope_score = 0.0
+        else:
+            epitope_score = float(raw_group_score)
         if (
             enforce_min_score
             and epitope_score < min_score
@@ -1191,6 +1240,10 @@ def assemble_candidate_epitopes(
         if ms_scoring_attr is not None:
             epitope_score = ms_scoring_attr[(src, peptide, peptide_start_offset)][allele]["baseline"]
 
+        kind = stated_or_blank(raw_kind) or "pMHC_affinity"
+        method_name = stated_or_blank(raw_method)
+        predictor_version = stated_or_blank(raw_version)
+
         # Projected groups carry distinct scores but share one original
         # peptide measurement. Preserve that measurement (and WT lookup)
         # with a blank allele, even if filtering removed the first group.
@@ -1200,15 +1253,24 @@ def assemble_candidate_epitopes(
         if (
             score_allele
             and (src, peptide, peptide_start_offset) in scored.allele_attributions
-            and is_peptide_level_kind(raw_kind)
+            and resolved_mhc_dependence(
+                kind,
+                predictor_name=method_name,
+                kind_support=effective_ks,
+                mhc_dependence=(
+                    mhc_dependence_text(raw_src_dep)
+                    or mhc_dependence_text(raw_mhc_dep)
+                ),
+            )
+            == "none"
         ):
             origin = (
                 src,
                 peptide,
                 peptide_start_offset,
-                raw_kind,
-                raw_method,
-                raw_version,
+                kind,
+                method_name,
+                predictor_version,
             )
             keep_observation = (
                 peptide_evidence.setdefault(origin, score_allele) == score_allele
@@ -1216,9 +1278,6 @@ def assemble_candidate_epitopes(
             obs_allele = ""
 
         percentile_rank = finite_prediction_value(raw_pct)
-        kind = raw_kind or "pMHC_affinity"
-        method_name = raw_method or ""
-        predictor_version = raw_version or ""
 
         # Resolve WT comparator only when the peptide overlaps the
         # mutation — non-overlapping peptides aren't neoepitopes and
@@ -1666,15 +1725,19 @@ def predict_epitopes_batch(
         len(resolved_items),
         unique_seq_count,
     )
-    host_taxon_id = next(
-        (
+    distinct_host_taxa = tuple(
+        dict.fromkeys(
             taxon
             for req, _antigen, _src in resolved_items
             if (taxon := _resolve_host_taxon_id(req.genome)) is not None
-        ),
-        None,
+        )
     )
-    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
+    if not distinct_host_taxa:
+        validate_candidate_models(topiary_predictor, host_taxon_id=None)
+    else:
+        for taxon in distinct_host_taxa:
+            validate_candidate_models(topiary_predictor, host_taxon_id=taxon)
+    host_taxon_id = distinct_host_taxa[0] if len(distinct_host_taxa) == 1 else None
     try:
         if use_fragments:
             batch_df = predict_candidate_fragments(
@@ -1778,6 +1841,8 @@ def predict_epitopes_batch(
             policy,
             genotype=genotype,
             default_methods=default_methods,
+            default_versions=default_versions,
+            kind_support=kind_support,
             group_columns=group_cols,
         )
         batch_df = apply_attribution(
@@ -1785,6 +1850,7 @@ def predict_epitopes_batch(
             batch_attributions,
             policy,
             group_columns=group_cols,
+            kind_support=kind_support,
         )
         filter_node = build_filter_node(epitope_config)
         if filter_node is not None and not batch_df.empty:
@@ -1823,6 +1889,7 @@ def predict_epitopes_batch(
                 batch_df,
                 group_keys=group_cols,
                 default_methods=default_methods,
+                default_versions=default_versions,
                 kind_support=kind_support,
             )
             batch_score_series = (
@@ -1897,9 +1964,12 @@ def predict_epitopes_batch(
                     item_df["peptide_offset"].tolist(),
                     item_df["allele"].tolist(),
                 ):
-                    raw_s = batch_score_map.get((batch_key, pep, off, al))
+                    norm_al = stated_or_blank(al)
+                    raw_s = _lookup_group_score(
+                        batch_score_map, batch_key, pep, off, al, norm_al
+                    )
                     if raw_s is not None:
-                        item_score_dict[(source_name, pep, off, al)] = raw_s
+                        item_score_dict[(source_name, pep, off, norm_al)] = raw_s
                 item_score_series = pd.Series(item_score_dict, dtype=float)
                 raw_attrs = attrs_by_key.get(batch_key)
                 item_attributions = (
@@ -2028,10 +2098,10 @@ def predict_epitopes_batch(
             for row in wt_batch_df.to_dict(orient="records"):
                 wt_seq = str(row["source_sequence_name"])
                 suffix = (
-                    row["allele"],
-                    row.get("kind") or "pMHC_affinity",
-                    row.get("prediction_method_name", "") or "",
-                    row.get("predictor_version", "") or "",
+                    stated_or_blank(row.get("allele")),
+                    stated_or_blank(row.get("kind")) or "pMHC_affinity",
+                    stated_or_blank(row.get("prediction_method_name")),
+                    stated_or_blank(row.get("predictor_version")),
                 )
                 wt_rows_by_wt_seq.setdefault(wt_seq, []).append((suffix, row))
 

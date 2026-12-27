@@ -52,6 +52,8 @@ from dataclasses import dataclass
 
 from serializable import DataclassSerializable
 
+from . import cells
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,6 +94,77 @@ class AllelePolicyError(ValueError):
     """A configured allele policy could not be understood."""
 
 
+# Concrete predictors whose kind defaults to single_allele in Topiary
+# (``immunogenicity``) but whose model implementation is allele-free.
+ALLELE_FREE_METHOD_KINDS = frozenset({
+    ("calis", "immunogenicity"),
+    ("neoag_gbm", "immunogenicity"),
+    ("neoag-gbm", "immunogenicity"),
+    ("repitope", "immunogenicity"),
+})
+
+
+def canonical_kind_name(kind):
+    """Resolve a Topiary kind alias (e.g. ``'affinity'``) to its canonical name."""
+    from topiary.ranking import KIND_ALIASES
+
+    if kind is None:
+        return kind
+    text = cells.text(kind)
+    if not text:
+        return ""
+    return KIND_ALIASES.get(text.lower(), text)
+
+
+def mhc_dependence_text(value) -> str:
+    """Return a normalized MHC-dependence token without treating ``'none'`` as missing.
+
+    ``cells.text`` maps ``'none'`` to ``""`` because TSV readers use it as a
+    null sentinel, whereas Topiary and mhctools use ``'none'`` to declare
+    peptide-level (allele-free) evidence.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str) and cells.missing(value):
+        return ""
+    text = str(value).strip()
+    lower = text.lower()
+    if lower == "none":
+        return "none"
+    return "" if lower in cells.MISSING_TEXT else text
+
+
+def resolved_mhc_dependence(
+    kind,
+    *,
+    predictor_name=None,
+    kind_support=None,
+    mhc_dependence=None,
+) -> str | None:
+    """Resolve effective MHC dependence for a prediction row or model.
+
+    Precedence: explicit row ``mhc_dependence`` > ``kind_support`` entry >
+    known allele-free method/kind pair > Topiary's ``KIND_MHC_DEPENDENCE``.
+    """
+    dep = mhc_dependence_text(mhc_dependence)
+    if dep:
+        return dep
+    canonical_kind = canonical_kind_name(kind)
+    method = cells.text(predictor_name)
+    if kind_support and method:
+        method_lower = method.lower()
+        for key, per_kind in kind_support.items():
+            if str(key).lower() == method_lower and isinstance(per_kind, dict):
+                entry = per_kind.get(canonical_kind) or per_kind.get(kind)
+                if isinstance(entry, dict) and entry.get("mhc_dependence"):
+                    return str(entry["mhc_dependence"])
+    if method and (method.lower(), canonical_kind) in ALLELE_FREE_METHOD_KINDS:
+        return "none"
+    from topiary import KIND_MHC_DEPENDENCE
+
+    return KIND_MHC_DEPENDENCE.get(canonical_kind)
+
+
 def is_peptide_level_kind(kind) -> bool:
     """True when a kind describes the peptide rather than a peptide-MHC pair.
 
@@ -106,14 +179,38 @@ def is_peptide_level_kind(kind) -> bool:
     """
     from topiary import KIND_MHC_DEPENDENCE
 
-    return KIND_MHC_DEPENDENCE.get(kind) == "none"
+    return KIND_MHC_DEPENDENCE.get(canonical_kind_name(kind)) == "none"
 
 
 def is_allele_scoped_kind(kind) -> bool:
     """True when a kind describes a peptide-MHC pair."""
     from topiary import KIND_MHC_DEPENDENCE
 
-    return KIND_MHC_DEPENDENCE.get(kind) == "single_allele"
+    return KIND_MHC_DEPENDENCE.get(canonical_kind_name(kind)) == "single_allele"
+
+
+def row_mhc_dependence(row, *, kind_support=None) -> str | None:
+    """Resolve effective MHC dependence for one prediction frame record."""
+    explicit = (
+        mhc_dependence_text(row.get("source_prediction_mhc_dependence"))
+        or mhc_dependence_text(row.get("mhc_dependence"))
+    )
+    return resolved_mhc_dependence(
+        row.get("kind"),
+        predictor_name=row.get("prediction_method_name"),
+        kind_support=kind_support,
+        mhc_dependence=explicit,
+    )
+
+
+def is_allele_free_row(row, *, kind_support=None) -> bool:
+    """True when a prediction row represents allele-free (peptide-level) evidence."""
+    return row_mhc_dependence(row, kind_support=kind_support) == "none"
+
+
+def is_allele_scoped_row(row, *, kind_support=None) -> bool:
+    """True when a prediction row represents single-allele peptide-MHC evidence."""
+    return row_mhc_dependence(row, kind_support=kind_support) == "single_allele"
 
 
 @dataclass(frozen=True)
@@ -297,7 +394,24 @@ def _pick_predictor(by_predictor, default_methods, kind):
         ))
 
 
-def _ranked_alleles(rows, alleles, axis, default_methods=None):
+def _version_sort_key(version_text: str):
+    """PEP 440 version sort key with deterministic lexical fallback."""
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        return (1, Version(version_text), version_text)
+    except InvalidVersion:
+        return (0, Version("0"), version_text)
+
+
+def _ranked_alleles(
+    rows,
+    alleles,
+    axis,
+    default_methods=None,
+    default_versions=None,
+    kind_support=None,
+):
     """Return the :class:`RankedEvidence` best able to rank *alleles*.
 
     ``rows`` is one peptide's slice of a topiary frame, as a list of dicts.
@@ -309,6 +423,8 @@ def _ranked_alleles(rows, alleles, axis, default_methods=None):
     one allele and affinity for six should rank on affinity. Ties go to the
     earlier (preferred) axis.
     """
+    from .candidate_epitope import stated_or_blank
+
     candidates = (
         SELECTION_AXES if axis == SELECTION_AUTO
         else tuple(a for a in SELECTION_AXES if a[0] == axis))
@@ -318,27 +434,47 @@ def _ranked_alleles(rows, alleles, axis, default_methods=None):
             % (axis, ", ".join(a[0] for a in SELECTION_AXES), SELECTION_AUTO))
 
     allowed = set(alleles)
+    version_map = dict(default_versions or {})
     best = None
     best_key = None
     for rank, (kind, column, higher_is_better) in enumerate(candidates):
-        by_predictor = {}
+        # Partition by predictor_version before picking a winner so two
+        # versions of the same method never mix incomparable scores across alleles.
+        by_predictor_version: dict[str, dict[str, dict[str, float]]] = {}
         for row in rows:
-            allele = row.get("allele") or ""
+            allele = stated_or_blank(row.get("allele"))
             if row.get("kind") != kind or allele not in allowed:
                 continue
-            if not is_allele_scoped_kind(row.get("kind")):
+            if not is_allele_scoped_row(row, kind_support=kind_support):
                 continue
             value = _plain_number(row.get(column))
             if value is None:
                 continue
-            slot = by_predictor.setdefault(
-                row.get("prediction_method_name") or "", {})
+            method = stated_or_blank(row.get("prediction_method_name"))
+            version = stated_or_blank(row.get("predictor_version"))
+            expected_version = version_map.get((kind, method))
+            if expected_version is not None and version != stated_or_blank(expected_version):
+                continue
+            per_ver = by_predictor_version.setdefault(method, {})
+            slot = per_ver.setdefault(version, {})
             current = slot.get(allele)
             if current is None or (
                     value > current if higher_is_better else value < current):
                 slot[allele] = value
-        if not by_predictor:
+        if not by_predictor_version:
             continue
+        by_predictor: dict[str, dict[str, float]] = {}
+        for method, per_ver in by_predictor_version.items():
+            if len(per_ver) == 1:
+                by_predictor[method] = next(iter(per_ver.values()))
+            else:
+                non_blank = [v for v in per_ver if v]
+                chosen_ver = (
+                    max(non_blank, key=_version_sort_key)
+                    if non_blank
+                    else ""
+                )
+                by_predictor[method] = per_ver[chosen_ver]
         predictor = _pick_predictor(by_predictor, default_methods, kind)
         evidence = RankedEvidence(
             kind=kind, predictor=predictor,
@@ -352,7 +488,17 @@ def _ranked_alleles(rows, alleles, axis, default_methods=None):
     return best
 
 
-def attribute_peptide(rows, genotype, policy, default_methods=None, *, inferred=(), reported=()) -> tuple:
+def attribute_peptide(
+    rows,
+    genotype,
+    policy,
+    default_methods=None,
+    *,
+    default_versions=None,
+    kind_support=None,
+    inferred=(),
+    reported=(),
+) -> tuple:
     """Return the :class:`AlleleAttribution` list for one peptide's rows.
 
     ``rows`` is that peptide's slice of a topiary frame. ``genotype`` is the
@@ -365,7 +511,7 @@ def attribute_peptide(rows, genotype, policy, default_methods=None, *, inferred=
     from_input = tuple(sorted(set(reported) | {
         stated
         for row in rows
-        if is_allele_scoped_kind(row.get("kind"))
+        if is_allele_scoped_row(row, kind_support=kind_support)
         and (stated := stated_or_blank(row.get("allele")))
     }))
     # An explicit genotype is the patient's actual typing and wins outright.
@@ -404,7 +550,13 @@ def attribute_peptide(rows, genotype, policy, default_methods=None, *, inferred=
             "A 'top:N' allele policy requires a positive limit")
 
     evidence = _ranked_alleles(
-        rows, genotype, policy.axis, default_methods=default_methods)
+        rows,
+        genotype,
+        policy.axis,
+        default_methods=default_methods,
+        default_versions=default_versions,
+        kind_support=kind_support,
+    )
     if evidence is None:
         # No allele-scoped evidence to select from. "We don't know which
         # allele presents this" is not the same as "this allele does", so
@@ -433,8 +585,48 @@ def _identity_columns(group_columns):
     return [column for column in group_columns if column != "allele"]
 
 
-def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
-                    group_columns=None, genotype=(), inferred=(), reported_pairs=None) -> dict:
+def _frame_has_candidate_allele_free_rows(df, *, kind_support=None) -> bool:
+    """Cheap pre-check before materializing frame records for allele attribution."""
+    from topiary import KIND_MHC_DEPENDENCE
+
+    kinds = {k for k in df["kind"].unique() if k is not None}
+    if any(KIND_MHC_DEPENDENCE.get(canonical_kind_name(k)) == "none" for k in kinds):
+        return True
+    for col in ("source_prediction_mhc_dependence", "mhc_dependence"):
+        if col in df.columns:
+            if any(mhc_dependence_text(v) == "none" for v in df[col].unique()):
+                return True
+    if "prediction_method_name" in df.columns:
+        methods = {cells.text(m).lower() for m in df["prediction_method_name"].unique()} - {""}
+        canonical_kinds = {canonical_kind_name(k) for k in kinds}
+        if any((m, k) in ALLELE_FREE_METHOD_KINDS for m in methods for k in canonical_kinds):
+            return True
+        if kind_support:
+            for key, per_kind in kind_support.items():
+                if str(key).lower() in methods and isinstance(per_kind, dict):
+                    for k, entry in per_kind.items():
+                        if (
+                            canonical_kind_name(k) in canonical_kinds
+                            and isinstance(entry, dict)
+                            and entry.get("mhc_dependence") == "none"
+                        ):
+                            return True
+    return False
+
+
+def attribute_frame(
+    df,
+    policy,
+    *,
+    genotype_for=None,
+    default_methods=None,
+    default_versions=None,
+    kind_support=None,
+    group_columns=None,
+    genotype=(),
+    inferred=(),
+    reported_pairs=None,
+) -> dict:
     """Attribute every peptide in a topiary frame.
 
     Returns ``{identity_tuple: (AlleleAttribution, ...)}`` keyed by the group
@@ -461,26 +653,17 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
     # dicts to discover that costs real time on every scoring pass.
     if "kind" not in df.columns:
         return {}
-    from topiary import KIND_MHC_DEPENDENCE
+    from .epitope_dsl import effective_kind_support
 
-    # Fast check on unique kinds before touching individual rows: typical MHC
-    # affinity/presentation frames carry no peptide-level kinds at all.
-    peptide_level_kinds = {
-        kind for kind in df["kind"].unique()
-        if KIND_MHC_DEPENDENCE.get(kind) == "none"
-    }
-    if not peptide_level_kinds:
+    effective_ks = effective_kind_support(df, kind_support)
+    if not _frame_has_candidate_allele_free_rows(df, kind_support=effective_ks):
         return {}
+
     from .candidate_epitope import stated_or_blank
-    peptide_level = df["kind"].isin(peptide_level_kinds)
     if "allele" in df.columns:
-        allele_free = df.loc[peptide_level, "allele"].map(
-            lambda a: not stated_or_blank(a)
-        )
-        if not bool(allele_free.any()):
+        has_blank_allele = bool(df["allele"].map(lambda a: not stated_or_blank(a)).any())
+        if not has_blank_allele:
             return {}
-    elif not bool(peptide_level.any()):
-        return {}
     group_columns = list(group_columns or ())
     identity = _identity_columns(group_columns)
     if not identity:
@@ -488,15 +671,23 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
             "Allele attribution needs peptide-identity group columns; got %r"
             % (group_columns,))
 
+    resolved_versions = default_versions
+    if resolved_versions is None and "predictor_version" in df.columns:
+        from topiary import resolve_default_versions as topiary_resolve_versions
+
+        resolved_versions = dict(topiary_resolve_versions(df)) or None
+
     records = df.to_dict("records")
     rows_by_identity: dict = {}
     has_allele_free: set = set()
     for row in records:
         key = tuple(row.get(column) for column in identity)
         rows_by_identity.setdefault(key, []).append(row)
-        if is_peptide_level_kind(row.get("kind")) and not stated_or_blank(
+        if is_allele_free_row(row, kind_support=effective_ks) and not stated_or_blank(
                 row.get("allele")):
             has_allele_free.add(key)
+    if not has_allele_free:
+        return {}
 
     # A caller can pass a combined frame without a validated patient
     # scope. Never use another sample's alleles to fill an unpaired row.
@@ -506,7 +697,8 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
         inferred = ()
     elif not genotype and not inferred:
         inferred = tuple(sorted({
-            allele for row in records if is_allele_scoped_kind(row.get("kind"))
+            allele for row in records
+            if is_allele_scoped_row(row, kind_support=effective_ks)
             and (allele := stated_or_blank(row.get("allele")))
         }))
     attributions = {}
@@ -515,13 +707,16 @@ def attribute_frame(df, policy, *, genotype_for=None, default_methods=None,
         attributed = attribute_peptide(
             rows_by_identity[key], eligible, policy,
             reported=reported_pairs.get(key, ()) if reported_pairs else (),
-            default_methods=default_methods, inferred=inferred)
+            default_methods=default_methods,
+            default_versions=resolved_versions,
+            kind_support=effective_ks,
+            inferred=inferred)
         if attributed:
             attributions[key] = attributed
     return attributions
 
 
-def apply_attribution(df, attributions, policy, *, group_columns=None):
+def apply_attribution(df, attributions, policy, *, group_columns=None, kind_support=None):
     """Write allele-free rows onto the alleles they were attributed to.
 
     Under ``all`` Topiary broadcasts to the existing allele groups. Only
@@ -549,15 +744,20 @@ def apply_attribution(df, attributions, policy, *, group_columns=None):
         return df
 
     from .candidate_epitope import stated_or_blank
+    from .epitope_dsl import effective_kind_support
     import pandas as pd
 
+    effective_ks = effective_kind_support(df, kind_support)
     group_columns = list(group_columns or ())
     identity = _identity_columns(group_columns)
     out = []
     for row in df.to_dict("records"):
         key = tuple(row.get(column) for column in identity)
         attributed = attributions.get(key)
-        if not is_peptide_level_kind(row.get("kind")) or stated_or_blank(row.get("allele")):
+        if (
+            not is_allele_free_row(row, kind_support=effective_ks)
+            or stated_or_blank(row.get("allele"))
+        ):
             out.append(row)
             continue
         if not attributed:

@@ -33,7 +33,57 @@ demote manufacturability below tie-breakers, or drop it entirely.
 """
 
 from itertools import groupby
-from math import isfinite
+import logging
+from math import isclose, isfinite, isnan
+
+logger = logging.getLogger(__name__)
+
+
+def is_near_best_score(score: float, best_score: float, score_fraction: float) -> bool:
+    """Return True when ``score`` lies within the near-best band below ``best_score``.
+
+    Handles positive, zero, and negative ``best_score`` consistently:
+    - ``NaN`` scores are never near-best.
+    - When ``best_score`` is ~0.0, only scores near 0.0 (not arbitrary negative
+      scores) pass.
+    - Otherwise requires ``score >= best_score - abs(best_score) * (1 - score_fraction)``
+      so negative best scores never invert the inequality.
+    """
+    if isnan(score) or isnan(best_score):
+        return False
+    if isclose(best_score, 0.0, rel_tol=1e-5, abs_tol=1e-8):
+        return bool(score >= best_score or isclose(score, best_score, rel_tol=1e-5, abs_tol=1e-8))
+    threshold = best_score - abs(best_score) * (1.0 - score_fraction)
+    return bool(score >= threshold)
+
+
+def select_near_best(items, score_fn, score_fraction: float) -> list:
+    """Return items within ``score_fraction`` of the highest finite score.
+
+    Excludes ``NaN`` scores before taking the maximum so a leading ``NaN``
+    cannot poison ``max()`` and bypass filtering. When every item scores
+    ``NaN``, returns all items unchanged so downstream tie-breakers stay
+    deterministic.
+    """
+    items = list(items)
+    if not items:
+        return []
+    scored = [(item, score_fn(item)) for item in items]
+    finite = [(item, score) for item, score in scored if not isnan(score)]
+    if not finite:
+        return items
+    best = max(score for _, score in finite)
+    return [
+        item for item, score in finite
+        if is_near_best_score(score, best, score_fraction)
+    ] or [item for item, _ in finite]
+
+
+def _safe_target_score_key(peptide) -> tuple[int, float]:
+    score = peptide.target_epitope_score
+    if isnan(score):
+        return (0, 0.0)
+    return (1, score)
 
 
 def _rna_tiebreak_evidence(peptide):
@@ -65,12 +115,22 @@ def rank_constructs(source_peptides):
     breaks remaining ties; complete ties preserve input order. Empty peptide
     lists sort last, including when valid constructs have negative scores.
     """
-    scored, empty = [], []
+    scored, nan_scored, empty = [], [], []
     for entry in source_peptides:
         if entry[1]:
-            scored.append((entry[1][0].combined_score, entry))
+            score = entry[1][0].combined_score
+            if isnan(score):
+                nan_scored.append(entry)
+            else:
+                scored.append((score, entry))
         else:
             empty.append(entry)
+    if nan_scored:
+        logger.warning(
+            "rank_constructs encountered %d construct(s) with NaN combined_score; "
+            "sorting them deterministically after all finite-scored constructs",
+            len(nan_scored),
+        )
     scored.sort(key=lambda item: item[0], reverse=True)
     ranked = []
     for _, group in groupby(scored, key=lambda item: item[0]):
@@ -82,13 +142,18 @@ def rank_constructs(source_peptides):
         ordered = sorted(
             zip(entries, evidence),
             key=lambda item: (
-                (item[1][1], item[0][1][0].target_epitope_score)
-                if comparable else (item[0][1][0].target_epitope_score,)
+                (item[1][1], _safe_target_score_key(item[0][1][0]))
+                if comparable else (_safe_target_score_key(item[0][1][0]),)
             ),
             reverse=True,
         )
         ranked.extend(entry for entry, _ in ordered)
-    return ranked + empty
+    if nan_scored:
+        nan_scored.sort(
+            key=lambda entry: _safe_target_score_key(entry[1][0]),
+            reverse=True,
+        )
+    return ranked + nan_scored + empty
 
 
 def _target_epitope_score_rule(peptide):
