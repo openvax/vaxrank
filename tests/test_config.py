@@ -1612,6 +1612,29 @@ def test_modality_registry_matches_cli_dispatch_schema_and_defaults():
         assert modality in defaults
 
 
+@pytest.mark.parametrize("overrides", [
+    [],
+    ["epitopes.selection_policy.score_by=x"],
+    ["peptide.manufacturability.max_c_terminal_hydropathy=1.5"],
+])
+def test_empty_yaml_sections_load_like_absent_ones(tmp_path, overrides):
+    empty = tmp_path / "empty.yaml"
+    empty.write_text(
+        "vaccine_peptides:\nepitopes:\npeptide:\nmanufacturability:\nisovar:\n")
+    absent = tmp_path / "absent.yaml"
+    absent.write_text("")
+    assert load_vaxrank_config(
+        config_path=str(empty), set_overrides=overrides
+    ) == load_vaxrank_config(config_path=str(absent), set_overrides=overrides)
+
+
+def test_empty_unknown_yaml_section_is_still_an_error(tmp_path):
+    config = tmp_path / "typo.yaml"
+    config.write_text("vacine_peptides:\n")
+    with pytest.raises(msgspec.ValidationError, match="vacine_peptides"):
+        load_vaxrank_config(config_path=str(config))
+
+
 def test_construct_replay_digest_tracks_codonfm_cli_overrides():
     from types import SimpleNamespace
     from vaxrank.cli.arg_parser import parse_vaxrank_args

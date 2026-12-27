@@ -332,6 +332,13 @@ def load_vaxrank_config(
                 )
             raw[new_key] = raw.pop(legacy_key)
 
+    # A section header with no keys under it is null in YAML; the schema reads
+    # that as unset, so drop it before any code expects a mapping. Unknown keys
+    # stay, and the schema still reports them.
+    for key in (*VaxrankConfigSchema.__struct_fields__, "manufacturability"):
+        if key in raw and raw[key] is None:
+            del raw[key]
+
     _migrate_legacy_layout(raw)
 
     if ordered_overrides is not None:
