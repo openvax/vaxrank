@@ -20,7 +20,7 @@ from topiary.rna import load_expression
 from .cta_admission import (
     CTAAdmissionAssessment, CTAAdmissionPolicy, CTAReferenceResolution,
     PatientTumorExpressionEvidence,
-    assess_cta_antigen, resolve_cta_reference_evidence,
+    assess_cta_antigen, parse_cta_expression_number, resolve_cta_reference_evidence,
 )
 from .file_digest import file_sha256
 from .native_serialization import from_native_json, to_native_json
@@ -131,8 +131,16 @@ class CTAExpressionDecision(DataclassSerializable):
     gene_identity: dict | None = None
 
     def __post_init__(self):
-        if self.value is not None and (not math.isfinite(self.value) or self.value < 0):
-            raise ValueError("Expression decisions require finite non-negative values or None")
+        if self.value is not None:
+            object.__setattr__(
+                self,
+                "value",
+                parse_cta_expression_number(
+                    self.value,
+                    label="Expression decision value",
+                    strictly_positive=False,
+                ),
+            )
         if self.status == "admitted" and (
             self.assessment is None or not self.assessment.antigen.tumor_specificity.admits_construct
         ):

@@ -67,7 +67,11 @@ def test_exact_junction_masks_including_split_codons_and_insert_only_peptides(cu
     for length in range(1, 12):
         for start in range(len(antigen.amino_acids) - length + 1):
             end = start + length
-            expected = any(3 * start < b < 3 * end for b in (cut, cut + len(insert)))
+            expected = (
+                3 * start < cut + len(insert) and 3 * end > cut
+                if insert
+                else 3 * start < cut < 3 * end
+            )
             assert antigen.interval_is_targetable(start, end) == expected
     assert {(p["protein_interval"][0], p["protein_interval"][1]) for p in protein["candidate_peptides"]} == {
         (start, start + length) for length in range(1, 12)

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import msgspec
+import numpy as np
 import pandas as pd
 from mhctools.pred import Prediction
 from topiary import TopiaryResult, combine_sources, is_stated, read_csv, read_tsv
@@ -93,13 +94,30 @@ def _extract_constant_table_columns(
         series = df[col]
         first = series.iloc[0]
         # Fast vectorized check for constant string/scalar/null columns first.
+        # Keep boolean and numeric dtypes separate so mixed [True, 1] object
+        # columns never collapse through Python's True == 1 equality.
         if isinstance(first, str) and (series == first).fillna(False).all():
             constant_cols[col] = first
             continue
         if pd.api.types.is_scalar(first) and pd.isna(first) and series.isna().all():
             constant_cols[col] = None
             continue
-        if isinstance(first, (bool, int, float)) and not pd.isna(first) and (series == first).fillna(False).all():
+        is_bool_dtype = pd.api.types.is_bool_dtype(series.dtype)
+        if (
+            isinstance(first, (bool, np.bool_))
+            and is_bool_dtype
+            and (series == first).fillna(False).all()
+        ):
+            constant_cols[col] = bool(first)
+            continue
+        if (
+            isinstance(first, (int, float, np.integer, np.floating))
+            and not isinstance(first, (bool, np.bool_))
+            and pd.api.types.is_numeric_dtype(series.dtype)
+            and not is_bool_dtype
+            and not pd.isna(first)
+            and (series == first).fillna(False).all()
+        ):
             constant_cols[col] = first.item() if hasattr(first, "item") else first
             continue
 
@@ -138,7 +156,7 @@ def _extract_constant_table_columns(
                 elif isinstance(val, str):
                     norm_val = val
                     k = ("str", val)
-                elif isinstance(val, (bool, int, float)):
+                elif isinstance(val, (bool, int, float, np.bool_, np.integer, np.floating)):
                     norm_val = val.item() if hasattr(val, "item") else val
                     k = (type(norm_val).__name__, norm_val)
                 else:

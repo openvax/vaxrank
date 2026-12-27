@@ -130,6 +130,17 @@ class TargetableMask(DataclassSerializable):
         return TargetableMask(tuple(intervals))
 
 
+def is_boolean_scalar(value) -> bool:
+    """Return True for Python ``bool`` and array/table scalar boolean types."""
+    if isinstance(value, bool):
+        return True
+    value_type = type(value)
+    return (
+        value_type.__name__ in {"bool", "bool_", "BooleanScalar"}
+        and value_type.__module__.split(".", 1)[0] in {"numpy", "pyarrow"}
+    )
+
+
 @dataclass(frozen=True)
 class TumorSpecificityEvidence(DataclassSerializable):
     """One machine-readable input to a tumor-specificity attestation."""
@@ -151,8 +162,11 @@ class TumorSpecificityEvidence(DataclassSerializable):
             raise ValueError("Tumor-specificity evidence kind and source are required")
         for label in ("numeric_value", "threshold"):
             value = getattr(self, label)
-            if value is not None and not math.isfinite(value):
-                raise ValueError(f"Tumor-specificity {label} must be finite")
+            if value is not None:
+                if is_boolean_scalar(value):
+                    raise ValueError(f"Tumor-specificity {label} must be numeric, not boolean")
+                if not math.isfinite(value):
+                    raise ValueError(f"Tumor-specificity {label} must be finite")
         if (self.numeric_value is not None or self.threshold is not None) and not self.unit:
             raise ValueError("Quantitative tumor-specificity evidence requires units")
         details = tuple(sorted({
