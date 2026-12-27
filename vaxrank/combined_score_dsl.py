@@ -213,18 +213,26 @@ def _validate_ast(tree, expr):
                         node.func.id, expr, ', '.join(sorted(_FUNCTIONS))))
 
 
+_PARSED_COMBINED_SCORE_EXPR_CACHE: dict[str, ast.Expression] = {}
+
+
 def parse_combined_score_expr(expr):
     """Parse + validate ``expr`` once. Returns the AST root for
     later evaluation. Raises ``ValueError`` on syntax errors or
     disallowed constructs."""
     if not isinstance(expr, str) or not expr.strip():
         raise ValueError("combined_score_expr must be a non-empty string")
+    cached = _PARSED_COMBINED_SCORE_EXPR_CACHE.get(expr)
+    if cached is not None:
+        return cached
     try:
         tree = ast.parse(expr, mode='eval')
     except SyntaxError as e:
         raise ValueError(
             "combined_score_expr %r failed to parse: %s" % (expr, e))
     _validate_ast(tree, expr)
+    if len(_PARSED_COMBINED_SCORE_EXPR_CACHE) < 256:
+        _PARSED_COMBINED_SCORE_EXPR_CACHE[expr] = tree
     return tree
 
 

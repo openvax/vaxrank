@@ -12,7 +12,7 @@ from mhctools import PeptideInput
 from mhctools.peptidases import get_cleavage_model
 
 from .cleavage_inference import audit_peptidase_inputs
-from .epitope_logic import slice_epitopes
+from .epitope_logic import index_epitopes_by_offset, slice_indexed_epitopes
 from .ranking import DEFAULT_RANKING_RULES, select_near_best
 
 
@@ -371,6 +371,20 @@ def optimize_peptide_windows(ranked, options, audit_out=None, *, source_limit=No
                 # retain their real sequence (the writer reports the length).
                 # Manufacturing refinement still enforces its own minimum.
                 lengths = [maximum]
+            indexed_epitopes = index_epitopes_by_offset(peptide.epitopes)
+            original_parent = peptide.window_selection_audit.get('parent_window') or dict(
+                sequence=peptide.amino_acids, start=0, end=len(peptide.amino_acids))
+            parent_seq = original_parent['sequence']
+            parent_start = original_parent['start']
+            target_combined_expr = (
+                peptide.combined_score_expr
+                if options.window_selection is None
+                or any(
+                    name in peptide.combined_score_expr
+                    for name in ('window_epitope_score', 'window_selection_factor')
+                )
+                else '(' + peptide.combined_score_expr + ') * window_selection_factor'
+            )
             for length in lengths:
                 fragment = peptide.mutant_protein_fragment
                 windows = (fragment.sorted_subsequences(length) if fragment is not None else
@@ -380,19 +394,14 @@ def optimize_peptide_windows(ranked, options, audit_out=None, *, source_limit=No
                     if not peptide.antigen.interval_is_targetable(start, end):
                         continue
                     antigen = peptide.antigen.sliced(start, end)
-                    original_parent = peptide.window_selection_audit.get('parent_window') or dict(
-                        sequence=peptide.amino_acids, start=0, end=len(peptide.amino_acids))
                     candidates.append(replace(
                         peptide, mutant_protein_fragment=part, antigen=antigen,
-                        epitopes=slice_epitopes(peptide.epitopes, start, end),
+                        epitopes=slice_indexed_epitopes(indexed_epitopes, start, end),
                         shared_sequence_rna_support=(),
-                        combined_score_expr=(peptide.combined_score_expr if options.window_selection is None or any(
-                            name in peptide.combined_score_expr for name in (
-                                'window_epitope_score', 'window_selection_factor')) else
-                            '(' + peptide.combined_score_expr + ') * window_selection_factor'),
+                        combined_score_expr=target_combined_expr,
                         window_selection_audit={'parent_window': dict(
-                            sequence=original_parent['sequence'], start=original_parent['start'] + start,
-                            end=original_parent['start'] + end)}))
+                            sequence=parent_seq, start=parent_start + start,
+                            end=parent_start + end)}))
         if sub_limit is not None and getattr(options, 'require_target_epitopes', True):
             candidates = [p for p in candidates if p.contains_target_epitopes()]
         enumerated.append((task_idx, candidates))
