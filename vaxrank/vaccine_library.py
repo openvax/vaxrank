@@ -430,7 +430,7 @@ def _check_repeat(count, what):
                 what, _MAX_REPEAT, count))
 
 
-def _make_repeat_of(base_name, count, canonical_name, *, _repeat_budget=_MAX_REPEAT):
+def _make_repeat_of(base_name, count, canonical_name, *, repeat_budget=_MAX_REPEAT):
     """Build a synthetic Linker by repeating ``base_name`` ``count`` times.
 
     Refuses to repeat 2A linkers (codon-frozen, positional skipping
@@ -439,12 +439,12 @@ def _make_repeat_of(base_name, count, canonical_name, *, _repeat_budget=_MAX_REP
     and sequence-length ceilings so nested repeats like ``G4SX100X100``
     cannot bypass ``_MAX_REPEAT``.
     """
-    if count > _repeat_budget:
+    if count > repeat_budget:
         raise ValueError(
             "Cumulative linker repeat count exceeds maximum %d (got %r)"
             % (_MAX_REPEAT, canonical_name)
         )
-    base = _get_linker_impl(base_name, _repeat_budget=_repeat_budget // count)
+    base = _resolve_linker(base_name, repeat_budget=repeat_budget // count)
     if base.dna:
         raise ValueError(
             "Linker '%s' has a codon-frozen DNA sequence (e.g. 2A "
@@ -475,10 +475,10 @@ def get_linker(name):
     Names are uppercased before lookup so ``g4s2``, ``G4Sx2``, and
     ``g4sx2`` all resolve identically. ValueError on miss.
     """
-    return _get_linker_impl(name, _repeat_budget=_MAX_REPEAT)
+    return _resolve_linker(name, repeat_budget=_MAX_REPEAT)
 
 
-def _get_linker_impl(name, *, _repeat_budget=_MAX_REPEAT):
+def _resolve_linker(name, *, repeat_budget=_MAX_REPEAT):
     name = name.upper()
     canonical = ALIASES.get(name, name)
     if canonical in LINKERS:
@@ -489,14 +489,14 @@ def _get_linker_impl(name, *, _repeat_budget=_MAX_REPEAT):
     if m:
         count = int(m.group("count"))
         _check_repeat(count, "repeat count")
-        return _make_repeat_of(m.group("base"), count, canonical, _repeat_budget=_repeat_budget)
+        return _make_repeat_of(m.group("base"), count, canonical, repeat_budget=repeat_budget)
 
     # BASExN — explicit repeat with x separator
     m = _X_REPEAT_RE.match(canonical)
     if m:
         count = int(m.group("count"))
         _check_repeat(count, "repeat count")
-        return _make_repeat_of(m.group("base"), count, canonical, _repeat_budget=_repeat_budget)
+        return _make_repeat_of(m.group("base"), count, canonical, repeat_budget=repeat_budget)
 
     # GnSm — n glycines + m serines, literal single unit
     m = _GNSM_RE.match(canonical)

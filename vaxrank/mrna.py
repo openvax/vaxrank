@@ -482,6 +482,11 @@ def build_protein_with_segments(antigen_aas, antigen_names, signal_peptide_aa,
     return "".join(parts), frozen, segments
 
 
+def _dna_sequence(seq) -> str:
+    """Normalize an RNA or DNA nucleotide sequence to uppercase DNA (``U`` -> ``T``)."""
+    return str(seq or "").upper().replace("U", "T")
+
+
 def build_poly_a(options):
     """Build the polyA tail nt string from RNAConstructConfig.
 
@@ -504,8 +509,7 @@ def build_poly_a(options):
         return "A" * options.poly_a_length
     first = max(0, min(options.poly_a_first_segment, options.poly_a_length))
     rest = options.poly_a_length - first
-    linker_dna = str(options.poly_a_segment_linker or "").upper().replace("U", "T")
-    return "A" * first + linker_dna + "A" * rest
+    return "A" * first + _dna_sequence(options.poly_a_segment_linker) + "A" * rest
 
 
 def packing_linker_amino_acids(options, linker):
@@ -610,10 +614,10 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
     mitd_aa = (
         resolve_named_mrna_element(MITDS, options.mitd, 'MITD')
         if options.include_mitd else "")
-    utr_5p_dna = resolve_named_mrna_element(
-        UTRS_5P, options.utr_5p, "5' UTR").upper().replace("U", "T")
-    utr_3p_dna = resolve_named_mrna_element(
-        UTRS_3P, options.utr_3p, "3' UTR").upper().replace("U", "T")
+    utr_5p_dna = _dna_sequence(
+        resolve_named_mrna_element(UTRS_5P, options.utr_5p, "5' UTR"))
+    utr_3p_dna = _dna_sequence(
+        resolve_named_mrna_element(UTRS_3P, options.utr_3p, "3' UTR"))
 
     from .junction_swap import MRNAJunctionOptimizationPolicy
     junction_opt_policy = MRNAJunctionOptimizationPolicy.resolve(
@@ -700,6 +704,7 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
                 }
             else:
                 from .junction_swap import (
+                    IMPROVEMENT_TOLERANCE,
                     JUNCTION_SWAP_CANDIDATES,
                     optimize_antigen_order_and_linkers,
                     optimize_linkers,
@@ -708,8 +713,12 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
                     tuple(options.junction_swap_candidates)
                     or JUNCTION_SWAP_CANDIDATES
                 )
+                original_names = list(names)
+                use_mitd_boundary = bool(
+                    mitd_aa and junction_opt_policy.include_mitd_boundary
+                )
+                n_total_junctions = n_junctions + (1 if use_mitd_boundary else 0)
                 if junction_opt_policy.optimize_order:
-                    original_names = list(names)
                     swap = optimize_antigen_order_and_linkers(
                         antigen_aas=antigen_aas,
                         alleles=mhc_alleles,
@@ -726,109 +735,13 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
                         policy=junction_opt_policy,
                         cleavage_scorer=cleavage_scorer,
                     )
-                    from .junction_swap import IMPROVEMENT_TOLERANCE
-
-                    default_strong = swap.default_strong_burden
-                    default_mild = swap.default_burden
-                    default_name = linker.name
-                    use_mitd_boundary = bool(
-                        mitd_aa and junction_opt_policy.include_mitd_boundary)
-                    n_total_junctions = n_junctions + (1 if use_mitd_boundary else 0)
-                    improved = (
-                        swap.default_total_cost is not None
-                        and swap.total_cost is not None
-                        and swap.total_cost < swap.default_total_cost - IMPROVEMENT_TOLERANCE
-                    ) if (swap.default_total_cost is not None and swap.total_cost is not None) else (
-                        (swap.strong_burden, swap.burden) < (default_strong, default_mild)
-                    )
-                    if improved:
-                        names = [names[idx] for idx in swap.antigen_order]
-                        antigen_aas = [antigen_aas[idx] for idx in swap.antigen_order]
-                        chosen_list = swap.chosen_linker_per_junction
-                        if use_mitd_boundary and len(chosen_list) == n_junctions + 1:
-                            per_junction_linkers = chosen_list[:n_junctions]
-                            pre_mitd_linker = chosen_list[-1]
-                        else:
-                            per_junction_linkers = chosen_list
-                        junction_swap_meta = {
-                            'enabled': True,
-                            'solver': swap.solver,
-                            'reordered': swap.reordered,
-                            'original_antigen_order': original_names,
-                            'optimized_antigen_order': list(names),
-                            'chosen': swap.linker_names(),
-                            'burden_strong': swap.strong_burden,
-                            'burden_mild': swap.burden,
-                            'fixed_order_burden_strong': swap.fixed_order_strong_burden,
-                            'fixed_order_burden_mild': swap.fixed_order_burden,
-                            'default_burden_strong': default_strong,
-                            'default_burden_mild': default_mild,
-                            'signal_peptide_burden_strong': swap.signal_peptide_strong_burden,
-                            'signal_peptide_burden_mild': swap.signal_peptide_burden,
-                            'cleavage_status': swap.cleavage_status,
-                            'cleavage_penalty': swap.cleavage_penalty,
-                            'default_cleavage_penalty': swap.default_cleavage_penalty,
-                            'total_cost': swap.total_cost,
-                            'default_total_cost': swap.default_total_cost,
-                            'junction_optimization': junction_opt_policy.to_dict(),
-                        }
-                        logger.info(
-                            "Construct %d: joint order+linker optimizer (%s) "
-                            "reduced strong burden %d -> %d, mild burden %d -> %d "
-                            "(reordered=%s)",
-                            i + 1, swap.solver, default_strong, swap.strong_burden,
-                            default_mild, swap.burden, swap.reordered)
-                    else:
-                        junction_swap_meta = {
-                            'enabled': True,
-                            'solver': swap.solver,
-                            'reordered': False,
-                            'original_antigen_order': original_names,
-                            'optimized_antigen_order': original_names,
-                            'chosen': [default_name] * n_total_junctions,
-                            'burden_strong': default_strong,
-                            'burden_mild': default_mild,
-                            'fixed_order_burden_strong': swap.fixed_order_strong_burden,
-                            'fixed_order_burden_mild': swap.fixed_order_burden,
-                            'default_burden_strong': default_strong,
-                            'default_burden_mild': default_mild,
-                            'signal_peptide_burden_strong': swap.default_signal_peptide_strong_burden,
-                            'signal_peptide_burden_mild': swap.default_signal_peptide_burden,
-                            'cleavage_status': swap.cleavage_status,
-                            'cleavage_penalty': swap.default_cleavage_penalty,
-                            'default_cleavage_penalty': swap.default_cleavage_penalty,
-                            'total_cost': swap.default_total_cost,
-                            'default_total_cost': swap.default_total_cost,
-                            'junction_optimization': junction_opt_policy.to_dict(),
-                            'note': "default linker and original order beat or tied all alternatives",
-                        }
-                    pred_meta = dict(swap.prediction_metadata)
-                    if not improved and swap.reordered:
-                        # Do not attach reordered junction_decisions/requests to an
-                        # unreordered construct (#1280).
-                        pred_meta['discarded_reordered_candidate'] = True
-                        pred_meta['junction_decisions'] = []
-                        pred_meta['requests'] = []
-                    else:
-                        pred_meta['junction_decisions'] = [
-                            dict(d) for d in swap.prediction_metadata.get('junction_decisions', ())
-                        ]
-                        for decision in pred_meta['junction_decisions']:
-                            index = decision['junction_index']
-                            if isinstance(index, int) and index < len(junction_swap_meta['chosen']):
-                                decision['emitted_linker'] = junction_swap_meta['chosen'][index]
-                            if use_mitd_boundary and index == n_junctions:
-                                decision['junction_index'] = 'mitd'
-                    junction_swap_meta['prediction'] = pred_meta
                 else:
-                    from .junction_swap import IMPROVEMENT_TOLERANCE
-
+                    # Only pass the cost-weighted policy when the caller
+                    # configured junction_optimization or a cleavage scorer;
+                    # plain optimize_linkers keeps the default linker on 0-burden ties.
                     use_fixed_policy = bool(
                         options.junction_optimization is not None
                         or cleavage_scorer is not None
-                    )
-                    use_mitd_boundary = bool(
-                        mitd_aa and junction_opt_policy.include_mitd_boundary
                     )
                     swap = optimize_linkers(
                         antigen_aas=antigen_aas,
@@ -848,58 +761,94 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
                         policy=(junction_opt_policy if use_fixed_policy else None),
                         cleavage_scorer=cleavage_scorer,
                     )
-                    default_strong = swap.default_strong_burden
-                    default_mild = swap.default_burden
-                    default_name = linker.name
-                    n_total_junctions = n_junctions + (1 if use_mitd_boundary else 0)
-                    improved = (
-                        swap.default_total_cost is not None
-                        and swap.total_cost is not None
-                        and swap.total_cost < swap.default_total_cost - IMPROVEMENT_TOLERANCE
-                    ) if (swap.default_total_cost is not None and swap.total_cost is not None) else (
-                        (swap.strong_burden, swap.burden) < (default_strong, default_mild)
-                    )
-                    if improved:
-                        chosen_list = swap.chosen_linker_per_junction
-                        if use_mitd_boundary and len(chosen_list) == n_junctions + 1:
-                            per_junction_linkers = chosen_list[:n_junctions]
-                            pre_mitd_linker = chosen_list[-1]
-                        else:
-                            per_junction_linkers = chosen_list
-                        junction_swap_meta = {
-                            'enabled': True,
-                            'chosen': swap.linker_names(),
-                            'burden_strong': swap.strong_burden,
-                            'burden_mild': swap.burden,
-                            'default_burden_strong': default_strong,
-                            'default_burden_mild': default_mild,
-                            'cleavage_status': swap.cleavage_status,
-                            'cleavage_penalty': swap.cleavage_penalty,
-                            'default_cleavage_penalty': swap.default_cleavage_penalty,
-                            'total_cost': swap.total_cost,
-                            'default_total_cost': swap.default_total_cost,
-                            'junction_optimization': junction_opt_policy.to_dict(),
-                        }
+
+                default_strong = swap.default_strong_burden
+                default_mild = swap.default_burden
+                default_name = linker.name
+                has_total_cost = (
+                    swap.default_total_cost is not None
+                    and swap.total_cost is not None
+                )
+                improved = (
+                    swap.total_cost < swap.default_total_cost - IMPROVEMENT_TOLERANCE
+                    if has_total_cost
+                    else (swap.strong_burden, swap.burden) < (default_strong, default_mild)
+                )
+                if improved:
+                    if junction_opt_policy.optimize_order:
+                        names = [names[idx] for idx in swap.antigen_order]
+                        antigen_aas = [antigen_aas[idx] for idx in swap.antigen_order]
+                    chosen_list = swap.chosen_linker_per_junction
+                    if use_mitd_boundary and len(chosen_list) == n_junctions + 1:
+                        per_junction_linkers = chosen_list[:n_junctions]
+                        pre_mitd_linker = chosen_list[-1]
+                    else:
+                        per_junction_linkers = chosen_list
+                    chosen_names = swap.linker_names()
+                    if junction_opt_policy.optimize_order:
+                        logger.info(
+                            "Construct %d: joint order+linker optimizer (%s) "
+                            "reduced strong burden %d -> %d, mild burden %d -> %d "
+                            "(reordered=%s)",
+                            i + 1, swap.solver, default_strong, swap.strong_burden,
+                            default_mild, swap.burden, swap.reordered)
+                    else:
                         logger.info(
                             "Construct %d: per-junction linker optimizer "
-                            "reduced strong burden %d → %d, mild burden %d → %d",
+                            "reduced strong burden %d -> %d, mild burden %d -> %d",
                             i + 1, default_strong, swap.strong_burden,
                             default_mild, swap.burden)
-                    else:
-                        junction_swap_meta = {
-                            'enabled': True,
-                            'chosen': [default_name] * n_total_junctions,
-                            'burden_strong': default_strong,
-                            'burden_mild': default_mild,
-                            'cleavage_status': swap.cleavage_status,
-                            'cleavage_penalty': swap.default_cleavage_penalty,
-                            'default_cleavage_penalty': swap.default_cleavage_penalty,
-                            'total_cost': swap.default_total_cost,
-                            'default_total_cost': swap.default_total_cost,
-                            'junction_optimization': junction_opt_policy.to_dict(),
-                            'note': "default linker beat or tied all candidates",
-                        }
-                    pred_meta = dict(swap.prediction_metadata)
+                else:
+                    chosen_names = [default_name] * n_total_junctions
+
+                junction_swap_meta = {
+                    'enabled': True,
+                    'chosen': chosen_names,
+                    'burden_strong': swap.strong_burden if improved else default_strong,
+                    'burden_mild': swap.burden if improved else default_mild,
+                    'default_burden_strong': default_strong,
+                    'default_burden_mild': default_mild,
+                    'cleavage_status': swap.cleavage_status,
+                    'cleavage_penalty': (
+                        swap.cleavage_penalty if improved else swap.default_cleavage_penalty
+                    ),
+                    'default_cleavage_penalty': swap.default_cleavage_penalty,
+                    'total_cost': swap.total_cost if improved else swap.default_total_cost,
+                    'default_total_cost': swap.default_total_cost,
+                    'junction_optimization': junction_opt_policy.to_dict(),
+                }
+                if junction_opt_policy.optimize_order:
+                    junction_swap_meta.update({
+                        'solver': swap.solver,
+                        'reordered': swap.reordered if improved else False,
+                        'original_antigen_order': original_names,
+                        'optimized_antigen_order': list(names) if improved else original_names,
+                        'fixed_order_burden_strong': swap.fixed_order_strong_burden,
+                        'fixed_order_burden_mild': swap.fixed_order_burden,
+                        'signal_peptide_burden_strong': (
+                            swap.signal_peptide_strong_burden
+                            if improved else swap.default_signal_peptide_strong_burden
+                        ),
+                        'signal_peptide_burden_mild': (
+                            swap.signal_peptide_burden
+                            if improved else swap.default_signal_peptide_burden
+                        ),
+                    })
+                if not improved:
+                    junction_swap_meta['note'] = (
+                        "default linker and original order beat or tied all alternatives"
+                        if junction_opt_policy.optimize_order
+                        else "default linker beat or tied all candidates"
+                    )
+
+                pred_meta = dict(swap.prediction_metadata)
+                if not improved and swap.reordered:
+                    # Do not attach reordered junction_decisions/requests to an
+                    # unreordered construct (#1280).
+                    pred_meta['discarded_reordered_candidate'] = True
+                    pred_meta['junction_decisions'] = []
+                    pred_meta['requests'] = []
+                else:
                     pred_meta['junction_decisions'] = [
                         dict(d) for d in swap.prediction_metadata.get('junction_decisions', ())
                     ]
@@ -909,7 +858,7 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
                             decision['emitted_linker'] = junction_swap_meta['chosen'][index]
                         if use_mitd_boundary and index == n_junctions:
                             decision['junction_index'] = 'mitd'
-                    junction_swap_meta['prediction'] = pred_meta
+                junction_swap_meta['prediction'] = pred_meta
 
         protein, frozen_segments, aa_segments = build_protein_with_segments(
             antigen_aas, names, signal_peptide_aa, options.signal_peptide,
@@ -1011,7 +960,7 @@ def assemble_mrna_constructs(ranked_vaccine_peptides, options=None,
             'adenosine_count': options.poly_a_length,
             'segmented': options.poly_a_segmented,
             'segment_linker': (
-                str(options.poly_a_segment_linker or "").upper().replace("U", "T")
+                _dna_sequence(options.poly_a_segment_linker)
                 if options.poly_a_segmented and options.poly_a_length > 0 else None),
             'first_segment_nt': (
                 max(0, min(options.poly_a_first_segment, options.poly_a_length))

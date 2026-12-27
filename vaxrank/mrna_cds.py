@@ -551,21 +551,24 @@ def _run_dnachisel_cds(
         # restriction motif overlapping a frozen 2A linker) to soft objectives.
         kept_hard: list[Any] = []
         demoted_soft: list[Any] = []
-        for spec in extra_constraints:
-            trial = DnaOptimizationProblem(
-                sequence=initial,
-                constraints=hard_constraints + kept_hard + [spec],
-                objectives=[],
-                logger=None,
-            )
-            try:
-                trial.resolve_constraints()
-                kept_hard.append(spec)
-            except NoSolutionError:
-                demoted_soft.append(spec)
-        if not demoted_soft:
+        if len(extra_constraints) == 1:
             demoted_soft = list(extra_constraints)
-            kept_hard = []
+        else:
+            for spec in extra_constraints:
+                trial = DnaOptimizationProblem(
+                    sequence=initial,
+                    constraints=hard_constraints + kept_hard + [spec],
+                    objectives=[],
+                    logger=None,
+                )
+                try:
+                    trial.resolve_constraints()
+                    kept_hard.append(spec)
+                except NoSolutionError:
+                    demoted_soft.append(spec)
+            if not demoted_soft:
+                demoted_soft = list(extra_constraints)
+                kept_hard = []
         logger.warning(
             "Strict synthesis-safe CDS constraints could not all be satisfied simultaneously "
             "(%d of %d extra constraints relaxed to high-priority soft objectives; "

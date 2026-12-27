@@ -234,6 +234,7 @@ def _extract_construct_epitopes(construct, vp_by_sequence: dict[str, list]):
         for ep in getattr(vp, 'epitopes', ()) or ():
             if getattr(ep, 'is_targetable', True):
                 ep_seq = getattr(ep, 'sequence', '') or ''
+                # Exclude epitopes from a longer candidate that fell outside a trimmed construct.
                 if construct_seq and ep_seq and ep_seq not in construct_seq:
                     continue
                 epitopes.append(ep)

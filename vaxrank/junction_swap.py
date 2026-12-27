@@ -266,7 +266,12 @@ def junction_kmers(left_aa, linker_aa, right_aa, k_lengths,
 
 
 def _predictor_kind_support_by_kind(predictor) -> dict[str, dict]:
-    """Return ``{kind_name: spec}`` for either a BasePredictor or TopiaryPredictor."""
+    """Return ``{kind_name: spec}`` for either a BasePredictor or TopiaryPredictor.
+
+    ``mhctools.BasePredictor`` exposes a callable ``kind_support() -> {kind: spec}``
+    method, whereas ``topiary.TopiaryPredictor`` exposes a nested
+    ``kind_support = {model_name: {kind: spec}}`` mapping.
+    """
     from collections.abc import Mapping
     from topiary import TopiaryPredictor
 
@@ -455,6 +460,15 @@ def optimize_linkers(
         Including the default in ``candidate_names`` is sufficient if
         it's already there — this argument lets callers track the
         baseline without duplicating predictor calls.
+    policy : optional, MRNAJunctionOptimizationPolicy or dict
+        Junction cost/cleavage policy. When supplied (or when
+        ``cleavage_scorer`` / ``signal_peptide_aa`` is given), routes through
+        :func:`optimize_antigen_order_and_linkers` with ``optimize_order=False``
+        so fixed-order linker choice shares the exact same objective.
+    cleavage_scorer : optional, callable
+        Optional cleavage penalty scorer for junction boundaries.
+    signal_peptide_aa : optional, str
+        Optional N-terminal signal peptide sequence to score against the first antigen.
 
     Returns
     -------
