@@ -24,7 +24,12 @@ from topiary import TopiaryPredictor
 from topiary.ranking import EvalContext, apply_filter
 
 from .epitope_config import EpitopeConfig
-from .allele_evidence import apply_attribution, attribute_frame, is_peptide_level_kind
+from .allele_evidence import (
+    apply_attribution,
+    attribute_frame,
+    mhc_dependence_text,
+    resolved_mhc_dependence,
+)
 from .epitope_dsl import (
     build_filter_node, build_score_node, prediction_group_columns,
 )
@@ -35,6 +40,7 @@ from .prediction_input import (
 from .candidate_epitope import (
     CandidateEpitope,
     candidate_epitopes_from_rows,
+    stated_or_blank,
 )
 from .reference_proteome import ReferenceProteome, self_reference_matches
 from .vaccine_antigen import (
@@ -240,6 +246,62 @@ def predictor_uses_fragment_path(predictor: Any) -> bool:
     return True
 
 
+DEFAULT_PREDICTION_WINDOW_FLANK_AA = 80
+DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING = 160
+
+
+def prediction_window_for_antigen(
+    antigen: VaccineAntigen,
+    *,
+    flank_aa: int = DEFAULT_PREDICTION_WINDOW_FLANK_AA,
+    min_length: int = DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING,
+) -> Optional[tuple[int, int]]:
+    """Return ``(slice_start, slice_end)`` around ``antigen.targetable_mask`` for long sequences.
+
+    Avoids sliding MHC prediction across thousands of wild-type residues far
+    outside the targetable region (for example, long SV or fusion proteins)
+    while retaining ``flank_aa`` amino acids around the targetable span so
+    vaccine windows up to 65 aa and full 15-aa processing flanks are preserved
+    bit-for-bit (#1331). Returns ``None`` when the antigen is already short or
+    when the padded targetable span covers the entire sequence.
+    """
+    seq_len = len(antigen.amino_acids)
+    if seq_len <= min_length or not antigen.targetable_mask.intervals:
+        return None
+    span = antigen.targetable_span()
+    start = max(0, span.start - flank_aa)
+    end = min(seq_len, span.end + flank_aa)
+    if start == 0 and end == seq_len:
+        return None
+    if not antigen.targetable_mask.sliced(start, end).intervals:
+        return None
+    return (start, end)
+
+
+def rebase_windowed_prediction_frame(
+    frame: pd.DataFrame,
+    offset_by_source: Mapping[str, int],
+    full_intervals_by_source: Optional[Mapping[str, str]] = None,
+) -> pd.DataFrame:
+    """Rebase ``peptide_offset`` and ``target_intervals_json`` after windowed prediction."""
+    if frame.empty or not offset_by_source:
+        return frame
+    non_zero = {k: int(v) for k, v in offset_by_source.items() if v}
+    has_intervals = bool(full_intervals_by_source) and "target_intervals_json" in frame.columns
+    if not non_zero and not has_intervals:
+        return frame
+    rebased = frame.copy()
+    if non_zero and "peptide_offset" in rebased.columns and "source_sequence_name" in rebased.columns:
+        offsets = rebased["source_sequence_name"].map(non_zero).fillna(0).astype(int)
+        rebased["peptide_offset"] = rebased["peptide_offset"] + offsets
+    if has_intervals and full_intervals_by_source is not None and "source_sequence_name" in rebased.columns:
+        mapped = rebased["source_sequence_name"].map(full_intervals_by_source)
+        mask = mapped.notna()
+        if mask.any():
+            rebased.loc[mask, "target_intervals_json"] = mapped[mask]
+    return rebased
+
+
 def build_prediction_fragment(
     antigen: VaccineAntigen,
     *,
@@ -384,12 +446,12 @@ def _physical_value(row, kind):
 
 def _prediction_from_row(row, *, peptide, score, percentile_rank):
     """Rebuild one mhctools prediction without dropping value semantics."""
-    kind = row.get("kind") or "pMHC_affinity"
+    kind = stated_or_blank(row.get("kind")) or "pMHC_affinity"
     return Prediction(
         kind=kind,
-        predictor_name=row.get("prediction_method_name", "") or "",
-        predictor_version=row.get("predictor_version", "") or "",
-        allele=row["allele"],
+        predictor_name=stated_or_blank(row.get("prediction_method_name")),
+        predictor_version=stated_or_blank(row.get("predictor_version")),
+        allele=stated_or_blank(row.get("allele")),
         peptide=peptide,
         value=_physical_value(row, kind),
         score=score,
@@ -508,6 +570,14 @@ def resolve_antigen_and_source_name(
     return antigen, source_name
 
 
+def _lookup_group_score(score_map, src, pep, off, raw_allele, norm_allele):
+    """Look up a DSL group score whether indexed by raw allele (e.g. ``NaN``/``None``) or normalized ``""``."""
+    raw_score = score_map.get((src, pep, off, raw_allele))
+    if raw_score is None and raw_allele != norm_allele:
+        raw_score = score_map.get((src, pep, off, norm_allele))
+    return raw_score
+
+
 def _filter_frame_by_min_score(
     predictions_df,
     score_series,
@@ -522,20 +592,22 @@ def _filter_frame_by_min_score(
     pep_col = predictions_df["peptide"].tolist()
     off_col = predictions_df["peptide_offset"].tolist()
     allele_col = predictions_df["allele"].tolist()
+    norm_alleles = [stated_or_blank(a) for a in allele_col]
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
-    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-        raw_score = score_map.get((src, pep, off, allele))
+    for src, pep, off, allele, norm_allele in zip(
+        src_col, pep_col, off_col, allele_col, norm_alleles
+    ):
+        raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
         if raw_score is not None and float(raw_score) >= min_score:
             surviving_occurrences.add((src, pep, off))
     keep_mask: list[bool] = []
-    for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-        raw_score = score_map.get((src, pep, off, allele))
-        if raw_score is None:
-            keep_mask.append(False)
-            continue
-        if float(raw_score) >= min_score:
+    for src, pep, off, allele, norm_allele in zip(
+        src_col, pep_col, off_col, allele_col, norm_alleles
+    ):
+        raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
+        if raw_score is not None and float(raw_score) >= min_score:
             keep_mask.append(True)
-        elif not allele and (src, pep, off) in surviving_occurrences:
+        elif not norm_allele and (src, pep, off) in surviving_occurrences:
             keep_mask.append(True)
         else:
             keep_mask.append(False)
@@ -766,6 +838,8 @@ def score_prediction_frame(
         policy,
         genotype=genotype,
         default_methods=default_methods,
+        default_versions=default_versions,
+        kind_support=kind_support,
         group_columns=group_cols,
     )
     predictions_df = apply_attribution(
@@ -773,6 +847,7 @@ def score_prediction_frame(
         allele_attributions,
         policy,
         group_columns=group_cols,
+        kind_support=kind_support,
     )
     if predictions_df.empty:
         return None
@@ -837,6 +912,7 @@ def score_prediction_frame(
             predictions_df,
             group_keys=group_cols,
             default_methods=default_methods,
+            default_versions=default_versions,
             kind_support=kind_support,
         )
         score_series = score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
@@ -937,10 +1013,10 @@ def index_wt_predictions(wt_df) -> dict[tuple[str, str, str, str, str], Any]:
     ):
         key = (
             source_name,
-            allele,
-            kind or "pMHC_affinity",
-            method or "",
-            version or "",
+            stated_or_blank(allele),
+            stated_or_blank(kind) or "pMHC_affinity",
+            stated_or_blank(method),
+            stated_or_blank(version),
         )
         grouped[key] = record
     return grouped
@@ -1037,11 +1113,30 @@ def assemble_candidate_epitopes(
         else [None] * n_rows
     )
 
+    from .epitope_dsl import effective_kind_support
+
+    effective_ks = effective_kind_support(
+        df, getattr(topiary_predictor, "kind_support", None)
+    )
+    src_dep_col = (
+        df["source_prediction_mhc_dependence"].tolist()
+        if "source_prediction_mhc_dependence" in df.columns
+        else [None] * n_rows
+    )
+    mhc_dep_col = (
+        df["mhc_dependence"].tolist()
+        if "mhc_dependence" in df.columns
+        else [None] * n_rows
+    )
+    norm_allele_col = [stated_or_blank(a) for a in allele_col]
+
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
     min_score = epitope_config.min_epitope_score
     if enforce_min_score:
-        for src, pep, off, allele in zip(src_col, pep_col, off_col, allele_col):
-            raw_score = score_map.get((src, pep, off, allele))
+        for src, pep, off, allele, norm_allele in zip(
+            src_col, pep_col, off_col, allele_col, norm_allele_col
+        ):
+            raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
             if raw_score is not None and float(raw_score) >= min_score:
                 surviving_occurrences.add((src, pep, off))
 
@@ -1078,6 +1173,7 @@ def assemble_candidate_epitopes(
         peptide,
         peptide_start_offset,
         peptide_length,
+        raw_allele,
         allele,
         raw_kind,
         raw_method,
@@ -1087,12 +1183,15 @@ def assemble_candidate_epitopes(
         raw_aff,
         raw_score_val,
         raw_ctx,
+        raw_src_dep,
+        raw_mhc_dep,
     ) in zip(
         src_col,
         pep_col,
         off_col,
         len_col,
         allele_col,
+        norm_allele_col,
         kind_col,
         method_col,
         version_col,
@@ -1101,6 +1200,8 @@ def assemble_candidate_epitopes(
         aff_col,
         score_col,
         ctx_col,
+        src_dep_col,
+        mhc_dep_col,
     ):
         peptide_end_offset = peptide_start_offset + peptide_length
 
@@ -1115,15 +1216,19 @@ def assemble_candidate_epitopes(
             logger.debug("Peptide %s occurs in reference", peptide)
             num_occurs_in_reference += 1
 
-        group_key = (src, peptide, peptide_start_offset, allele)
-        raw_group_score = score_map.get(group_key)
-        if raw_group_score is None:
-            num_low_scoring += 1
-            continue
-        epitope_score = float(raw_group_score)
+        raw_group_score = _lookup_group_score(
+            score_map, src, peptide, peptide_start_offset, raw_allele, allele
+        )
         is_allele_free_companion = (
             not allele and (src, peptide, peptide_start_offset) in surviving_occurrences
         )
+        if raw_group_score is None:
+            if not is_allele_free_companion:
+                num_low_scoring += 1
+                continue
+            epitope_score = 0.0
+        else:
+            epitope_score = float(raw_group_score)
         if (
             enforce_min_score
             and epitope_score < min_score
@@ -1135,6 +1240,10 @@ def assemble_candidate_epitopes(
         if ms_scoring_attr is not None:
             epitope_score = ms_scoring_attr[(src, peptide, peptide_start_offset)][allele]["baseline"]
 
+        kind = stated_or_blank(raw_kind) or "pMHC_affinity"
+        method_name = stated_or_blank(raw_method)
+        predictor_version = stated_or_blank(raw_version)
+
         # Projected groups carry distinct scores but share one original
         # peptide measurement. Preserve that measurement (and WT lookup)
         # with a blank allele, even if filtering removed the first group.
@@ -1144,15 +1253,24 @@ def assemble_candidate_epitopes(
         if (
             score_allele
             and (src, peptide, peptide_start_offset) in scored.allele_attributions
-            and is_peptide_level_kind(raw_kind)
+            and resolved_mhc_dependence(
+                kind,
+                predictor_name=method_name,
+                kind_support=effective_ks,
+                mhc_dependence=(
+                    mhc_dependence_text(raw_src_dep)
+                    or mhc_dependence_text(raw_mhc_dep)
+                ),
+            )
+            == "none"
         ):
             origin = (
                 src,
                 peptide,
                 peptide_start_offset,
-                raw_kind,
-                raw_method,
-                raw_version,
+                kind,
+                method_name,
+                predictor_version,
             )
             keep_observation = (
                 peptide_evidence.setdefault(origin, score_allele) == score_allele
@@ -1160,9 +1278,6 @@ def assemble_candidate_epitopes(
             obs_allele = ""
 
         percentile_rank = finite_prediction_value(raw_pct)
-        kind = raw_kind or "pMHC_affinity"
-        method_name = raw_method or ""
-        predictor_version = raw_version or ""
 
         # Resolve WT comparator only when the peptide overlaps the
         # mutation — non-overlapping peptides aren't neoepitopes and
@@ -1376,10 +1491,21 @@ def predict_epitopes(
     host_taxon_id = _resolve_host_taxon_id(genome)
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     use_fragments = predictor_uses_fragment_path(topiary_predictor)
+    pred_window = (
+        prediction_window_for_antigen(antigen)
+        if epitope_config.ms_evidence is None
+        else None
+    )
+    pred_antigen = (
+        antigen.sliced(pred_window[0], pred_window[1])
+        if pred_window is not None
+        else antigen
+    )
+    slice_offset = pred_window[0] if pred_window is not None else 0
     try:
         if use_fragments:
             fragment = build_prediction_fragment(
-                antigen,
+                pred_antigen,
                 protein_fragment=protein_fragment,
                 sample_name=sample_name,
                 window_scope=window_scope,
@@ -1390,12 +1516,14 @@ def predict_epitopes(
                 [fragment],
                 host_taxon_id=host_taxon_id,
             )
+            pred_key = fragment.fragment_id
         else:
             predictions_df = predict_candidate_sequences(
                 topiary_predictor,
-                {source_name: antigen.amino_acids},
+                {source_name: pred_antigen.amino_acids},
                 host_taxon_id=host_taxon_id,
             )
+            pred_key = source_name
     except IncompatibleCandidateModelError:
         raise
     except Exception:
@@ -1407,6 +1535,18 @@ def predict_epitopes(
             traceback.format_exc(),
         )
         return []
+
+    if pred_window is not None and not predictions_df.empty:
+        import json as _json
+
+        full_intervals_json = _json.dumps(
+            [(i.start, i.end) for i in antigen.targetable_mask.intervals]
+        )
+        predictions_df = rebase_windowed_prediction_frame(
+            predictions_df,
+            {pred_key: slice_offset},
+            {pred_key: full_intervals_json},
+        )
 
     if raw_predictions_out is not None and not predictions_df.empty:
         raw_predictions_out.append(predictions_df.copy())
@@ -1514,8 +1654,10 @@ def predict_epitopes_batch(
     request_batch_keys: list[str] = []
     unique_fragments: list[Any] = []
     seen_fragment_keys: set[tuple[Any, str]] = set()
-    seq_to_batch_key: dict[str, str] = {}
+    seq_to_batch_key: dict[tuple[str, int], str] = {}
     batch_key_to_seq: dict[str, str] = {}
+    slice_offset_by_key: dict[str, int] = {}
+    full_intervals_by_key: dict[str, str] = {}
 
     for req in requests:
         antigen, source_name = resolve_antigen_and_source_name(
@@ -1523,27 +1665,58 @@ def predict_epitopes_batch(
             antigen=req.antigen,
         )
         resolved_items.append((req, antigen, source_name))
+        pred_window = (
+            prediction_window_for_antigen(antigen)
+            if epitope_config.ms_evidence is None
+            else None
+        )
+        pred_antigen = (
+            antigen.sliced(pred_window[0], pred_window[1])
+            if pred_window is not None
+            else antigen
+        )
+        slice_offset = pred_window[0] if pred_window is not None else 0
         if use_fragments:
             fragment = build_prediction_fragment(
-                antigen,
+                pred_antigen,
                 protein_fragment=req.protein_fragment,
                 sample_name=req.sample_name,
                 window_scope=req.window_scope,
                 context_source=req.context_source,
             )
-            dedup_key = (fragment.sample_name, fragment.fragment_id)
+            fid = fragment.fragment_id
+            if fid in slice_offset_by_key and slice_offset_by_key[fid] != slice_offset:
+                fragment = build_prediction_fragment(
+                    pred_antigen,
+                    protein_fragment=req.protein_fragment,
+                    fragment_id=f"{fid}@+{slice_offset}",
+                    sample_name=req.sample_name,
+                    window_scope=req.window_scope,
+                    context_source=req.context_source,
+                )
+                fid = fragment.fragment_id
+            dedup_key = (fragment.sample_name, fid)
             if dedup_key not in seen_fragment_keys:
                 seen_fragment_keys.add(dedup_key)
                 unique_fragments.append(fragment)
-            request_batch_keys.append(fragment.fragment_id)
+            batch_key = fid
+            request_batch_keys.append(batch_key)
         else:
-            seq = antigen.amino_acids
-            batch_key = seq_to_batch_key.get(seq)
+            seq = pred_antigen.amino_acids
+            seq_key = (seq, slice_offset)
+            batch_key = seq_to_batch_key.get(seq_key)
             if batch_key is None:
                 batch_key = f"__vaxrank_batch_{len(seq_to_batch_key)}__"
-                seq_to_batch_key[seq] = batch_key
+                seq_to_batch_key[seq_key] = batch_key
                 batch_key_to_seq[batch_key] = seq
             request_batch_keys.append(batch_key)
+        if pred_window is not None:
+            import json as _json
+
+            slice_offset_by_key[batch_key] = slice_offset
+            full_intervals_by_key[batch_key] = _json.dumps(
+                [(i.start, i.end) for i in antigen.targetable_mask.intervals]
+            )
 
     unique_seq_count = len({antigen.amino_acids for _req, antigen, _src in resolved_items})
     logger.info(
@@ -1552,15 +1725,19 @@ def predict_epitopes_batch(
         len(resolved_items),
         unique_seq_count,
     )
-    host_taxon_id = next(
-        (
+    distinct_host_taxa = tuple(
+        dict.fromkeys(
             taxon
             for req, _antigen, _src in resolved_items
             if (taxon := _resolve_host_taxon_id(req.genome)) is not None
-        ),
-        None,
+        )
     )
-    validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
+    if not distinct_host_taxa:
+        validate_candidate_models(topiary_predictor, host_taxon_id=None)
+    else:
+        for taxon in distinct_host_taxa:
+            validate_candidate_models(topiary_predictor, host_taxon_id=taxon)
+    host_taxon_id = distinct_host_taxa[0] if len(distinct_host_taxa) == 1 else None
     try:
         if use_fragments:
             batch_df = predict_candidate_fragments(
@@ -1603,6 +1780,13 @@ def predict_epitopes_batch(
             )
             for req, antigen, _source_name in resolved_items
         ]
+
+    if slice_offset_by_key and not batch_df.empty:
+        batch_df = rebase_windowed_prediction_frame(
+            batch_df,
+            slice_offset_by_key,
+            full_intervals_by_key,
+        )
 
     if raw_predictions_out is not None and not batch_df.empty:
         raw_predictions_out.append(batch_df.copy())
@@ -1657,6 +1841,8 @@ def predict_epitopes_batch(
             policy,
             genotype=genotype,
             default_methods=default_methods,
+            default_versions=default_versions,
+            kind_support=kind_support,
             group_columns=group_cols,
         )
         batch_df = apply_attribution(
@@ -1664,6 +1850,7 @@ def predict_epitopes_batch(
             batch_attributions,
             policy,
             group_columns=group_cols,
+            kind_support=kind_support,
         )
         filter_node = build_filter_node(epitope_config)
         if filter_node is not None and not batch_df.empty:
@@ -1702,6 +1889,7 @@ def predict_epitopes_batch(
                 batch_df,
                 group_keys=group_cols,
                 default_methods=default_methods,
+                default_versions=default_versions,
                 kind_support=kind_support,
             )
             batch_score_series = (
@@ -1776,9 +1964,12 @@ def predict_epitopes_batch(
                     item_df["peptide_offset"].tolist(),
                     item_df["allele"].tolist(),
                 ):
-                    raw_s = batch_score_map.get((batch_key, pep, off, al))
+                    norm_al = stated_or_blank(al)
+                    raw_s = _lookup_group_score(
+                        batch_score_map, batch_key, pep, off, al, norm_al
+                    )
                     if raw_s is not None:
-                        item_score_dict[(source_name, pep, off, al)] = raw_s
+                        item_score_dict[(source_name, pep, off, norm_al)] = raw_s
                 item_score_series = pd.Series(item_score_dict, dtype=float)
                 raw_attrs = attrs_by_key.get(batch_key)
                 item_attributions = (
@@ -1907,10 +2098,10 @@ def predict_epitopes_batch(
             for row in wt_batch_df.to_dict(orient="records"):
                 wt_seq = str(row["source_sequence_name"])
                 suffix = (
-                    row["allele"],
-                    row.get("kind") or "pMHC_affinity",
-                    row.get("prediction_method_name", "") or "",
-                    row.get("predictor_version", "") or "",
+                    stated_or_blank(row.get("allele")),
+                    stated_or_blank(row.get("kind")) or "pMHC_affinity",
+                    stated_or_blank(row.get("prediction_method_name")),
+                    stated_or_blank(row.get("predictor_version")),
                 )
                 wt_rows_by_wt_seq.setdefault(wt_seq, []).append((suffix, row))
 

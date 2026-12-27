@@ -231,6 +231,35 @@ def prediction_group_columns(topiary_df):
 
 
 
+def canonicalize_default_methods(methods) -> dict[str, str]:
+    """Canonicalize Topiary kind aliases in a ``default_methods`` mapping.
+
+    Raises ``ValueError`` when two keys in the same mapping resolve to the
+    same canonical kind with different method values (for example,
+    ``{"affinity": "netmhcpan", "pMHC_affinity": "mhcflurry"}``).
+    """
+    from .allele_evidence import canonical_kind_name
+
+    canonical: dict[str, str] = {}
+    seen_sources: dict[str, str] = {}
+    for raw_kind, method in dict(methods or {}).items():
+        canonical_kind = canonical_kind_name(raw_kind) or raw_kind
+        if canonical_kind in canonical and canonical[canonical_kind] != method:
+            raise ValueError(
+                "Conflicting default_methods entries for kind %r: %r=%r vs %r=%r"
+                % (
+                    canonical_kind,
+                    seen_sources[canonical_kind],
+                    canonical[canonical_kind],
+                    raw_kind,
+                    method,
+                )
+            )
+        canonical[canonical_kind] = method
+        seen_sources[canonical_kind] = str(raw_kind)
+    return canonical
+
+
 def resolve_default_methods(cfg, topiary_df):
     """Return the ``default_methods`` dict to pass to topiary's
     :class:`~topiary.ranking.EvalContext` / :func:`apply_filter`.
@@ -253,8 +282,10 @@ def resolve_default_methods(cfg, topiary_df):
     if topiary_df.empty:
         return {}
     resolved = dict(topiary_resolve(topiary_df))
-    configured = dict((cfg.selection_policy or {}).get('default_methods') or {})
-    configured.update(cfg.default_methods or {})
+    configured = canonicalize_default_methods(
+        (cfg.selection_policy or {}).get('default_methods') or {}
+    )
+    configured.update(canonicalize_default_methods(cfg.default_methods or {}))
     # Only announce a pick the user did not make. Logging it for a kind they
     # configured would tell them to set an entry they have already set.
     for kind, picked in sorted(resolved.items()):
@@ -291,6 +322,8 @@ def validate_default_methods(cfg, topiary_df):
 
     if not cfg.default_methods or topiary_df.empty:
         return
+    # Reject conflicting alias/canonical pairs before checking presence.
+    canonicalize_default_methods(cfg.default_methods)
     # Checked one entry at a time so the failure can name the exact config
     # key and value. topiary reports what is missing from the *data*, which
     # is the half it can know; which setting to edit is the half it cannot,
@@ -510,6 +543,8 @@ def score_predictions(epitopes, cfg, *, topiary_df=None, kind_support=None,
 
     validate_default_methods(cfg, df)
     resolved = resolve_default_methods(cfg, df)
+    resolved_versions = resolve_default_versions(cfg, df) or None
+    effective_ks = effective_kind_support(df, kind_support)
     group_columns = prediction_group_columns(df)
     genotypes = genotype_map(epitopes)
     # LENS may name an allele on a processing-only row. The original
@@ -530,9 +565,11 @@ def score_predictions(epitopes, cfg, *, topiary_df=None, kind_support=None,
     attributions = attribute_frame(
         df, policy, genotype=genotype, inferred=inferred, reported_pairs=reported_pairs,
         genotype_for=lambda key: genotypes.get(key, ()),
-        default_methods=resolved, group_columns=group_columns)
-    df = apply_attribution(df, attributions, policy, group_columns=group_columns)
-    scores = evaluate_prediction_groups(epitopes, cfg, df, group_columns, resolved, kind_support)
+        default_methods=resolved, default_versions=resolved_versions,
+        kind_support=effective_ks, group_columns=group_columns)
+    df = apply_attribution(
+        df, attributions, policy, group_columns=group_columns, kind_support=effective_ks)
+    scores = evaluate_prediction_groups(epitopes, cfg, df, group_columns, resolved, effective_ks)
     scores.attrs["allele_attributions"] = attributions
     return scores
 

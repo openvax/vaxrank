@@ -122,7 +122,23 @@ def compute_shared_sequence_rna_unions(antigens) -> tuple[dict, ...]:
 
     unions = []
     for scope in sorted(by_scope):
-        members = by_scope[scope]
+        # Order members deterministically so representative gene name and
+        # union measurement lists do not depend on input antigen iteration order.
+        members = sorted(
+            by_scope[scope],
+            key=lambda item: (
+                item[0].source_identifier or "",
+                item[0].gene_id or "",
+                item[0].gene_name or "",
+                tuple(item[0].transcript_ids or ()),
+                tuple(item[0].protein_ids or ()),
+                item[1].scope or "",
+                tuple(item[1].protein_interval)
+                if item[1].protein_interval is not None
+                else (),
+                item[1].measurement["measurement_id"],
+            ),
+        )
         fragment_modes = {
             ev.measurement["feature"].get("fragment_mode", "union")
             for _, ev in members

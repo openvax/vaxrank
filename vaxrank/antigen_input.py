@@ -404,8 +404,27 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
     from .epitope_logic import (
         predict_candidate_fragments,
         predict_candidate_sequences,
+        prediction_window_for_antigen,
         predictor_uses_fragment_path,
+        rebase_windowed_prediction_frame,
     )
+    pred_antigens: dict[str, VaccineAntigen] = {}
+    slice_offset_by_name: dict[str, int] = {}
+    full_intervals_by_name: dict[str, str] = {}
+    for name, antigen in antigens.items():
+        pred_window = (
+            prediction_window_for_antigen(antigen)
+            if config.ms_evidence is None
+            else None
+        )
+        if pred_window is not None:
+            pred_antigens[name] = antigen.sliced(pred_window[0], pred_window[1])
+            slice_offset_by_name[name] = pred_window[0]
+            full_intervals_by_name[name] = json.dumps(
+                [(i.start, i.end) for i in antigen.targetable_mask.intervals]
+            )
+        else:
+            pred_antigens[name] = antigen
     if predictor_uses_fragment_path(predictor):
         fragments = [
             antigen.to_protein_fragment(
@@ -414,7 +433,7 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
                 window_scope=window_scope,
                 context_source=context_source,
             )
-            for name, antigen in antigens.items()
+            for name, antigen in pred_antigens.items()
         ]
         frame = predict_candidate_fragments(
             predictor,
@@ -424,8 +443,14 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
     else:
         frame = predict_candidate_sequences(
             predictor,
-            {name: a.amino_acids for name, a in antigens.items()},
+            {name: a.amino_acids for name, a in pred_antigens.items()},
             host_taxon_id=provenance.scope.host_taxon_id,
+        )
+    if slice_offset_by_name and not frame.empty:
+        frame = rebase_windowed_prediction_frame(
+            frame,
+            slice_offset_by_name,
+            full_intervals_by_name,
         )
     if raw_predictions_out is not None and not frame.empty:
         raw_predictions_out.append(frame.copy())
