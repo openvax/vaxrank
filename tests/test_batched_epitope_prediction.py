@@ -380,3 +380,81 @@ def test_predict_epitopes_batch_reraises_when_ms_evidence_configured():
             ],
             epitope_config=EpitopeConfig(ms_evidence={}),
         )
+
+
+def test_long_antigen_windowed_prediction_preserves_targetable_epitopes_and_offsets():
+    """Regression for #1331: long SV/fusion antigens slice WT flanks outside targetable_mask cleanly."""
+    from vaxrank.epitope_logic import prediction_window_for_antigen
+
+    aa_unit = "ACDEFGHIKLMNPQRSTVWY"
+    sv_seq = aa_unit * 50  # 1,000 aa, targetable only in last 24 aa [950, 974)
+    sv_antigen = VaccineAntigen(
+        kind="SV",
+        amino_acids=sv_seq,
+        targetable_mask=TargetableMask((AminoAcidInterval(950, 974),)),
+        source_identifier="DEL(22:33363263-33442412)",
+        gene_name="LARGE1",
+        tumor_specificity=_somatic_attestation(),
+    )
+    fusion_seq = aa_unit * 60  # 1,200 aa, zero-width fusion junction at 599
+    fusion_antigen = VaccineAntigen.from_fusion_sequence(
+        amino_acids=fusion_seq,
+        junction_offset=599,
+        tumor_specificity=_somatic_attestation(),
+        gene_name="APC--HEATR5B",
+        source_identifier="fusion:APC--HEATR5B",
+    )
+    cta_antigen = VaccineAntigen(
+        kind="CTA",
+        amino_acids=sv_seq,
+        targetable_mask=TargetableMask((AminoAcidInterval(0, len(sv_seq)),)),
+        source_identifier="PRAME",
+        gene_name="PRAME",
+        tumor_specificity=_somatic_attestation(),
+    )
+
+    assert prediction_window_for_antigen(sv_antigen) == (870, 1000)
+    assert prediction_window_for_antigen(fusion_antigen) == (519, 679)
+    assert prediction_window_for_antigen(cta_antigen) is None
+
+    seen_seq_lens: list[int] = []
+
+    class RecordingPredictor(TopiaryPredictor):
+        def predict_from_fragments(self, fragments, *args, **kwargs):
+            seen_seq_lens.extend(len(f.sequence) for f in fragments)
+            return super().predict_from_fragments(fragments, *args, **kwargs)
+
+    model = DeterministicTestPredictor(alleles=["HLA-A*02:01"], default_peptide_lengths=(8, 9))
+    pred = RecordingPredictor(models=[model])
+    cfg = EpitopeConfig(min_epitope_score=0.0)
+
+    sv_eps, fusion_eps = predict_epitopes_batch(
+        mhc_predictor=pred,
+        requests=[
+            EpitopePredictionRequest(antigen=sv_antigen),
+            EpitopePredictionRequest(antigen=fusion_antigen),
+        ],
+        epitope_config=cfg,
+    )
+    assert seen_seq_lens == [130, 160]
+    assert sv_eps and fusion_eps
+    for ep in sv_eps:
+        assert ep.source_sequence == sv_seq
+        assert sv_seq[ep.offset : ep.offset + len(ep.sequence)] == ep.sequence
+    for ep in fusion_eps:
+        assert ep.source_sequence == fusion_seq
+        assert fusion_seq[ep.offset : ep.offset + len(ep.sequence)] == ep.sequence
+
+    sv_target = {(e.sequence, e.offset, e.per_allele_scores["HLA-A*02:01"]) for e in sv_eps if e.overlaps_targetable}
+    fus_target = {(e.sequence, e.offset, e.per_allele_scores["HLA-A*02:01"]) for e in fusion_eps if e.overlaps_targetable}
+    assert sv_target
+    assert fus_target
+    assert all(off < 599 < off + len(seq) for seq, off, _ in fus_target)
+
+    # Single-antigen predict_epitopes matches batched targetable epitopes bit-for-bit.
+    sv_single = predict_epitopes(mhc_predictor=pred, antigen=sv_antigen, epitope_config=cfg)
+    assert {
+        (e.sequence, e.offset, e.per_allele_scores["HLA-A*02:01"])
+        for e in sv_single
+        if e.overlaps_targetable
+    } == sv_target
