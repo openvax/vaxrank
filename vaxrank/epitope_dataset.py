@@ -969,6 +969,32 @@ def read_epitope_report(path, *, source_format, scope_declarations=None, **_):
                           epitopes=dataset.epitopes, dataset=dataset)
 
 
+def filter_epitopes_to_representatives(epitopes, selected, generalized_ids):
+    """Restrict generalized epitopes to selected ``(source, allele)`` pairs.
+
+    An epitope belonging to ``generalized_ids`` (deduplicated across merged
+    sources) keeps only the alleles chosen in ``selected``. If every allele for
+    that epitope was deselected, the epitope is dropped so downstream ranking
+    never scores an empty ``per_allele_scores`` dict.
+    """
+    if selected is None:
+        return list(epitopes)
+    filtered = []
+    for epitope in epitopes:
+        source_id = epitope.prediction_group_source
+        if source_id in generalized_ids:
+            kept_scores = {
+                allele: score
+                for allele, score in epitope.per_allele_scores.items()
+                if (source_id, allele) in selected
+            }
+            if not kept_scores:
+                continue
+            epitope = replace(epitope, per_allele_scores=kept_scores)
+        filtered.append(epitope)
+    return filtered
+
+
 def dataset_ranking_result(report, epitopes, genome=None, options=None):
     """Use explicit antigen evidence with the existing construct consumer."""
     from .external_input import (
@@ -994,6 +1020,15 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
     selected = (set((r.get('prediction_id', r['source_observation_id']), r['candidate_allele'])
                     for r in representatives)
                 if representatives is not None else dataset.select_representatives())
+    if 'source_observation_id' in dataset.result.df:
+        consumer_ids = dataset.consumer_observation_ids()
+        generalized_ids = {
+            consumer_ids[obs_id]
+            for obs_id in dataset.result.long_df['source_observation_id'].dropna().tolist()
+            if pd.notna(consumer_ids.get(obs_id))
+        }
+    else:
+        generalized_ids = set()
     # Saved source records re-enter their existing occurrence-selection
     # adapters, retaining the original IDs and evidence without a file reread.
     source_ids = set()
@@ -1013,7 +1048,12 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             from pyensembl import Genome, EnsemblRelease
             from varcode.genome import Genome as VarcodeGenome
             source_genome = from_native_json(saved['genome'], (Genome, EnsemblRelease, VarcodeGenome))
-        outcome = ranker(report_source, [e for e in epitopes if e.prediction_group_source in ids],
+        saved_epitopes = filter_epitopes_to_representatives(
+            [e for e in epitopes if e.prediction_group_source in ids],
+            selected,
+            generalized_ids,
+        )
+        outcome = ranker(report_source, saved_epitopes,
                          genome=source_genome, options=options)
         for entry in outcome.entries:
             accumulator.add(entry)
@@ -1035,15 +1075,6 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             json_by_id[obj_id] = to_native_json(obj)
         return json_by_id[obj_id]
 
-    if 'source_observation_id' in dataset.result.df:
-        consumer_ids = dataset.consumer_observation_ids()
-        generalized_ids = {
-            consumer_ids[obs_id]
-            for obs_id in dataset.result.long_df['source_observation_id'].dropna().tolist()
-            if pd.notna(consumer_ids.get(obs_id))
-        }
-    else:
-        generalized_ids = set()
     for epitope in epitopes:
         key = epitope.prediction_group_source
         if key in source_ids:

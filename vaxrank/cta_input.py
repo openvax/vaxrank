@@ -175,8 +175,9 @@ class CTAExpressionSource:
         if not scope.patient_id or not scope.mhc_alleles:
             raise ValueError('CTA expression requires declared patient_id and mhc_alleles')
         if genome is not None:
+            assembly = resolved_reference_assembly(genome)
             scope = combine_scopes(scope, InputScope(
-                reference_assembly=str(resolved_reference_assembly(genome)),
+                reference_assembly=str(assembly) if assembly else None,
                 annotation=str(genome.annotation_name) + ':' + str(genome.annotation_version)), str(path))
         validate_input_scopes([InputProvenance('validation', 'cta_expression', str(path), '', scope)],
                               genome=genome, host_reference=host_reference)

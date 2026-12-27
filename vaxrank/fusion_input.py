@@ -707,6 +707,7 @@ def separate_target_antigens(
     antigen: VaccineAntigen,
     *,
     target_attestations: Mapping[tuple[int, int], TumorSpecificityAttestation] | None = None,
+    policy: FusionAdmissionPolicy | None = None,
 ) -> dict[tuple[int, int], VaccineAntigen]:
     """Split a multi-target antigen into separate per-target records (#1194).
 
@@ -722,6 +723,11 @@ def separate_target_antigens(
         Source antigen containing one or more disjoint target intervals.
     target_attestations : Mapping of (start, end) to TumorSpecificityAttestation, optional
         Explicit attestations keyed by full-protein coordinates ``(start, end)``.
+    policy : FusionAdmissionPolicy, optional
+        Evidence policy used when re-evaluating a junction target that was held
+        out alongside unattested non-junction targets. When omitted, any
+        junction-level hold reasons already recorded on ``antigen`` are
+        preserved rather than re-evaluated under permissive defaults.
 
     Returns
     -------
@@ -747,12 +753,34 @@ def separate_target_antigens(
             # Fusion junction evidence applies strictly to junction targets.
             att = antigen.tumor_specificity
             if "unattested_non_junction_target" in att.rationale_code:
-                att = evaluate_antigen_admission(
-                    replace(
-                        antigen,
-                        targetable_mask=TargetableMask((iv,)),
-                    )
-                ).tumor_specificity
+                if policy is not None:
+                    att = evaluate_antigen_admission(
+                        replace(
+                            antigen,
+                            targetable_mask=TargetableMask((iv,)),
+                        ),
+                        policy=policy,
+                    ).tumor_specificity
+                else:
+                    # Without an explicit policy, preserve any stricter junction
+                    # hold reasons rather than re-evaluating under permissive defaults.
+                    remaining_reasons = [
+                        reason
+                        for reason in att.rationale_code.split(",")
+                        if reason and reason != "unattested_non_junction_target"
+                    ]
+                    if remaining_reasons:
+                        att = replace(
+                            att,
+                            rationale_code=",".join(remaining_reasons),
+                        )
+                    else:
+                        att = evaluate_antigen_admission(
+                            replace(
+                                antigen,
+                                targetable_mask=TargetableMask((iv,)),
+                            )
+                        ).tumor_specificity
         else:
             att = TumorSpecificityAttestation(
                 status=ATTESTATION_HELD_OUT,
@@ -1194,25 +1222,34 @@ def _antigens_from_fusions_impl(
             )
 
         # Trim terminal unknown-flank 'X' residues (e.g. Arriba leading/trailing '?'
-        # mapped to 'X' by Topiary) while shifting coordinates and marking partial.
-        # Internal 'X' or other non-canonical residues continue to fail loudly.
+        # mapped to 'X' by Topiary) while clamping target intervals to the trimmed
+        # canonical prefix and marking completeness as partial. Internal 'X' or
+        # other non-canonical residues continue to fail loudly.
         lead_x = len(amino_acids) - len(amino_acids.lstrip("X"))
         trail_x = len(amino_acids) - len(amino_acids.rstrip("X"))
         if lead_x or trail_x:
             trim_end = len(amino_acids) - trail_x
-            if (
-                trim_end > lead_x
-                and all(lead_x <= iv.start and iv.end <= trim_end for iv in intervals)
-            ):
-                amino_acids = amino_acids[lead_x:trim_end]
-                intervals = tuple(
-                    AminoAcidInterval(iv.start - lead_x, iv.end - lead_x)
-                    for iv in intervals
-                )
-                window_offset += lead_x
-                if junction_pos is not None:
-                    junction_pos = int(junction_pos) - lead_x
-                is_cropped = True
+            if trim_end > lead_x:
+                clamped_intervals: list[AminoAcidInterval] = []
+                for iv in intervals:
+                    new_start = max(iv.start, lead_x) - lead_x
+                    new_end = min(iv.end, trim_end) - lead_x
+                    if new_start < new_end or (
+                        iv.start == iv.end and lead_x <= iv.start <= trim_end
+                    ):
+                        clamped_intervals.append(
+                            AminoAcidInterval(new_start, new_end)
+                        )
+                if clamped_intervals:
+                    amino_acids = amino_acids[lead_x:trim_end]
+                    intervals = tuple(clamped_intervals)
+                    window_offset += lead_x
+                    if junction_pos is not None:
+                        shifted_junc = int(junction_pos) - lead_x
+                        junction_pos = (
+                            shifted_junc if 0 <= shifted_junc <= len(amino_acids) else None
+                        )
+                    is_cropped = True
 
         hint = row_hints.get((fragment.gene or "", full_sequence))
         row_completeness = hint["completeness"] if hint is not None else None
@@ -1452,16 +1489,25 @@ def load_fusion_input(
             f"{path}: unknown fusion options: {', '.join(sorted(unknown))}"
         )
 
+    from . import cells
+
     resolved_scope = scope or InputScope()
     if genome is not None and resolved_scope.reference_assembly is None:
-        resolved_scope = combine_scopes(
-            resolved_scope,
-            InputScope(reference_assembly=str(resolved_reference_assembly(genome))),
-            str(path),
-        )
+        assembly = resolved_reference_assembly(genome)
+        if assembly:
+            resolved_scope = combine_scopes(
+                resolved_scope,
+                InputScope(reference_assembly=str(assembly)),
+                str(path),
+            )
     species = ""
     if genome is not None and getattr(genome, "species", None) is not None:
         species = str(getattr(genome.species, "latin_name", "") or "")
+
+    include_frameshifts = cells.strict_boolean(
+        opts.get("include_frameshifts", True),
+        name="include_frameshifts",
+    )
 
     return _antigens_from_fusions_impl(
         path,
@@ -1471,6 +1517,6 @@ def load_fusion_input(
         min_supporting_reads=opts.get("min_supporting_reads"),
         padding_around_junction=opts.get("padding_around_junction"),
         min_confidence=opts.get("min_confidence"),
-        include_frameshifts=bool(opts.get("include_frameshifts", True)),
+        include_frameshifts=include_frameshifts,
         gene_expression=gene_expression,
     )

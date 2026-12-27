@@ -85,9 +85,26 @@ def _with_export_path(proteome):
     )
 
 
+_SV_IDENTITY_FIELDS = (
+    "end",
+    "sv_type",
+    "mate_contig",
+    "mate_start",
+    "mate_orientation",
+)
+_VARIANT_IDENTITY_FIELDS = (
+    "reference_name",
+    "contig",
+    "start",
+    "ref",
+    "alt",
+    *_SV_IDENTITY_FIELDS,
+)
+
+
 def _variant_fields(variant):
     fields = {}
-    for name in ("reference_name", "contig", "start", "ref", "alt"):
+    for name in _VARIANT_IDENTITY_FIELDS:
         value = getattr(variant, name, None)
         if value is not None:
             fields[name] = value
@@ -102,10 +119,25 @@ def _same_variant(recorded, variant):
         return False
     current = _variant_fields(variant)
     compared = False
-    for name in ("reference_name", "contig", "start", "ref", "alt"):
+    for name in _VARIANT_IDENTITY_FIELDS:
         if name in recorded and name in current:
             compared = True
             if recorded[name] != current[name]:
+                return False
+    # Structural variants often omit ref/alt; require agreement on any SV
+    # identity fields present on either side, and on description when ref/alt
+    # are absent.
+    has_ref_alt = (
+        ("ref" in recorded and "ref" in current)
+        or ("alt" in recorded and "alt" in current)
+    )
+    if not has_ref_alt:
+        for name in _SV_IDENTITY_FIELDS:
+            if (name in recorded) != (name in current):
+                return False
+        if "description" in recorded and "description" in current:
+            compared = True
+            if recorded["description"] != current["description"]:
                 return False
     return compared
 
@@ -173,9 +205,18 @@ def _gene_ids(fragment):
 
 def _fragment_source(fragment):
     source = fragment.sequence_source
-    if source == SEQUENCE_SOURCE_ISOVAR_ASSEMBLY:
+    if source in (
+        SEQUENCE_SOURCE_ISOVAR_ASSEMBLY,
+        "isovar_assembly_with_reference_flank",
+    ):
         return "reference_cds", "rna_assembly", "isovar"
-    if source == SEQUENCE_SOURCE_VARCODE_TRANSLATION or fragment.dna_effect_selection is not None:
+    if (
+        source in (
+            SEQUENCE_SOURCE_VARCODE_TRANSLATION,
+            "predicted_effect_rna_alt_confirmed",
+        )
+        or fragment.dna_effect_selection is not None
+    ):
         return "reference_cds", "dna_prediction", "varcode"
     if source == "lens_pep_context":
         return "unknown", "supplied_fragment", "lens"

@@ -477,7 +477,10 @@ def report_declarations(path, source_format, *, frame=None):
     if source_format == "lens" and "origin_descriptor" in frame:
         markers = {}
         for value in frame["origin_descriptor"].unique():
-            match = re.match(r"^Hsap(37|38)\.", value)
+            text_val = cells.text(value)
+            if not text_val:
+                continue
+            match = re.match(r"^Hsap(37|38)\.", text_val)
             if match:
                 assembly = "GRCh" + match.group(1)
                 # The prefix is the assembly declaration; retaining every

@@ -26,6 +26,7 @@ expression values such as TPM are not substituted for read counts.
 import dataclasses
 import logging
 import os
+import re
 from typing import Any
 
 import pandas as pd
@@ -1294,22 +1295,53 @@ def lens_source_antigen_vaccine_entry(
     if not antigen.tumor_specificity.admits_construct:
         return metadata
     self_matches = _lens_self_reference_matches(epitopes, antigen, genome)
+    cta_gene_ids: frozenset[str] = frozenset()
+    if genome is not None and any(
+        m.occurs and m.source_provenance_complete for m in self_matches.values()
+    ):
+        from .input_scope import InputScope, resolve_host_scope
+        from .reference_proteome import cta_source_gene_ids_for_genome
+
+        if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
+            cta_gene_ids = frozenset(cta_source_gene_ids_for_genome(genome))
+
+    from .identifiers import normalize_ensembl_gene_id
+
     source_class = antigen_source_class(antigen)
-    epitopes = [
-        dataclasses.replace(
-            epitope,
-            comparators={
-                name: comparator
-                for name, comparator in epitope.comparators.items()
-                if name != COMPARATOR_WT
-            },
-            source_class=source_class,
-            overlaps_mutation=False,
-            overlaps_targetable=True,
-            self_reference_match=self_matches[epitope.sequence],
+    synced_epitopes = []
+    for epitope in epitopes:
+        match = self_matches[epitope.sequence]
+        if match.source_provenance_complete:
+            occurs_in_ref = bool(match.occurs)
+            if not occurs_in_ref:
+                occurs_in_non_cta = False
+            elif cta_gene_ids:
+                occurs_in_non_cta = any(
+                    normalize_ensembl_gene_id(src.gene_id) not in cta_gene_ids
+                    for src in match.sources
+                )
+            else:
+                occurs_in_non_cta = True
+        else:
+            occurs_in_ref = bool(epitope.occurs_in_reference or match.occurs)
+            occurs_in_non_cta = bool(epitope.occurs_in_non_CTA_reference or match.occurs)
+        synced_epitopes.append(
+            dataclasses.replace(
+                epitope,
+                comparators={
+                    name: comparator
+                    for name, comparator in epitope.comparators.items()
+                    if name != COMPARATOR_WT
+                },
+                source_class=source_class,
+                overlaps_mutation=False,
+                overlaps_targetable=True,
+                occurs_in_reference=occurs_in_ref,
+                occurs_in_non_CTA_reference=occurs_in_non_cta,
+                self_reference_match=match,
+            )
         )
-        for epitope in epitopes
-    ]
+    epitopes = synced_epitopes
     metadata.vaccine_peptide = VaccinePeptide(
         antigen=antigen,
         epitopes=epitopes,
@@ -1759,28 +1791,62 @@ def lens_ranking_result(report, epitopes, genome=None, options=None):
 
 
 
+# Match explicit ``-`` indel placeholders (e.g. ``chr1-200000-AT--``) before
+# empty-allele forms (e.g. ``chr1-200000-AT-``) so ``--`` cannot split ambiguously.
+_PVACSEQ_DASHED_VARIANT_RE = re.compile(
+    r"^(.+?)-(\d+(?:\.0+)?)(?:-(\d+(?:\.0+)?))?-([ACGTNacgtn]+|-)-([ACGTNacgtn]+|-)$"
+)
+_PVACSEQ_DASHED_EMPTY_VARIANT_RE = re.compile(
+    r"^(.+?)-(\d+(?:\.0+)?)(?:-(\d+(?:\.0+)?))?-([ACGTNacgtn]*)-([ACGTNacgtn]*)$"
+)
+
+
+def _build_pvacseq_variant(contig, pos, ref, alt, genome=None):
+    from varcode import Variant
+
+    contig_s = cells.text(contig)
+    if not contig_s or pos is None:
+        return None
+    if contig_s.lower().startswith("chr"):
+        contig_s = contig_s[3:]
+    ref_s = "" if ref in ("-", None) else str(ref).strip()
+    alt_s = "" if alt in ("-", None) else str(alt).strip()
+    if not ref_s and not alt_s:
+        return None
+    try:
+        return Variant(
+            contig=contig_s,
+            start=int(pos),
+            ref=ref_s,
+            alt=alt_s,
+            genome=genome,
+            normalize_contig_names=False,
+        )
+    except Exception:
+        return None
+
+
 def parse_pvacseq_variant(variant_id, genome=None):
     """Parse a pVACseq aggregate ``ID`` field into a ``varcode.Variant``.
 
     Common forms in the wild:
       - ``chr1-100000-100001-A-T`` (5-part dashed: contig-start-end-ref-alt)
       - ``chr1-100000-A-T`` (4-part dashed)
+      - ``chr1-200000-AT--`` / ``chr1-200000-200001-AT--`` (deletion with ``-`` alt)
+      - ``chr1-300000---CG`` / ``chr1-300000-300000---CG`` (insertion with ``-`` ref)
       - ``1.123.A.T`` (4-part dotted, legacy)
 
-    All recognized forms supply real ref + alt nucleotides. Returns ``None``
-    for unrecognized input.
+    All recognized forms supply real ref + alt nucleotides (with ``-``
+    normalized to empty string for indels). Returns ``None`` for unrecognized
+    input.
     """
-    from varcode import Variant
     if not variant_id:
         return None
-    s = str(variant_id)
+    s = str(variant_id).strip()
     contig = pos_s = ref = alt = None
-    if '-' in s:
-        parts = s.split('-')
-        if len(parts) == 5:  # contig-start-end-ref-alt
-            contig, pos_s, _, ref, alt = parts
-        elif len(parts) == 4:  # contig-start-ref-alt
-            contig, pos_s, ref, alt = parts
+    match = _PVACSEQ_DASHED_VARIANT_RE.match(s) or _PVACSEQ_DASHED_EMPTY_VARIANT_RE.match(s)
+    if match is not None:
+        contig, pos_s, _end_s, ref, alt = match.groups()
     if contig is None:
         # Dotted (legacy)
         parts = s.split('.')
@@ -1788,24 +1854,12 @@ def parse_pvacseq_variant(variant_id, genome=None):
             contig, pos_s, ref, alt = parts
     if contig is None or pos_s is None:
         return None
-    try:
-        pos = int(pos_s)
-    except (ValueError, TypeError):
+    from .epitope_io import parse_positive_coord
+
+    pos = parse_positive_coord(pos_s)
+    if pos is None:
         return None
-    # Strip the ``chr`` prefix pVACseq emits, same rationale as LENS:
-    # pyensembl uses bare contigs and ``normalize_contig_names=False``
-    # below means varcode won't strip for us. Keeping the prefix
-    # silently breaks downstream ``variant.effect_on_transcript``
-    # lookups against the configured pyensembl release.
-    if contig.lower().startswith('chr'):
-        contig = contig[3:]
-    try:
-        v = Variant(
-            contig=contig, start=pos, ref=ref, alt=alt,
-            genome=genome, normalize_contig_names=False)
-    except Exception:
-        return None
-    return v
+    return _build_pvacseq_variant(contig, pos, ref, alt, genome=genome)
 
 
 def pvacseq_rna_depth(row):
@@ -1846,7 +1900,17 @@ def pvacseq_genomic_variant(variant_id, group_rows, genome=None):
     if genome is None:
         genome = next((cells.text(row.get('input_reference_assembly'))
                        for row in group_rows if cells.text(row.get('input_reference_assembly'))), None)
+    from .epitope_io import parse_positive_coord
+
     for row in group_rows:
+        chrom = cells.text(row.get("Chromosome"))
+        start = parse_positive_coord(row.get("Start"))
+        ref = cells.text(row.get("Reference"))
+        alt = cells.text(row.get("Variant"))
+        if chrom and start is not None and ref and alt:
+            variant = _build_pvacseq_variant(chrom, start, ref, alt, genome=genome)
+            if variant is not None:
+                return variant
         genomic = cells.text(row.get(GENOMIC_VARIANT_COLUMN))
         if not genomic:
             continue

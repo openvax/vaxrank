@@ -539,19 +539,58 @@ def antigens_from_fragments(
     if not sample:
         raise ValueError('Isovar result requires a sample_id')
     resolved_scope = combine_scopes(scope or InputScope(), InputScope(sample_id=sample), 'Isovar result')
+    from .file_digest import is_sha256_digest
+
+    def _reference_sha256_digest(name: str) -> str | None:
+        prefix = 'reference-sha256-'
+        if name.startswith(prefix):
+            digest = name[len(prefix):]
+            if is_sha256_digest(digest):
+                return digest
+        return None
+
+    # Reconcile named reference assemblies (e.g. GRCh37/GRCh38) separately from
+    # anonymous FASTA content digests (``reference-sha256-<hex>`` emitted by
+    # Varcode/Isovar for local FASTA slices), so a local FASTA digest does not
+    # falsely conflict with a declared named assembly while real assembly or
+    # digest mismatches still fail loudly (#1239).
+    named_assemblies: list[str] = []
+    reference_digests: list[str] = []
+
+    def _record_reference(raw_ref) -> None:
+        if not raw_ref:
+            return
+        text = str(raw_ref)
+        digest = _reference_sha256_digest(text)
+        if digest is not None:
+            if digest not in reference_digests:
+                reference_digests.append(digest)
+        elif text not in named_assemblies:
+            named_assemblies.append(text)
+
     if isinstance(source_result, Mapping):
-        reference = (
+        _record_reference(
             source_result.get('reference_name')
             or (source_result.get('variant') or {}).get('reference_name')
         )
-    else:
-        reference = next(
-            ((getattr(f, 'annotations', None) or {}).get('reference_name')
-             for f in fragments
-             if (getattr(f, 'annotations', None) or {}).get('reference_name')),
-            None,
-        )
+    for f in fragments:
+        _record_reference((getattr(f, 'annotations', None) or {}).get('reference_name'))
+    if len(named_assemblies) > 1 or len(reference_digests) > 1:
+        raise ValueError('Isovar result contains conflicting reference assemblies')
+    reference = named_assemblies[0] if named_assemblies else None
     if reference and resolved_scope.reference_assembly and reference != resolved_scope.reference_assembly:
+        raise ValueError('Isovar result and host scope reference assemblies disagree')
+    if reference:
+        resolved_scope = combine_scopes(
+            resolved_scope,
+            InputScope(reference_assembly=reference),
+            'Isovar result',
+        )
+    if (
+        reference_digests
+        and resolved_scope.host_reference_sha256
+        and reference_digests[0] != resolved_scope.host_reference_sha256
+    ):
         raise ValueError('Isovar result and host scope reference assemblies disagree')
 
     if evidence_identity is not None:
@@ -720,6 +759,57 @@ def antigens_from_fragments(
     return AntigenDataset(antigens, scope=resolved_scope, source_evidence={identity: evidence})
 
 
+def fragments_for_isovar_result(
+    result,
+    *,
+    sample_hint: str | None = None,
+) -> tuple[list[Any], dict[str, Any], str]:
+    """Convert any supported Isovar result into ``(fragments, raw_dict, source_family)``.
+
+    Retains partial and ambiguous candidates (``allow_partial=True``,
+    ``allow_ambiguous=True``) so Vaxrank's own admission policy and candidate
+    attestation maps see every candidate Isovar emitted.
+    """
+    from isovar import RNACandidateSet, candidates_from_result
+    from topiary import fragments_from_isovar
+
+    if isinstance(result, RNACandidateSet):
+        candidate_set = result
+        raw_dict = result.to_dict()
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+    elif isinstance(result, Mapping):
+        raw_dict = json.loads(_json(result))
+        assert raw_dict is not None
+        if not is_isovar_result_document(raw_dict):
+            raise ValueError(
+                'Unsupported Isovar result schema: ' + str(raw_dict.get('schema'))
+            )
+        reconstruction = (
+            sv_audit_reconstruction(raw_dict)
+            if raw_dict.get('schema') == SV_AUDIT_SCHEMA
+            else raw_dict
+        )
+        candidate_set = candidates_from_result(reconstruction)
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+    else:
+        candidate_set = candidates_from_result(result, sample_id=sample_hint)
+        raw_dict = candidate_set.to_dict()
+        source_family = isovar_result_family(
+            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
+        )
+
+    fragments = fragments_from_isovar(
+        candidate_set,
+        allow_partial=True,
+        allow_ambiguous=True,
+    )
+    return list(fragments), raw_dict, source_family
+
+
 def antigens_from_isovar(
     result,
     *,
@@ -742,8 +832,7 @@ def antigens_from_isovar(
     own sequence normalization. For an SV audit, ``extra_scorers`` supplies
     optional local ORFdata models such as TITER for each assessed path.
     """
-    from isovar import RNACandidateSet, candidates_from_result
-    from topiary import ProteinFragment, fragments_from_isovar
+    from topiary import ProteinFragment
 
     if isinstance(result, Sequence) and not isinstance(result, (str, bytes)) and result and all(
         isinstance(item, ProteinFragment) for item in result
@@ -762,37 +851,9 @@ def antigens_from_isovar(
             extra_scorers=extra_scorers,
         )
 
-    raw_dict: dict[str, Any] | None = None
-    if isinstance(result, RNACandidateSet):
-        candidate_set = result
-        raw_dict = result.to_dict()
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-    elif isinstance(result, Mapping):
-        raw_dict = json.loads(_json(result))
-        assert raw_dict is not None
-        if not is_isovar_result_document(raw_dict):
-            raise ValueError(
-                'Unsupported Isovar result schema: ' + str(raw_dict.get('schema'))
-            )
-        reconstruction = sv_audit_reconstruction(raw_dict) if raw_dict.get('schema') == SV_AUDIT_SCHEMA else raw_dict
-        candidate_set = candidates_from_result(reconstruction)
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-    else:
-        sample_hint = scope.sample_id if scope and scope.sample_id else None
-        candidate_set = candidates_from_result(result, sample_id=sample_hint)
-        raw_dict = candidate_set.to_dict()
-        source_family = isovar_result_family(
-            raw_dict, candidate_kinds=[c.kind for c in candidate_set]
-        )
-
-    fragments = fragments_from_isovar(
-        candidate_set,
-        allow_partial=True,
-        allow_ambiguous=True,
+    sample_hint = scope.sample_id if scope and scope.sample_id else None
+    fragments, raw_dict, source_family = fragments_for_isovar_result(
+        result, sample_hint=sample_hint
     )
     return antigens_from_fragments(
         fragments,
