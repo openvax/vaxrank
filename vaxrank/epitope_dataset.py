@@ -682,11 +682,24 @@ class EpitopeDataset:
         # Pandas may represent missing strings as NaN (notably with its
         # string dtype). Native objects use None, while '' stays distinct.
         # Normalize only this consumer view; retain the original table.
+        # Strip DataFrame.attrs and group in plain Python so pandas does not
+        # deepcopy frame.attrs on every group/column slice.
         frame = result.long_df.astype(object)
+        frame.attrs = {}
         frame = frame.where(frame.notna(), None)
+        columns = list(frame.columns)
+        grouped_records: dict[Any, list[Any]] = {}
+        if columns:
+            col_lists = [frame[col].tolist() for col in columns]
+            obs_idx = columns.index("source_observation_id")
+            for row_values in zip(*col_lists):
+                identity = row_values[obs_idx]
+                if identity is None:
+                    continue
+                grouped_records.setdefault(identity, []).append(dict(zip(columns, row_values)))
         epitopes, antigens = [], {}
-        for identity, rows in frame.groupby("source_observation_id", sort=False):
-            row = rows.iloc[0]
+        for identity, group_records in grouped_records.items():
+            row: Any = group_records[0]
             peptide = _value(row, "peptide")
             if peptide is None:
                 continue  # ORF/RNA-only observations remain in the evidence.
@@ -697,7 +710,7 @@ class EpitopeDataset:
             if source and source[int(offset):int(offset) + len(peptide)] != peptide:
                 raise ValueError("Peptide does not match its stated source_sequence")
             predictions, wt_predictions = [], []
-            for record in rows.to_dict("records"):
+            for record in group_records:
                 kind = _value(record, "kind")
                 if kind is None:
                     continue
@@ -739,8 +752,11 @@ class EpitopeDataset:
                 source_name=_value(row, "source_sequence_name", ""),
                 n_flank=row.get("n_flank"), c_flank=row.get("c_flank"),
                 prediction_id=identity, predictions=tuple(predictions), comparators=comparators,
-                patient_alleles=tuple(sorted({stated_or_blank(value)
-                    for value in rows.candidate_allele if stated_or_blank(value)})),
+                patient_alleles=tuple(sorted({
+                    stated_or_blank(rec.get("candidate_allele"))
+                    for rec in group_records
+                    if stated_or_blank(rec.get("candidate_allele"))
+                })),
                 source_class=_value(row, "source_class"),
                 overlaps_targetable=False)
             validate_peptide_alleles(candidate, f"Topiary observation {identity}")
@@ -996,6 +1012,7 @@ class EpitopeDataset:
             return evidence_views(self.result)
         frames = [frame.loc[~missing].copy()] if (~missing).any() else []
         uncombined = frame.loc[missing].copy()
+        uncombined.attrs = {}
         labels = uncombined.get('input_source', pd.Series('native-evidence', index=uncombined.index))
         scopes = {p.input_id: p.scope for p in self.provenance}
         for label, rows in uncombined.groupby(labels, dropna=False, sort=False):

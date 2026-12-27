@@ -189,9 +189,9 @@ def parse_peptide_length_list(
     return tuple(lengths) if lengths else None
 
 
-def validate_audit_paths(
+def validate_cli_file_paths(
     planned_outputs: Sequence[tuple[str, Path]],
-    audit_inputs: Sequence[tuple[str, Path]],
+    input_paths: Sequence[tuple[str, Path]],
 ) -> None:
     """Reject directory destinations and same-file / hard-link collisions before writing (#1201, #1202)."""
     from ..construct_audit import same_filesystem_target
@@ -215,7 +215,7 @@ def validate_audit_paths(
                 )
         checked_outputs.append((out_flag, expanded))
 
-    expanded_inputs = [(in_flag, in_path.expanduser()) for in_flag, in_path in audit_inputs]
+    expanded_inputs = [(in_flag, in_path.expanduser()) for in_flag, in_path in input_paths]
     for out_flag, out_path in checked_outputs:
         for in_flag, in_path in expanded_inputs:
             if same_filesystem_target(in_path, out_path):
@@ -419,7 +419,7 @@ def run(args_list: Sequence[str] | None = None) -> int:
         for raw_val in raw_vals:
             if raw_val:
                 audit_inputs.append((in_flag, Path(raw_val)))
-    validate_audit_paths(planned_outputs, audit_inputs)
+    validate_cli_file_paths(planned_outputs, audit_inputs)
 
     constructs = _load_constructs_from_input(input_path)
 

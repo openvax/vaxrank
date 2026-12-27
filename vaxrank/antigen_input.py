@@ -333,8 +333,14 @@ def antigens_from_variant(variant, *, extra_orfs=(), germline=None, padding_arou
 
 def _batched_self_matches(frame, antigens, genome):
     """Share exhaustive queries, retaining each source's own match metadata."""
-    queries = {name: tuple(dict.fromkeys(rows.peptide))
-               for name, rows in frame.groupby('source_sequence_name', sort=False, observed=True)}
+    grouped_peptides = {}
+    for name, peptide in zip(
+        frame['source_sequence_name'].tolist(),
+        frame['peptide'].tolist(),
+    ):
+        if name is not None and name == name:
+            grouped_peptides.setdefault(name, {})[peptide] = None
+    queries = {name: tuple(peptides) for name, peptides in grouped_peptides.items()}
     groups = {}
     for name, peptides in queries.items():
         antigen = antigens[name]

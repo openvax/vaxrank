@@ -511,7 +511,12 @@ def _predict_selected_occurrences(epitopes, models, alleles, *, use_flanks=True)
         if dependent and (not alleles or configured != alleles):
             raise ValueError("Predictor allele coverage must match the explicit patient genotype")
         predicted = predict_peptide_occurrences(requests, model, use_flanks=use_flanks)
-        for row in predicted.to_dict('records'):
+        pred_cols = list(predicted.columns)
+        pred_records = [
+            dict(zip(pred_cols, vals))
+            for vals in zip(*(predicted[col].tolist() for col in pred_cols))
+        ]
+        for row in pred_records:
             request_index = int(row['prediction_id'])
             index, comparator = owners[request_index]
             values = {key: value for key, value in row.items() if key in prediction_fields}
@@ -527,14 +532,16 @@ def _predict_selected_occurrences(epitopes, models, alleles, *, use_flanks=True)
                 # canonical table value without fabricating a native unit.
                 values['value'] = None
             leaves[(index, comparator)].append(Prediction.from_dict(values))
-        primary = predicted.loc[[owners[int(identity)][1] is None for identity in predicted.prediction_id]].copy()
+        primary_mask = [owners[int(identity)][1] is None for identity in predicted.prediction_id]
+        primary = predicted.loc[primary_mask].copy()
         def match_key(row):
             return (owners[int(row['prediction_id'])][0], row['kind'], row['prediction_method_name'],
                     row.get('predictor_version'), prediction_mhc_scope(row['allele'],
                         dependence=row['prediction_mhc_dependence'], allele_set=row['allele_set']))
-        wildtypes = {match_key(row): row for row in predicted.to_dict('records')
+        wildtypes = {match_key(row): row for row in pred_records
                      if owners[int(row['prediction_id'])][1] == 'wt'}
-        matches = [wildtypes.get(match_key(row), {}) for row in primary.to_dict('records')]
+        primary_records = [row for row, keep in zip(pred_records, primary_mask) if keep]
+        matches = [wildtypes.get(match_key(row), {}) for row in primary_records]
         for field in ('value', 'score', 'affinity', 'percentile_rank', 'prediction_method_name',
                       'predictor_version', 'allele', 'allele_set', 'measurement_context'):
             if wildtypes:
@@ -564,7 +571,9 @@ def _predict_selected_occurrences(epitopes, models, alleles, *, use_flanks=True)
 def _fresh_report_frame(report, epitopes):
     """Display fresh values separately from each unchanged original row."""
     originals = defaultdict(dict)
-    for row in report.report_df.to_dict('records'):
+    report_cols = list(report.report_df.columns)
+    for values in zip(*(report.report_df[col].tolist() for col in report_cols)):
+        row = dict(zip(report_cols, values))
         originals[row['Prediction identity']][row['Allele']] = row
     rows = []
     for epitope in epitopes:

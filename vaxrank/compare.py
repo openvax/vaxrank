@@ -936,8 +936,19 @@ def _compare_longitudinal_selection(a, b):
         matched_inputs_and_design=bool(comparable), modalities=modalities)
     for modality in known_modalities():
         key = modality + "_manifest"
-        if any(key not in run.get("files_loaded", {}) for run in (a, b)):
+        # Modern --output-dir runs emit a single combined manifest_json rather
+        # than separate {modality}_manifest files; allow either layout when comparing.
+        has_explicit = [key in run.get("files_loaded", {}) for run in (a, b)]
+        has_combined = ["manifest_json" in run.get("files_loaded", {}) for run in (a, b)]
+        if not all(e or c for e, c in zip(has_explicit, has_combined)):
             continue
+        if not all(has_explicit):
+            declared = all(
+                modality in ((cfg.get("effective_design") or {}).get("vaccine_types") or ())
+                for cfg in configs
+            )
+            if not any(run.get(key) for run in (a, b)) and not declared:
+                continue
         emitted_a, emitted_b = (_emitted_policy_windows(run[key]) for run in (a, b))
         if emitted_a is None or emitted_b is None:
             continue

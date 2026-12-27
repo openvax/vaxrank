@@ -694,11 +694,24 @@ def test_output_topiary_tsv_validation_and_multi_sample_manifest(tmp_path, monke
         )
 
     # Multi-sample manifest enforces {sample_id} and writes per-sample pre-ranking TSVs.
+    # Give each sample its own alignment path (isovar>=2.34.14 rejects reusing one BAM
+    # across distinct samples).
+    import shutil
+
+    bam_paths = {}
+    for sid in ("S_A", "S_B"):
+        dst = tmp_path / f"{sid}.bam"
+        shutil.copy2(B16_BAM, dst)
+        bai_src = Path(f"{B16_BAM}.bai")
+        if bai_src.exists():
+            shutil.copy2(bai_src, Path(f"{dst}.bai"))
+        bam_paths[sid] = dst
+
     manifest = tmp_path / "samples.tsv"
     manifest.write_text(
         f"sample_id\tlibrary_id\tpath\n"
-        f"S_A\tL1\t{B16_BAM}\n"
-        f"S_B\tL2\t{B16_BAM}\n"
+        f"S_A\tL1\t{bam_paths['S_A']}\n"
+        f"S_B\tL2\t{bam_paths['S_B']}\n"
     )
     with pytest.raises(ValueError, match=r"--output-topiary-tsv must include \{sample_id\}"):
         run_cli(

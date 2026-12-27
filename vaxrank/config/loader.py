@@ -20,6 +20,20 @@ _LEGACY_KEY_MAP = {
 }
 
 
+# Top-level YAML keys that hold mapping sections (empty YAML headers like
+# ``vaccine_peptides:\n`` decode to ``None`` and should be treated as ``{}``).
+_TOP_LEVEL_MAPPING_SECTIONS = frozenset(
+    set(VaxrankConfigSchema.__struct_fields__) - {"name"}
+) | frozenset({"epitope_config", "vaccine_config", "manufacturability", "vaccine_constructs"})
+
+
+def _normalize_empty_mapping_sections(raw: dict[str, Any]) -> dict[str, Any]:
+    for key in _TOP_LEVEL_MAPPING_SECTIONS:
+        if key in raw and raw[key] is None:
+            raw[key] = {}
+    return raw
+
+
 def _drop_none(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -54,6 +68,7 @@ def _read_single_config_file(config_path: str) -> dict[str, Any]:
         raise TypeError(
             f"Expected top-level YAML object in {config_path} to be a mapping"
         )
+    _normalize_empty_mapping_sections(raw)
     if config_path == resolve_config_path('builtin:openvax-v1'):
         # Expand compatibility settings without changing the frozen definition.
         raw.setdefault('vaccine_peptides', {}).setdefault('max_windows_per_antigen_source', None)
@@ -139,7 +154,8 @@ def _decode_override_value(value: str) -> Any:
 def _set_nested_value(target: dict[str, Any], path: str, value: Any) -> None:
     keys = path.split(".")
     if keys[:2] == ['epitopes', 'selection_policy'] and len(keys) > 2:
-        policy = target.get('epitopes', {}).get('selection_policy')
+        epitopes_section = target.get('epitopes')
+        policy = epitopes_section.get('selection_policy') if isinstance(epitopes_section, dict) else None
         if isinstance(policy, dict):
             _invalidate_policy_expansion(policy, [keys[2]])
     current = target
@@ -169,6 +185,20 @@ _ANTIGEN_DESIGN_KNOBS = (
     "min_antigen_length_aa",
     "max_antigen_length_aa",
 )
+
+
+def _ensure_mapping_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return ``raw[key]`` as a mutable dict, coercing empty YAML ``None`` to ``{}``."""
+    section = raw.get(key)
+    if section is None:
+        section = {}
+        raw[key] = section
+    if not isinstance(section, dict):
+        raise TypeError(
+            "Config key %r must be a mapping; got %r"
+            % (key, type(section).__name__)
+        )
+    return section
 
 
 def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
@@ -221,11 +251,7 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
 
     # 2. top-level ``manufacturability`` → ``peptide.manufacturability``.
     if raw.get("manufacturability") is not None:
-        peptide_section = raw.setdefault("peptide", {})
-        if not isinstance(peptide_section, dict):
-            raise TypeError(
-                "Config key 'peptide' must be a mapping; got %r"
-                % type(peptide_section).__name__)
+        peptide_section = _ensure_mapping_section(raw, "peptide")
         if peptide_section.get("manufacturability") is not None:
             raise ValueError(
                 "Cannot set both top-level 'manufacturability' and "
@@ -258,11 +284,9 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
         modalities = set(known_modalities())
         for key, value in vc.items():
             if key in modalities:
-                target = raw.setdefault(key, {})
-                if not isinstance(target, dict):
-                    raise TypeError(
-                        "Config key %r must be a mapping; got %r"
-                        % (key, type(target).__name__))
+                target = _ensure_mapping_section(raw, key)
+                if value is None:
+                    continue
                 if not isinstance(value, dict):
                     raise TypeError(
                         "vaccine_constructs.%s must be a mapping; got %r"
@@ -273,11 +297,7 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
                 for k, v in value.items():
                     target.setdefault(k, v)
             elif key in _ANTIGEN_DESIGN_KNOBS:
-                vp_section = raw.setdefault("vaccine_peptides", {})
-                if not isinstance(vp_section, dict):
-                    raise TypeError(
-                        "Config key 'vaccine_peptides' must be a "
-                        "mapping; got %r" % type(vp_section).__name__)
+                vp_section = _ensure_mapping_section(raw, "vaccine_peptides")
                 vp_section.setdefault(key, value)
             else:
                 # Unknown key under the legacy wrapper — let msgspec
@@ -312,6 +332,7 @@ def load_vaxrank_config(
                 base_config = getattr(args, '_saved_construct_config', base_config)
 
     raw = _deep_merge(deepcopy(base_config or {}), _read_config_files(config_path))
+    _normalize_empty_mapping_sections(raw)
     if "schema_version" in raw:
         raise ValueError(
             "schema_version is not supported yet. Use the current unversioned config schema."
@@ -369,11 +390,12 @@ def load_vaxrank_config(
     resolved = _schema_to_dict(schema)
     # Null explicitly requests legacy window selection; an absent key uses
     # the fresh-design default. Other historical null-as-unset fields keep it.
-    if 'max_windows_per_antigen_source' in raw.get('vaccine_peptides', {}):
+    vp_raw = raw.get('vaccine_peptides')
+    if isinstance(vp_raw, dict) and 'max_windows_per_antigen_source' in vp_raw:
         resolved.setdefault('vaccine_peptides', {})['max_windows_per_antigen_source'] = (
-            raw['vaccine_peptides']['max_windows_per_antigen_source'])
+            vp_raw['max_windows_per_antigen_source'])
     from ..isovar_options import FAMILIES, source_options
-    sources = resolved.get('isovar', {}).get('sources', {})
+    sources = (resolved.get('isovar') or {}).get('sources') or {}
     if set(sources) - set(FAMILIES):
         raise ValueError('Unknown Isovar source families: ' + ', '.join(sorted(set(sources) - set(FAMILIES))))
     for value in sources.values():
