@@ -29,6 +29,7 @@ from serializable import DataclassSerializable
 NORMAL_ASSAYS = frozenset({"DNA", "RNA"})
 NORMAL_CONFLICT_POLICIES = frozenset({"hold_for_review", "flag_for_review"})
 
+STATE_NOT_ASSESSED = "not_assessed"
 STATE_MISSING = "missing"
 STATE_ZERO_ALT_ADEQUATE = "zero_alt_adequate_coverage"
 STATE_LOW_COVERAGE = "low_coverage"
@@ -172,8 +173,41 @@ def group_normal_observations_by_library(observations) -> list[dict]:
 
 
 def summarize_normal_assessment(attestation, observations) -> dict:
-    """Summarize normal DNA/RNA states and somatic-attestation conflicts."""
+    """Summarize normal DNA/RNA states and somatic-attestation conflicts.
+
+    Follows one shared policy with
+    :func:`adjudicate_somatic_attestation_with_normal`:
+
+    - When *observations* is empty, no matched-normal assessment was provided:
+      ``assessed`` is ``False``, both assay states are
+      :data:`STATE_NOT_ASSESSED`, and ``conflict_reasons`` / ``review_reasons``
+      are empty so unrequested assessments do not fabricate a missing-DNA review
+      flag.
+    - When at least one observation is supplied, ``assessed`` is ``True`` and
+      assays without measured counts report :data:`STATE_MISSING`. For somatic
+      attestations, missing or low-coverage normal DNA triggers a review reason
+      (``matched_normal_dna_missing`` / ``matched_normal_dna_low_coverage``),
+      kept distinct from conflict holds (``observed_normal_dna_alt_support`` /
+      ``observed_normal_rna_alt_support``).
+    """
     libraries = group_normal_observations_by_library(observations)
+    asserts_somatic = (
+        "somatic" in (attestation.evidence_kind or "").lower()
+        or "somatic" in (attestation.rationale_code or "").lower()
+    )
+    if not libraries:
+        return dict(
+            assessed=False,
+            asserts_somatic=asserts_somatic,
+            normal_dna_state=STATE_NOT_ASSESSED,
+            normal_rna_state=STATE_NOT_ASSESSED,
+            conflict=False,
+            conflict_reasons=[],
+            review_reasons=[],
+            libraries=[],
+            note="",
+        )
+
     dna_libs = [lib for lib in libraries if lib["assay"] == "DNA"]
     rna_libs = [lib for lib in libraries if lib["assay"] == "RNA"]
 
@@ -191,10 +225,6 @@ def summarize_normal_assessment(attestation, observations) -> dict:
 
     dna_state = _assay_state(dna_libs)
     rna_state = _assay_state(rna_libs)
-    asserts_somatic = (
-        "somatic" in (attestation.evidence_kind or "").lower()
-        or "somatic" in (attestation.rationale_code or "").lower()
-    )
     conflict_reasons = []
     if asserts_somatic and dna_state == STATE_OBSERVED_ALT:
         conflict_reasons.append("observed_normal_dna_alt_support")
@@ -210,6 +240,7 @@ def summarize_normal_assessment(attestation, observations) -> dict:
         review_reasons.append("observed_normal_alt_at_low_coverage")
 
     return dict(
+        assessed=True,
         asserts_somatic=asserts_somatic,
         normal_dna_state=dna_state,
         normal_rna_state=rna_state,
@@ -227,16 +258,20 @@ def adjudicate_somatic_attestation_with_normal(
     *,
     conflict_policy: str = "hold_for_review",
 ):
-    """Apply explicit conflict/review policy to ``attestation`` without erasing history."""
+    """Apply explicit conflict/review policy to ``attestation`` without erasing history.
+
+    Uses the exact policy summarized by :func:`summarize_normal_assessment`:
+    empty *observations* (``assessed=False``) leave *attestation* unchanged,
+    missing or low-coverage normal DNA flags review without holding out an
+    admitted somatic candidate, and observed normal ALT support triggers the
+    configured *conflict_policy* (``hold_for_review`` or ``flag_for_review``).
+    """
     if conflict_policy not in NORMAL_CONFLICT_POLICIES:
         raise ValueError(
             f"Unknown normal conflict_policy {conflict_policy!r}; "
             f"expected one of {sorted(NORMAL_CONFLICT_POLICIES)}"
         )
-    records = validate_normal_observations(observations)
-    if not records:
-        return attestation
-    summary = summarize_normal_assessment(attestation, records)
+    summary = summarize_normal_assessment(attestation, observations)
     if not summary["review_reasons"]:
         return attestation
 
@@ -254,12 +289,13 @@ def adjudicate_somatic_attestation_with_normal(
         )
     return replace(
         attestation,
-        rationale_code=rationale if summary["conflict"] or not attestation.rationale_code else rationale,
+        rationale_code=rationale,
         requires_review=True,
     )
 
 
 _STATE_LABELS = {
+    STATE_NOT_ASSESSED: "not assessed",
     STATE_ZERO_ALT_ADEQUATE: "0 alt",
     STATE_OBSERVED_ALT: "alt reads observed",
     STATE_LOW_COVERAGE: "low coverage",
@@ -359,6 +395,15 @@ def format_normal_product_summary(summary: dict, *, inline_limit: int = 4) -> di
             dedup_pipelines=dedup,
             runs_text=", ".join(_format_run_compact(r) for r in dedup),
         ))
+    if not summary.get("assessed", bool(libraries)):
+        return dict(
+            headline="Matched normal: not assessed.",
+            note="",
+            text_line="Matched normal: not assessed.",
+            collapsible=False,
+            library_count=0,
+            libraries=[],
+        )
     dna_libs = [lib for lib in libraries if lib["assay"] == "DNA"]
     rna_libs = [lib for lib in libraries if lib["assay"] == "RNA"]
     inline = len(libraries) <= inline_limit

@@ -1045,7 +1045,11 @@ class TemplateDataCreator(object):
         from .antigen_origin import biology_origin
         from .coding_context import isovar_candidates
         from .ms_report import summarize_window_ms
-        from .normal_observations import summarize_normal_assessment
+        from .normal_observations import (
+            STATE_OBSERVED_ALT,
+            STATE_ZERO_ALT_ADEQUATE,
+            summarize_normal_assessment,
+        )
 
         target_eps = list(getattr(top, 'target_epitopes', ()) or ())
         epitope_count = len(target_eps)
@@ -1124,11 +1128,11 @@ class TemplateDataCreator(object):
         normals = getattr(top.antigen, 'normal_observations', ()) or ()
         if normals and ts is not None:
             summary = summarize_normal_assessment(ts, normals)
-            if (summary['normal_dna_state'] == 'observed_alt_support'
-                    or summary['normal_rna_state'] == 'observed_alt_support'):
+            if (summary['normal_dna_state'] == STATE_OBSERVED_ALT
+                    or summary['normal_rna_state'] == STATE_OBSERVED_ALT):
                 normal_badge = 'Normal review'
                 normal_flag = 'review'
-            elif summary['normal_dna_state'] == 'zero_alt_at_adequate_coverage':
+            elif summary['normal_dna_state'] == STATE_ZERO_ALT_ADEQUATE:
                 normal_badge = 'Normal DNA clean'
                 normal_flag = 'clean'
 

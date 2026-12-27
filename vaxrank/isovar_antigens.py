@@ -639,10 +639,31 @@ def antigens_from_fragments(
             requested, normals, conflict_policy=normal_conflict_policy
         )
 
-        reasons = [
-            str(r) for r in (annotations.get('isovar_reasons') or ())
-            if str(r) in _BLOCKING_ISOVAR_REASONS
-        ]
+        raw_reasons = [str(r) for r in (annotations.get('isovar_reasons') or ())]
+        ann_passes = annotations.get('isovar_passes_all_filters')
+        origin_meta = annotations.get('isovar_origin')
+        origin_filters = origin_meta.get('filters') if isinstance(origin_meta, Mapping) else None
+        if origin_filters is not None and not isinstance(origin_filters, Mapping):
+            raise ValueError('Isovar filters must be a mapping or None')
+        origin_passes = (
+            origin_filters.get('passes_all_filters')
+            if isinstance(origin_filters, Mapping)
+            else None
+        )
+        for flag in (ann_passes, origin_passes):
+            if flag is not None and type(flag) is not bool:
+                raise ValueError('Isovar passes_all_filters must be a boolean or None')
+        if ann_passes is not None and origin_passes is not None and ann_passes is not origin_passes:
+            raise ValueError('Conflicting Isovar passes_all_filters flags')
+        passes_all_filters = ann_passes if ann_passes is not None else origin_passes
+        if passes_all_filters is True and 'isovar_filters_failed' in raw_reasons:
+            raise ValueError('Isovar passes_all_filters contradicts isovar_filters_failed')
+
+        reasons = list(dict.fromkeys(
+            r for r in raw_reasons if r in _BLOCKING_ISOVAR_REASONS
+        ))
+        if passes_all_filters is False and 'isovar_filters_failed' not in reasons:
+            reasons.append('isovar_filters_failed')
         intervals = tuple(
             (int(start), int(end))
             for start, end in (fragment.target_intervals or ())
@@ -885,13 +906,31 @@ def isovar_evidence_summary(source_evidence):
             result = result['reconstruction']
         admitted = sum(d['status'] in ('admitted', 'overridden') for d in decisions)
         reasons = Counter(reason for d in decisions for reason in d['reasons'])
-        reasons.update(m['reason'] for m in result.get('models', ()) if m.get('reason'))
         for decision in decisions:
             if decision['status'] == 'held_out' and not decision['reasons']:
                 reasons[
                     decision['requested_tumor_specificity'].get('rationale_code')
                     or 'source_attestation_held_out'
                 ] += 1
+
+        # Prefer unified ``unresolved`` records over legacy ``models`` so
+        # producer outcomes are shown separately from held-out coding
+        # candidates and never double-counted when both keys appear.
+        unresolved_count = 0
+        unresolved_reasons = Counter()
+        if 'unresolved' in result:
+            for item in result.get('unresolved') or ():
+                if not isinstance(item, Mapping):
+                    continue
+                unresolved_count += 1
+                reason_text = str(item.get('reason') or item.get('status') or '').strip()
+                unresolved_reasons[reason_text or 'unspecified_unresolved_outcome'] += 1
+        else:
+            for model in result.get('models') or ():
+                if isinstance(model, Mapping) and model.get('reason'):
+                    unresolved_count += 1
+                    unresolved_reasons[str(model['reason']).strip()] += 1
+
         state = result.get('assembly_state') or result.get('status')
         sample = result.get('sample_id') or result.get('provenance', {}).get('sample_id')
         text = (
@@ -899,6 +938,11 @@ def isovar_evidence_summary(source_evidence):
             f"{len(decisions)} coding candidates, {admitted} admitted, "
             f"{len(decisions) - admitted} held out"
         )
+        if unresolved_count:
+            unresolved_detail = ', '.join(
+                f'{key} ({count})' for key, count in sorted(unresolved_reasons.items())
+            )
+            text += f'; {unresolved_count} unresolved ({unresolved_detail})'
         if state:
             text += '; producer outcome: ' + state
         if reasons:

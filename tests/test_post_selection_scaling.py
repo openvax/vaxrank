@@ -546,9 +546,19 @@ def test_prepare_direct_report_preserves_shared_mutation_fragment_identity(tmp_p
 
 
 def test_single_pass_native_serialization_matches_serializable_and_rejects_metadata_dicts():
-    """Fast Prediction/CandidateEpitope serialization matches to_serializable_repr and rejects raw class dicts."""
+    """Fast Prediction/CandidateEpitope serialization matches to_serializable_repr, decodes serializable 2.0 enums/mappings, and rejects malformed/unallowlisted payloads."""
+    from collections import OrderedDict
+    import json
+    import os
     from serializable.helpers import to_serializable_repr
-    from vaxrank.native_serialization import from_native_json, to_native_json, to_native_repr
+    from varcode import ProteinCompleteness
+    from vaxrank.native_serialization import (
+        _native_serializable_classes,
+        from_native_json,
+        to_native_json,
+        to_native_repr,
+        validate_native_repr,
+    )
 
     ep = CandidateEpitope(
         sequence="SIINFEKL",
@@ -562,5 +572,66 @@ def test_single_pass_native_serialization_matches_serializable_and_rejects_metad
     assert to_native_repr(ep) == to_serializable_repr(ep)
     assert from_native_json(to_native_json(ep), CandidateEpitope) == ep
 
+    # Serializable 2.0 escaped dicts, OrderedDicts, and Varcode ProteinCompleteness enums round-trip cleanly.
+    wire_v2 = {
+        "plain": {
+            "__class__": {"__module__": "builtins", "__name__": "dict"},
+            "__value__": [["__module__", "os"], ["__name__", "system"]],
+        },
+        "ordered": {
+            "__class__": {"__module__": "collections", "__name__": "OrderedDict"},
+            "__value__": [["__class__", "custom"]],
+        },
+        "completeness": {
+            "__class__": {
+                "__module__": ProteinCompleteness.__module__,
+                "__name__": ProteinCompleteness.__name__,
+            },
+            "__member__": "START_TO_STOP",
+        },
+    }
+    restored_wire = from_native_json(json.dumps(wire_v2), dict)
+    assert restored_wire == {
+        "plain": {"__module__": "os", "__name__": "system"},
+        "ordered": OrderedDict([("__class__", "custom")]),
+        "completeness": ProteinCompleteness.START_TO_STOP,
+    }
+    assert type(restored_wire["ordered"]) is OrderedDict
+    assert restored_wire["completeness"] is ProteinCompleteness.START_TO_STOP
+
+    # Live ProteinCompleteness round-trip through to_native_json / from_native_json.
+    assert (
+        from_native_json(to_native_json(ProteinCompleteness.START_TO_STOP), ProteinCompleteness)
+        is ProteinCompleteness.START_TO_STOP
+    )
+
+    # Invalid enum members and malformed mapping entries fail during both validation and decoding.
+    registry = _native_serializable_classes()
+    bad_enum = {
+        "__class__": {
+            "__module__": ProteinCompleteness.__module__,
+            "__name__": ProteinCompleteness.__name__,
+        },
+        "__member__": "NOT_A_MEMBER",
+    }
+    with pytest.raises(ValueError, match="Invalid native serialized enum member"):
+        validate_native_repr(bad_enum, registry)
+    with pytest.raises(ValueError, match="has no member named"):
+        from_native_json(json.dumps(bad_enum), ProteinCompleteness)
+
+    bad_mapping = {
+        "__class__": {"__module__": "builtins", "__name__": "dict"},
+        "__value__": [["only_key"]],
+    }
+    with pytest.raises(ValueError, match="Malformed native serialized mapping item"):
+        validate_native_repr(bad_mapping, registry)
+    with pytest.raises(ValueError, match="Expected \\[key, value\\] pair"):
+        from_native_json(json.dumps(bad_mapping), dict)
+
+    # Raw unescaped metadata dicts and unallowlisted callables remain rejected.
     with pytest.raises(ValueError, match="not permitted"):
         to_native_json({"bad": {"__module__": "os", "__name__": "system"}})
+    with pytest.raises(ValueError, match="not permitted"):
+        from_native_json(json.dumps({"bad": {"__module__": "os", "__name__": "system"}}), dict)
+    with pytest.raises(ValueError, match="not permitted"):
+        to_native_json({"bad": os.system})

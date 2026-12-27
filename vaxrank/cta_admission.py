@@ -29,6 +29,7 @@ from .vaccine_antigen import (
     TumorSpecificityAttestation,
     TumorSpecificityEvidence,
     VaccineAntigen,
+    is_boolean_scalar,
 )
 
 
@@ -42,6 +43,31 @@ class CTAAdmissionError(RuntimeError):
     """Raised when CTA admission evidence cannot be resolved unambiguously."""
 
 
+def parse_cta_expression_number(
+    value,
+    *,
+    label: str,
+    strictly_positive: bool = False,
+) -> float:
+    """Validate and convert a quantitative CTA expression value or threshold.
+
+    Rejects Python and NumPy/PyArrow scalar booleans before numeric conversion
+    so boolean flags from JSON or typed tables cannot satisfy quantitative CTA
+    expression gates.
+    """
+    if is_boolean_scalar(value):
+        raise ValueError(f"{label} must be numeric, not boolean")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{label} must be numeric") from error
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"{label} must be finite and non-negative")
+    if strictly_positive and number <= 0:
+        raise ValueError(f"{label} must be greater than zero")
+    return number
+
+
 @dataclass(frozen=True)
 class CTAAdmissionPolicy(DataclassSerializable):
     """Run-specific quantitative tumor-expression admission rule."""
@@ -50,16 +76,11 @@ class CTAAdmissionPolicy(DataclassSerializable):
     expression_unit: str
 
     def __post_init__(self):
-        try:
-            minimum = float(self.min_tumor_expression)
-        except (TypeError, ValueError) as error:
-            raise ValueError("Minimum tumor expression must be numeric") from error
-        if not math.isfinite(minimum) or minimum < 0:
-            raise ValueError(
-                "Minimum tumor expression must be finite and non-negative"
-            )
-        if minimum <= 0:
-            raise ValueError("Minimum tumor expression must be greater than zero")
+        minimum = parse_cta_expression_number(
+            self.min_tumor_expression,
+            label="Minimum tumor expression",
+            strictly_positive=True,
+        )
         object.__setattr__(self, "min_tumor_expression", minimum)
         if not self.expression_unit:
             raise ValueError("CTA expression policy requires an explicit unit")
@@ -99,12 +120,11 @@ class PatientTumorExpressionEvidence(DataclassSerializable):
             raise ValueError("Only transcript expression requires a measured transcript ID")
         if self.input_sha256 and not is_sha256_digest(self.input_sha256):
             raise ValueError("Tumor expression input_sha256 must be a SHA-256 digest")
-        try:
-            value = float(self.value)
-        except (TypeError, ValueError) as error:
-            raise ValueError("Tumor expression must be numeric") from error
-        if not math.isfinite(value) or value < 0:
-            raise ValueError("Tumor expression must be finite and non-negative")
+        value = parse_cta_expression_number(
+            self.value,
+            label="Tumor expression",
+            strictly_positive=False,
+        )
         object.__setattr__(self, "value", value)
 
 
