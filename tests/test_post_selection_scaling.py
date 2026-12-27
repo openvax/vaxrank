@@ -546,7 +546,9 @@ def test_prepare_direct_report_preserves_shared_mutation_fragment_identity(tmp_p
 
 
 def test_single_pass_native_serialization_matches_serializable_and_rejects_metadata_dicts():
-    """Fast Prediction/CandidateEpitope serialization matches to_serializable_repr and rejects raw class dicts."""
+    """Fast Prediction/CandidateEpitope serialization matches to_serializable_repr, escapes metadata-like dicts, and rejects unallowlisted callables/raw metadata."""
+    import json
+    import os
     from serializable.helpers import to_serializable_repr
     from vaxrank.native_serialization import from_native_json, to_native_json, to_native_repr
 
@@ -562,5 +564,46 @@ def test_single_pass_native_serialization_matches_serializable_and_rejects_metad
     assert to_native_repr(ep) == to_serializable_repr(ep)
     assert from_native_json(to_native_json(ep), CandidateEpitope) == ep
 
+    # Decode serializable 2.0 escaped dicts, OrderedDicts, and Varcode StrEnums unconditionally.
+    from collections import OrderedDict
+    import serializable
+    from varcode import ProteinCompleteness
+
+    wire_v2 = {
+        "plain": {
+            "__class__": {"__module__": "builtins", "__name__": "dict"},
+            "__value__": [["__module__", "os"], ["__name__", "system"]],
+        },
+        "ordered": {
+            "__class__": {"__module__": "collections", "__name__": "OrderedDict"},
+            "__value__": [["__class__", "custom"]],
+        },
+        "completeness": {
+            "__class__": {
+                "__module__": ProteinCompleteness.__module__,
+                "__name__": ProteinCompleteness.__name__,
+            },
+            "__member__": "START_TO_STOP",
+        },
+    }
+    metadata_like = {
+        "plain": {"__module__": "os", "__name__": "system"},
+        "ordered": OrderedDict([("__class__", "custom")]),
+        "completeness": ProteinCompleteness.START_TO_STOP,
+    }
+    restored_wire = from_native_json(json.dumps(wire_v2), dict)
+    assert restored_wire == metadata_like
+    assert type(restored_wire["ordered"]) is OrderedDict
+    assert restored_wire["completeness"] is ProteinCompleteness.START_TO_STOP
+
+    if int(serializable.__version__.split(".", 1)[0]) >= 2:
+        restored_meta = from_native_json(to_native_json(metadata_like), dict)
+        assert restored_meta == metadata_like
+        assert type(restored_meta["ordered"]) is OrderedDict
+        assert restored_meta["completeness"] is ProteinCompleteness.START_TO_STOP
+
+    # Raw unescaped class/function metadata in JSON and live unallowlisted callables remain rejected.
     with pytest.raises(ValueError, match="not permitted"):
-        to_native_json({"bad": {"__module__": "os", "__name__": "system"}})
+        from_native_json(json.dumps({"bad": {"__module__": "os", "__name__": "system"}}), dict)
+    with pytest.raises(ValueError, match="not permitted"):
+        to_native_json({"bad": os.system})

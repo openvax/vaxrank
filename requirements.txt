@@ -29,7 +29,7 @@ topiary>=6.37.0,<7.0.0
 oncoref>=1.67.18,<2.0.0
 # Competing starts and stable comparisons of identical TITER windows.
 orfdata>=0.77.0,<1.0.0
-serializable>=1.1.0,<2.0.0
+serializable>=1.1.0,<3.0.0
 jinja2>=3.1
 weasyprint>=62.0
 pdfkit  # legacy: needs wkhtmltopdf, use --pdf-backend=pdfkit to enable

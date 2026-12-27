@@ -18,6 +18,7 @@ import os
 import threading
 import weakref
 from collections import OrderedDict
+from enum import Enum
 from functools import lru_cache
 from typing import Any
 
@@ -33,6 +34,7 @@ from .file_digest import canonical_json_sha256
 
 _CLASS_FIELD = "__class__"
 _VALUE_FIELD = "__value__"
+_MEMBER_FIELD = "__member__"
 _SERIALIZED_KEYS_FIELD = "__serialized_keys__"
 _SERIALIZED_KEY_PREFIX = _SERIALIZED_KEYS_FIELD + "element_"
 
@@ -91,7 +93,7 @@ def native_graph_node_classes():
 def _native_serializable_classes():
     """Return the native class registry without creating an import cycle."""
     from mhctools.pred import Prediction
-    from varcode import Variant, StructuralVariant
+    from varcode import ProteinCompleteness, Variant, StructuralVariant
     from varcode.genome import Genome as VarcodeGenome
     from varcode.structural_variant import Breakend
     from pyensembl import EnsemblRelease, Exon, Gene, Genome, Transcript
@@ -193,7 +195,7 @@ def _native_serializable_classes():
         **_varcode_graph_classes(),
         ("vaxrank.peptide", "PeptideConstruct"): PeptideConstruct,
         **{(cls.__module__, cls.__name__): cls for cls in (
-            Variant, StructuralVariant, Breakend, VarcodeGenome,
+            Variant, StructuralVariant, Breakend, VarcodeGenome, ProteinCompleteness,
             Genome, EnsemblRelease, PinnedGenome, GeneticCodeAssignment,
             Species, Gene, Transcript, Exon, Protein, OrderedDict,
             AntigenOrigin, CodingReference, VariantOrigin, GenomicEndpoint, JunctionOrigin,
@@ -208,6 +210,7 @@ def _native_serializable_classes():
             CTARestrictionAssessment, CTARestrictionEvidence, CTARestrictionFinding,
             CTARestrictionObservation, CTARestrictionOccurrence, CTARestrictionPolicy)},
         (CTAAnnotationReference.__module__, CTAAnnotationReference.__name__): CTAAnnotationReference,
+        ("builtins", "dict"): dict,
         ("builtins", "frozenset"): frozenset,
         ("builtins", "set"): set,
         ("builtins", "tuple"): tuple,
@@ -488,10 +491,39 @@ def _decode_native_repr(value, registry, graph_registry=None):
 
     if class_object is None:
         return state
+    if issubclass(class_object, Enum):
+        if set(state) == {_MEMBER_FIELD}:
+            member = state[_MEMBER_FIELD]
+            if not isinstance(member, str):
+                raise ValueError(
+                    "Invalid native serialized enum member %r for %s"
+                    % (member, class_object.__qualname__)
+                )
+            try:
+                return class_object[member]
+            except KeyError:
+                raise ValueError(
+                    "%s has no member named %r" % (class_object.__qualname__, member)
+                ) from None
+        if set(state) == {_VALUE_FIELD}:
+            return class_object(state[_VALUE_FIELD])
+        raise ValueError("Malformed native serialized enum %s" % class_object.__qualname__)
     if class_object in (frozenset, set, tuple):
-        if set(state) != {_VALUE_FIELD}:
+        if set(state) != {_VALUE_FIELD} or not isinstance(state[_VALUE_FIELD], list):
             raise ValueError("Malformed native serialized collection")
         return class_object(state[_VALUE_FIELD])
+    if class_object in (dict, OrderedDict):
+        if set(state) != {_VALUE_FIELD} or not isinstance(state[_VALUE_FIELD], list):
+            raise ValueError("Malformed native serialized mapping")
+        restored = class_object()
+        for entry in state[_VALUE_FIELD]:
+            if not isinstance(entry, list) or len(entry) != 2:
+                raise ValueError("Malformed native serialized mapping item")
+            k, v = entry
+            if k in restored:
+                raise ValueError("Duplicate decoded native dictionary key %r" % (k,))
+            restored[k] = v
+        return restored
     if _VALUE_FIELD in state:
         raise ValueError("Unexpected value wrapper for native serialized class")
     if class_metadata == {"__module__": "mhctools.cleavage", "__name__": "CleavageInput"}:
@@ -537,10 +569,32 @@ def validate_native_repr(value, registry, graph_registry=None):
 
     if _SERIALIZED_KEYS_FIELD not in value:
         # Fast path: plain dict (keys are already unique in Python / _json_loads).
+        if class_object is not None and issubclass(class_object, Enum):
+            if len(value) == 2 and _MEMBER_FIELD in value:
+                member = value[_MEMBER_FIELD]
+                if not isinstance(member, str) or member not in class_object.__members__:
+                    raise ValueError(
+                        "Invalid native serialized enum member %r for %s"
+                        % (member, class_object.__qualname__)
+                    )
+                return class_object
+            if len(value) == 2 and _VALUE_FIELD in value:
+                validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
+                return class_object
+            raise ValueError("Malformed native serialized enum %s" % class_object.__qualname__)
         if class_object in (frozenset, set, tuple):
-            if len(value) != 2 or _VALUE_FIELD not in value:
+            if len(value) != 2 or _VALUE_FIELD not in value or not isinstance(value[_VALUE_FIELD], list):
                 raise ValueError("Malformed native serialized collection")
             validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
+            return class_object
+        if class_object in (dict, OrderedDict):
+            if len(value) != 2 or _VALUE_FIELD not in value or not isinstance(value[_VALUE_FIELD], list):
+                raise ValueError("Malformed native serialized mapping")
+            for entry in value[_VALUE_FIELD]:
+                if not isinstance(entry, list) or len(entry) != 2:
+                    raise ValueError("Malformed native serialized mapping item")
+                validate_native_repr(entry[0], registry, graph_registry)
+                validate_native_repr(entry[1], registry, graph_registry)
             return class_object
         if class_object is not None and _VALUE_FIELD in value:
             raise ValueError("Unexpected value wrapper for native serialized class")
@@ -565,7 +619,7 @@ def validate_native_repr(value, registry, graph_registry=None):
         decoded_keys.append(_decode_native_repr(
             _json_loads(serialized_key), registry, graph_registry))
 
-    seen_keys = set()
+    seen_items = {}
     used_key_indexes = set()
     for key, item in value.items():
         if key in {_CLASS_FIELD, _SERIALIZED_KEYS_FIELD}:
@@ -586,17 +640,37 @@ def validate_native_repr(value, registry, graph_registry=None):
             key = decoded_key
             used_key_indexes.add(index)
         validate_native_repr(item, registry, graph_registry)
-        if key in seen_keys:
+        if key in seen_items:
             raise ValueError("Duplicate decoded native dictionary key %r" % (key,))
-        seen_keys.add(key)
+        seen_items[key] = item
     if len(used_key_indexes) != len(decoded_keys):
         raise ValueError("Unused native serialized dictionary key metadata")
 
+    seen_keys = set(seen_items)
     if class_object is None:
         return dict
+    if issubclass(class_object, Enum):
+        if seen_keys == {_MEMBER_FIELD}:
+            member = seen_items[_MEMBER_FIELD]
+            if not isinstance(member, str) or member not in class_object.__members__:
+                raise ValueError(
+                    "Invalid native serialized enum member %r for %s"
+                    % (member, class_object.__qualname__)
+                )
+            return class_object
+        if seen_keys == {_VALUE_FIELD}:
+            return class_object
+        raise ValueError("Malformed native serialized enum %s" % class_object.__qualname__)
     if class_object in (frozenset, set, tuple):
-        if seen_keys != {_VALUE_FIELD}:
+        if seen_keys != {_VALUE_FIELD} or not isinstance(seen_items[_VALUE_FIELD], list):
             raise ValueError("Malformed native serialized collection")
+        return class_object
+    if class_object in (dict, OrderedDict):
+        if seen_keys != {_VALUE_FIELD} or not isinstance(seen_items[_VALUE_FIELD], list):
+            raise ValueError("Malformed native serialized mapping")
+        for entry in seen_items[_VALUE_FIELD]:
+            if not isinstance(entry, list) or len(entry) != 2:
+                raise ValueError("Malformed native serialized mapping item")
         return class_object
     if _VALUE_FIELD in seen_keys:
         raise ValueError("Unexpected value wrapper for native serialized class")
