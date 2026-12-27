@@ -90,6 +90,22 @@ def _clean_tuple(values: Any) -> tuple[str, ...]:
     return tuple(str(v).strip() for v in values if v is not None and str(v).strip())
 
 
+_CD45_NEGATIVE_FRACTION_RE = re.compile(r"^cd45[\s_-]*(?:neg(?:ative)?|-)$")
+
+
+def is_cd45_negative_fraction(fraction: str) -> bool:
+    """True for CD45-negative sorted fraction spellings (e.g. ``CD45-``, ``CD45-neg``, ``CD45_negative``)."""
+    return bool(_CD45_NEGATIVE_FRACTION_RE.match(fraction.strip().lower()))
+
+
+def _opt_bool(value: Any, name: str, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    from . import cells
+
+    return cells.strict_boolean(value, name=name)
+
+
 def _opt_nonneg_int(value: Any, name: str) -> int | None:
     if value is None or value == "":
         return None
@@ -154,18 +170,13 @@ class SingleCellSpecimenInventory:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SingleCellSpecimenInventory:
-        from . import cells
-
-        raw_used = data.get("used_in_ranking", False)
         return cls(
             specimen_id=_clean_str(data.get("specimen_id")),
             timepoint=_clean_str(data.get("timepoint")),
             assay=_clean_str(data.get("assay")),
             sorted_fraction=_clean_str(data.get("sorted_fraction")) or "unsorted",
             status=_clean_str(data.get("status")) or "inventoried_only",
-            used_in_ranking=False if raw_used is None else cells.parse_strict_bool(
-                raw_used, name="used_in_ranking"
-            ),
+            used_in_ranking=_opt_bool(data.get("used_in_ranking"), "used_in_ranking"),
             status_reason=_clean_str(data.get("status_reason")),
             timepoint_order=_opt_nonneg_int(data.get("timepoint_order"), "timepoint_order"),
             region_id=_clean_str(data.get("region_id")),
@@ -224,12 +235,7 @@ class MalignantCellAssignment:
         limitation = _clean_str(self.limitation)
         available = bool(self.annotation_available)
         # Hard scientific guard: a CD45-negative sort alone does NOT identify malignant cells.
-        norm_fraction = re.sub(r"[\s\-]+", "_", fraction.lower()).strip("_")
-        if (
-            norm_fraction in ("cd45_negative", "cd45", "cd45_neg")
-            and (fraction.lower().endswith("-") or norm_fraction in ("cd45_negative", "cd45_neg"))
-            and method.lower() in CD45_SORT_ONLY_METHODS
-        ):
+        if is_cd45_negative_fraction(fraction) and method.lower() in CD45_SORT_ONLY_METHODS:
             available = False
             mal = None
             if CD45_SORT_LIMITATION_NOTE not in notes:
@@ -246,16 +252,11 @@ class MalignantCellAssignment:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MalignantCellAssignment:
-        from . import cells
-
-        raw_avail = data.get("annotation_available", False)
         return cls(
             specimen_id=_clean_str(data.get("specimen_id")),
             timepoint=_clean_str(data.get("timepoint")),
             sorted_fraction=_clean_str(data.get("sorted_fraction")) or "unsorted",
-            annotation_available=False if raw_avail is None else cells.parse_strict_bool(
-                raw_avail, name="annotation_available"
-            ),
+            annotation_available=_opt_bool(data.get("annotation_available"), "annotation_available"),
             annotation_method=_clean_str(data.get("annotation_method")) or "unavailable",
             qc_summary=_clean_str(data.get("qc_summary")),
             total_assayed_barcodes=_opt_nonneg_int(data.get("total_assayed_barcodes"), "total_assayed_barcodes"),
@@ -400,12 +401,6 @@ class SingleCellTargetTimepointEvidence:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SingleCellTargetTimepointEvidence:
-        from . import cells
-
-        def _opt_bool(key: str) -> bool:
-            raw = data.get(key, False)
-            return False if raw is None else cells.parse_strict_bool(raw, name=key)
-
         return cls(
             target_id=_clean_str(data.get("target_id")),
             gene_name=_clean_str(data.get("gene_name")),
@@ -418,7 +413,7 @@ class SingleCellTargetTimepointEvidence:
             library_id=_clean_str(data.get("library_id")),
             timepoint_order=_opt_nonneg_int(data.get("timepoint_order"), "timepoint_order"),
             estimation_level=_clean_str(data.get("estimation_level")) or "cell_level",
-            used_in_ranking=_opt_bool("used_in_ranking"),
+            used_in_ranking=_opt_bool(data.get("used_in_ranking"), "used_in_ranking"),
             expressing_malignant_cells=_opt_nonneg_int(data.get("expressing_malignant_cells"), "expressing_malignant_cells"),
             evaluable_malignant_cells=_opt_nonneg_int(data.get("evaluable_malignant_cells"), "evaluable_malignant_cells"),
             detection_power=_opt_float(data.get("detection_power"), "detection_power", lo=0.0, hi=1.0),
@@ -429,8 +424,8 @@ class SingleCellTargetTimepointEvidence:
             malignant_subclusters_total=_opt_nonneg_int(data.get("malignant_subclusters_total"), "malignant_subclusters_total"),
             subcluster_pseudobulk_values=dict(data.get("subcluster_pseudobulk_values") or {}),
             subcluster_pseudobulk_unit=_clean_str(data.get("subcluster_pseudobulk_unit")),
-            paralog_ambiguous=_opt_bool("paralog_ambiguous"),
-            multimapping_ambiguous=_opt_bool("multimapping_ambiguous"),
+            paralog_ambiguous=_opt_bool(data.get("paralog_ambiguous"), "paralog_ambiguous"),
+            multimapping_ambiguous=_opt_bool(data.get("multimapping_ambiguous"), "multimapping_ambiguous"),
             ambiguity_notes=_clean_tuple(data.get("ambiguity_notes")),
             shared_product_genes=_clean_tuple(data.get("shared_product_genes")),
             whole_gene_expressing_cells=_opt_nonneg_int(data.get("whole_gene_expressing_cells"), "whole_gene_expressing_cells"),
@@ -572,8 +567,9 @@ class TumorSingleCellReport:
         for item in self.target_evidence:
             if item.timepoint not in seen or seen[item.timepoint] is None:
                 seen[item.timepoint] = item.timepoint_order
-        if expected_rank and all(tp in expected_rank for tp in seen):
-            return sorted(seen, key=lambda tp: expected_rank[tp])
+        # Preserve declared expected_visits order even when only a subset of
+        # inventory items specify timepoint_order (otherwise numbered visits
+        # jump ahead of earlier unnumbered expected visits).
         if expected_rank:
             def _expected_key(tp: str) -> tuple[int, float, tuple]:
                 if tp in expected_rank:
@@ -585,14 +581,8 @@ class TumorSingleCellReport:
 
             return sorted(seen, key=_expected_key)
         if all(seen[tp] is not None for tp in seen):
-            return sorted(
-                seen,
-                key=lambda tp: (
-                    seen[tp] if seen[tp] is not None else 0,
-                    _timepoint_sort_key(tp),
-                ),
-            )
-        return sorted(seen, key=lambda tp: _timepoint_sort_key(tp))
+            return sorted(seen, key=lambda tp: (seen[tp], _timepoint_sort_key(tp)))
+        return sorted(seen, key=_timepoint_sort_key)
 
     @property
     def missing_or_incomplete_items(self) -> list[str]:

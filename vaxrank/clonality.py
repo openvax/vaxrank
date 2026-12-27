@@ -204,8 +204,12 @@ def wilson_interval_proportion(
     return (_clamp01(center - half), _clamp01(center + half))
 
 
-def _kish_effective_sample_size(weights: list[int]) -> float:
-    """Kish effective sample size ``(sum w)^2 / sum(w^2)`` for weighted cluster proportions."""
+def kish_effective_sample_size(weights: list[int]) -> float:
+    """Kish effective sample size ``(sum w)^2 / sum(w^2)`` for weighted cluster proportions.
+
+    Prevents an unequal subcluster split (e.g. one large cluster and one tiny
+    cluster) from claiming the same effective sample size as equal-sized clusters.
+    """
     total = sum(float(w) for w in weights if w > 0)
     sum_sq = sum(float(w) ** 2 for w in weights if w > 0)
     if total <= 0.0 or sum_sq <= 0.0:
@@ -322,7 +326,7 @@ class ClonalityPolicy:
         def _bool_override(key: str, default: bool) -> bool:
             if key not in override or override[key] is None:
                 return default
-            return cells.parse_strict_bool(override[key], name=f"by_antigen_kind[{kind_key!r}].{key}")
+            return cells.strict_boolean(override[key], name=f"by_antigen_kind[{kind_key!r}].{key}")
 
         return {
             "unassessed_weight": _float_override("unassessed_weight", self.unassessed_weight),
@@ -1154,7 +1158,7 @@ def estimate_scrna_gene_expressional_clonality(
         scale = "per_cell"
     elif sub_frac is not None and n_powered_sub >= 1:
         selected = round(_clamp01(sub_frac), 4)
-        n_eff = _kish_effective_sample_size(powered_sub_sizes)
+        n_eff = kish_effective_sample_size(powered_sub_sizes)
         s_lo, s_hi = wilson_interval_proportion(sub_frac, n_eff)
         sel_lo, sel_hi = round(s_lo, 4), round(s_hi, 4)
         scale = "subcluster_pseudobulk"
@@ -1331,7 +1335,7 @@ def estimate_scrna_allele_expressional_clonality(
         scale = "per_cell"
     elif sub_frac is not None and n_powered_sub >= 1:
         selected = round(_clamp01(sub_frac), 4)
-        n_eff = _kish_effective_sample_size(powered_sub_sizes)
+        n_eff = kish_effective_sample_size(powered_sub_sizes)
         s_lo, s_hi = wilson_interval_proportion(sub_frac, n_eff)
         sel_lo, sel_hi = round(s_lo, 4), round(s_hi, 4)
         scale = "subcluster_pseudobulk"
@@ -2850,7 +2854,7 @@ def load_canonical_clonality_table(
         raw_pres = row.get("present")
         present: bool | None = None
         if not cells.missing(raw_pres):
-            present = cells.parse_strict_bool(raw_pres, name="present")
+            present = cells.strict_boolean(raw_pres, name="present")
 
         obs = SampleClonalityObservation(
             sample_id=sample_id,
@@ -3303,6 +3307,24 @@ def build_direct_dna_clonality_records(
     return records, summary
 
 
+def _pick_best_expressional(
+    records: list[AntigenClonality],
+    initial: ExpressionalClonality | None = None,
+) -> ExpressionalClonality | None:
+    """Select the highest-powered scRNA ExpressionalClonality across records."""
+    best = initial
+    for rec in records:
+        expr = rec.expressional
+        if expr is None:
+            continue
+        if best is None or (
+            (expr.detection_power or 0.0, expr.n_covered_tumor_cells)
+            > (best.detection_power or 0.0, best.n_covered_tumor_cells)
+        ):
+            best = expr
+    return best
+
+
 def merge_clonality_records(
     record_maps: list[dict[str, AntigenClonality]],
     policy: ClonalityPolicy | None = None,
@@ -3356,14 +3378,7 @@ def merge_clonality_records(
                 ]
             # Preserve and combine any scRNA ExpressionalClonality alongside the
             # longitudinal DNA record instead of silently dropping it (#1256).
-            best_expr = base.expressional
-            for r in non_long_recs:
-                if r.expressional is not None:
-                    if best_expr is None or (
-                        (r.expressional.detection_power or 0.0, r.expressional.n_covered_tumor_cells)
-                        > (best_expr.detection_power or 0.0, best_expr.n_covered_tumor_cells)
-                    ):
-                        best_expr = r.expressional
+            best_expr = _pick_best_expressional(non_long_recs, initial=base.expressional)
             if best_expr is not None and best_expr is not base.expressional:
                 combined_expr = combine_sample_clonality(
                     base.antigen_id,
@@ -3376,13 +3391,9 @@ def merge_clonality_records(
                     base.longitudinal is not None
                     and base.longitudinal.trajectory == "lost_in_latest"
                 )
-                merged[aid] = AntigenClonality(
-                    antigen_id=base.antigen_id,
-                    antigen_kind=base.antigen_kind,
-                    genomic=base.genomic,
+                merged[aid] = replace(
+                    base,
                     expressional=best_expr,
-                    spatial=base.spatial,
-                    longitudinal=base.longitudinal,
                     effective_clonality=(
                         base.effective_clonality if keep_lost else combined_expr.effective_clonality
                     ),
@@ -3401,27 +3412,12 @@ def merge_clonality_records(
                     provenance=merged_prov,
                 )
             else:
-                merged[aid] = AntigenClonality(
-                    antigen_id=base.antigen_id,
-                    antigen_kind=base.antigen_kind,
-                    genomic=base.genomic,
-                    expressional=base.expressional,
-                    spatial=base.spatial,
-                    longitudinal=base.longitudinal,
-                    effective_clonality=base.effective_clonality,
-                    ci_lower=base.ci_lower,
-                    ci_upper=base.ci_upper,
-                    clonality_status=base.clonality_status,
-                    combination_rule=base.combination_rule,
-                    divergences=base.divergences,
-                    caveats=base.caveats,
-                    provenance=merged_prov,
-                )
+                merged[aid] = replace(base, provenance=merged_prov)
             continue
 
         all_callers: list[CallerClonalityEstimate] = []
         mt_genomic: GenomicClonality | None = None
-        best_expr: ExpressionalClonality | None = None
+        best_expr = _pick_best_expressional(recs)
         akind = recs[0].antigen_kind
         has_imported = False
         has_direct = False
@@ -3451,12 +3447,6 @@ def merge_clonality_records(
                         alt_reads=r.genomic.alt_reads,
                         provenance=dict(r.genomic.provenance) if r.genomic.provenance else {},
                     ))
-            if r.expressional is not None:
-                if best_expr is None or (
-                    (r.expressional.detection_power or 0.0, r.expressional.n_covered_tumor_cells)
-                    > (best_expr.detection_power or 0.0, best_expr.n_covered_tumor_cells)
-                ):
-                    best_expr = r.expressional
         genomic = (
             mt_genomic
             if mt_genomic is not None
@@ -3474,22 +3464,7 @@ def merge_clonality_records(
             ]
             if direct_provs and "direct_dna_fallback_provenance" not in prov:
                 prov["direct_dna_fallback_provenance"] = direct_provs[0]
-            combined = AntigenClonality(
-                antigen_id=combined.antigen_id,
-                antigen_kind=combined.antigen_kind,
-                genomic=combined.genomic,
-                expressional=combined.expressional,
-                spatial=combined.spatial,
-                longitudinal=combined.longitudinal,
-                effective_clonality=combined.effective_clonality,
-                ci_lower=combined.ci_lower,
-                ci_upper=combined.ci_upper,
-                clonality_status=combined.clonality_status,
-                combination_rule=combined.combination_rule,
-                divergences=combined.divergences,
-                caveats=combined.caveats,
-                provenance=prov,
-            )
+            combined = replace(combined, provenance=prov)
         measurements = [o for r in recs for o in r.provenance.get("assay_observations", ())]
         if measurements:
             combined = replace(combined, provenance={**combined.provenance, "assay_observations": measurements})
@@ -3526,7 +3501,16 @@ def apply_clonality_to_ranked(
                 audit["annotated"][sid] = rec.to_dict()
         return list(ranked_variants_with_vaccine_peptides), audit
 
-    kept: list[tuple[float, float, int, int, Any, list[Any]]] = []
+    @dataclass(frozen=True, slots=True)
+    class _RankedEntry:
+        weighted_score: float
+        raw_score: float
+        tier: int
+        index: int
+        source: Any
+        peptides: list[Any]
+
+    kept: list[_RankedEntry] = []
     for idx, (source, peptides) in enumerate(ranked_variants_with_vaccine_peptides):
         sid = str(getattr(source, "short_description", None) or source)
         gene = getattr(source, "gene_name", None)
@@ -3541,13 +3525,20 @@ def apply_clonality_to_ranked(
             continue
 
         top_score = float(getattr(peptides[0], "combined_score", 0.0) or 0.0) if peptides else 0.0
-        weighted = top_score * rec.score_multiplier(pol)
-        tier = rec.tier_rank() if pol.mode == "tier" else 0
-        kept.append((weighted, top_score, tier, idx, source, peptides))
+        kept.append(_RankedEntry(
+            weighted_score=top_score * rec.score_multiplier(pol),
+            raw_score=top_score,
+            tier=rec.tier_rank() if pol.mode == "tier" else 0,
+            index=idx,
+            source=source,
+            peptides=peptides,
+        ))
 
     if pol.mode == "weight":
-        kept.sort(key=lambda item: (-item[0], item[3]))
+        kept.sort(key=lambda entry: (-entry.weighted_score, entry.index))
     elif pol.mode == "tier":
-        kept.sort(key=lambda item: (item[2], -item[1], item[3]))
+        # Within a tier, rank by un-multiplied combined_score so tier mode does
+        # not double-penalize clonality inside the same tier (#1255).
+        kept.sort(key=lambda entry: (entry.tier, -entry.raw_score, entry.index))
 
-    return [(src, peps) for _, _, _, _, src, peps in kept], audit
+    return [(entry.source, entry.peptides) for entry in kept], audit

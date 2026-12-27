@@ -128,9 +128,11 @@ def _summarize_latest_timepoint_status(
         )
 
     states = set(latest_cell_states)
+    # Only report "qualified" when the latest timepoint actually qualified;
+    # exact-window RNA support without qualification stays "window_rna_only".
     if latest_qualified and (states & {"qualified", "exact_window", "window_rna_only"}):
         latest_state = "qualified"
-    elif not latest_qualified and (states & {"exact_window", "window_rna_only"}):
+    elif states & {"exact_window", "window_rna_only"}:
         latest_state = "window_rna_only"
     elif "qualified" in states:
         latest_state = "qualified"

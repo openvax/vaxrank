@@ -94,20 +94,7 @@ def is_hotspot(gene_name, protein_change):
     bool
         True if the mutation is a known cancer hotspot
     """
-    if not gene_name or not protein_change:
-        return False
-    hotspots = load_cancer_hotspots()
-
-    # Normalize protein change - strip "p." / "P." prefix case-insensitively
-    pc = str(protein_change).strip()
-    if pc[:2].lower() == "p.":
-        pc = pc[2:]
-    gene = str(gene_name).strip()
-    if not gene or not pc:
-        return False
-
-    key = (gene.upper(), pc.upper())
-    return key in hotspots
+    return get_hotspot_info(gene_name, protein_change) is not None
 
 
 def get_hotspot_info(gene_name, protein_change):

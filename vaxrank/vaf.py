@@ -19,8 +19,17 @@ metadata and returns a ``{Variant: float}`` mapping of DNA VAF values.
 
 from dataclasses import dataclass
 import logging
+import math
 
 logger = logging.getLogger(__name__)
+
+_DNA_DEPTH_STATUS_PRIORITY = {
+    "measured": 4,
+    "missing_alt_reads": 3,
+    "missing_depth": 2,
+    "ambiguous_sample": 1,
+    "unmatched_sample": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -123,8 +132,6 @@ def _parse_af(value, alt_allele_index=0):
     ``alt_allele_index``. Rejects booleans, non-finite values, and values
     outside ``[0.0, 1.0]`` so callers fall back to ``AD`` cleanly.
     """
-    import math
-
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (list, tuple)):
@@ -279,20 +286,15 @@ def extract_dna_allele_depths_by_variant(variant_collection, tumor_sample_name=N
     if not metadata:
         return {}
 
-    _STATUS_PRIORITY = {
-        "measured": 4,
-        "missing_alt_reads": 3,
-        "missing_depth": 2,
-        "ambiguous_sample": 1,
-        "unmatched_sample": 0,
-    }
-
     def _record_depth(variant, candidate: DNAAlleleDepth) -> None:
         existing = depths_by_variant.get(variant)
         if existing is None:
             depths_by_variant[variant] = candidate
             return
-        if _STATUS_PRIORITY.get(candidate.status, 0) > _STATUS_PRIORITY.get(existing.status, 0):
+        if (
+            _DNA_DEPTH_STATUS_PRIORITY.get(candidate.status, 0)
+            > _DNA_DEPTH_STATUS_PRIORITY.get(existing.status, 0)
+        ):
             depths_by_variant[variant] = candidate
 
     depths_by_variant: dict = {}

@@ -524,6 +524,21 @@ def _matches_target(
     )
 
 
+def _estimate_scope_key(est: _ParsedEstimate) -> tuple[str | None, str | None, str | None, str | None]:
+    """Identify the biological sampling scope of a purity estimate (aliquot, fraction, timepoint, region)."""
+    return (est.aliquot_id, est.fraction, est.collection_timepoint, est.anatomic_region)
+
+
+def _format_scope_key(scope_key: tuple[str | None, str | None, str | None, str | None]) -> str:
+    aid, frac, tp, reg = scope_key
+    return (
+        f"{aid or '<unspecified>'}"
+        + (f" ({frac})" if frac else "")
+        + (f" @{tp}" if tp else "")
+        + (f" [{reg}]" if reg else "")
+    )
+
+
 def _method_rank(est: _ParsedEstimate, precedence: Sequence[str]) -> tuple[int, int, str]:
     m = est.method_name.lower()
     prec_lower = [str(p).strip().lower() for p in precedence]
@@ -786,17 +801,11 @@ def resolve_purity_evidence(
     ]
 
     if dna_matched:
-        distinct_dna_scopes = {
-            (e.aliquot_id, e.fraction, e.collection_timepoint, e.anatomic_region)
-            for e in dna_matched
-        }
+        distinct_dna_scopes = {_estimate_scope_key(e) for e in dna_matched}
         if len(distinct_dna_scopes) > 1:
             aliquot_desc = ", ".join(
-                f"{aid or '<unspecified>'}"
-                + (f" ({frac})" if frac else "")
-                + (f" @{tp}" if tp else "")
-                + (f" [{reg}]" if reg else "")
-                for aid, frac, tp, reg in sorted(
+                _format_scope_key(scope_key)
+                for scope_key in sorted(
                     distinct_dna_scopes,
                     key=lambda item: tuple(x or "" for x in item),
                 )
@@ -922,10 +931,7 @@ def resolve_purity_evidence(
             if rna_exact:
                 rna_pool = rna_exact
             else:
-                distinct_rna_scopes = {
-                    (e.aliquot_id, e.fraction, e.collection_timepoint, e.anatomic_region)
-                    for e in rna_scope_matched
-                }
+                distinct_rna_scopes = {_estimate_scope_key(e) for e in rna_scope_matched}
                 if len(distinct_rna_scopes) == 1:
                     rna_pool = rna_scope_matched
                     warnings_list.append(
@@ -941,10 +947,7 @@ def resolve_purity_evidence(
                         "target_timepoint / target_region) to select an unambiguous RNA proxy."
                     )
 
-        if len({
-            (e.aliquot_id, e.fraction, e.collection_timepoint, e.anatomic_region)
-            for e in rna_pool
-        }) > 1:
+        if len({_estimate_scope_key(e) for e in rna_pool}) > 1:
             raise ValueError(
                 f"Multiple RNA aliquots/fractions/timepoints/regions match in specimen "
                 f"{specimen_id!r}; specify --purity-aliquot-id (or target_aliquot_id / "
