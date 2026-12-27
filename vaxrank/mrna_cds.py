@@ -33,6 +33,7 @@ from dataclasses import asdict, dataclass, fields
 import logging
 import math
 import random
+import re
 import shutil
 import subprocess
 from typing import Any, Optional, Sequence
@@ -262,10 +263,12 @@ class MRNACDSOptimizationPolicy:
             )
         object.__setattr__(self, "codonfm_mode", cfm_mode)
         cfm_device = str(self.codonfm_device or "").strip().lower()
-        if cfm_device not in ("auto", "cuda", "mps", "cpu"):
+        if cfm_device not in ("auto", "cuda", "mps", "cpu") and not re.fullmatch(
+            r"cuda:\d+", cfm_device
+        ):
             raise ValueError(
-                f"MRNACDSOptimizationPolicy.codonfm_device must be 'auto', 'cuda', 'mps', "
-                f"or 'cpu'; got {self.codonfm_device!r}"
+                f"MRNACDSOptimizationPolicy.codonfm_device must be 'auto', 'cuda', "
+                f"'cuda:<index>', 'mps', or 'cpu'; got {self.codonfm_device!r}"
             )
         object.__setattr__(self, "codonfm_device", cfm_device)
         _check_pos_int("codonfm_num_candidates", self.codonfm_num_candidates)
@@ -289,7 +292,10 @@ class MRNACDSOptimizationPolicy:
         _check_pos_int("max_homopolymer_length", self.max_homopolymer_length, allow_none=True)
         _check_pos_int("initiation_window_nt", self.initiation_window_nt)
         _check_nonneg_float("uridine_depletion_weight", self.uridine_depletion_weight)
-        sites = tuple(str(s).strip() for s in (self.avoid_restriction_sites or ()) if str(s).strip())
+        raw_sites = self.avoid_restriction_sites
+        if isinstance(raw_sites, str):
+            raw_sites = (raw_sites,)
+        sites = tuple(str(s).strip() for s in (raw_sites or ()) if str(s).strip())
         for s in sites:
             resolve_restriction_motif(s)
         object.__setattr__(self, "avoid_restriction_sites", sites)
@@ -492,11 +498,16 @@ def _run_dnachisel_cds(
     objectives: list[Any] = []
     if solve_objectives:
         coding_loc = Location(0, coding_len, strand=1) if stop_dna else None
-        objectives = [
-            CodonOptimize(species=species, method=method, location=coding_loc)
-            if coding_loc is not None
-            else CodonOptimize(species=species, method=method)
-        ]
+        codon_opt_kwargs: dict[str, Any] = {"species": species, "method": method}
+        if coding_loc is not None:
+            codon_opt_kwargs["location"] = coding_loc
+        if method == "harmonize_rca" and (
+            not isinstance(species, str) or "->" not in species
+        ):
+            # DnaChisel's HarmonizeRCA requires an original species/table when
+            # species does not use the 'orig->target' shorthand.
+            codon_opt_kwargs["original_species"] = species
+        objectives = [CodonOptimize(**codon_opt_kwargs)]
         if resolved.uridine_depletion and resolved.uridine_depletion_weight > 0:
             objectives.append(
                 AvoidPattern(
@@ -535,19 +546,45 @@ def _run_dnachisel_cds(
     except NoSolutionError:
         if not extra_constraints:
             raise
+        # Retain every extra constraint that remains jointly satisfiable with
+        # hard_constraints, demoting only the unsatisfiable subset (e.g. a
+        # restriction motif overlapping a frozen 2A linker) to soft objectives.
+        kept_hard: list[Any] = []
+        demoted_soft: list[Any] = []
+        if len(extra_constraints) == 1:
+            demoted_soft = list(extra_constraints)
+        else:
+            for spec in extra_constraints:
+                trial = DnaOptimizationProblem(
+                    sequence=initial,
+                    constraints=hard_constraints + kept_hard + [spec],
+                    objectives=[],
+                    logger=None,
+                )
+                try:
+                    trial.resolve_constraints()
+                    kept_hard.append(spec)
+                except NoSolutionError:
+                    demoted_soft.append(spec)
+            if not demoted_soft:
+                demoted_soft = list(extra_constraints)
+                kept_hard = []
         logger.warning(
             "Strict synthesis-safe CDS constraints could not all be satisfied simultaneously "
-            "(likely due to a low-complexity amino-acid run); relaxing synthesis constraints "
-            "to high-priority soft objectives."
+            "(%d of %d extra constraints relaxed to high-priority soft objectives; "
+            "%d kept as hard constraints).",
+            len(demoted_soft),
+            len(extra_constraints),
+            len(kept_hard),
         )
         soft_objectives = [
             *(spec.copy_with_changes(boost=10.0) if hasattr(spec, "copy_with_changes") else spec
-              for spec in extra_constraints),
+              for spec in demoted_soft),
             *objectives,
         ]
         relaxed = DnaOptimizationProblem(
             sequence=initial,
-            constraints=hard_constraints,
+            constraints=hard_constraints + kept_hard,
             objectives=soft_objectives,
             logger=None,
         )

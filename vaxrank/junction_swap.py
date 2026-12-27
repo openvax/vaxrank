@@ -43,6 +43,10 @@ from .vaccine_library import JUNCTION_SWAP_CANDIDATES, get_linker
 logger = logging.getLogger(__name__)
 
 
+# Shared cost-improvement tolerance across junction solvers and mRNA assembly
+# so order/linker decisions and emitted prediction metadata always agree (#1280).
+IMPROVEMENT_TOLERANCE = 1e-6
+
 # Existing percentile-rank heuristics, lower = stronger prediction.
 # Endpoint selection is recorded separately: affinity when available,
 # otherwise presentation. These thresholds are selection rules, not
@@ -261,12 +265,73 @@ def junction_kmers(left_aa, linker_aa, right_aa, k_lengths,
     return out
 
 
+def _predictor_kind_support_by_kind(predictor) -> dict[str, dict]:
+    """Return ``{kind_name: spec}`` for either a BasePredictor or TopiaryPredictor.
+
+    ``mhctools.BasePredictor`` exposes a callable ``kind_support() -> {kind: spec}``
+    method, whereas ``topiary.TopiaryPredictor`` exposes a nested
+    ``kind_support = {model_name: {kind: spec}}`` mapping.
+    """
+    from collections.abc import Mapping
+    from topiary import TopiaryPredictor
+
+    raw_support = predictor.kind_support
+    if callable(raw_support):
+        return {
+            str(getattr(kind, "value", kind)): dict(spec)
+            for kind, spec in raw_support().items()
+            if isinstance(spec, Mapping)
+        }
+    if isinstance(predictor, TopiaryPredictor) or isinstance(raw_support, Mapping):
+        merged: dict[str, dict] = {}
+        for key, value in (raw_support or {}).items():
+            if isinstance(value, Mapping) and "mhc_dependence" in value:
+                merged[str(getattr(key, "value", key))] = dict(value)
+            elif isinstance(value, Mapping):
+                for kind, spec in value.items():
+                    if isinstance(spec, Mapping):
+                        k_name = str(getattr(kind, "value", kind))
+                        if k_name not in merged or spec.get("mhc_dependence") == "single_allele":
+                            merged[k_name] = dict(spec)
+        return merged
+    return {}
+
+
+def _resolve_junction_occurrence_models(predictor, selected_kind: str):
+    """Return the underlying mhctools predictor(s) covering ``selected_kind``."""
+    from topiary import TopiaryPredictor
+
+    if not isinstance(predictor, TopiaryPredictor):
+        return [predictor]
+    matching = []
+    for model in getattr(predictor, "models", ()) or ():
+        support = _predictor_kind_support_by_kind(model)
+        if selected_kind in support:
+            matching.append(model)
+    return matching or list(getattr(predictor, "models", ()) or ())
+
+
+def _predictor_alleles(predictor, selected_kind: str) -> list[str]:
+    """Collect configured MHC alleles from a BasePredictor or TopiaryPredictor."""
+    from topiary import TopiaryPredictor
+
+    if not isinstance(predictor, TopiaryPredictor):
+        return list(getattr(predictor, "alleles", ()) or ())
+    alleles: list[str] = []
+    seen: set[str] = set()
+    for model in _resolve_junction_occurrence_models(predictor, selected_kind):
+        for allele in getattr(model, "alleles", ()) or ():
+            if allele and allele not in seen:
+                seen.add(allele)
+                alleles.append(allele)
+    return alleles
+
+
 def junction_rank_kind(predictor, rank_kind='auto'):
     """Resolve one declared allele-specific rank endpoint before inference."""
     if rank_kind not in ('auto', 'pMHC_affinity', 'pMHC_presentation'):
         raise ValueError('Junction rank kind must be auto, pMHC_affinity or pMHC_presentation')
-    support = {str(getattr(kind, 'value', kind)): spec
-               for kind, spec in predictor.kind_support().items()}
+    support = _predictor_kind_support_by_kind(predictor)
     selected = ('pMHC_affinity' if 'pMHC_affinity' in support else 'pMHC_presentation'
                 ) if rank_kind == 'auto' else rank_kind
     if support.get(selected, {}).get('mhc_dependence') != 'single_allele':
@@ -285,15 +350,24 @@ def score_junction_kmers(kmers, alleles, predictor, models=None, *, rank_kind='a
     """
     if not kmers:
         return []
+    import pandas as pd
     from .input_scope import normalize_alleles
+
     selected = junction_rank_kind(predictor, rank_kind)
     requested = normalize_alleles(alleles, 'Junction prediction')
+    predictor_alleles = _predictor_alleles(predictor, selected)
     if not requested or set(requested) != set(normalize_alleles(
-            predictor.alleles, 'Junction predictor')):
+            predictor_alleles, 'Junction predictor')):
         raise ValueError('Junction predictor allele coverage must match the requested genotype')
-    frame = predict_peptide_occurrences([
+    occurrences = [
         dict(prediction_id=str(i), peptide=peptide) for i, peptide in enumerate(kmers)
-    ], predictor, use_flanks=False)
+    ]
+    target_models = _resolve_junction_occurrence_models(predictor, selected)
+    frames = [
+        predict_peptide_occurrences(occurrences, model, use_flanks=False)
+        for model in target_models
+    ]
+    frame = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
     if models is not None:
         for record in frame.to_dict('records'):
             model = {target: (record.get(source) if is_stated(record.get(source)) else None)
@@ -342,7 +416,11 @@ def optimize_linkers(
         rank_strong=RANK_STRONG, rank_mild=RANK_MILD,
         rank_kind='auto',
         mitd_aa=None,
-        default_linker_name=None):
+        default_linker_name=None,
+        *,
+        policy=None,
+        cleavage_scorer=None,
+        signal_peptide_aa=None):
     """Pick the candidate linker at each junction that minimizes
     predicted MHC presentation of chimeric k-mers.
 
@@ -382,6 +460,15 @@ def optimize_linkers(
         Including the default in ``candidate_names`` is sufficient if
         it's already there — this argument lets callers track the
         baseline without duplicating predictor calls.
+    policy : optional, MRNAJunctionOptimizationPolicy or dict
+        Junction cost/cleavage policy. When supplied (or when
+        ``cleavage_scorer`` / ``signal_peptide_aa`` is given), routes through
+        :func:`optimize_antigen_order_and_linkers` with ``optimize_order=False``
+        so fixed-order linker choice shares the exact same objective.
+    cleavage_scorer : optional, callable
+        Optional cleavage penalty scorer for junction boundaries.
+    signal_peptide_aa : optional, str
+        Optional N-terminal signal peptide sequence to score against the first antigen.
 
     Returns
     -------
@@ -393,6 +480,27 @@ def optimize_linkers(
                 and math.isfinite(value) for value in (rank_strong, rank_mild))
             or not 0 <= rank_strong <= rank_mild <= 100):
         raise ValueError('Junction thresholds require 0 <= strong <= mild <= 100')
+    if policy is not None or cleavage_scorer is not None or signal_peptide_aa is not None:
+        from dataclasses import replace as _dc_replace
+
+        resolved_pol = MRNAJunctionOptimizationPolicy.resolve(policy)
+        fixed_pol = _dc_replace(resolved_pol, optimize_order=False)
+        return optimize_antigen_order_and_linkers(
+            antigen_aas=antigen_aas,
+            alleles=alleles,
+            predictor=predictor,
+            candidate_names=candidate_names,
+            k_lengths=k_lengths,
+            reference_proteome=reference_proteome,
+            rank_strong=rank_strong,
+            rank_mild=rank_mild,
+            rank_kind=rank_kind,
+            signal_peptide_aa=signal_peptide_aa,
+            mitd_aa=mitd_aa,
+            default_linker_name=default_linker_name,
+            policy=fixed_pol,
+            cleavage_scorer=cleavage_scorer,
+        )
     if len(antigen_aas) == 0:
         return JunctionSwapResult(
             chosen_linker_per_junction=[],
@@ -636,7 +744,7 @@ def _solve_held_karp(n, start_cost, edge_cost, end_cost):
     if n <= 1:
         return list(range(n))
 
-    eps = 1e-12
+    eps = IMPROVEMENT_TOLERANCE
     full_mask = (1 << n) - 1
     inf = float('inf')
 
@@ -700,7 +808,7 @@ def _solve_two_opt(n, start_cost, edge_cost, end_cost, max_passes=50):
     if n <= 1:
         return list(range(n))
 
-    eps = 1e-12
+    eps = IMPROVEMENT_TOLERANCE
     best_order = list(range(n))
     best_cost = _path_cost(best_order, start_cost, edge_cost, end_cost)
 
@@ -994,8 +1102,11 @@ def optimize_antigen_order_and_linkers(
             end_cost[i] = best[1][0]
             best_mitd_choice[i] = best[1]
 
-    # 4. Solve for optimal antigen order
-    if n <= policy.exact_dp_max_antigens:
+    # 4. Solve for optimal antigen order (or keep fixed order when optimize_order=False)
+    if not policy.optimize_order:
+        solver = 'fixed_order'
+        order = list(range(n))
+    elif n <= policy.exact_dp_max_antigens:
         solver = 'held_karp_dp'
         order = _solve_held_karp(n, start_cost, edge_cost, end_cost)
     else:

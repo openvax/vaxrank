@@ -415,6 +415,7 @@ _ANY_RE = re.compile(r"^A(?P<n>\d+)Y$")
 _AN_RE = re.compile(r"^A(?P<n>\d+)$")
 
 _MAX_REPEAT = 100  # safety cap so '(G4S)1000000' can't materialize a megasequence
+_MAX_LINKER_AA_LENGTH = 500  # cumulative cap across nested repeats like 'G4SX100X100'
 
 
 def all_linker_names():
@@ -429,20 +430,32 @@ def _check_repeat(count, what):
                 what, _MAX_REPEAT, count))
 
 
-def _make_repeat_of(base_name, count, canonical_name):
+def _make_repeat_of(base_name, count, canonical_name, *, repeat_budget=_MAX_REPEAT):
     """Build a synthetic Linker by repeating ``base_name`` ``count`` times.
 
     Refuses to repeat 2A linkers (codon-frozen, positional skipping
     mechanism — repeating wouldn't add cleavage events) or any other
-    Linker carrying a blessed DNA sequence.
+    Linker carrying a blessed DNA sequence, and enforces cumulative repeat
+    and sequence-length ceilings so nested repeats like ``G4SX100X100``
+    cannot bypass ``_MAX_REPEAT``.
     """
-    base = get_linker(base_name)
+    if count > repeat_budget:
+        raise ValueError(
+            "Cumulative linker repeat count exceeds maximum %d (got %r)"
+            % (_MAX_REPEAT, canonical_name)
+        )
+    base = _resolve_linker(base_name, repeat_budget=repeat_budget // count)
     if base.dna:
         raise ValueError(
             "Linker '%s' has a codon-frozen DNA sequence (e.g. 2A "
             "skipping is positional); repeating it would not produce "
             "additional functional events. Use the base linker once "
             "or pick a different family." % base_name)
+    if len(base.amino_acids) * count > _MAX_LINKER_AA_LENGTH:
+        raise ValueError(
+            "Expanded linker %r length (%d aa) exceeds maximum %d aa"
+            % (canonical_name, len(base.amino_acids) * count, _MAX_LINKER_AA_LENGTH)
+        )
     return Linker(
         name=canonical_name,
         amino_acids=base.amino_acids * count,
@@ -462,6 +475,10 @@ def get_linker(name):
     Names are uppercased before lookup so ``g4s2``, ``G4Sx2``, and
     ``g4sx2`` all resolve identically. ValueError on miss.
     """
+    return _resolve_linker(name, repeat_budget=_MAX_REPEAT)
+
+
+def _resolve_linker(name, *, repeat_budget=_MAX_REPEAT):
     name = name.upper()
     canonical = ALIASES.get(name, name)
     if canonical in LINKERS:
@@ -472,14 +489,14 @@ def get_linker(name):
     if m:
         count = int(m.group("count"))
         _check_repeat(count, "repeat count")
-        return _make_repeat_of(m.group("base"), count, canonical)
+        return _make_repeat_of(m.group("base"), count, canonical, repeat_budget=repeat_budget)
 
     # BASExN — explicit repeat with x separator
     m = _X_REPEAT_RE.match(canonical)
     if m:
         count = int(m.group("count"))
         _check_repeat(count, "repeat count")
-        return _make_repeat_of(m.group("base"), count, canonical)
+        return _make_repeat_of(m.group("base"), count, canonical, repeat_budget=repeat_budget)
 
     # GnSm — n glycines + m serines, literal single unit
     m = _GNSM_RE.match(canonical)

@@ -35,16 +35,20 @@ def resolve_vaccine_types(args_or_types: Any = None) -> list[str]:
     -------
     list of str
     """
+    from collections.abc import Iterable, Mapping
+
     if args_or_types is None:
         raw: Any = list(_MODALITIES)
     elif isinstance(args_or_types, str):
         raw = [args_or_types]
-    elif isinstance(args_or_types, (list, tuple, set, frozenset)):
+    elif isinstance(args_or_types, Iterable) and not isinstance(args_or_types, (bytes, bytearray, Mapping)):
         raw = list(args_or_types) or list(_MODALITIES)
     else:
         raw = getattr(args_or_types, 'vaccine_type', None) or list(_MODALITIES)
         if isinstance(raw, str):
             raw = [raw]
+        elif isinstance(raw, Iterable) and not isinstance(raw, (bytes, bytearray, Mapping)):
+            raw = list(raw) or list(_MODALITIES)
     known = set(_MODALITIES)
     seen: set[str] = set()
     types: list[str] = []

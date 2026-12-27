@@ -228,10 +228,15 @@ def _extract_construct_epitopes(construct, vp_by_sequence: dict[str, list]):
                 for vp in vp_by_sequence.get(src.get('candidate_sequence', ''), ()):
                     _add(vp)
 
+    construct_seq = str(getattr(construct, 'sequence', '') or '')
     epitopes = []
     for vp in matched:
         for ep in getattr(vp, 'epitopes', ()) or ():
             if getattr(ep, 'is_targetable', True):
+                ep_seq = getattr(ep, 'sequence', '') or ''
+                # Exclude epitopes from a longer candidate that fell outside a trimmed construct.
+                if construct_seq and ep_seq and ep_seq not in construct_seq:
+                    continue
                 epitopes.append(ep)
     return epitopes
 
