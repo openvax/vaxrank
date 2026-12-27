@@ -27,7 +27,8 @@ from .epitope_config import EpitopeConfig
 from .allele_evidence import (
     apply_attribution,
     attribute_frame,
-    is_allele_free_row,
+    mhc_dependence_text,
+    resolved_mhc_dependence,
 )
 from .epitope_dsl import (
     build_filter_node, build_score_node, prediction_group_columns,
@@ -570,6 +571,7 @@ def resolve_antigen_and_source_name(
 
 
 def _lookup_group_score(score_map, src, pep, off, raw_allele, norm_allele):
+    """Look up a DSL group score whether indexed by raw allele (e.g. ``NaN``/``None``) or normalized ``""``."""
     raw_score = score_map.get((src, pep, off, raw_allele))
     if raw_score is None and raw_allele != norm_allele:
         raw_score = score_map.get((src, pep, off, norm_allele))
@@ -1251,15 +1253,16 @@ def assemble_candidate_epitopes(
         if (
             score_allele
             and (src, peptide, peptide_start_offset) in scored.allele_attributions
-            and is_allele_free_row(
-                {
-                    "kind": kind,
-                    "prediction_method_name": method_name,
-                    "source_prediction_mhc_dependence": raw_src_dep,
-                    "mhc_dependence": raw_mhc_dep,
-                },
+            and resolved_mhc_dependence(
+                kind,
+                predictor_name=method_name,
                 kind_support=effective_ks,
+                mhc_dependence=(
+                    mhc_dependence_text(raw_src_dep)
+                    or mhc_dependence_text(raw_mhc_dep)
+                ),
             )
+            == "none"
         ):
             origin = (
                 src,

@@ -735,3 +735,18 @@ def test_shared_sequence_rna_union_id_is_invariant_to_input_order():
     assert len(u_ab) == 1
     assert u_ab[0]["union_id"] == u_ba[0]["union_id"]
     assert u_ab == u_ba
+
+
+def test_select_near_best_ignores_leading_nan_and_handles_negative_best():
+    from vaxrank.ranking import select_near_best
+
+    items = [("nan_first", float("nan")), ("high", 10.0), ("near", 9.95), ("low", 1.0)]
+    kept = select_near_best(items, lambda item: item[1], 0.99)
+    assert [name for name, _ in kept] == ["high", "near"]
+
+    neg_items = [("nan_first", float("nan")), ("best_neg", -10.0), ("worse_neg", -50.0)]
+    kept_neg = select_near_best(neg_items, lambda item: item[1], 0.99)
+    assert [name for name, _ in kept_neg] == ["best_neg"]
+
+    all_nan = [("a", float("nan")), ("b", float("nan"))]
+    assert select_near_best(all_nan, lambda item: item[1], 0.99) == all_nan

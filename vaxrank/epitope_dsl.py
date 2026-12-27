@@ -238,13 +238,12 @@ def canonicalize_default_methods(methods) -> dict[str, str]:
     same canonical kind with different method values (for example,
     ``{"affinity": "netmhcpan", "pMHC_affinity": "mhcflurry"}``).
     """
-    from topiary.ranking import KIND_ALIASES
+    from .allele_evidence import canonical_kind_name
 
     canonical: dict[str, str] = {}
     seen_sources: dict[str, str] = {}
     for raw_kind, method in dict(methods or {}).items():
-        key_text = str(raw_kind).strip()
-        canonical_kind = KIND_ALIASES.get(key_text.lower(), raw_kind)
+        canonical_kind = canonical_kind_name(raw_kind) or raw_kind
         if canonical_kind in canonical and canonical[canonical_kind] != method:
             raise ValueError(
                 "Conflicting default_methods entries for kind %r: %r=%r vs %r=%r"

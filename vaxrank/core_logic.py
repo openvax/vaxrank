@@ -13,6 +13,7 @@
 
 from contextlib import nullcontext
 import logging
+import math
 from dataclasses import replace
 from typing import Optional
 
@@ -57,8 +58,8 @@ from .mutant_protein_fragment import (
 )
 from .reference_proteome import GermlineProteomeOverlay
 from .ranking import (
-    is_near_best_score,
     rank_constructs,
+    select_near_best,
     SOURCE_AGNOSTIC_RANKING_RULES as SOURCE_AGNOSTIC_RANKING_RULES,
 )
 from .rna_support import slice_rna_support
@@ -626,22 +627,20 @@ def select_vaccine_peptides_across_fragments(
     )
 
     if has_source_windows or limit <= 1:
-        best_score = max(vps[0].combined_score for vps in eligible_lists)
-        near_best = [
-            vps
-            for vps in eligible_lists
-            if is_near_best_score(vps[0].combined_score, best_score, score_fraction)
-        ] or eligible_lists
+        near_best = select_near_best(
+            eligible_lists,
+            lambda vps: vps[0].combined_score,
+            score_fraction,
+        )
         near_best.sort(key=lambda vps: VaccinePeptide.lexicographic_sort_key(vps[0]))
         return near_best[0]
 
     pooled = [vp for vps in eligible_lists for vp in vps]
-    best_score = max(vp.combined_score for vp in pooled)
-    filtered = [
-        vp
-        for vp in pooled
-        if is_near_best_score(vp.combined_score, best_score, score_fraction)
-    ] or pooled
+    filtered = select_near_best(
+        pooled,
+        lambda vp: vp.combined_score,
+        score_fraction,
+    )
     filtered.sort(key=VaccinePeptide.lexicographic_sort_key)
     deduped = []
     seen_seqs: set[str] = set()
@@ -1289,11 +1288,9 @@ def vaccine_peptides_for_antigen(
         return select_source_windows(candidates, limit=max_windows_per_antigen_source,
                                      preferred_length=vaccine_peptide_length)
     all_candidates = list(candidates)
-    max_score = max(candidate.combined_score for candidate in candidates)
-    candidates = [
-        candidate for candidate in candidates
-        if is_near_best_score(candidate.combined_score, max_score, 0.99)
-    ] or candidates
+    finite_scores = [c.combined_score for c in candidates if not math.isnan(c.combined_score)]
+    max_score = max(finite_scores) if finite_scores else 0.0
+    candidates = select_near_best(candidates, lambda c: c.combined_score, 0.99)
     candidates.sort(key=VaccinePeptide.lexicographic_sort_key)
     selected = candidates[:max_vaccine_peptides]
     from .window_selection import record_ranked_window_decisions
@@ -1502,14 +1499,15 @@ def vaccine_peptides_from_epitopes(
         return []
 
     all_candidates = list(candidate_vaccine_peptides)
-    max_score = max(vp.combined_score for vp in candidate_vaccine_peptides)
-    filtered_candidate_vaccine_peptides = [
-        vp
-        for vp in candidate_vaccine_peptides
-        if is_near_best_score(
-            vp.combined_score, max_score, vaccine_config.score_fraction_of_best
-        )
-    ] or candidate_vaccine_peptides
+    finite_scores = [
+        vp.combined_score for vp in candidate_vaccine_peptides if not math.isnan(vp.combined_score)
+    ]
+    max_score = max(finite_scores) if finite_scores else 0.0
+    filtered_candidate_vaccine_peptides = select_near_best(
+        candidate_vaccine_peptides,
+        lambda vp: vp.combined_score,
+        vaccine_config.score_fraction_of_best,
+    )
     n_filtered = len(filtered_candidate_vaccine_peptides)
     logger.info(
         "Keeping %d/%d vaccine peptides for %s%s", n_filtered, n_total_candidates, variant,

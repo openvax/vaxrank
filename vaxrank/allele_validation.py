@@ -4,39 +4,18 @@ from functools import lru_cache
 
 from mhcgnomes import ParseError
 from topiary import canonical_allele_name
-from topiary.ranking import KIND_ALIASES
 
 from . import cells
 from .allele_evidence import (
-    ALLELE_FREE_METHOD_KINDS,
-    is_allele_scoped_kind,
+    canonical_kind_name,
     mhc_dependence_text,
+    resolved_mhc_dependence,
 )
 
 
 @lru_cache(maxsize=4096)
 def parse_prediction_allele(allele):
     return canonical_allele_name(allele)
-
-
-_ALLELE_FREE_METHOD_KINDS = ALLELE_FREE_METHOD_KINDS
-
-
-def _resolved_mhc_dependence(kind, predictor_name=None, kind_support=None, mhc_dependence=None):
-    dep = mhc_dependence_text(mhc_dependence)
-    if dep:
-        return dep
-    method = cells.text(predictor_name)
-    if kind_support and method:
-        method_lower = method.lower()
-        for key, per_kind in kind_support.items():
-            if str(key).lower() == method_lower and isinstance(per_kind, dict):
-                entry = per_kind.get(kind)
-                if isinstance(entry, dict) and entry.get("mhc_dependence"):
-                    return str(entry["mhc_dependence"])
-    if method and (method.lower(), kind) in _ALLELE_FREE_METHOD_KINDS:
-        return "none"
-    return None
 
 
 def validate_prediction_allele(
@@ -49,24 +28,24 @@ def validate_prediction_allele(
     mhc_dependence=None,
 ):
     """Require an allele for MHC-scoped evidence, leaving peptide data free."""
-    kind = KIND_ALIASES.get(str(kind).lower(), kind)
+    canonical_kind = canonical_kind_name(kind)
     text = cells.text(allele)
     if not text:
-        dep = _resolved_mhc_dependence(
-            kind,
+        dep = resolved_mhc_dependence(
+            canonical_kind,
             predictor_name=predictor_name,
             kind_support=kind_support,
             mhc_dependence=mhc_dependence,
         )
-        if dep == "none":
-            return
-        if dep == "single_allele" or is_allele_scoped_kind(kind):
-            raise ValueError(f"{location}: {kind} prediction requires a patient allele")
+        if dep == "single_allele":
+            raise ValueError(f"{location}: {canonical_kind} prediction requires a patient allele")
         return
     try:
         parse_prediction_allele(text)
     except (ParseError, TypeError, ValueError) as error:
-        raise ValueError(f"{location}: invalid allele {text!r} for {kind}: {error}") from error
+        raise ValueError(
+            f"{location}: invalid allele {text!r} for {canonical_kind}: {error}"
+        ) from error
 
 
 def validate_peptide_alleles(peptide, location, *, kind_support=None):
@@ -87,15 +66,22 @@ def validate_peptide_alleles(peptide, location, *, kind_support=None):
         )
 
 
-_UNCACHEABLE_TOKEN = object()
+def _validation_cache_key(kind, allele, method, dep):
+    """Return a hashable cache key for scalar cell values, or ``None`` for exotic objects.
 
-
-def _hashable_validation_token(value):
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    if isinstance(value, float):
-        return None if value != value else value
-    return _UNCACHEABLE_TOKEN
+    Normalizes ``float('nan')`` to ``None`` so repeated missing-allele rows hit
+    the cache, while refusing to collapse unhashable or custom values into
+    ``None`` (which would alias invalid objects onto already-validated blank rows).
+    """
+    tokens = []
+    for value in (kind, allele, method, dep):
+        if value is None or isinstance(value, (str, int, bool)):
+            tokens.append((type(value), value))
+        elif isinstance(value, float):
+            tokens.append((None, None) if value != value else (float, value))
+        else:
+            return None
+    return tuple(tokens)
 
 
 def validate_prediction_frame(frame, location, *, kind_support=None):
@@ -132,25 +118,9 @@ def validate_prediction_frame(frame, location, *, kind_support=None):
         src_dep = mhc_dependence_text(src_deps[idx]) if src_deps is not None else ""
         raw_dep = mhc_dependence_text(raw_deps[idx]) if raw_deps is not None else ""
         dep = src_dep or raw_dep or None
-        raw_key = (kind, allele, method, dep)
-        try:
-            if raw_key in validated_keys:
-                continue
-        except TypeError:
-            cache_key = None
-        else:
-            tokens = (
-                _hashable_validation_token(kind),
-                _hashable_validation_token(allele),
-                _hashable_validation_token(method),
-                _hashable_validation_token(dep),
-            )
-            if _UNCACHEABLE_TOKEN in tokens:
-                cache_key = None
-            else:
-                cache_key = tokens
-                if cache_key in validated_keys:
-                    continue
+        cache_key = _validation_cache_key(kind, allele, method, dep)
+        if cache_key is not None and cache_key in validated_keys:
+            continue
         row_number = idx + 2
         variant = variants[idx] if variants is not None else None
         peptide = peptides[idx] if peptides is not None else None
@@ -165,8 +135,6 @@ def validate_prediction_frame(frame, location, *, kind_support=None):
         )
         if cache_key is not None:
             validated_keys.add(cache_key)
-            if raw_key == cache_key:
-                validated_keys.add(raw_key)
 
 
 def validate_allele_arguments(args):

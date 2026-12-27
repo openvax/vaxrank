@@ -104,7 +104,8 @@ ALLELE_FREE_METHOD_KINDS = frozenset({
 })
 
 
-def _canonical_kind_name(kind):
+def canonical_kind_name(kind):
+    """Resolve a Topiary kind alias (e.g. ``'affinity'``) to its canonical name."""
     from topiary.ranking import KIND_ALIASES
 
     if kind is None:
@@ -116,16 +117,15 @@ def _canonical_kind_name(kind):
 
 
 def mhc_dependence_text(value) -> str:
-    """Extract an MHC-dependence token without confusing literal ``'none'`` with missing."""
+    """Return a normalized MHC-dependence token without treating ``'none'`` as missing.
+
+    ``cells.text`` maps ``'none'`` to ``""`` because TSV readers use it as a
+    null sentinel, whereas Topiary and mhctools use ``'none'`` to declare
+    peptide-level (allele-free) evidence.
+    """
     if value is None:
         return ""
-    if isinstance(value, str):
-        text = value.strip()
-        lower = text.lower()
-        if lower == "none":
-            return "none"
-        return "" if lower in cells.MISSING_TEXT else text
-    if cells.missing(value):
+    if not isinstance(value, str) and cells.missing(value):
         return ""
     text = str(value).strip()
     lower = text.lower()
@@ -149,7 +149,7 @@ def resolved_mhc_dependence(
     dep = mhc_dependence_text(mhc_dependence)
     if dep:
         return dep
-    canonical_kind = _canonical_kind_name(kind)
+    canonical_kind = canonical_kind_name(kind)
     method = cells.text(predictor_name)
     if kind_support and method:
         method_lower = method.lower()
@@ -179,47 +179,38 @@ def is_peptide_level_kind(kind) -> bool:
     """
     from topiary import KIND_MHC_DEPENDENCE
 
-    return KIND_MHC_DEPENDENCE.get(_canonical_kind_name(kind)) == "none"
+    return KIND_MHC_DEPENDENCE.get(canonical_kind_name(kind)) == "none"
 
 
 def is_allele_scoped_kind(kind) -> bool:
     """True when a kind describes a peptide-MHC pair."""
     from topiary import KIND_MHC_DEPENDENCE
 
-    return KIND_MHC_DEPENDENCE.get(_canonical_kind_name(kind)) == "single_allele"
+    return KIND_MHC_DEPENDENCE.get(canonical_kind_name(kind)) == "single_allele"
 
 
-def _row_explicit_mhc_dependence(row) -> str:
-    return (
+def row_mhc_dependence(row, *, kind_support=None) -> str | None:
+    """Resolve effective MHC dependence for one prediction frame record."""
+    explicit = (
         mhc_dependence_text(row.get("source_prediction_mhc_dependence"))
         or mhc_dependence_text(row.get("mhc_dependence"))
+    )
+    return resolved_mhc_dependence(
+        row.get("kind"),
+        predictor_name=row.get("prediction_method_name"),
+        kind_support=kind_support,
+        mhc_dependence=explicit,
     )
 
 
 def is_allele_free_row(row, *, kind_support=None) -> bool:
     """True when a prediction row represents allele-free (peptide-level) evidence."""
-    return (
-        resolved_mhc_dependence(
-            row.get("kind"),
-            predictor_name=row.get("prediction_method_name"),
-            kind_support=kind_support,
-            mhc_dependence=_row_explicit_mhc_dependence(row),
-        )
-        == "none"
-    )
+    return row_mhc_dependence(row, kind_support=kind_support) == "none"
 
 
 def is_allele_scoped_row(row, *, kind_support=None) -> bool:
     """True when a prediction row represents single-allele peptide-MHC evidence."""
-    return (
-        resolved_mhc_dependence(
-            row.get("kind"),
-            predictor_name=row.get("prediction_method_name"),
-            kind_support=kind_support,
-            mhc_dependence=_row_explicit_mhc_dependence(row),
-        )
-        == "single_allele"
-    )
+    return row_mhc_dependence(row, kind_support=kind_support) == "single_allele"
 
 
 @dataclass(frozen=True)
@@ -447,6 +438,8 @@ def _ranked_alleles(
     best = None
     best_key = None
     for rank, (kind, column, higher_is_better) in enumerate(candidates):
+        # Partition by predictor_version before picking a winner so two
+        # versions of the same method never mix incomparable scores across alleles.
         by_predictor_version: dict[str, dict[str, dict[str, float]]] = {}
         for row in rows:
             allele = stated_or_blank(row.get("allele"))
@@ -597,7 +590,7 @@ def _frame_has_candidate_allele_free_rows(df, *, kind_support=None) -> bool:
     from topiary import KIND_MHC_DEPENDENCE
 
     kinds = {k for k in df["kind"].unique() if k is not None}
-    if any(KIND_MHC_DEPENDENCE.get(_canonical_kind_name(k)) == "none" for k in kinds):
+    if any(KIND_MHC_DEPENDENCE.get(canonical_kind_name(k)) == "none" for k in kinds):
         return True
     for col in ("source_prediction_mhc_dependence", "mhc_dependence"):
         if col in df.columns:
@@ -605,7 +598,7 @@ def _frame_has_candidate_allele_free_rows(df, *, kind_support=None) -> bool:
                 return True
     if "prediction_method_name" in df.columns:
         methods = {cells.text(m).lower() for m in df["prediction_method_name"].unique()} - {""}
-        canonical_kinds = {_canonical_kind_name(k) for k in kinds}
+        canonical_kinds = {canonical_kind_name(k) for k in kinds}
         if any((m, k) in ALLELE_FREE_METHOD_KINDS for m in methods for k in canonical_kinds):
             return True
         if kind_support:
@@ -613,7 +606,7 @@ def _frame_has_candidate_allele_free_rows(df, *, kind_support=None) -> bool:
                 if str(key).lower() in methods and isinstance(per_kind, dict):
                     for k, entry in per_kind.items():
                         if (
-                            _canonical_kind_name(k) in canonical_kinds
+                            canonical_kind_name(k) in canonical_kinds
                             and isinstance(entry, dict)
                             and entry.get("mhc_dependence") == "none"
                         ):

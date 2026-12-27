@@ -122,6 +122,8 @@ def compute_shared_sequence_rna_unions(antigens) -> tuple[dict, ...]:
 
     unions = []
     for scope in sorted(by_scope):
+        # Order members deterministically so representative gene name and
+        # union measurement lists do not depend on input antigen iteration order.
         members = sorted(
             by_scope[scope],
             key=lambda item: (

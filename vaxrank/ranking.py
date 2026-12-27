@@ -57,6 +57,28 @@ def is_near_best_score(score: float, best_score: float, score_fraction: float) -
     return bool(score >= threshold)
 
 
+def select_near_best(items, score_fn, score_fraction: float) -> list:
+    """Return items within ``score_fraction`` of the highest finite score.
+
+    Excludes ``NaN`` scores before taking the maximum so a leading ``NaN``
+    cannot poison ``max()`` and bypass filtering. When every item scores
+    ``NaN``, returns all items unchanged so downstream tie-breakers stay
+    deterministic.
+    """
+    items = list(items)
+    if not items:
+        return []
+    scored = [(item, score_fn(item)) for item in items]
+    finite = [(item, score) for item, score in scored if not isnan(score)]
+    if not finite:
+        return items
+    best = max(score for _, score in finite)
+    return [
+        item for item, score in finite
+        if is_near_best_score(score, best, score_fraction)
+    ] or [item for item, _ in finite]
+
+
 def _safe_target_score_key(peptide) -> tuple[int, float]:
     score = peptide.target_epitope_score
     if isnan(score):
