@@ -150,9 +150,9 @@ def test_complete_unknown_partial_and_cropped_fusions_at_assembly_boundary():
         amino_acids="KLAEMLGDLSAGLKTRVFL",
         target_intervals=((10, 10),),
         completeness="unknown",
-        partial=False,
+        partial=True,
         starts_at_reference_start=None,
-        ends_with_stop_codon=False,
+        ends_with_stop_codon=True,
     )
     partial_cand = _isovar_fusion_candidate(
         candidate_id="part-1",
@@ -516,7 +516,7 @@ def test_generic_sequence_without_junction_cannot_acquire_junction_attestation()
     unloc_iso_ds = antigens_from_fusions(
         _isovar_fusion_set(
             _isovar_fusion_candidate(
-                amino_acids="KLAEMLGDLSAGLKTRVFL",
+                amino_acids="MLAEMLGDLSAGLKTRVFL",
                 target_intervals=((0, 19),),
                 reads=25,
                 fragments=12,
@@ -575,7 +575,7 @@ def test_isovar_fusion_enforces_min_supporting_reads_and_preserves_disjoint_inte
     """Isovar fusion inputs honor min_supporting_reads (preferring fragments) and disjoint intervals."""
     cand_set = _isovar_fusion_set(
         _isovar_fusion_candidate(
-            amino_acids="KLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",  # 40 aa
+            amino_acids="MLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",  # 40 aa
             target_intervals=((10, 10), (35, 36)),
             reads=2,
             fragments=1,
@@ -600,7 +600,7 @@ def test_isovar_fusion_enforces_min_supporting_reads_and_preserves_disjoint_inte
     # Reads-only Isovar fusion falls back to read count cleanly
     reads_only_set = _isovar_fusion_set(
         _isovar_fusion_candidate(
-            amino_acids="KLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",
+            amino_acids="MLAEMLGDLSAGLKTRVFLACDEFGHIKLMNPQRSTVWYA",
             target_intervals=((10, 10), (35, 36)),
             reads=2,
             fragments=None,
