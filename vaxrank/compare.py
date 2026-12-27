@@ -936,6 +936,8 @@ def _compare_longitudinal_selection(a, b):
         matched_inputs_and_design=bool(comparable), modalities=modalities)
     for modality in known_modalities():
         key = modality + "_manifest"
+        # Modern --output-dir runs emit a single combined manifest_json rather
+        # than separate {modality}_manifest files; allow either layout when comparing.
         has_explicit = [key in run.get("files_loaded", {}) for run in (a, b)]
         has_combined = ["manifest_json" in run.get("files_loaded", {}) for run in (a, b)]
         if not all(e or c for e, c in zip(has_explicit, has_combined)):

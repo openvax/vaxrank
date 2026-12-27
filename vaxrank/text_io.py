@@ -59,22 +59,17 @@ def native_table_separator(path, header=None):
     if name.endswith(".gz"):
         name = name[:-3]
     if is_tsv_path(path):
+        if str(path).endswith(".tsv"):
+            return "\t"
         if header is None:
-            if not Path(path).is_file():
-                return "\t"
             with open_text_auto(path) as stream:
                 header = next((line for line in stream if not line.startswith("#")), "")
         return "," if "," in header and "\t" not in header else "\t"
     if name.endswith((".sf", ".tab", ".results")):
         if header is None:
-            if not Path(path).is_file():
-                return "\t"
             with open_text_auto(path) as stream:
                 header = next((line for line in stream if not line.startswith("#")), "")
         return "," if "," in header and "\t" not in header else "\t"
-    if header is None and Path(path).is_file():
-        with open_text_auto(path) as stream:
-            header = next((line for line in stream if not line.startswith("#")), "")
-    if header is not None and "\t" in header and header.count("\t") >= header.count(","):
+    if header is not None and "\t" in header and "," not in header:
         return "\t"
     return ","

@@ -164,27 +164,17 @@ def _validate_mhc_status_args(parser: argparse.ArgumentParser, args: argparse.Na
             f"{', '.join(scrna_dependent)} require both --scrna-counts and --scrna-clusters."
         )
 
-    output_specs: list[tuple[str, Path]] = [
-        ("--output", Path(args.output).resolve(strict=False)),
-    ]
-    if args.output_tumor_ntpm:
-        output_specs.append(("--output-tumor-ntpm", Path(args.output_tumor_ntpm).resolve(strict=False)))
-    if args.output_scrna_summary:
-        output_specs.append(("--output-scrna-summary", Path(args.output_scrna_summary).resolve(strict=False)))
+    from .audit_cli import validate_cli_file_paths
 
-    seen_outputs: dict[Path, str] = {}
-    for flag, resolved in output_specs:
-        if resolved.exists() and resolved.is_dir():
-            parser.error(f"Output path {flag} points to an existing directory: {resolved}")
-        if resolved in seen_outputs:
-            parser.error(
-                f"Output path collision: {seen_outputs[resolved]} and {flag} both resolve to {resolved}."
-            )
-        seen_outputs[resolved] = flag
+    output_specs: list[tuple[str, Path]] = [("--output", Path(args.output))]
+    if args.output_tumor_ntpm:
+        output_specs.append(("--output-tumor-ntpm", Path(args.output_tumor_ntpm)))
+    if args.output_scrna_summary:
+        output_specs.append(("--output-scrna-summary", Path(args.output_scrna_summary)))
 
     input_specs: list[tuple[str, Path]] = []
     if args.config and not str(args.config).startswith("builtin:"):
-        input_specs.append(("--config", Path(args.config).resolve(strict=False)))
+        input_specs.append(("--config", Path(args.config)))
     for flag, attr in (
         ("--base-status", "base_status"),
         ("--from-t1k", "from_t1k"),
@@ -202,16 +192,14 @@ def _validate_mhc_status_args(parser: argparse.ArgumentParser, args: argparse.Na
     ):
         val = getattr(args, attr, None)
         if val:
-            input_specs.append((flag, Path(val).resolve(strict=False)))
+            input_specs.append((flag, Path(val)))
     for read_path in args.bulk_rna_reads or ():
-        input_specs.append(("--bulk-rna-reads", Path(read_path).resolve(strict=False)))
+        input_specs.append(("--bulk-rna-reads", Path(read_path)))
 
-    for out_flag, out_path in output_specs:
-        for in_flag, in_path in input_specs:
-            if out_path == in_path:
-                parser.error(
-                    f"Output path {out_flag} ({out_path}) collides with input {in_flag}."
-                )
+    try:
+        validate_cli_file_paths(output_specs, input_specs)
+    except (ValueError, IsADirectoryError, NotADirectoryError) as exc:
+        parser.error(str(exc))
 
 
 def run(argv: list[str] | None = None, prog: str = "vaxrank mhc-status") -> int:

@@ -187,6 +187,20 @@ _ANTIGEN_DESIGN_KNOBS = (
 )
 
 
+def _ensure_mapping_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return ``raw[key]`` as a mutable dict, coercing empty YAML ``None`` to ``{}``."""
+    section = raw.get(key)
+    if section is None:
+        section = {}
+        raw[key] = section
+    if not isinstance(section, dict):
+        raise TypeError(
+            "Config key %r must be a mapping; got %r"
+            % (key, type(section).__name__)
+        )
+    return section
+
+
 def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
     """Translate the pre-2.19 YAML layout into the post-2.19 shape
     in-place, with one ``DeprecationWarning`` per migrated section.
@@ -237,13 +251,7 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
 
     # 2. top-level ``manufacturability`` → ``peptide.manufacturability``.
     if raw.get("manufacturability") is not None:
-        if raw.get("peptide") is None:
-            raw["peptide"] = {}
-        peptide_section = raw["peptide"]
-        if not isinstance(peptide_section, dict):
-            raise TypeError(
-                "Config key 'peptide' must be a mapping; got %r"
-                % type(peptide_section).__name__)
+        peptide_section = _ensure_mapping_section(raw, "peptide")
         if peptide_section.get("manufacturability") is not None:
             raise ValueError(
                 "Cannot set both top-level 'manufacturability' and "
@@ -276,13 +284,7 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
         modalities = set(known_modalities())
         for key, value in vc.items():
             if key in modalities:
-                if raw.get(key) is None:
-                    raw[key] = {}
-                target = raw[key]
-                if not isinstance(target, dict):
-                    raise TypeError(
-                        "Config key %r must be a mapping; got %r"
-                        % (key, type(target).__name__))
+                target = _ensure_mapping_section(raw, key)
                 if value is None:
                     continue
                 if not isinstance(value, dict):
@@ -295,13 +297,7 @@ def _migrate_legacy_layout(raw: dict[str, Any]) -> None:
                 for k, v in value.items():
                     target.setdefault(k, v)
             elif key in _ANTIGEN_DESIGN_KNOBS:
-                if raw.get("vaccine_peptides") is None:
-                    raw["vaccine_peptides"] = {}
-                vp_section = raw["vaccine_peptides"]
-                if not isinstance(vp_section, dict):
-                    raise TypeError(
-                        "Config key 'vaccine_peptides' must be a "
-                        "mapping; got %r" % type(vp_section).__name__)
+                vp_section = _ensure_mapping_section(raw, "vaccine_peptides")
                 vp_section.setdefault(key, value)
             else:
                 # Unknown key under the legacy wrapper — let msgspec

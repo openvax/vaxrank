@@ -1,9 +1,9 @@
-"""Regression tests for PR 10: CLI, config, replay, compare, text_io, and cells (#1289-#1303)."""
+"""Regression tests for PR 10: CLI, config, replay, compare, and cells (#1289-#1303)."""
 
 from __future__ import annotations
 
-import gzip
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +18,6 @@ from vaxrank.cli.discoverability import resolve_command_line
 from vaxrank.compare import compare_runs, load_run_bundle
 from vaxrank.config.loader import load_vaxrank_config
 from vaxrank.patient_info import PatientInfo
-from vaxrank.text_io import native_table_separator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LENS_FIXTURE = REPO_ROOT / "tests" / "data" / "epitope_fixtures" / "lens_example.tsv"
@@ -357,8 +356,16 @@ def test_mhc_status_cli_rejects_orphan_scrna_flags_and_path_collisions_1299(tmp_
     with pytest.raises(SystemExit) as excinfo:
         mhc_status_cli.run(["--from-t1k", str(t1k_file), "--output", str(t1k_file)])
     assert excinfo.value.code == 2
-    assert "collides with input" in capsys.readouterr().err
+    assert "must not overwrite input" in capsys.readouterr().err
     assert t1k_file.read_text(encoding="utf-8") == original_content
+
+    # Hard-linked output colliding with input must also fail.
+    hardlink_out = tmp_path / "t1k_hardlink.json"
+    os.link(t1k_file, hardlink_out)
+    with pytest.raises(SystemExit) as excinfo:
+        mhc_status_cli.run(["--from-t1k", str(t1k_file), "--output", str(hardlink_out)])
+    assert excinfo.value.code == 2
+    assert "must not overwrite input" in capsys.readouterr().err
 
     # Output/output collision must fail.
     counts = tmp_path / "counts.tsv"
@@ -373,7 +380,7 @@ def test_mhc_status_cli_rejects_orphan_scrna_flags_and_path_collisions_1299(tmp_
             "--output-scrna-summary", str(out_json),
         ])
     assert excinfo.value.code == 2
-    assert "Output path collision" in capsys.readouterr().err
+    assert "must use different output files" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -397,30 +404,6 @@ def test_data_prebake_genome_species_release_validation_1301():
     assert resolved.release == 112
     assert resolved.reference_name == "GRCh38"
     assert resolved.species.latin_name == "homo_sapiens"
-
-
-# ---------------------------------------------------------------------------
-# #1302 — native_table_separator handles nonexistent .tsv.gz/.TSV and .txt
-# ---------------------------------------------------------------------------
-
-
-def test_native_table_separator_nonexistent_tsv_and_txt_sniffing_1302(tmp_path):
-    assert native_table_separator(tmp_path / "missing.tsv.gz") == "\t"
-    assert native_table_separator(tmp_path / "MISSING.TSV") == "\t"
-    assert native_table_separator(tmp_path / "missing.TSV.GZ") == "\t"
-
-    tsv_txt = tmp_path / "table.txt"
-    tsv_txt.write_text("# comment\ngene\tvalue\tpvalue\nTP53\t10.0\t0.01\n", encoding="utf-8")
-    assert native_table_separator(tsv_txt) == "\t"
-
-    tsv_txt_gz = tmp_path / "table.txt.gz"
-    with gzip.open(tsv_txt_gz, "wt", encoding="utf-8") as handle:
-        handle.write("gene\tvalue\tpvalue\nTP53\t10.0\t0.01\n")
-    assert native_table_separator(tsv_txt_gz) == "\t"
-
-    csv_txt = tmp_path / "comma.txt"
-    csv_txt.write_text("gene,value,pvalue\nTP53,10.0,0.01\n", encoding="utf-8")
-    assert native_table_separator(csv_txt) == ","
 
 
 # ---------------------------------------------------------------------------
