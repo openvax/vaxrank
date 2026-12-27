@@ -19,8 +19,17 @@ metadata and returns a ``{Variant: float}`` mapping of DNA VAF values.
 
 from dataclasses import dataclass
 import logging
+import math
 
 logger = logging.getLogger(__name__)
+
+_DNA_DEPTH_STATUS_PRIORITY = {
+    "measured": 4,
+    "missing_alt_reads": 3,
+    "missing_depth": 2,
+    "ambiguous_sample": 1,
+    "unmatched_sample": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -120,18 +129,24 @@ def _parse_af(value, alt_allele_index=0):
     For multiallelic records, AF is conventionally one value per ALT
     allele; ``alt_allele_index`` (0-based into the alt-only list) selects
     the right entry. Scalar values are returned as-is regardless of
-    ``alt_allele_index``.
+    ``alt_allele_index``. Rejects booleans, non-finite values, and values
+    outside ``[0.0, 1.0]`` so callers fall back to ``AD`` cleanly.
     """
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (list, tuple)):
         if alt_allele_index < 0 or alt_allele_index >= len(value):
             return None
         value = value[alt_allele_index]
+        if value is None or isinstance(value, bool):
+            return None
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(parsed) or parsed < 0.0 or parsed > 1.0:
+        return None
+    return parsed
 
 
 def _vaf_from_ad(value, alt_allele_index):
@@ -144,19 +159,19 @@ def _vaf_from_ad(value, alt_allele_index):
     ``alt_K / sum(AD)`` (matches GATK's convention for FORMAT/AF —
     fraction of total reads supporting this specific alt).
 
-    Returns None if AD is absent, contains a None entry (filtering
-    those out would shift indices and silently change the meaning of
-    ``alt_allele_index``), or sums to zero.
+    Returns None if AD is absent, contains a None/boolean/negative entry
+    (filtering those out would shift indices and silently change the meaning
+    of ``alt_allele_index``), or sums to zero.
     """
-    if not isinstance(value, (list, tuple)):
+    if not isinstance(value, (list, tuple)) or alt_allele_index < 0:
         return None
-    if any(x is None for x in value):
+    if any(x is None or isinstance(x, bool) for x in value):
         return None
     try:
         depths = [int(x) for x in value]
     except (TypeError, ValueError):
         return None
-    if not depths or sum(depths) == 0:
+    if not depths or any(d < 0 for d in depths) or sum(depths) == 0:
         return None
     alt_idx = alt_allele_index + 1
     if alt_idx >= len(depths):
@@ -271,7 +286,18 @@ def extract_dna_allele_depths_by_variant(variant_collection, tumor_sample_name=N
     if not metadata:
         return {}
 
-    depths_by_variant = {}
+    def _record_depth(variant, candidate: DNAAlleleDepth) -> None:
+        existing = depths_by_variant.get(variant)
+        if existing is None:
+            depths_by_variant[variant] = candidate
+            return
+        if (
+            _DNA_DEPTH_STATUS_PRIORITY.get(candidate.status, 0)
+            > _DNA_DEPTH_STATUS_PRIORITY.get(existing.status, 0)
+        ):
+            depths_by_variant[variant] = candidate
+
+    depths_by_variant: dict = {}
     for source_path, per_variant in metadata.items():
         source_text = str(source_path or "")
         for variant, info in per_variant.items():
@@ -279,18 +305,24 @@ def extract_dna_allele_depths_by_variant(variant_collection, tumor_sample_name=N
             sample_names = tuple(sorted(str(k) for k in sample_info))
             sample = _pick_tumor_sample(sample_info, tumor_sample_name)
             if sample is _SAMPLE_NAME_NOT_FOUND:
-                depths_by_variant[variant] = DNAAlleleDepth(
-                    source_path=source_text,
-                    status="unmatched_sample",
-                    available_samples=sample_names,
+                _record_depth(
+                    variant,
+                    DNAAlleleDepth(
+                        source_path=source_text,
+                        status="unmatched_sample",
+                        available_samples=sample_names,
+                    ),
                 )
                 continue
             if sample is None:
                 status = "ambiguous_sample" if len(sample_info) > 1 else "missing_depth"
-                depths_by_variant[variant] = DNAAlleleDepth(
-                    source_path=source_text,
-                    status=status,
-                    available_samples=sample_names,
+                _record_depth(
+                    variant,
+                    DNAAlleleDepth(
+                        source_path=source_text,
+                        status=status,
+                        available_samples=sample_names,
+                    ),
                 )
                 continue
             chosen_name = (
@@ -310,15 +342,18 @@ def extract_dna_allele_depths_by_variant(variant_collection, tumor_sample_name=N
                 status = "missing_alt_reads"
             else:
                 status = "missing_depth"
-            depths_by_variant[variant] = DNAAlleleDepth(
-                alt_reads=alt_reads,
-                ref_reads=ref_reads,
-                total_depth=total_depth,
-                vaf=vaf,
-                sample_id=chosen_name,
-                source_path=source_text,
-                depth_source=depth_source,
-                status=status,
-                available_samples=sample_names,
+            _record_depth(
+                variant,
+                DNAAlleleDepth(
+                    alt_reads=alt_reads,
+                    ref_reads=ref_reads,
+                    total_depth=total_depth,
+                    vaf=vaf,
+                    sample_id=chosen_name,
+                    source_path=source_text,
+                    depth_source=depth_source,
+                    status=status,
+                    available_samples=sample_names,
+                ),
             )
     return depths_by_variant

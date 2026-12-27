@@ -128,7 +128,13 @@ def _summarize_latest_timepoint_status(
         )
 
     states = set(latest_cell_states)
-    if states & {"qualified", "exact_window", "window_rna_only"}:
+    # Only report "qualified" when the latest timepoint actually qualified;
+    # exact-window RNA support without qualification stays "window_rna_only".
+    if latest_qualified and (states & {"qualified", "exact_window", "window_rna_only"}):
+        latest_state = "qualified"
+    elif states & {"exact_window", "window_rna_only"}:
+        latest_state = "window_rna_only"
+    elif "qualified" in states:
         latest_state = "qualified"
     elif "different_window_only" in states:
         latest_state = "alternative_window_only"
@@ -690,7 +696,7 @@ def build_longitudinal_support_view(
                     qualified = bool(exact_vps)
                     cells_out.append(dict(
                         library_key=lib["key"],
-                        state="exact_window",
+                        state="exact_window" if qualified else "window_rna_only",
                         qualified=qualified,
                         summary=summary_text,
                     ))

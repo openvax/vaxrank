@@ -185,12 +185,36 @@ def wilson_interval(k: int, n: int, z: float = 1.959963984540054) -> tuple[float
     if n <= 0:
         return (0.0, 1.0)
     k = max(0, min(int(k), int(n)))
-    p = k / n
+    return wilson_interval_proportion(k / n, float(n), z=z)
+
+
+def wilson_interval_proportion(
+    p: float,
+    n_eff: float,
+    z: float = 1.959963984540054,
+) -> tuple[float, float]:
+    """95% Wilson score interval for proportion ``p`` at effective sample size ``n_eff``."""
+    if n_eff <= 0 or not math.isfinite(n_eff) or not math.isfinite(p):
+        return (0.0, 1.0)
+    p = _clamp01(float(p))
     z2 = z * z
-    denom = 1.0 + z2 / n
-    center = (p + z2 / (2.0 * n)) / denom
-    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
+    denom = 1.0 + z2 / n_eff
+    center = (p + z2 / (2.0 * n_eff)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n_eff)) / n_eff)) / denom
     return (_clamp01(center - half), _clamp01(center + half))
+
+
+def kish_effective_sample_size(weights: list[int]) -> float:
+    """Kish effective sample size ``(sum w)^2 / sum(w^2)`` for weighted cluster proportions.
+
+    Prevents an unequal subcluster split (e.g. one large cluster and one tiny
+    cluster) from claiming the same effective sample size as equal-sized clusters.
+    """
+    total = sum(float(w) for w in weights if w > 0)
+    sum_sq = sum(float(w) ** 2 for w in weights if w > 0)
+    if total <= 0.0 or sum_sq <= 0.0:
+        return 0.0
+    return (total * total) / sum_sq
 
 
 def _solve_zero_truncated_poisson_mean(observed_positive_mean: float) -> float:
@@ -288,14 +312,26 @@ class ClonalityPolicy:
 
     def for_antigen_kind(self, antigen_kind: str) -> dict[str, Any]:
         """Return effective per-kind overrides merged with top-level defaults."""
+        from . import cells
+
         kind_key = str(antigen_kind or "mutation").strip().lower()
         override = self.by_antigen_kind.get(kind_key, {})
+
+        def _float_override(key: str, default: float) -> float:
+            if key not in override or override[key] is None:
+                return default
+            val = _safe_float(override[key])
+            return default if val is None else val
+
+        def _bool_override(key: str, default: bool) -> bool:
+            if key not in override or override[key] is None:
+                return default
+            return cells.strict_boolean(override[key], name=f"by_antigen_kind[{kind_key!r}].{key}")
+
         return {
-            "unassessed_weight": _safe_float(override.get("unassessed_weight"))
-            if "unassessed_weight" in override else self.unassessed_weight,
-            "require_measured": bool(override.get("require_measured", self.require_measured)),
-            "min_clonality": _safe_float(override.get("min_clonality"))
-            if "min_clonality" in override else self.min_clonality,
+            "unassessed_weight": _float_override("unassessed_weight", self.unassessed_weight),
+            "require_measured": _bool_override("require_measured", self.require_measured),
+            "min_clonality": _float_override("min_clonality", self.min_clonality),
             "integrated_driver_prior": _safe_float(override.get("integrated_driver_prior")),
         }
 
@@ -902,14 +938,20 @@ def estimate_direct_dna_ccf(
         notes.append("assumed_diploid_cn")
     else:
         cn_total = max(0.0, float(cn_total))
+        allele_specific_known = (cn_major is not None) or (cn_minor is not None)
         if cn_major is None and cn_minor is not None:
             cn_major = max(0.0, cn_total - float(cn_minor))
         elif cn_major is None:
+            # Total-CN-only input: use cn_total as multiplicity ceiling for the
+            # posterior without fabricating allele-specific cn_minor=0.0 or LOH.
             cn_major = max(1.0, float(cn_total))
-        if cn_minor is None:
-            cn_minor = max(0.0, cn_total - float(cn_major))
-        if cn_minor == 0.0 and cn_total >= 1.0:
-            notes.append("local_loh_or_cnloh")
+        if allele_specific_known:
+            if cn_minor is None:
+                cn_minor = max(0.0, cn_total - float(cn_major))
+            if cn_minor == 0.0 and cn_total >= 1.0:
+                notes.append("local_loh_or_cnloh")
+        else:
+            cn_minor = None
 
     prov = _build_provenance(
         purity_val=purity,
@@ -1083,11 +1125,13 @@ def estimate_scrna_gene_expressional_clonality(
                 by_sub.setdefault(sub, []).append(bc)
         powered_cells = 0
         expr_cells = 0
+        powered_sub_sizes: list[int] = []
         for sub, bcs in by_sub.items():
             if len(bcs) < pol.min_subcluster_cells:
                 continue
             n_powered_sub += 1
             powered_cells += len(bcs)
+            powered_sub_sizes.append(len(bcs))
             sub_umis = sum(float(tumor_cell_counts[bc]) for bc in bcs)
             if cell_total_umis:
                 tot = sum(float(cell_total_umis.get(bc, 0.0)) for bc in bcs)
@@ -1114,7 +1158,8 @@ def estimate_scrna_gene_expressional_clonality(
         scale = "per_cell"
     elif sub_frac is not None and n_powered_sub >= 1:
         selected = round(_clamp01(sub_frac), 4)
-        s_lo, s_hi = wilson_interval(n_expr_sub, n_powered_sub)
+        n_eff = kish_effective_sample_size(powered_sub_sizes)
+        s_lo, s_hi = wilson_interval_proportion(sub_frac, n_eff)
         sel_lo, sel_hi = round(s_lo, 4), round(s_hi, 4)
         scale = "subcluster_pseudobulk"
         caveats.append("used_malignant_subcluster_pseudobulk_due_to_per_cell_dropout")
@@ -1266,6 +1311,7 @@ def estimate_scrna_allele_expressional_clonality(
                 by_sub.setdefault(sub, []).append(counts)
         powered_cells = 0
         expr_cells = 0
+        powered_sub_sizes: list[int] = []
         for sub, cell_list in by_sub.items():
             tot_alt = sum(a for a, _ in cell_list)
             tot_depth = sum(a + r for a, r in cell_list)
@@ -1275,6 +1321,7 @@ def estimate_scrna_allele_expressional_clonality(
                 continue
             n_powered_sub += 1
             powered_cells += len(cell_list)
+            powered_sub_sizes.append(len(cell_list))
             if tot_alt >= pol.min_subcluster_alt_reads:
                 n_expr_sub += 1
                 expr_cells += len(cell_list)
@@ -1288,7 +1335,8 @@ def estimate_scrna_allele_expressional_clonality(
         scale = "per_cell"
     elif sub_frac is not None and n_powered_sub >= 1:
         selected = round(_clamp01(sub_frac), 4)
-        s_lo, s_hi = wilson_interval(n_expr_sub, n_powered_sub)
+        n_eff = kish_effective_sample_size(powered_sub_sizes)
+        s_lo, s_hi = wilson_interval_proportion(sub_frac, n_eff)
         sel_lo, sel_hi = round(s_lo, 4), round(s_hi, 4)
         scale = "subcluster_pseudobulk"
         caveats.append("used_malignant_subcluster_pseudobulk_due_to_per_cell_dropout")
@@ -1579,8 +1627,12 @@ def combine_sample_clonality(
             # Gene-level scRNA P(E_gene=1) combined with DNA CCF P(G=1)
             if pol.gene_level_combination == "product":
                 eff = round(_clamp01(dna_val * expr_val), 4)
-                ci_lo = round(_clamp01((dna_lo or dna_val) * (expr_lo or expr_val)), 4)
-                ci_hi = round(_clamp01((dna_hi or dna_val) * (expr_hi or expr_val)), 4)
+                d_lo = dna_lo if dna_lo is not None else dna_val
+                e_lo = expr_lo if expr_lo is not None else expr_val
+                d_hi = dna_hi if dna_hi is not None else dna_val
+                e_hi = expr_hi if expr_hi is not None else expr_val
+                ci_lo = round(_clamp01(d_lo * e_lo), 4)
+                ci_hi = round(_clamp01(d_hi * e_hi), 4)
                 rule = "dna_times_gene_level_scrna"
             else:
                 eff = round(_clamp01(min(dna_val, expr_val)), 4)
@@ -1775,7 +1827,7 @@ def combine_spatial_and_longitudinal(
                 reg_present: bool | None = any(explicit_present)
                 reg_powered = True
             elif reg_clon.effective_clonality is not None:
-                reg_present = reg_clon.effective_clonality > 0.02
+                reg_present = reg_clon.effective_clonality >= 0.02
                 reg_powered = True
             elif region_alt_reads is not None and region_alt_reads > 0:
                 reg_present = True
@@ -2797,10 +2849,12 @@ def load_canonical_clonality_table(
                 abundance_confounded=bool(power is not None and power < pol.min_scrna_detection_power),
             )
 
+        from . import cells
+
         raw_pres = row.get("present")
         present: bool | None = None
-        if raw_pres is not None and str(raw_pres).strip() != "":
-            present = str(raw_pres).strip().lower() in {"true", "1", "yes"}
+        if not cells.missing(raw_pres):
+            present = cells.strict_boolean(raw_pres, name="present")
 
         obs = SampleClonalityObservation(
             sample_id=sample_id,
@@ -3253,6 +3307,24 @@ def build_direct_dna_clonality_records(
     return records, summary
 
 
+def _pick_best_expressional(
+    records: list[AntigenClonality],
+    initial: ExpressionalClonality | None = None,
+) -> ExpressionalClonality | None:
+    """Select the highest-powered scRNA ExpressionalClonality across records."""
+    best = initial
+    for rec in records:
+        expr = rec.expressional
+        if expr is None:
+            continue
+        if best is None or (
+            (expr.detection_power or 0.0, expr.n_covered_tumor_cells)
+            > (best.detection_power or 0.0, best.n_covered_tumor_cells)
+        ):
+            best = expr
+    return best
+
+
 def merge_clonality_records(
     record_maps: list[dict[str, AntigenClonality]],
     policy: ClonalityPolicy | None = None,
@@ -3292,30 +3364,60 @@ def merge_clonality_records(
                 r.provenance for r in non_long_recs if r.provenance
             ]
             merged_prov = dict(base.provenance)
-            merged_prov["precedence_rule"] = "imported_caller_over_direct_dna"
+            if any(r.genomic is not None for r in non_long_recs):
+                merged_prov["precedence_rule"] = "imported_caller_over_direct_dna"
             if direct_provs:
                 merged_prov["direct_dna_fallback_provenance"] = direct_provs[0]
-            merged[aid] = AntigenClonality(
-                antigen_id=base.antigen_id,
-                antigen_kind=base.antigen_kind,
-                genomic=base.genomic,
-                expressional=base.expressional,
-                spatial=base.spatial,
-                longitudinal=base.longitudinal,
-                effective_clonality=base.effective_clonality,
-                ci_lower=base.ci_lower,
-                ci_upper=base.ci_upper,
-                clonality_status=base.clonality_status,
-                combination_rule=base.combination_rule,
-                divergences=base.divergences,
-                caveats=base.caveats,
-                provenance=merged_prov,
-            )
+            extra_measurements = [
+                o for r in non_long_recs for o in r.provenance.get("assay_observations", ())
+            ]
+            if extra_measurements:
+                merged_prov["assay_observations"] = [
+                    *merged_prov.get("assay_observations", ()),
+                    *extra_measurements,
+                ]
+            # Preserve and combine any scRNA ExpressionalClonality alongside the
+            # longitudinal DNA record instead of silently dropping it (#1256).
+            best_expr = _pick_best_expressional(non_long_recs, initial=base.expressional)
+            if best_expr is not None and best_expr is not base.expressional:
+                combined_expr = combine_sample_clonality(
+                    base.antigen_id,
+                    base.antigen_kind,
+                    genomic=base.genomic,
+                    expressional=best_expr,
+                    policy=pol,
+                )
+                keep_lost = base.clonality_status == "lost" or (
+                    base.longitudinal is not None
+                    and base.longitudinal.trajectory == "lost_in_latest"
+                )
+                merged[aid] = replace(
+                    base,
+                    expressional=best_expr,
+                    effective_clonality=(
+                        base.effective_clonality if keep_lost else combined_expr.effective_clonality
+                    ),
+                    ci_lower=base.ci_lower if keep_lost else combined_expr.ci_lower,
+                    ci_upper=base.ci_upper if keep_lost else combined_expr.ci_upper,
+                    clonality_status=(
+                        base.clonality_status if keep_lost else combined_expr.clonality_status
+                    ),
+                    combination_rule=(
+                        base.combination_rule
+                        if keep_lost
+                        else f"longitudinal_{combined_expr.combination_rule}"
+                    ),
+                    divergences=tuple(sorted(set(base.divergences) | set(combined_expr.divergences))),
+                    caveats=tuple(sorted(set(base.caveats) | set(combined_expr.caveats))),
+                    provenance=merged_prov,
+                )
+            else:
+                merged[aid] = replace(base, provenance=merged_prov)
             continue
 
         all_callers: list[CallerClonalityEstimate] = []
         mt_genomic: GenomicClonality | None = None
-        best_expr: ExpressionalClonality | None = None
+        best_expr = _pick_best_expressional(recs)
         akind = recs[0].antigen_kind
         has_imported = False
         has_direct = False
@@ -3345,12 +3447,6 @@ def merge_clonality_records(
                         alt_reads=r.genomic.alt_reads,
                         provenance=dict(r.genomic.provenance) if r.genomic.provenance else {},
                     ))
-            if r.expressional is not None:
-                if best_expr is None or (
-                    (r.expressional.detection_power or 0.0, r.expressional.n_covered_tumor_cells)
-                    > (best_expr.detection_power or 0.0, best_expr.n_covered_tumor_cells)
-                ):
-                    best_expr = r.expressional
         genomic = (
             mt_genomic
             if mt_genomic is not None
@@ -3368,22 +3464,7 @@ def merge_clonality_records(
             ]
             if direct_provs and "direct_dna_fallback_provenance" not in prov:
                 prov["direct_dna_fallback_provenance"] = direct_provs[0]
-            combined = AntigenClonality(
-                antigen_id=combined.antigen_id,
-                antigen_kind=combined.antigen_kind,
-                genomic=combined.genomic,
-                expressional=combined.expressional,
-                spatial=combined.spatial,
-                longitudinal=combined.longitudinal,
-                effective_clonality=combined.effective_clonality,
-                ci_lower=combined.ci_lower,
-                ci_upper=combined.ci_upper,
-                clonality_status=combined.clonality_status,
-                combination_rule=combined.combination_rule,
-                divergences=combined.divergences,
-                caveats=combined.caveats,
-                provenance=prov,
-            )
+            combined = replace(combined, provenance=prov)
         measurements = [o for r in recs for o in r.provenance.get("assay_observations", ())]
         if measurements:
             combined = replace(combined, provenance={**combined.provenance, "assay_observations": measurements})
@@ -3414,12 +3495,22 @@ def apply_clonality_to_ranked(
     if pol.mode == "annotate" or not ranked_variants_with_vaccine_peptides:
         for source, _peptides in ranked_variants_with_vaccine_peptides:
             sid = str(getattr(source, "short_description", None) or source)
-            rec = bundle.lookup(antigen_id=sid, variant=source)
+            gene = getattr(source, "gene_name", None)
+            rec = bundle.lookup(antigen_id=sid, variant=source, gene_name=gene)
             if rec is not None:
                 audit["annotated"][sid] = rec.to_dict()
         return list(ranked_variants_with_vaccine_peptides), audit
 
-    kept: list[tuple[float, int, int, Any, list[Any]]] = []
+    @dataclass(frozen=True, slots=True)
+    class _RankedEntry:
+        weighted_score: float
+        raw_score: float
+        tier: int
+        index: int
+        source: Any
+        peptides: list[Any]
+
+    kept: list[_RankedEntry] = []
     for idx, (source, peptides) in enumerate(ranked_variants_with_vaccine_peptides):
         sid = str(getattr(source, "short_description", None) or source)
         gene = getattr(source, "gene_name", None)
@@ -3434,13 +3525,20 @@ def apply_clonality_to_ranked(
             continue
 
         top_score = float(getattr(peptides[0], "combined_score", 0.0) or 0.0) if peptides else 0.0
-        weighted = top_score * rec.score_multiplier(pol)
-        tier = rec.tier_rank() if pol.mode == "tier" else 0
-        kept.append((weighted, tier, idx, source, peptides))
+        kept.append(_RankedEntry(
+            weighted_score=top_score * rec.score_multiplier(pol),
+            raw_score=top_score,
+            tier=rec.tier_rank() if pol.mode == "tier" else 0,
+            index=idx,
+            source=source,
+            peptides=peptides,
+        ))
 
     if pol.mode == "weight":
-        kept.sort(key=lambda item: (-item[0], item[2]))
+        kept.sort(key=lambda entry: (-entry.weighted_score, entry.index))
     elif pol.mode == "tier":
-        kept.sort(key=lambda item: (item[1], -item[0], item[2]))
+        # Within a tier, rank by un-multiplied combined_score so tier mode does
+        # not double-penalize clonality inside the same tier (#1255).
+        kept.sort(key=lambda entry: (entry.tier, -entry.raw_score, entry.index))
 
-    return [(src, peps) for _, _, _, src, peps in kept], audit
+    return [(entry.source, entry.peptides) for entry in kept], audit

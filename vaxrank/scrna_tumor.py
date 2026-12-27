@@ -805,6 +805,21 @@ def estimate_scrna_tumor_expressional_clonality(
         bc: cid for bc, cid in cluster_by_barcode.items()
         if cid in tumor_cluster_set
     }
+    if isinstance(gene_counts, SCRNACountMatrix):
+        matrix_barcodes = set(gene_counts.barcodes) | set(gene_counts.counts_by_barcode)
+        unmatched = len(cell_to_subcluster) - sum(
+            1 for bc in cell_to_subcluster if bc in matrix_barcodes
+        )
+        if unmatched > 0:
+            logger.info(
+                "Excluding %d tumor cluster barcode(s) absent from SCRNACountMatrix "
+                "(retaining %d matched tumor cells).",
+                unmatched,
+                len(cell_to_subcluster) - unmatched,
+            )
+        cell_to_subcluster = {
+            bc: cid for bc, cid in cell_to_subcluster.items() if bc in matrix_barcodes
+        }
     tumor_barcodes = set(cell_to_subcluster.keys())
     cell_total_umis: dict[str, float] = {bc: 0.0 for bc in tumor_barcodes}
     gene_lookup: dict[str, dict[str, float]] = {}

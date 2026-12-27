@@ -145,8 +145,14 @@ def _series_decision(series, policy):
             status = "discordant"
         else:
             status, carried = "detected", True
-    if policy.name == LATEST and status == "detected" and len(visits[last if carried else latest][1]) < policy.min_regions:
-        status = "insufficient_regions"
+    if policy.name == LATEST and status == "detected":
+        tp_target = last if carried else latest
+        pos_regions, unassessed_regions = visits[tp_target][1], visits[tp_target][2]
+        if len(pos_regions) < policy.min_regions:
+            if unassessed_regions and len(pos_regions | unassessed_regions) >= policy.min_regions:
+                status = "unassessed"
+            else:
+                status = "insufficient_regions"
     libraries = sorted({lib["library_id"] for visit in series["timepoints"] for region in visit["regions"]
                         if not policy.required_regions or region["region_key"] in policy.required_regions
                         for lib in region["libraries"] if lib["library_id"]})
