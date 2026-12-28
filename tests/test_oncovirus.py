@@ -449,3 +449,71 @@ def test_viral_antigens_fasta_changes_reported_source_in_both_clis(tmp_path):
     assert d_cus["candidates"][0]["immunogenicity_and_geometry"]["top_epitopes"][0]["viral_source"] == "HPV16SIHA:E7"
     assert "HPV16SIHA E7" in (out_custom / "run_summary.txt").read_text()
     assert json.loads(json_custom.read_text())["selection"]["oncovirus_classification"]["viral_ligand_count"] == 1
+
+
+def test_classify_ranked_ligands_respects_occurs_in_non_CTA_reference():
+    """classify_ranked_ligands must read CandidateEpitope.occurs_in_non_CTA_reference (#1308)."""
+    from types import SimpleNamespace
+    from vaxrank.candidate_epitope import CandidateEpitope
+    from vaxrank.oncovirus import classify_ranked_ligands
+
+    cta_antigen = VaccineAntigen(
+        kind=ANTIGEN_KIND_CTA,
+        amino_acids="SLLQHLIGL",
+        targetable_mask=TargetableMask((AminoAcidInterval(0, 9),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status="admitted",
+            evidence_kind="cta_expression",
+            evidence_source="test",
+            patient_specific=True,
+        ),
+        gene_id="ENSG00000185686",
+        source_identifier="PRAME-test",
+    )
+    cta_only_ep = CandidateEpitope(
+        sequence="SLLQHLIGL",
+        source_sequence="SLLQHLIGL",
+        source_name="PRAME",
+        offset=0,
+        occurs_in_reference=True,
+        occurs_in_non_CTA_reference=False,
+    )
+    non_cta_self_ep = CandidateEpitope(
+        sequence="GILGFVFTL",
+        source_sequence="GILGFVFTL",
+        source_name="SELF",
+        offset=0,
+        occurs_in_reference=True,
+        occurs_in_non_CTA_reference=True,
+    )
+    viral_cta_only_ep = CandidateEpitope(
+        sequence="YMLDLQPETT",
+        source_sequence="YMLDLQPETT",
+        source_name="HPV16_E7",
+        offset=0,
+        occurs_in_reference=True,
+        occurs_in_non_CTA_reference=False,
+    )
+
+    ranked = [
+        (cta_antigen, [SimpleNamespace(antigen=cta_antigen, epitopes=[cta_only_ep, non_cta_self_ep, viral_cta_only_ep])]),
+    ]
+    result = classify_ranked_ligands(ranked)
+    ligands = result["ligands"]
+
+    assert ligands["SLLQHLIGL"]["source"] == "cta"
+    assert ligands["SLLQHLIGL"]["target_class"] == "on_target_cta"
+    assert ligands["SLLQHLIGL"]["also_matches_host_self"] is False
+
+    assert ligands["GILGFVFTL"]["source"] == "wildtype_self_proteome"
+    assert ligands["GILGFVFTL"]["target_class"] == "off_target_wildtype_self"
+    assert ligands["GILGFVFTL"]["also_matches_host_self"] is True
+
+    assert ligands["YMLDLQPETT"]["source"] == "viral"
+    assert ligands["YMLDLQPETT"]["also_matches_host_self"] is False
+    assert result["counts_by_source"] == {
+        "cta": 1,
+        "wildtype_self_proteome": 1,
+        "viral": 1,
+    }
+
