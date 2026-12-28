@@ -61,7 +61,9 @@ def test_live_antigen_read_policy_changes_evidence_and_survives_replay(
     assert policy['use_secondary_alignments'] == reads.get('use_secondary_alignments', True)
     assert policy['use_reads_without_base_qualities'] == reads.get('use_reads_without_base_qualities', True)
     assert not policy['use_duplicate_reads']
-    assert policy['soft_clip_policy'] == 'none'
+    assert policy['soft_clips'] == 'none'
+    assert policy['trim_adapters'] is True
+    assert policy['trim_poly_a'] is True
     saved = tmp_path / 'antigens.json'
     dataset.save(saved)
     assert AntigenDataset.load(saved) == dataset
