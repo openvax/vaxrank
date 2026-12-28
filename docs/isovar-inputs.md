@@ -423,7 +423,7 @@ run Isovar directly and replay the resulting evidence.
 
 | Section / producer | Useful controls |
 | --- | --- |
-| `reads` / `ReadCollector` | `min_mapping_quality`, `use_secondary_alignments`, `use_duplicate_reads`, `soft_clip_policy`, `use_reads_without_base_qualities`, `merge_overlapping_fragments`, `infer_read_ends`, `trim_poly_a` |
+| `reads` / `ReadCollector` | `min_mapping_quality`, `use_secondary_alignments`, `use_duplicate_reads`, `soft_clips`, `use_reads_without_base_qualities`, `merge_overlapping_fragments`, `infer_read_ends`, `trim_adapters`, `trim_poly_a`, `read_end_profile` (`null` or `"auto"`) |
 | `protein` / `ProteinSequenceCreator` | `protein_sequence_length`, `protein_context_peptide_length`, `protein_sequence_preference`, `min_variant_sequence_coverage`, `min_protein_sequence_support_fraction`, `min_transcript_prefix_length`, `max_transcript_mismatches`, `count_mismatches_after_variant`, `variant_sequence_assembly`, `min_assembly_overlap_size` |
 | `reconstruction` / SV | `min_anchor_bases`, `min_overlap`, `min_alternative_fragments`, `min_alternative_fraction`, `min_local_variant_fraction`, `max_records`, `max_queries`, `max_paths`, `max_extension_segments`, `assemble`, `include_regional_candidates`, `exon_anchored_clips`, `breakpoint_window`, `max_breakpoint_shift`, `annotated_junction_tolerance`, `min_orf_amino_acids`, `max_orf_candidates`, `dense_support`, `max_evidence_groups`, `inclusion_min_*`, `inclusion_mapq_255_is_unique`, `peptide_lengths` |
 | `reconstruction` / fusion | `min_fragments`, `peptide_lengths` |
@@ -434,10 +434,12 @@ run Isovar directly and replay the resulting evidence.
 `variant_orfs` keeps every supplied reference model; a nonzero
 `max_protein_sequences_per_variant` is rejected. Source-supported genetic codes
 are validated where the producer supplies them. Fusion/SV/targeted-isoform
-contracts currently use table 1. Python callbacks, custom adapter profiles and
-external Salmon execution are not serialized into a source request. Call the
-owning Isovar API directly for those operations, then adapt its result. Existing
-`add_isoform_abundances` results retain their quantification and provenance.
+contracts currently use table 1. Python callbacks, custom `ReadEndProfile` or
+`ClipReference` objects and external Salmon execution are not serialized into a
+source request (use `read_end_profile: "auto"` for bounded held-out adapter
+inference). Call the owning Isovar API directly for custom objects, then adapt
+its result. Existing `add_isoform_abundances` results retain their quantification
+and provenance.
 
 Source-specific YAML and CLI overrides use the same names:
 

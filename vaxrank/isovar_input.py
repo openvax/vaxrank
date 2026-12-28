@@ -35,11 +35,21 @@ def _configured_read_collector(family, settings):
     """Validate controls against the owner and preserve its family defaults."""
     from isovar import ReadCollector
 
-    excluded = ('read_filter', 'read_end_profile')
+    excluded = ('read_filter', 'clip_reference')
     baseline = ReadCollector.for_rna_paths() if family in ('viral', 'isoforms') else ReadCollector()
     names = producer_options(ReadCollector, {}, exclude=excluded)
-    resolved = producer_options(ReadCollector, settings, exclude=excluded,
-                                defaults={name: getattr(baseline, name) for name in names})
+    resolved = producer_options(
+        ReadCollector,
+        settings,
+        exclude=excluded,
+        defaults={name: getattr(baseline, name) for name in names},
+        nullable=('read_end_profile',),
+    )
+    if resolved.get('read_end_profile') not in (None, 'auto'):
+        raise ValueError(
+            "ReadCollector.read_end_profile in options.reads must be null or 'auto'; "
+            "pass custom ReadEndProfile objects directly to Isovar and replay the result"
+        )
     return ReadCollector(**resolved), resolved
 
 

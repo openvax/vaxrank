@@ -194,3 +194,85 @@ def test_replay_preserves_missing_hash_and_rejects_conflicting_worker_weights():
         retained_processing([dataset(model_asset_sha256="invalid")])
     with pytest.raises(ValueError, match="conflicting processing annotations"):
         retained_processing([dataset(model_asset_sha256="a" * 64), dataset(model_asset_sha256="b" * 64)])
+
+
+def test_annotate_processing_skips_unsupported_residues_and_scores_valid_sources(
+        tmp_path, monkeypatch, caplog):
+    """Regression for #1372: stop-codon '*' or unsupported residues in LENS
+    pep_context must not abort Pepsickle scoring for valid contexts."""
+    from .test_processing import _ep
+
+    digest = install_worker(tmp_path, monkeypatch)
+    valid_source = "MIVYLENPIVSAQNLKLISNFSKVSGY"
+    stop_tail_source = "GPTRVEAELLPQCWEQPLSLYLGNHLHLQQK*"
+    stop_mid_source = "GCSFGIRCHWGLYQFILALEQTLRGQH*NRGP"
+    pyrrolysine_source = "AAACDEOFFF"
+    epitopes = [
+        _ep("CWEQPLSL", stop_tail_source, 12),
+        _ep("IVYLENPI", valid_source, 1),
+        _ep("ILALEQTLR", stop_mid_source, 15),
+        _ep("ACDE", pyrrolysine_source, 2),
+        _ep("ACDE", "   ", 0),
+    ]
+    with caplog.at_level("WARNING", logger="vaxrank.processing"):
+        count, records = entry_point.annotate_predictions_with_processing([], epitopes)
+
+    assert count == 1
+    assert list(records) == [("IVYLENPI", valid_source, 1, "pepsickle")]
+    record = records[("IVYLENPI", valid_source, 1, "pepsickle")]
+    assert record.c_term_cleavage_prob == pytest.approx(0.2)
+    assert record.model_asset_sha256 == digest
+    assert any(
+        "skipped 3 / 4 unique source sequence(s)" in msg and "*O" in msg
+        for msg in caplog.messages
+    )
+
+
+def test_unsupported_residue_recovery_still_raises_on_changed_runtime_weights(
+        tmp_path, monkeypatch):
+    from .test_processing import _ep
+
+    install_worker(tmp_path, monkeypatch)
+    status = entry_point.require_pepsickle_if_requested(["--processing-aware-annotation"])
+    package, = (tmp_path / "worker").glob("lib/python*/site-packages/pepsickle")
+    (package / "trained_model_dict.pickle").write_bytes(b"tampered weights")
+    epitopes = [
+        _ep("CWEQPLSL", "GPTRVEAELLPQCWEQPLSLYLGNHLHLQQK*", 12),
+        _ep("ACDE", "AAACDEFFF", 2),
+    ]
+    with pytest.raises(ValueError, match="Pepsickle runtime changed"):
+        entry_point.annotate_predictions_with_processing([], epitopes, runtime_status=status)
+
+
+def test_annotate_processing_all_unsupported_sources_returns_empty_without_crash(
+        tmp_path, monkeypatch, caplog):
+    from .test_processing import _ep
+
+    install_worker(tmp_path, monkeypatch)
+    epitopes = [
+        _ep("CWEQPLSL", "GPTRVEAELLPQCWEQPLSLYLGNHLHLQQK*", 12),
+        _ep("ILALEQTLR", "GCSFGIRCHWGLYQFILALEQTLRGQH*NRGP", 15),
+    ]
+    with caplog.at_level("WARNING", logger="vaxrank.processing"):
+        count, records = entry_point.annotate_predictions_with_processing([], epitopes)
+    assert count == 0
+    assert records == {}
+    assert any("skipped 2 / 2 unique source sequence(s)" in msg for msg in caplog.messages)
+
+
+def test_real_lens_stop_codon_fixtures_succeed_with_active_pepsickle_worker(
+        tmp_path, monkeypatch):
+    """End-to-end CLI regression for #1372 under an active Pepsickle worker
+    (runs even in environments where host pepsickle is absent)."""
+    install_worker(tmp_path, monkeypatch)
+    fixture_dir = Path(__file__).parent / "data" / "epitope_fixtures" / "real_lens_subsets"
+    for name in ("lens_v1.4_real_subset.tsv", "lens_v1.9_with_stop_codons.tsv"):
+        csv_path = tmp_path / f"{name}.csv"
+        xlsx_path = tmp_path / f"{name}.xlsx"
+        entry_point.main([
+            "--external-input", str(fixture_dir / name),
+            "--output-csv", str(csv_path),
+            "--output-neoepitope-report", str(xlsx_path),
+        ])
+        assert csv_path.exists()
+        assert xlsx_path.exists()

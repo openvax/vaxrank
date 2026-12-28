@@ -140,6 +140,64 @@ def load_default_processing_predictor(human_only=False, threshold=0.5, *, runtim
     return Pepsickle(human_only=human_only, threshold=threshold, isolate_subprocess=True)
 
 
+def score_pepsickle_sources(predictor, sources, runtime_status):
+    """Score Pepsickle-compatible source sequences in one verified batch.
+
+    Source sequences rejected by
+    :class:`mhctools.UnsupportedResidueError` (for example
+    LENS ``pep_context`` strings containing stop-codon ``*`` markers) are
+    removed and returned in ``skipped_unsupported`` so valid sources still
+    receive proteasomal-cleavage scores. Runtime integrity errors propagate
+    unchanged.
+
+    Parameters
+    ----------
+    predictor : mhctools.Pepsickle
+        Configured Pepsickle predictor instance.
+    sources : iterable of str
+        Unique non-empty source sequences.
+    runtime_status : mhctools.PepsickleRuntimeStatus
+        Availability probe for the requested Pepsickle model.
+
+    Returns
+    -------
+    tuple
+        ``(probs_by_source, identity, skipped_unsupported)`` where
+        ``skipped_unsupported`` is a list of ``(source, residues)`` pairs for
+        sources rejected as containing residues unsupported by Pepsickle.
+    """
+    from mhctools import UnsupportedResidueError
+
+    remaining = list(dict.fromkeys(sources))
+    skipped_unsupported: list[tuple[str, tuple[str, ...]]] = []
+    while remaining:
+        try:
+            probs_by_source, identity = verified_pepsickle_batch(
+                predictor, remaining, runtime_status
+            )
+            return probs_by_source, identity, skipped_unsupported
+        except UnsupportedResidueError as error:
+            bad_indices = {
+                i for i in error.input_indices if 0 <= i < len(remaining)
+            }
+            if not bad_indices and error.peptides:
+                bad_peptides = set(error.peptides)
+                bad_indices = {
+                    i
+                    for i, seq in enumerate(remaining)
+                    if seq in bad_peptides or seq.strip().upper() in bad_peptides
+                }
+            if not bad_indices:
+                raise
+            residues = tuple(error.residues)
+            for i in sorted(bad_indices):
+                skipped_unsupported.append((remaining[i], residues))
+            remaining = [
+                seq for i, seq in enumerate(remaining) if i not in bad_indices
+            ]
+    return {}, None, skipped_unsupported
+
+
 # ----------------------------------------------------------------------------
 # Public entry point
 # ----------------------------------------------------------------------------
@@ -192,7 +250,7 @@ def annotate_processing(epitopes, predictor=None,
     by_source = {}
     for e in epitopes_list:
         source = e.source_sequence
-        if not source:
+        if not source or not source.strip():
             continue
         by_source.setdefault(source, []).append(e)
     if not by_source:
@@ -225,9 +283,28 @@ def annotate_processing(epitopes, predictor=None,
     cleavage_probs_many = getattr(predictor, 'cleavage_probs_many', None)
     if isinstance(predictor, Pepsickle):
         logger.info("Pepsickle: scoring %d unique source sequence(s) in one batch.", len(sources))
-        probs_by_source, identity = verified_pepsickle_batch(predictor, sources, runtime_status)
-        version = identity["software_version"]
-        digest = identity["weights_sha256"]
+        probs_by_source, identity, skipped_unsupported = score_pepsickle_sources(
+            predictor, sources, runtime_status
+        )
+        if identity is not None:
+            version = identity["software_version"]
+            digest = identity["weights_sha256"]
+        if skipped_unsupported:
+            n_skipped_epitopes = sum(len(by_source[src]) for src, _ in skipped_unsupported)
+            unsupported_residues = "".join(
+                sorted({residue for _, residues in skipped_unsupported for residue in residues})
+            )
+            example_source = skipped_unsupported[0][0]
+            logger.warning(
+                "Pepsickle proteasomal-cleavage annotation: skipped %d / %d unique "
+                "source sequence(s) (%d CandidateEpitope(s)) containing residue(s) "
+                "unsupported by Pepsickle (%s). Example: source=%r.",
+                len(skipped_unsupported),
+                len(sources),
+                n_skipped_epitopes,
+                unsupported_residues or "unknown",
+                example_source[:40],
+            )
     elif cleavage_probs_many is not None:
         try:
             probs_by_source = dict(cleavage_probs_many(sources))
