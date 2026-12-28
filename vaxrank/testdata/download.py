@@ -33,6 +33,7 @@ from ..file_digest import is_sha256_digest
 from . import RETRIEVAL_DIRECTORY
 
 _UNSET = object()
+_LAZY_ORIGINALS: dict[str, object] = {}
 _LAZY_IMPORTS = {
     "Cache": ("datacache", "Cache"),
     "FileValidationError": ("datacache", "FileValidationError"),
@@ -42,19 +43,24 @@ _LAZY_IMPORTS = {
 }
 
 
-def _lazy(name):
-    value = globals().get(name, _UNSET)
-    if value is not _UNSET:
-        return value
+def _resolve_upstream(name):
     module_name, attr_name = _LAZY_IMPORTS[name]
-    value = getattr(import_module(module_name), attr_name)
-    globals()[name] = value
-    return value
+    return getattr(import_module(module_name), attr_name)
+
+
+def _lazy(name):
+    upstream = _resolve_upstream(name)
+    local = globals().get(name, _UNSET)
+    if local is _UNSET or local is _LAZY_ORIGINALS.get(name, _UNSET):
+        return upstream
+    return local
 
 
 def __getattr__(name):
     if name in _LAZY_IMPORTS:
-        return _lazy(name)
+        value = _resolve_upstream(name)
+        _LAZY_ORIGINALS.setdefault(name, value)
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

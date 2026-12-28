@@ -532,3 +532,33 @@ def test_both_blank_cache_environment_values_use_platform_root(monkeypatch, plat
     monkeypatch.setenv("OPENVAX_DATA_CACHE", " \n")
     assert downloader.cache_root_for() == OsteosarcCache().root == expected
     assert not expected.exists()
+
+
+def test_download_lazy_imports_do_not_leak_monkeypatches():
+    """Patching ``datacache.get_cache_root`` or ``downloader.get_cache_root``
+    must not leak across tests in the same worker."""
+    import datacache
+
+    real_fn = datacache.get_cache_root
+    downloader.__dict__.pop("get_cache_root", None)
+    downloader._LAZY_ORIGINALS.pop("get_cache_root", None)
+
+    fake_upstream_1 = object()
+    fake_local = object()
+    fake_upstream_2 = object()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(datacache, "get_cache_root", fake_upstream_1)
+        assert downloader._lazy("get_cache_root") is fake_upstream_1
+    assert downloader._lazy("get_cache_root") is real_fn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(downloader, "get_cache_root", fake_local)
+        assert downloader._lazy("get_cache_root") is fake_local
+    assert downloader._lazy("get_cache_root") is real_fn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(datacache, "get_cache_root", fake_upstream_2)
+        assert downloader._lazy("get_cache_root") is fake_upstream_2
+    assert downloader._lazy("get_cache_root") is real_fn
+
