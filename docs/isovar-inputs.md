@@ -423,7 +423,7 @@ run Isovar directly and replay the resulting evidence.
 
 | Section / producer | Useful controls |
 | --- | --- |
-| `reads` / `ReadCollector` | `min_mapping_quality`, `use_secondary_alignments`, `use_duplicate_reads`, `use_soft_clipped_bases`, `use_reads_without_base_qualities`, `merge_overlapping_fragments`, `infer_read_ends`, `trim_poly_a` |
+| `reads` / `ReadCollector` | `min_mapping_quality`, `use_secondary_alignments`, `use_duplicate_reads`, `soft_clip_policy`, `use_reads_without_base_qualities`, `merge_overlapping_fragments`, `infer_read_ends`, `trim_poly_a` |
 | `protein` / `ProteinSequenceCreator` | `protein_sequence_length`, `protein_context_peptide_length`, `protein_sequence_preference`, `min_variant_sequence_coverage`, `min_protein_sequence_support_fraction`, `min_transcript_prefix_length`, `max_transcript_mismatches`, `count_mismatches_after_variant`, `variant_sequence_assembly`, `min_assembly_overlap_size` |
 | `reconstruction` / SV | `min_anchor_bases`, `min_overlap`, `min_alternative_fragments`, `min_alternative_fraction`, `min_local_variant_fraction`, `max_records`, `max_queries`, `max_paths`, `max_extension_segments`, `assemble`, `include_regional_candidates`, `exon_anchored_clips`, `breakpoint_window`, `max_breakpoint_shift`, `annotated_junction_tolerance`, `min_orf_amino_acids`, `max_orf_candidates`, `dense_support`, `max_evidence_groups`, `inclusion_min_*`, `inclusion_mapq_255_is_unique`, `peptide_lengths` |
 | `reconstruction` / fusion | `min_fragments`, `peptide_lengths` |
