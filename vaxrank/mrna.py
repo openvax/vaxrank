@@ -37,8 +37,6 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from dnachisel.biotools import reverse_translate
-
 from .assembly_antigens import antigens_for_assembly, pack_antigens, product_gene_names, record_assembly_decisions
 from .mrna_library import (
     MITDS,
@@ -53,6 +51,13 @@ from .construct_sequence import validate_construct_placements
 from .native_serialization import to_native_json
 
 logger = logging.getLogger(__name__)
+
+
+def reverse_translate(*args, **kwargs):
+    """Lazy wrapper around ``dnachisel.biotools.reverse_translate``."""
+    from dnachisel.biotools import reverse_translate as _reverse_translate
+
+    return _reverse_translate(*args, **kwargs)
 
 
 STOP_CODON = "TAA"

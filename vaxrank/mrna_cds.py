@@ -47,19 +47,34 @@ from .codonfm import (
     resolve_codonfm_model,
     score_cds_candidates_with_codonfm,
 )
-from dnachisel import (
-    AvoidChanges,
-    AvoidPattern,
-    CodonOptimize,
-    DnaOptimizationProblem,
-    EnforceGCContent,
-    EnforceTranslation,
-    Location,
-)
-from dnachisel.DnaOptimizationProblem import NoSolutionError
-from dnachisel.biotools import reverse_translate
 
 logger = logging.getLogger(__name__)
+
+_LAZY_DNACHISEL_EXPORTS = frozenset({
+    "AvoidChanges",
+    "AvoidPattern",
+    "CodonOptimize",
+    "DnaOptimizationProblem",
+    "EnforceGCContent",
+    "EnforceTranslation",
+    "Location",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_DNACHISEL_EXPORTS:
+        import dnachisel
+
+        return getattr(dnachisel, name)
+    if name == "NoSolutionError":
+        from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+        return NoSolutionError
+    if name == "reverse_translate":
+        from dnachisel.biotools import reverse_translate
+
+        return reverse_translate
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 T7_CLASS_II_TERMINATOR = "ATCTGTT"
 CANONICAL_AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
@@ -424,12 +439,29 @@ def _run_dnachisel_cds(
     avoid_patterns: tuple[str, ...],
     frozen_segments: tuple,
     resolved: MRNACDSOptimizationPolicy,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
     initial_coding_override: Optional[str] = None,
     solve_objectives: bool = True,
 ) -> str:
     """Run DnaChisel constraint resolution (and optionally codon objectives)."""
+    from dnachisel import (
+        AvoidChanges,
+        AvoidPattern,
+        CodonOptimize,
+        DnaOptimizationProblem as _DnaOptimizationProblem,
+        EnforceGCContent,
+        EnforceTranslation,
+        Location,
+    )
+    from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+    problem_cls = globals().get("DnaOptimizationProblem") or _DnaOptimizationProblem
+
+    if reverse_translate_fn is None:
+        from dnachisel.biotools import reverse_translate
+
+        reverse_translate_fn = reverse_translate
     amino_acids, frozen_segments, stop_dna = validate_cds_inputs(
         amino_acids, frozen_segments, stop_codon=stop_codon
     )
@@ -527,7 +559,7 @@ def _run_dnachisel_cds(
                 )
             )
 
-    problem = DnaOptimizationProblem(
+    problem = problem_cls(
         sequence=initial,
         constraints=hard_constraints + extra_constraints,
         objectives=objectives,
@@ -555,7 +587,7 @@ def _run_dnachisel_cds(
             demoted_soft = list(extra_constraints)
         else:
             for spec in extra_constraints:
-                trial = DnaOptimizationProblem(
+                trial = problem_cls(
                     sequence=initial,
                     constraints=hard_constraints + kept_hard + [spec],
                     objectives=[],
@@ -582,7 +614,7 @@ def _run_dnachisel_cds(
               for spec in demoted_soft),
             *objectives,
         ]
-        relaxed = DnaOptimizationProblem(
+        relaxed = problem_cls(
             sequence=initial,
             constraints=hard_constraints + kept_hard,
             objectives=soft_objectives,
@@ -607,10 +639,16 @@ def _run_codonfm_cds(
     avoid_patterns: tuple[str, ...],
     frozen_segments: tuple,
     resolved: MRNACDSOptimizationPolicy,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
 ) -> str:
     """Optimize CDS via isolated CodonFM (rerank or iterative mode) with synthesis guardrails."""
+    from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+    if reverse_translate_fn is None:
+        from dnachisel.biotools import reverse_translate
+
+        reverse_translate_fn = reverse_translate
     if len(amino_acids) > CODONFM_MAX_CODONS:
         raise ValueError(
             f"CDS length {len(amino_acids)} codons exceeds CodonFM context window "
@@ -737,7 +775,7 @@ def optimize_cds_dna(
     avoid_patterns: tuple[str, ...] = (),
     frozen_segments: tuple = (),
     policy: Optional[MRNACDSOptimizationPolicy] = None,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
 ) -> str:
     """Optimize coding DNA under DnaChisel, LinearDesign, or opt-in CodonFM."""

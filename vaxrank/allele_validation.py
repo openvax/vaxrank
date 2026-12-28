@@ -48,9 +48,27 @@ def validate_prediction_allele(
         ) from error
 
 
-def validate_peptide_alleles(peptide, location, *, kind_support=None):
+def validate_peptide_alleles(
+    peptide,
+    location,
+    *,
+    kind_support=None,
+    validated_keys=None,
+):
     """Validate all leaves and comparator contexts without changing objects."""
     for prediction in peptide.predictions_flat():
+        key = (
+            _validation_cache_key(
+                prediction.kind,
+                prediction.allele,
+                prediction.predictor_name,
+                None,
+            )
+            if validated_keys is not None
+            else None
+        )
+        if validated_keys is not None and key is not None and key in validated_keys:
+            continue
         validate_prediction_allele(
             prediction.kind,
             prediction.allele,
@@ -58,11 +76,14 @@ def validate_peptide_alleles(peptide, location, *, kind_support=None):
             predictor_name=prediction.predictor_name,
             kind_support=kind_support,
         )
+        if validated_keys is not None and key is not None:
+            validated_keys.add(key)
     for name, comparator in getattr(peptide, "comparators", {}).items():
         validate_peptide_alleles(
             comparator,
             f"{location}, comparator {name!r}",
             kind_support=kind_support,
+            validated_keys=validated_keys,
         )
 
 

@@ -251,30 +251,63 @@ DEFAULT_PREDICTION_WINDOW_FLANK_AA = 80
 DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING = 160
 
 
+def prediction_windows_for_antigen(
+    antigen: VaccineAntigen,
+    *,
+    flank_aa: int = DEFAULT_PREDICTION_WINDOW_FLANK_AA,
+    min_length: int = DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING,
+) -> Optional[tuple[tuple[int, int], ...]]:
+    """Return disjoint ``(start, end)`` prediction slices around ``antigen.targetable_mask``.
+
+    Expands each targetable interval by ``flank_aa`` amino acids and merges
+    overlapping or adjacent windows so widely separated alterations on long SV
+    or fusion proteins do not slide MHC prediction across thousands of
+    wild-type interior residues (#1331, #1375). Returns ``None`` when the
+    antigen is already short or when the padded windows cover the full sequence.
+    """
+    seq_len = len(antigen.amino_acids)
+    if seq_len <= min_length or not antigen.targetable_mask.intervals:
+        return None
+    expanded = sorted(
+        (max(0, iv.start - flank_aa), min(seq_len, iv.end + flank_aa))
+        for iv in antigen.targetable_mask.intervals
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in expanded:
+        if merged and start <= merged[-1][1]:
+            prev_start, prev_end = merged[-1]
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    if len(merged) == 1 and merged[0] == (0, seq_len):
+        return None
+    valid = tuple(
+        (start, end)
+        for start, end in merged
+        if antigen.targetable_mask.sliced(start, end).intervals
+    )
+    return valid or None
+
+
 def prediction_window_for_antigen(
     antigen: VaccineAntigen,
     *,
     flank_aa: int = DEFAULT_PREDICTION_WINDOW_FLANK_AA,
     min_length: int = DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING,
 ) -> Optional[tuple[int, int]]:
-    """Return ``(slice_start, slice_end)`` around ``antigen.targetable_mask`` for long sequences.
+    """Return a single ``(slice_start, slice_end)`` hull around ``antigen.targetable_mask``.
 
-    Avoids sliding MHC prediction across thousands of wild-type residues far
-    outside the targetable region (for example, long SV or fusion proteins)
-    while retaining ``flank_aa`` amino acids around the targetable span so
-    vaccine windows up to 65 aa and full 15-aa processing flanks are preserved
-    bit-for-bit (#1331). Returns ``None`` when the antigen is already short or
-    when the padded targetable span covers the entire sequence.
+    Preserved for single-slice callers; batch prediction uses
+    :func:`prediction_windows_for_antigen` to keep disjoint distant windows
+    separate.
     """
-    seq_len = len(antigen.amino_acids)
-    if seq_len <= min_length or not antigen.targetable_mask.intervals:
+    windows = prediction_windows_for_antigen(
+        antigen, flank_aa=flank_aa, min_length=min_length
+    )
+    if windows is None:
         return None
-    span = antigen.targetable_span()
-    start = max(0, span.start - flank_aa)
-    end = min(seq_len, span.end + flank_aa)
-    if start == 0 and end == seq_len:
-        return None
-    if not antigen.targetable_mask.sliced(start, end).intervals:
+    start, end = windows[0][0], windows[-1][1]
+    if start == 0 and end == len(antigen.amino_acids):
         return None
     return (start, end)
 
@@ -283,13 +316,15 @@ def rebase_windowed_prediction_frame(
     frame: pd.DataFrame,
     offset_by_source: Mapping[str, int],
     full_intervals_by_source: Optional[Mapping[str, str]] = None,
+    parent_by_source: Optional[Mapping[str, str]] = None,
 ) -> pd.DataFrame:
-    """Rebase ``peptide_offset`` and ``target_intervals_json`` after windowed prediction."""
-    if frame.empty or not offset_by_source:
+    """Rebase ``peptide_offset``, ``target_intervals_json``, and slice IDs after windowed prediction."""
+    if frame.empty or (not offset_by_source and not parent_by_source):
         return frame
     non_zero = {k: int(v) for k, v in offset_by_source.items() if v}
     has_intervals = bool(full_intervals_by_source) and "target_intervals_json" in frame.columns
-    if not non_zero and not has_intervals:
+    has_parents = bool(parent_by_source) and "source_sequence_name" in frame.columns
+    if not non_zero and not has_intervals and not has_parents:
         return frame
     rebased = frame.copy()
     if non_zero and "peptide_offset" in rebased.columns and "source_sequence_name" in rebased.columns:
@@ -300,6 +335,11 @@ def rebase_windowed_prediction_frame(
         mask = mapped.notna()
         if mask.any():
             rebased.loc[mask, "target_intervals_json"] = mapped[mask]
+    if has_parents and parent_by_source is not None:
+        mapped_parent = rebased["source_sequence_name"].map(parent_by_source)
+        parent_mask = mapped_parent.notna()
+        if parent_mask.any():
+            rebased.loc[parent_mask, "source_sequence_name"] = mapped_parent[parent_mask]
     return rebased
 
 
@@ -596,36 +636,48 @@ def _lookup_group_score(score_map, src, pep, off, raw_allele, norm_allele):
     return raw_score
 
 
-def _filter_frame_by_min_score(
+def filter_surviving_predictions(
     predictions_df,
     score_series,
-    min_score: float,
+    *,
+    min_score: Optional[float],
 ) -> tuple[Any, int, int]:
-    """Filter rows below ``min_score`` while retaining allele-free companions of surviving occurrences."""
+    """Filter rows rejected by scoring before self-proteome and WT lookups.
+
+    When ``min_score`` is given (default DSL scoring), keeps rows with finite
+    group score ``>= min_score`` plus allele-free companion rows for surviving
+    ``(source, peptide, offset)`` occurrences. When ``min_score`` is ``None``
+    (``selection_policy`` or ``ms_evidence``), keeps rows retained in
+    ``score_series`` so policy-rejected rows never incur self-proteome or WT
+    comparator work (#1375).
+    """
     total_rows = len(predictions_df)
     if total_rows == 0:
         return predictions_df, 0, 0
     score_map = score_series.to_dict()
+    if not score_map:
+        return predictions_df.iloc[0:0], total_rows, total_rows
     src_col = predictions_df["source_sequence_name"].tolist()
     pep_col = predictions_df["peptide"].tolist()
     off_col = predictions_df["peptide_offset"].tolist()
     allele_col = predictions_df["allele"].tolist()
     norm_alleles = [stated_or_blank(a) for a in allele_col]
     surviving_occurrences: set[tuple[Any, Any, Any]] = set()
-    for src, pep, off, allele, norm_allele in zip(
-        src_col, pep_col, off_col, allele_col, norm_alleles
-    ):
-        raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
-        if raw_score is not None and float(raw_score) >= min_score:
-            surviving_occurrences.add((src, pep, off))
+    if min_score is not None:
+        for src, pep, off, allele, norm_allele in zip(
+            src_col, pep_col, off_col, allele_col, norm_alleles
+        ):
+            raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
+            if raw_score is not None and float(raw_score) >= min_score:
+                surviving_occurrences.add((src, pep, off))
     keep_mask: list[bool] = []
     for src, pep, off, allele, norm_allele in zip(
         src_col, pep_col, off_col, allele_col, norm_alleles
     ):
         raw_score = _lookup_group_score(score_map, src, pep, off, allele, norm_allele)
-        if raw_score is not None and float(raw_score) >= min_score:
+        if raw_score is not None and (min_score is None or float(raw_score) >= min_score):
             keep_mask.append(True)
-        elif not norm_allele and (src, pep, off) in surviving_occurrences:
+        elif min_score is not None and not norm_allele and (src, pep, off) in surviving_occurrences:
             keep_mask.append(True)
         else:
             keep_mask.append(False)
@@ -636,6 +688,26 @@ def _filter_frame_by_min_score(
     if n_kept < total_rows:
         return predictions_df.loc[keep_mask], total_rows, dropped
     return predictions_df, total_rows, 0
+
+
+def partition_unique_source_requests(
+    resolved_items: Sequence[tuple[EpitopePredictionRequest, VaccineAntigen, str]],
+    request_batch_keys: Sequence[str],
+) -> list[list[tuple[int, str, str]]]:
+    """Group batch requests into minimal layers with distinct ``source_name`` values."""
+    layers: list[list[tuple[int, str, str]]] = []
+    for idx, ((_req, _antigen, source_name), batch_key) in enumerate(
+        zip(resolved_items, request_batch_keys)
+    ):
+        placed = False
+        for layer in layers:
+            if all(existing_src != source_name for _, existing_src, _ in layer):
+                layer.append((idx, source_name, batch_key))
+                placed = True
+                break
+        if not placed:
+            layers.append([(idx, source_name, batch_key)])
+    return layers
 
 
 def _resolve_reference_membership(
@@ -950,10 +1022,12 @@ def score_prediction_frame(
         epitope_config.selection_policy is None
         and epitope_config.ms_evidence is None
     )
-    if enforce_min_score and total_prediction_rows > 0:
+    if total_prediction_rows > 0:
         predictions_df, total_prediction_rows, prefiltered_low_scoring_rows = (
-            _filter_frame_by_min_score(
-                predictions_df, score_series, epitope_config.min_epitope_score
+            filter_surviving_predictions(
+                predictions_df,
+                score_series,
+                min_score=epitope_config.min_epitope_score if enforce_min_score else None,
             )
         )
         if predictions_df.empty:
@@ -1518,39 +1592,80 @@ def predict_epitopes(
     host_taxon_id = _resolve_host_taxon_id(genome)
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     use_fragments = predictor_uses_fragment_path(topiary_predictor)
-    pred_window = (
-        prediction_window_for_antigen(antigen)
+    pred_windows = (
+        prediction_windows_for_antigen(antigen)
         if epitope_config.ms_evidence is None
         else None
     )
-    pred_antigen = (
-        antigen.sliced(pred_window[0], pred_window[1])
-        if pred_window is not None
-        else antigen
+    windows_to_run: tuple[tuple[int, int], ...] = (
+        pred_windows if pred_windows is not None else ((0, len(antigen.amino_acids)),)
     )
-    slice_offset = pred_window[0] if pred_window is not None else 0
+    slice_offset_by_key: dict[str, int] = {}
+    full_intervals_by_key: dict[str, str] = {}
+    parent_by_key: dict[str, str] = {}
+    if pred_windows is not None:
+        import json as _json
+
+        full_intervals_json = _json.dumps(
+            [(i.start, i.end) for i in antigen.targetable_mask.intervals]
+        )
+    else:
+        full_intervals_json = ""
     try:
         if use_fragments:
-            fragment = build_prediction_fragment(
-                pred_antigen,
-                protein_fragment=protein_fragment,
-                sample_name=sample_name,
-                window_scope=window_scope,
-                context_source=context_source,
-            )
+            fragments_to_predict = []
+            for w_start, w_end in windows_to_run:
+                pred_antigen = (
+                    antigen.sliced(w_start, w_end)
+                    if pred_windows is not None
+                    else antigen
+                )
+                frag_id = (
+                    f"{source_name}@+{w_start}"
+                    if pred_windows is not None and len(windows_to_run) > 1
+                    else None
+                )
+                fragment = build_prediction_fragment(
+                    pred_antigen,
+                    protein_fragment=protein_fragment,
+                    fragment_id=frag_id,
+                    sample_name=sample_name,
+                    window_scope=window_scope,
+                    context_source=context_source,
+                )
+                fragments_to_predict.append(fragment)
+                if pred_windows is not None:
+                    slice_offset_by_key[fragment.fragment_id] = w_start
+                    full_intervals_by_key[fragment.fragment_id] = full_intervals_json
+                    parent_by_key[fragment.fragment_id] = source_name
             predictions_df = predict_candidate_fragments(
                 topiary_predictor,
-                [fragment],
+                fragments_to_predict,
                 host_taxon_id=host_taxon_id,
             )
-            pred_key = fragment.fragment_id
         else:
+            named_slices: dict[str, str] = {}
+            for w_start, w_end in windows_to_run:
+                pred_antigen = (
+                    antigen.sliced(w_start, w_end)
+                    if pred_windows is not None
+                    else antigen
+                )
+                slice_key = (
+                    f"{source_name}@+{w_start}"
+                    if pred_windows is not None and len(windows_to_run) > 1
+                    else source_name
+                )
+                named_slices[slice_key] = pred_antigen.amino_acids
+                if pred_windows is not None:
+                    slice_offset_by_key[slice_key] = w_start
+                    full_intervals_by_key[slice_key] = full_intervals_json
+                    parent_by_key[slice_key] = source_name
             predictions_df = predict_candidate_sequences(
                 topiary_predictor,
-                {source_name: pred_antigen.amino_acids},
+                named_slices,
                 host_taxon_id=host_taxon_id,
             )
-            pred_key = source_name
     except IncompatibleCandidateModelError:
         raise
     except Exception:
@@ -1563,16 +1678,12 @@ def predict_epitopes(
         )
         return []
 
-    if pred_window is not None and not predictions_df.empty:
-        import json as _json
-
-        full_intervals_json = _json.dumps(
-            [(i.start, i.end) for i in antigen.targetable_mask.intervals]
-        )
+    if pred_windows is not None and not predictions_df.empty:
         predictions_df = rebase_windowed_prediction_frame(
             predictions_df,
-            {pred_key: slice_offset},
-            {pred_key: full_intervals_json},
+            slice_offset_by_key,
+            full_intervals_by_key,
+            parent_by_key,
         )
 
     if raw_predictions_out is not None and not predictions_df.empty:
@@ -1681,10 +1792,13 @@ def predict_epitopes_batch(
     request_batch_keys: list[str] = []
     unique_fragments: list[Any] = []
     seen_fragment_keys: set[tuple[Any, str]] = set()
-    seq_to_batch_key: dict[tuple[str, int], str] = {}
+    seq_to_batch_key: dict[tuple[str, tuple[tuple[int, int], ...]], str] = {}
     batch_key_to_seq: dict[str, str] = {}
     slice_offset_by_key: dict[str, int] = {}
     full_intervals_by_key: dict[str, str] = {}
+    parent_by_slice_key: dict[str, str] = {}
+
+    import json as _json
 
     for req in requests:
         antigen, source_name = resolve_antigen_and_source_name(
@@ -1692,58 +1806,95 @@ def predict_epitopes_batch(
             antigen=req.antigen,
         )
         resolved_items.append((req, antigen, source_name))
-        pred_window = (
-            prediction_window_for_antigen(antigen)
+        pred_windows = (
+            prediction_windows_for_antigen(antigen)
             if epitope_config.ms_evidence is None
             else None
         )
-        pred_antigen = (
-            antigen.sliced(pred_window[0], pred_window[1])
-            if pred_window is not None
-            else antigen
+        windows_to_run: tuple[tuple[int, int], ...] = (
+            pred_windows if pred_windows is not None else ((0, len(antigen.amino_acids)),)
         )
-        slice_offset = pred_window[0] if pred_window is not None else 0
+        full_intervals_json = (
+            _json.dumps([(i.start, i.end) for i in antigen.targetable_mask.intervals])
+            if pred_windows is not None
+            else ""
+        )
         if use_fragments:
-            fragment = build_prediction_fragment(
-                pred_antigen,
+            # Parent key for all slices of this antigen
+            base_fragment = build_prediction_fragment(
+                antigen if pred_windows is None else antigen.sliced(*windows_to_run[0]),
                 protein_fragment=req.protein_fragment,
                 sample_name=req.sample_name,
                 window_scope=req.window_scope,
                 context_source=req.context_source,
             )
-            fid = fragment.fragment_id
-            if fid in slice_offset_by_key and slice_offset_by_key[fid] != slice_offset:
-                fragment = build_prediction_fragment(
-                    pred_antigen,
-                    protein_fragment=req.protein_fragment,
-                    fragment_id=f"{fid}@+{slice_offset}",
-                    sample_name=req.sample_name,
-                    window_scope=req.window_scope,
-                    context_source=req.context_source,
-                )
-                fid = fragment.fragment_id
-            dedup_key = (fragment.sample_name, fid)
-            if dedup_key not in seen_fragment_keys:
-                seen_fragment_keys.add(dedup_key)
-                unique_fragments.append(fragment)
-            batch_key = fid
+            parent_key = base_fragment.fragment_id
+            if len(windows_to_run) == 1:
+                w_start = windows_to_run[0][0]
+                fragment = base_fragment
+                fid = parent_key
+                if fid in slice_offset_by_key and slice_offset_by_key[fid] != w_start:
+                    fragment = build_prediction_fragment(
+                        antigen.sliced(*windows_to_run[0]),
+                        protein_fragment=req.protein_fragment,
+                        fragment_id=f"{fid}@+{w_start}",
+                        sample_name=req.sample_name,
+                        window_scope=req.window_scope,
+                        context_source=req.context_source,
+                    )
+                    fid = fragment.fragment_id
+                dedup_key = (fragment.sample_name, fid)
+                if dedup_key not in seen_fragment_keys:
+                    seen_fragment_keys.add(dedup_key)
+                    unique_fragments.append(fragment)
+                batch_key = fid
+                if pred_windows is not None:
+                    slice_offset_by_key[fid] = w_start
+                    full_intervals_by_key[fid] = full_intervals_json
+            else:
+                batch_key = parent_key
+                for w_start, w_end in windows_to_run:
+                    slice_fid = f"{parent_key}@+{w_start}"
+                    slice_frag = build_prediction_fragment(
+                        antigen.sliced(w_start, w_end),
+                        protein_fragment=req.protein_fragment,
+                        fragment_id=slice_fid,
+                        sample_name=req.sample_name,
+                        window_scope=req.window_scope,
+                        context_source=req.context_source,
+                    )
+                    dedup_key = (slice_frag.sample_name, slice_fid)
+                    if dedup_key not in seen_fragment_keys:
+                        seen_fragment_keys.add(dedup_key)
+                        unique_fragments.append(slice_frag)
+                    slice_offset_by_key[slice_fid] = w_start
+                    full_intervals_by_key[slice_fid] = full_intervals_json
+                    parent_by_slice_key[slice_fid] = parent_key
             request_batch_keys.append(batch_key)
         else:
-            seq = pred_antigen.amino_acids
-            seq_key = (seq, slice_offset)
+            seq_key = (antigen.amino_acids, windows_to_run)
             batch_key = seq_to_batch_key.get(seq_key)
             if batch_key is None:
                 batch_key = f"__vaxrank_batch_{len(seq_to_batch_key)}__"
                 seq_to_batch_key[seq_key] = batch_key
-                batch_key_to_seq[batch_key] = seq
+                if len(windows_to_run) == 1:
+                    w_start, w_end = windows_to_run[0]
+                    batch_key_to_seq[batch_key] = (
+                        antigen.amino_acids[w_start:w_end]
+                        if pred_windows is not None
+                        else antigen.amino_acids
+                    )
+                    if pred_windows is not None:
+                        slice_offset_by_key[batch_key] = w_start
+                        full_intervals_by_key[batch_key] = full_intervals_json
+                else:
+                    for w_start, w_end in windows_to_run:
+                        slice_key = f"{batch_key}@+{w_start}"
+                        batch_key_to_seq[slice_key] = antigen.amino_acids[w_start:w_end]
+                        slice_offset_by_key[slice_key] = w_start
+                        full_intervals_by_key[slice_key] = full_intervals_json
+                        parent_by_slice_key[slice_key] = batch_key
             request_batch_keys.append(batch_key)
-        if pred_window is not None:
-            import json as _json
-
-            slice_offset_by_key[batch_key] = slice_offset
-            full_intervals_by_key[batch_key] = _json.dumps(
-                [(i.start, i.end) for i in antigen.targetable_mask.intervals]
-            )
 
     unique_seq_count = len({antigen.amino_acids for _req, antigen, _src in resolved_items})
     logger.info(
@@ -1810,11 +1961,12 @@ def predict_epitopes_batch(
         ]
     t_after_predict = time.monotonic()
 
-    if slice_offset_by_key and not batch_df.empty:
+    if (slice_offset_by_key or parent_by_slice_key) and not batch_df.empty:
         batch_df = rebase_windowed_prediction_frame(
             batch_df,
             slice_offset_by_key,
             full_intervals_by_key,
+            parent_by_slice_key,
         )
 
     if raw_predictions_out is not None and not batch_df.empty:
@@ -1829,14 +1981,13 @@ def predict_epitopes_batch(
     scored_items: list[Optional[ScoredPredictionFrame]] = []
     unique_wt_peptides: dict[str, str] = {}
 
-    use_vectorized_batch_scoring = (
+    use_unified_batch_scoring = (
         not batch_df.empty
-        and epitope_config.selection_policy is None
         and epitope_config.ms_evidence is None
         and shared_annotate is None
         and score_prediction_frame is _DEFAULT_SCORE_PREDICTION_FRAME
     )
-    if use_vectorized_batch_scoring:
+    if use_unified_batch_scoring:
         import pandas as pd
         from .allele_validation import parse_prediction_allele, validate_prediction_frame
         from .antigen_origin import source_class as antigen_source_class
@@ -1881,21 +2032,23 @@ def predict_epitopes_batch(
             group_columns=group_cols,
             kind_support=kind_support,
         )
-        filter_node = build_filter_node(epitope_config)
-        if filter_node is not None and not batch_df.empty:
-            batch_df = apply_filter(
-                batch_df,
-                filter_node,
-                group_keys=group_cols,
-                default_methods=default_methods,
-                default_versions=default_versions,
-                kind_support=kind_support,
-            )
+        has_selection_policy = epitope_config.selection_policy is not None
+        if not has_selection_policy:
+            filter_node = build_filter_node(epitope_config)
+            if filter_node is not None and not batch_df.empty:
+                batch_df = apply_filter(
+                    batch_df,
+                    filter_node,
+                    group_keys=group_cols,
+                    default_methods=default_methods,
+                    default_versions=default_versions,
+                    kind_support=kind_support,
+                )
 
         if batch_df.empty:
             scored_items = [None] * len(resolved_items)
         else:
-            # Record per-batch-key pre-threshold counts and length bounds before dropping non-binders.
+            # Record per-batch-key pre-threshold counts and length bounds before dropping rejected rows.
             key_total_rows: dict[str, int] = {}
             key_min_len: dict[str, int] = {}
             key_max_len: dict[str, int] = {}
@@ -1913,33 +2066,107 @@ def predict_epitopes_batch(
                 if prev_max is None or plen > prev_max:
                     key_max_len[bk_str] = plen
 
-            score_node = build_score_node(epitope_config)
-            score_ctx = EvalContext(
-                batch_df,
-                group_keys=group_cols,
-                default_methods=default_methods,
-                default_versions=default_versions,
-                kind_support=kind_support,
-            )
-            batch_score_series = (
-                score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
-            )
-            surviving_df, _tot, _drop = _filter_frame_by_min_score(
-                batch_df, batch_score_series, epitope_config.min_epitope_score
-            )
-            grouped_surviving: dict[str, Any] = {}
-            if not surviving_df.empty:
-                for bk, grp in surviving_df.groupby("source_sequence_name", sort=False):
-                    grouped_surviving[str(bk)] = grp
+            # Score once per batch (DSL or selection_policy) and immediately filter to surviving rows
+            # before running self-proteome and WT comparator lookups (#1375).
+            surviving_by_request: dict[int, tuple[Any, dict[tuple[Any, ...], Any]]] = {}
+            if has_selection_policy:
+                from .selection_policy import evaluate_frame
 
-            batch_score_map = batch_score_series.to_dict()
-            # Group surviving unique peptides by (genome_id, germline_id, excluded_genes, kind)
+                layers = partition_unique_source_requests(resolved_items, request_batch_keys)
+                grouped_raw: Optional[dict[str, Any]] = None
+                for layer in layers:
+                    layer_bkeys = [bk for _, _, bk in layer]
+                    all_identity = (
+                        len(layers) == 1
+                        and len(set(layer_bkeys)) == len(layer)
+                        and all(src == bk for _, src, bk in layer)
+                    )
+                    if all_identity:
+                        eval_df = batch_df
+                    else:
+                        if grouped_raw is None:
+                            grouped_raw = {
+                                str(bk): grp
+                                for bk, grp in batch_df.groupby(
+                                    "source_sequence_name", sort=False
+                                )
+                            }
+                        parts = []
+                        for _idx, src_name, bk in layer:
+                            grp = grouped_raw.get(bk)
+                            if grp is None or grp.empty:
+                                continue
+                            part = grp.copy()
+                            part["source_sequence_name"] = src_name
+                            parts.append(part)
+                        if not parts:
+                            continue
+                        eval_df = (
+                            parts[0]
+                            if len(parts) == 1
+                            else pd.concat(parts, ignore_index=True)
+                        )
+                    layer_scores = evaluate_frame(
+                        eval_df,
+                        epitope_config,
+                        group_keys=group_cols,
+                        kind_support=kind_support,
+                        default_methods=default_methods or {},
+                        default_versions=default_versions or {},
+                    )
+                    if policy_evaluations is not None:
+                        policy_evaluations.append(layer_scores.attrs["policy_evaluation"])
+                    layer_surviving, _tot, _drop = filter_surviving_predictions(
+                        eval_df, layer_scores, min_score=None
+                    )
+                    if layer_surviving.empty:
+                        continue
+                    layer_score_map = layer_scores.to_dict()
+                    surv_groups = {
+                        str(sn): grp
+                        for sn, grp in layer_surviving.groupby(
+                            "source_sequence_name", sort=False
+                        )
+                    }
+                    for req_idx, src_name, _bk in layer:
+                        grp = surv_groups.get(src_name)
+                        if grp is not None and not grp.empty:
+                            surviving_by_request[req_idx] = (grp, layer_score_map)
+            else:
+                score_node = build_score_node(epitope_config)
+                score_ctx = EvalContext(
+                    batch_df,
+                    group_keys=group_cols,
+                    default_methods=default_methods,
+                    default_versions=default_versions,
+                    kind_support=kind_support,
+                )
+                batch_score_series = (
+                    score_node.eval(score_ctx).reindex(score_ctx.group_index).fillna(0.0)
+                )
+                surviving_df, _tot, _drop = filter_surviving_predictions(
+                    batch_df,
+                    batch_score_series,
+                    min_score=epitope_config.min_epitope_score,
+                )
+                grouped_surviving: dict[str, Any] = {}
+                if not surviving_df.empty:
+                    for bk, grp in surviving_df.groupby("source_sequence_name", sort=False):
+                        grouped_surviving[str(bk)] = grp
+                batch_score_map = batch_score_series.to_dict()
+                for req_idx, bk in enumerate(request_batch_keys):
+                    grp = grouped_surviving.get(bk)
+                    if grp is not None and not grp.empty:
+                        surviving_by_request[req_idx] = (grp, batch_score_map)
+
+            # Group surviving unique peptides by (genome_id, germline_id, kind, excluded_genes)
             # so self_reference_matches runs once per distinct self-reference context.
             self_match_groups: dict[tuple[Any, ...], tuple[Any, Any, VaccineAntigen, dict[str, None]]] = {}
-            for (req, antigen, _source_name), batch_key in zip(resolved_items, request_batch_keys):
-                grp = grouped_surviving.get(batch_key)
-                if grp is None:
+            for req_idx, (req, antigen, _source_name) in enumerate(resolved_items):
+                surv_entry = surviving_by_request.get(req_idx)
+                if surv_entry is None:
                     continue
+                grp = surv_entry[0]
                 gkey = (
                     id(req.genome),
                     id(req.germline_variants),
@@ -1968,10 +2195,12 @@ def predict_epitopes_batch(
                 bk_str = str(attr_key[0])
                 attrs_by_key.setdefault(bk_str, {})[attr_key[1:]] = attr_val
 
-            for (req, antigen, source_name), batch_key in zip(resolved_items, request_batch_keys):
-                grp = grouped_surviving.get(batch_key)
+            for req_idx, ((req, antigen, source_name), batch_key) in enumerate(
+                zip(resolved_items, request_batch_keys)
+            ):
+                surv_entry = surviving_by_request.get(req_idx)
                 total_rows_for_key = key_total_rows.get(batch_key, 0)
-                if grp is None:
+                if surv_entry is None:
                     if total_rows_for_key > 0:
                         logger.info(
                             "%d total peptides: 0 occur in reference, %d failed score threshold",
@@ -1981,12 +2210,14 @@ def predict_epitopes_batch(
                     scored_items.append(None)
                     continue
 
+                grp, active_score_map = surv_entry
+                score_lookup_key = source_name if has_selection_policy else batch_key
                 item_df = grp.copy()
                 item_df["source_sequence_name"] = source_name
                 n_kept = len(item_df)
                 prefiltered_dropped = max(0, total_rows_for_key - n_kept)
 
-                # Re-key score_series & allele_attributions from batch_key -> source_name
+                # Re-key score_series & allele_attributions to source_name
                 item_score_dict = {}
                 for pep, off, al in zip(
                     item_df["peptide"].tolist(),
@@ -1995,7 +2226,7 @@ def predict_epitopes_batch(
                 ):
                     norm_al = stated_or_blank(al)
                     raw_s = _lookup_group_score(
-                        batch_score_map, batch_key, pep, off, al, norm_al
+                        active_score_map, score_lookup_key, pep, off, al, norm_al
                     )
                     if raw_s is not None:
                         item_score_dict[(source_name, pep, off, norm_al)] = raw_s

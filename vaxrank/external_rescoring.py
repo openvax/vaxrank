@@ -368,11 +368,30 @@ def _namespace_report(report, provenance):
         inherited = tuple(replace(p, scope=combine_scopes(
             p.scope, provenance.scope, report.path, SHARED_FIELDS))
             for p in dataset.provenance)
-        candidates = tuple(replace(e, input_provenance=(replace(
-            e.input_provenance, scope=combine_scopes(
-                e.input_provenance.scope, provenance.scope, report.path, SHARED_FIELDS))
-            if e.input_provenance is not None else provenance)) for e in dataset.epitopes)
-        dataset = replace(dataset, provenance=inherited or (provenance,), epitopes=candidates)
+        prov_cache = {}
+        candidates_list = []
+        for e in dataset.epitopes:
+            orig_prov = e.input_provenance
+            if orig_prov is None:
+                candidates_list.append(replace(e, input_provenance=provenance))
+                continue
+            key = id(orig_prov)
+            updated_prov = prov_cache.get(key)
+            if updated_prov is None:
+                combined_scope = combine_scopes(
+                    orig_prov.scope, provenance.scope, report.path, SHARED_FIELDS
+                )
+                updated_prov = (
+                    orig_prov
+                    if combined_scope == orig_prov.scope
+                    else replace(orig_prov, scope=combined_scope)
+                )
+                prov_cache[key] = updated_prov
+            candidates_list.append(
+                e if updated_prov is orig_prov else replace(e, input_provenance=updated_prov)
+            )
+        candidates = tuple(candidates_list)
+        dataset = dataset.copy_with(provenance=inherited or (provenance,), epitopes=candidates)
         return replace(report, dataset=dataset, epitopes=candidates, input_provenance=provenance)
     input_id = provenance.input_id
     scope_columns = provenance_columns(provenance)
@@ -1066,6 +1085,36 @@ def _add_predictions(reports, models, prefix, use_flanks):
     return updated, added
 
 
+def can_reuse_scored_dataset(
+    report,
+    epitope_config,
+    *,
+    mode,
+    models,
+    alleles,
+    hitlist_local_evidence,
+    hitlist_captures,
+) -> bool:
+    """Return True when a single saved native EpitopeDataset already matches the active scoring config."""
+    dataset = report.dataset
+    if (
+        mode != 'input'
+        or models
+        or alleles
+        or hitlist_local_evidence
+        or hitlist_captures
+        or dataset is None
+        or report.source_format != 'epitopes'
+        or dataset.config is None
+        or dataset.config != epitope_config
+        or epitope_config.ms_evidence is not None
+    ):
+        return False
+    if epitope_config.selection_policy is not None and not dataset.has_policy_evaluations():
+        return False
+    return dataset.has_policy_evaluations() or bool(dataset.selection.get('run_configuration'))
+
+
 def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                     alleles=(), input_predictions_path=None, scopes=None,
                     manifest_path=None, genome=None, model_factory=None,
@@ -1118,7 +1167,30 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                         else r.report_df.attrs['topiary_df'] for r in reports]
             additive_result = TopiaryResult(
                 pd.concat(enriched, ignore_index=True), metadata=additive_result.metadata)
-    if mode in ('input', 'additive'):
+    reusing_scored = (
+        len(reports) == 1
+        and can_reuse_scored_dataset(
+            reports[0],
+            epitope_config,
+            mode=mode,
+            models=models,
+            alleles=alleles,
+            hitlist_local_evidence=hitlist_local_evidence,
+            hitlist_captures=hitlist_captures,
+        )
+    )
+    if reusing_scored:
+        saved_report = reports[0]
+        saved_dataset = saved_report.dataset
+        assert saved_dataset is not None
+        input_frames = saved_dataset.scoring_frames()
+        scoring = (
+            input_frames[0]
+            if len(input_frames) == 1
+            else (pd.concat(input_frames, ignore_index=True) if input_frames else pd.DataFrame())
+        )
+        scored = list(saved_report.epitopes)
+    elif mode in ('input', 'additive'):
         if models and mode == 'input':
             raise ValueError("Input-table prediction mode does not run fresh models")
         frames_by_report = [r.dataset.scoring_frames() if r.dataset is not None else
@@ -1182,12 +1254,19 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         frame.attrs = {}
         dataset = report.dataset
         if dataset is not None:
-            selection = dict(dataset.selection)
-            selection.pop('representatives', None)
-            ids = {e.prediction_group_source for e in candidates}
-            dataset = replace(dataset, epitopes=candidates, config=epitope_config, selection=selection,
-                              policy_evaluations=[evaluation for evaluation in policy_evaluations
-                                  if set(evaluation.evidence.df.prediction_id) <= ids])
+            if reusing_scored:
+                dataset = dataset.copy_with(
+                    epitopes=candidates,
+                    config=epitope_config,
+                    selection=dict(dataset.selection),
+                )
+            else:
+                selection = dict(dataset.selection)
+                selection.pop('representatives', None)
+                ids = {e.prediction_group_source for e in candidates}
+                dataset = replace(dataset, epitopes=candidates, config=epitope_config, selection=selection,
+                                  policy_evaluations=[evaluation for evaluation in policy_evaluations
+                                      if set(evaluation.evidence.df.prediction_id) <= ids])
         updated.append(replace(report, report_df=frame, epitopes=candidates, dataset=dataset))
     frames = [r.report_df for r in updated if not r.report_df.empty]
     frame = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
@@ -1213,8 +1292,17 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                               for r in updated if r.dataset is not None}})
     else:
         result = TopiaryResult(scoring)
-    dataset = EpitopeDataset.from_predictions(
-        scored, result=result, config=epitope_config, policy_evaluations=policy_evaluations)
+    if reusing_scored and updated[0].dataset is not None:
+        dataset = updated[0].dataset.copy_with(
+            result=result,
+            epitopes=tuple(scored),
+            config=epitope_config,
+            construction_reports=[],
+            direct_sources=[],
+        )
+    else:
+        dataset = EpitopeDataset.from_predictions(
+            scored, result=result, config=epitope_config, policy_evaluations=policy_evaluations)
     from .host_reference import combine_host_references
     dataset.host_reference = combine_host_references(
         r.dataset.host_reference for r in updated if r.dataset is not None)
@@ -1500,41 +1588,42 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
             'rna_reconstruction': 'unavailable_imported_report',
             'rna_phase_refinement': 'unavailable_imported_report',
         }
-    collected_topiary_frames = [
-        raw_df
-        for r in loaded_reports
-        for raw_df in getattr(r, 'topiary_frames', ())
-        if raw_df is not None and not raw_df.empty
-    ]
-    if collected_topiary_frames:
-        from .epitope_logic import build_pre_ranking_topiary_result
-        run_mode = (
-            'direct_and_saved'
-            if (direct and len(loaded_reports) > 1)
-            else ('direct_rna' if direct and getattr(args, 'bam', None)
-                  else ('direct_dna_only' if direct else 'saved_input'))
-        )
-        state.topiary_result = build_pre_ranking_topiary_result(
-            collected_topiary_frames,
-            consumer_mode=run_mode,
-            sample_name=state.input_species_scope.get('sample_id') or None,
-            context_source=getattr(args, 'vaxrank_context_source', None) or ('saved_input' if not direct else None),
-            window_scope=getattr(args, 'vaxrank_window_scope', None) or ('saved_input' if not direct else None),
-        )
-    elif state.topiary_result is None:
-        from .epitope_logic import build_pre_ranking_topiary_result
-        fallback_frames = []
-        if dataset is not None and dataset.result is not None and not dataset.result.long_df.empty:
-            fallback_frames.append(dataset.result.long_df.copy())
-        state.topiary_result = build_pre_ranking_topiary_result(
-            fallback_frames,
-            consumer_mode='imported_report' if not direct else (
-                'direct_rna' if getattr(args, 'bam', None) else 'direct_dna_only'
-            ),
-            sample_name=state.input_species_scope.get('sample_id') or None,
-            context_source=getattr(args, 'vaxrank_context_source', None),
-            window_scope=getattr(args, 'vaxrank_window_scope', None),
-        )
+    if getattr(args, 'output_topiary_tsv', None):
+        collected_topiary_frames = [
+            raw_df
+            for r in loaded_reports
+            for raw_df in getattr(r, 'topiary_frames', ())
+            if raw_df is not None and not raw_df.empty
+        ]
+        if collected_topiary_frames:
+            from .epitope_logic import build_pre_ranking_topiary_result
+            run_mode = (
+                'direct_and_saved'
+                if (direct and len(loaded_reports) > 1)
+                else ('direct_rna' if direct and getattr(args, 'bam', None)
+                      else ('direct_dna_only' if direct else 'saved_input'))
+            )
+            state.topiary_result = build_pre_ranking_topiary_result(
+                collected_topiary_frames,
+                consumer_mode=run_mode,
+                sample_name=state.input_species_scope.get('sample_id') or None,
+                context_source=getattr(args, 'vaxrank_context_source', None) or ('saved_input' if not direct else None),
+                window_scope=getattr(args, 'vaxrank_window_scope', None) or ('saved_input' if not direct else None),
+            )
+        elif state.topiary_result is None:
+            from .epitope_logic import build_pre_ranking_topiary_result
+            fallback_frames = []
+            if dataset is not None and dataset.result is not None and not dataset.result.long_df.empty:
+                fallback_frames.append(dataset.result.long_df.copy())
+            state.topiary_result = build_pre_ranking_topiary_result(
+                fallback_frames,
+                consumer_mode='imported_report' if not direct else (
+                    'direct_rna' if getattr(args, 'bam', None) else 'direct_dna_only'
+                ),
+                sample_name=state.input_species_scope.get('sample_id') or None,
+                context_source=getattr(args, 'vaxrank_context_source', None),
+                window_scope=getattr(args, 'vaxrank_window_scope', None),
+            )
     from .construct_replay import initialize_construct_replay
     initialize_construct_replay(
         args, dataset, options.vaccine_config, options.manufacturability_config, state=state
@@ -1557,14 +1646,30 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
             "saved native dataset carrying direct_sources; the loaded report(s) "
             "do not contain direct variant records."
         )
-    run_policy = write_run_policy(
-        args, dataset.policy_evaluations, epitope_config, options.vaccine_config, state=state
-    )
+    if getattr(args, 'output_policy_dir', None):
+        run_policy = write_run_policy(
+            args, dataset.policy_evaluations, epitope_config, options.vaccine_config, state=state
+        )
+    else:
+        run_policy = write_run_policy(
+            args,
+            (),
+            epitope_config,
+            options.vaccine_config,
+            state=state,
+            evaluation_summaries=dataset.policy_evaluation_summaries(),
+        )
     if run_policy is not None:
         dataset.selection['run_configuration'] = run_policy
-    generalized_ids = (set(dataset.scoring_frame().loc[
-        dataset.result.long_df.source_observation_id.notna(), 'prediction_id'].dropna())
-                       if 'source_observation_id' in dataset.result.df else set())
+    generalized_ids = (
+        {
+            pid
+            for obs, pid in dataset.consumer_observation_ids().items()
+            if pd.notna(obs) and pd.notna(pid)
+        }
+        if 'source_observation_id' in dataset.result.df
+        else set()
+    )
     if selected is not None and not frame.empty:
         frame['Selected observation'] = [
             (identity, allele) in selected if identity in generalized_ids else None
