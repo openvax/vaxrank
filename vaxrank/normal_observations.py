@@ -29,6 +29,33 @@ from serializable import DataclassSerializable
 NORMAL_ASSAYS = frozenset({"DNA", "RNA"})
 NORMAL_CONFLICT_POLICIES = frozenset({"hold_for_review", "flag_for_review"})
 
+SOMATIC_EVIDENCE_RECORD_KINDS = frozenset({
+    "somatic_origin_declaration",
+    "somatic_variant",
+    "somatic_event",
+    "declared_somatic_event",
+    "somatic_mutation",
+    "somatic_fusion",
+    "somatic_sv",
+    "somatic_indel",
+})
+SOMATIC_ATTESTATION_EVIDENCE_KINDS = SOMATIC_EVIDENCE_RECORD_KINDS
+NON_SOMATIC_ATTESTATION_EVIDENCE_KINDS = frozenset({
+    "non_somatic",
+    "germline",
+    "germline_variant",
+    "wildtype_self",
+    "viral",
+    "viral_antigen",
+    "cta_expression",
+    "cta_tumor_expression",
+    "oncoref_cta_and_patient_tumor_expression",
+    "oncoref_current_cta_selection_and_patient_tumor_expression",
+    "species_cta_and_patient_tumor_expression",
+    "caller_curated_cta_self_expression",
+    "ligand_source_probe",
+})
+
 STATE_NOT_ASSESSED = "not_assessed"
 STATE_MISSING = "missing"
 STATE_ZERO_ALT_ADEQUATE = "zero_alt_adequate_coverage"
@@ -97,13 +124,63 @@ class MatchedNormalObservation(DataclassSerializable):
 
     @property
     def observation_state(self) -> str:
+        if self.alt_count is not None and self.alt_count > 0:
+            return STATE_OBSERVED_ALT
         if self.depth is None or self.alt_count is None:
             return STATE_MISSING
-        if self.alt_count > 0:
-            return STATE_OBSERVED_ALT
         if self.depth < self.min_adequate_depth:
             return STATE_LOW_COVERAGE
         return STATE_ZERO_ALT_ADEQUATE
+
+
+def classify_somatic_origin_assertion(attestation) -> tuple[bool, str]:
+    """Determine whether *attestation* asserts somatic origin from typed fields only.
+
+    Inspects structured ``attestation.evidence_records`` first (requiring
+    ``passed is True`` on a recognized somatic origin record) before mapping
+    explicit legacy ``attestation.evidence_kind`` codes. Never uses substring
+    matching or inspects free-text ``rationale_code``.
+
+    Returns
+    -------
+    tuple[bool, str]
+        ``(asserts_somatic, state)`` where *state* is one of
+        ``"somatic_declared"``, ``"somatic_legacy_code"``, ``"non_somatic"``,
+        ``"unverified"``, or ``"contradictory"``.
+    """
+    records = tuple(getattr(attestation, "evidence_records", ()) or ())
+    pos_somatic = False
+    neg_somatic = False
+    unknown_somatic = False
+    for rec in records:
+        rec_kind = str(getattr(rec, "evidence_kind", "") or "").strip().lower()
+        if rec_kind not in SOMATIC_EVIDENCE_RECORD_KINDS:
+            continue
+        passed = getattr(rec, "passed", None)
+        if passed is True:
+            pos_somatic = True
+        elif passed is False:
+            neg_somatic = True
+        else:
+            unknown_somatic = True
+
+    wrapper_kind = str(getattr(attestation, "evidence_kind", "") or "").strip().lower()
+    wrapper_somatic = wrapper_kind in SOMATIC_ATTESTATION_EVIDENCE_KINDS
+    wrapper_explicit_non_somatic = wrapper_kind in NON_SOMATIC_ATTESTATION_EVIDENCE_KINDS
+
+    if pos_somatic and (neg_somatic or wrapper_explicit_non_somatic):
+        return (True, "contradictory")
+    if neg_somatic and wrapper_somatic:
+        return (True, "contradictory")
+    if pos_somatic:
+        return (True, "somatic_declared")
+    if neg_somatic:
+        return (False, "non_somatic")
+    if unknown_somatic:
+        return (False, "unverified")
+    if wrapper_somatic:
+        return (True, "somatic_legacy_code")
+    return (False, "non_somatic")
 
 
 def validate_normal_observations(observations) -> tuple[MatchedNormalObservation, ...]:
@@ -153,6 +230,9 @@ def group_normal_observations_by_library(observations) -> list[dict]:
             dependent_pipeline_count=len(runs),
             summary_state=summary_state,
             low_coverage_present=any(r.coverage_adequacy == ADEQUACY_LOW for r in runs),
+            unknown_depth_alt_present=any(
+                r.alt_count is not None and r.alt_count > 0 and r.depth is None for r in runs
+            ),
             max_observed_alt=max((r.alt_count for r in runs if r.alt_count is not None), default=None),
             pipelines=[
                 dict(
@@ -191,19 +271,22 @@ def summarize_normal_assessment(attestation, observations) -> dict:
       ``observed_normal_rna_alt_support``).
     """
     libraries = group_normal_observations_by_library(observations)
-    asserts_somatic = (
-        "somatic" in (attestation.evidence_kind or "").lower()
-        or "somatic" in (attestation.rationale_code or "").lower()
-    )
+    asserts_somatic, origin_assertion_state = classify_somatic_origin_assertion(attestation)
+    assertion_review_reasons: list[str] = []
+    if origin_assertion_state == "contradictory":
+        assertion_review_reasons.append("contradictory_somatic_origin_assertion")
+    elif origin_assertion_state == "unverified":
+        assertion_review_reasons.append("unverified_somatic_origin_assertion")
     if not libraries:
         return dict(
             assessed=False,
             asserts_somatic=asserts_somatic,
+            origin_assertion_state=origin_assertion_state,
             normal_dna_state=STATE_NOT_ASSESSED,
             normal_rna_state=STATE_NOT_ASSESSED,
             conflict=False,
             conflict_reasons=[],
-            review_reasons=[],
+            review_reasons=assertion_review_reasons,
             libraries=[],
             note="",
         )
@@ -232,16 +315,20 @@ def summarize_normal_assessment(attestation, observations) -> dict:
         conflict_reasons.append("observed_normal_rna_alt_support")
 
     review_reasons = list(conflict_reasons)
+    review_reasons.extend(assertion_review_reasons)
     if asserts_somatic and dna_state == STATE_MISSING:
         review_reasons.append("matched_normal_dna_missing")
     elif asserts_somatic and dna_state == STATE_LOW_COVERAGE:
         review_reasons.append("matched_normal_dna_low_coverage")
     if any(lib["low_coverage_present"] and lib["summary_state"] == STATE_OBSERVED_ALT for lib in libraries):
         review_reasons.append("observed_normal_alt_at_low_coverage")
+    if asserts_somatic and any(lib.get("unknown_depth_alt_present") for lib in libraries):
+        review_reasons.append("observed_normal_alt_at_unknown_depth")
 
     return dict(
         assessed=True,
         asserts_somatic=asserts_somatic,
+        origin_assertion_state=origin_assertion_state,
         normal_dna_state=dna_state,
         normal_rna_state=rna_state,
         conflict=bool(conflict_reasons),
@@ -322,6 +409,8 @@ def _dedup_pipeline_runs(pipelines):
 
 
 def _format_run_compact(run):
+    if run["alt_count"] is not None and run["alt_count"] > 0 and run["depth"] is None:
+        return f"{run['pipeline']} {run['alt_count']}/? (unknown depth)"
     if run["depth"] is None or run["alt_count"] is None:
         return f"{run['pipeline']} unmeasured"
     suffix = " (low cov)" if run["coverage_adequacy"] == ADEQUACY_LOW else ""
