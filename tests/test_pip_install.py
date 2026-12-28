@@ -77,15 +77,14 @@ def test_invalid_retry_configuration_fails_before_install(pip_process, name, val
     assert result.returncode == 2 and not log.exists()
 
 
-@pytest.mark.parametrize("job", ["build", "supported-msgspec"])
-def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_process, job):
+@pytest.mark.parametrize("python_version", ["3.11", "3.12"])
+def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_process, python_version):
     env, log = pip_process
     workflow = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
-    steps = workflow["jobs"][job]["steps"]
-    name = "Install dependencies" if job == "build" else "Install supported msgspec and application dependencies"
-    command = next(step["run"] for step in steps if step.get("name") == name)
-    command = command.replace("${{ matrix.msgspec-version }}", "0.18.6")
-    env["FAIL_REQUIREMENT"] = "." if job == "build" else "."
+    steps = workflow["jobs"]["build"]["steps"]
+    command = next(step["run"] for step in steps if step.get("name") == "Install dependencies")
+    command = command.replace("${{ matrix.python-version }}", python_version)
+    env["FAIL_REQUIREMENT"] = "."
     # Tooling-only installs also call this interpreter, but must remain ordinary installs.
     (tmp_path / "python").symlink_to(env["PYTHON"])
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", command],
@@ -99,14 +98,18 @@ def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_
         "--extra-index-url", "https://pypi.org/simple",
         "torch>=2.0.0",
     ]
-    expected = ([["-m", "pip", "install", "--upgrade", "pip"],
-                 ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov",
-                  "pytest-xdist", "ruff", "ty>=1.1,<2", "pandas-stubs>=3,<4"],
-                 cpu_torch,
-                 ["-m", "pip", "install", ".", "topiary>=6.9.0,<7"],
-                 ["-m", "pip", "install", "--no-cache-dir", ".", "topiary>=6.9.0,<7"]]
-                if job == "build" else [cpu_torch,
-                                        ["-m", "pip", "install", ".", "pytest", "msgspec==0.18.6"],
-                                        ["-m", "pip", "install", "--no-cache-dir", ".", "pytest", "msgspec==0.18.6"]])
+    pkg_reqs = (
+        [".", "topiary>=6.9.0,<7", "hitlist==2.151.0", "msgspec==0.18.6"]
+        if python_version == "3.11"
+        else [".", "topiary>=6.9.0,<7"]
+    )
+    expected = [
+        ["-m", "pip", "install", "--upgrade", "pip"],
+        ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov",
+         "pytest-xdist", "ruff", "ty>=1.1,<2", "pandas-stubs>=3,<4"],
+        cpu_torch,
+        ["-m", "pip", "install", *pkg_reqs],
+        ["-m", "pip", "install", "--no-cache-dir", *pkg_reqs],
+    ]
     assert installs == expected
     assert ["-m", "pip", "check"] in calls

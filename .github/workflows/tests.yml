@@ -13,31 +13,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  hitlist-compatibility:
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        hitlist: ["==2.151.0", ">=2.151.0,<3"]
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Install report rendering dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y wkhtmltopdf xvfb libpango-1.0-0 libpangocairo-1.0-0
-      - name: Install supported Hitlist and the consumer
-        run: |
-          python -m pip install pytest
-          # CPU-only Ubuntu runner: install official CPU PyTorch wheel first so
-          # pip does not download multi-GB unused CUDA runtime packages (#732).
-          bash scripts/pip_install.sh --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.0.0'
-          bash scripts/pip_install.sh '.' 'hitlist${{ matrix.hitlist }}'
-          python -m pip check
-      - name: Verify archived bundles, capture and offline replay
-        run: python -m pytest tests -k hitlist -q
-
   build:
     runs-on: ubuntu-22.04
     env:
@@ -92,13 +67,23 @@ jobs:
           # pip does not download multi-GB unused CUDA runtime packages (#732).
           # Keep GPU-equipped workflows explicit if any are added.
           bash scripts/pip_install.sh --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.0.0'
-          # Exercise the portable Hitlist evidence consumer on every supported
-          # Python, alongside the common CTA policy. Resolve together:
-          # an earlier base-only install can leave an orphaned PirlyGenes pin.
-          bash scripts/pip_install.sh '.' 'topiary>=6.9.0,<7'
+          # Exercise minimum supported Hitlist and msgspec floors on Python 3.11
+          # and latest compatible versions on 3.12-3.14 so every PR validates the
+          # full compatibility envelope in 4 jobs instead of separate sidecar jobs.
+          if [ "${{ matrix.python-version }}" = "3.11" ]; then
+            bash scripts/pip_install.sh '.' 'topiary>=6.9.0,<7' 'hitlist==2.151.0' 'msgspec==0.18.6'
+          else
+            bash scripts/pip_install.sh '.' 'topiary>=6.9.0,<7'
+          fi
           python -m pip check
           python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
           python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"
+      - name: Build documentation
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install mkdocs mkdocs-material
+          python scripts/prepare_docs.py
+          mkdocs build --strict
       - name: Check package and CLI startup
         run: |
           python -c "import vaxrank; print(vaxrank.__version__)"
@@ -161,8 +146,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .ci-cache/vaxrank
-          key: vaxrank-refproteome-v3-human75-human93-full-mouse93-full-mouse102-${{ hashFiles('vaxrank/reference_proteome.py', 'vaxrank/config/defaults.py') }}
+          key: vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-${{ hashFiles('vaxrank/reference_proteome.py', 'vaxrank/compact_kmer_index.py') }}
           restore-keys: |
+            vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-
             vaxrank-refproteome-v3-human75-human93-full-mouse93-full-mouse102-
       - name: Test with pytest
         run: |
@@ -176,15 +162,15 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Run pytest serially on CI runners (ubuntu-latest has ~16 GB RAM, so
-          # xdist workers holding PyEnsembl + OncoRef + MHCflurry caches can
-          # trigger runner OOM cancellations). Collect coverage only on Python
-          # 3.14 (PEP 669 sys.monitoring).
-          export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+          # Run 3 xdist workers via ./test.sh on GitHub's 4-vCPU / 16 GB runner
+          # with --dist loadscope to keep per-module genome caches warm and
+          # BoundedCache capping per-worker RSS well under 4.5 GB. Collect
+          # coverage only on Python 3.14 (PEP 669 sys.monitoring).
+          export PER_WORKER_GB=4.5
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon pytest --cov=vaxrank/ --cov-report=term-missing tests
+            COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --cov=vaxrank/ --cov-report=term-missing
           else
-            pytest tests
+            ./test.sh -n 3 --dist loadscope
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'
@@ -214,24 +200,3 @@ jobs:
         with:
           path: .ci-cache/vaxrank
           key: ${{ steps.refproteome-cache.outputs.cache-primary-key }}
-
-  supported-msgspec:
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        msgspec-version: ["0.18.6", "0.20.0"]
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Install rendering libraries
-        run: sudo apt-get update && sudo apt-get install -y libpango-1.0-0 libpangocairo-1.0-0
-      - name: Install supported msgspec and application dependencies
-        run: |
-          # CPU-only Ubuntu runner: install official CPU PyTorch wheel first (#732).
-          bash scripts/pip_install.sh --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.0.0'
-          bash scripts/pip_install.sh . pytest "msgspec==${{ matrix.msgspec-version }}"
-          python -m pip check
-      - name: Exercise actual CLI input-error handling
-        run: pytest -q tests/test_cli_errors.py

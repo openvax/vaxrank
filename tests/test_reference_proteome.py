@@ -1351,3 +1351,21 @@ def test_ensembl93_alt_haplotype_cta_aliases_do_not_leak_into_non_cta_reference(
         gene_ids = set(grch38.gene_ids_of_gene_name(symbol))
         assert len(gene_ids) >= 2
         assert gene_ids <= legacy_ids
+
+
+def test_bounded_cache_evicts_least_recently_used():
+    from vaxrank.reference_proteome import BoundedCache
+
+    with pytest.raises(ValueError, match="maxsize"):
+        BoundedCache(maxsize=0)
+
+    cache: BoundedCache[str, int] = BoundedCache(maxsize=2)
+    cache["a"] = 1
+    cache["b"] = 2
+    assert cache.get("a") == 1  # Refresh "a" so "b" is LRU.
+    cache["c"] = 3
+    assert list(cache.keys()) == ["a", "c"]
+    assert cache.get("b") is None
+    assert cache["a"] == 1
+    cache["d"] = 4
+    assert list(cache.keys()) == ["a", "d"]

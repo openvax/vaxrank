@@ -18,11 +18,147 @@ def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_CONTAINER_TYPES = (dict, list, tuple)
+_CANONICAL_DUMPS = json.dumps
+_MIN_SHARED_CONTAINER_LEN = 32
+
+
+def _find_shared_containers(root):
+    """Identify large shared containers and their ancestors in one linear pass.
+
+    Only containers with at least ``_MIN_SHARED_CONTAINER_LEN`` elements (such
+    as multi-thousand-row window-selection ``alternatives`` lists) are marked
+    shared so small dicts/lists continue to serialize in a single C
+    ``json.dumps`` call rather than descending per-element in Python.
+    """
+    seen: set[int] = set()
+    shared: set[int] = set()
+    order: list = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        node_type = type(node)
+        if node_type not in _CONTAINER_TYPES:
+            continue
+        node_id = id(node)
+        if node_id in seen:
+            if len(node) >= _MIN_SHARED_CONTAINER_LEN:
+                shared.add(node_id)
+            continue
+        seen.add(node_id)
+        if not node:
+            continue
+        order.append(node)
+        children = node.values() if node_type is dict else node
+        for child in children:
+            if type(child) in _CONTAINER_TYPES:
+                stack.append(child)
+    if not shared:
+        return shared, set()
+    has_shared: set[int] = set()
+    for node in reversed(order):
+        children = node.values() if type(node) is dict else node
+        for child in children:
+            if type(child) in _CONTAINER_TYPES:
+                cid = id(child)
+                if cid in shared or cid in has_shared:
+                    has_shared.add(id(node))
+                    break
+    return shared, has_shared
+
+
+def _dumps_canonical_bytes(value) -> bytes:
+    return _CANONICAL_DUMPS(
+        value, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
 def canonical_json_sha256(value) -> str:
     """Return the SHA-256 digest of compact, sorted, strict JSON."""
-    return text_sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    )
+    if type(value) not in _CONTAINER_TYPES or not value:
+        return hashlib.sha256(_dumps_canonical_bytes(value)).hexdigest()
+    shared, has_shared = _find_shared_containers(value)
+    if not shared:
+        return hashlib.sha256(_dumps_canonical_bytes(value)).hexdigest()
+
+    digest = hashlib.sha256()
+    encoded: dict[int, bytes] = {}
+    key_bytes: dict[str, bytes] = {}
+    on_stack: set[int] = set()
+
+    def stream(node, emit):
+        node_type = type(node)
+        if node_type not in _CONTAINER_TYPES:
+            emit(_dumps_canonical_bytes(node))
+            return
+        node_id = id(node)
+        cached = encoded.get(node_id)
+        if cached is not None:
+            emit(cached)
+            return
+        if node_id not in has_shared:
+            data = _dumps_canonical_bytes(node)
+            if node_id in shared:
+                encoded[node_id] = data
+            emit(data)
+            return
+        if node_id in on_stack:
+            raise _CycleDetected()
+        on_stack.add(node_id)
+        try:
+            if node_id in shared:
+                buf = bytearray()
+                target = buf.extend
+            else:
+                buf = None
+                target = emit
+            if node_type is dict:
+                if not all(type(k) is str for k in node):
+                    data = _dumps_canonical_bytes(node)
+                    if buf is not None:
+                        encoded[node_id] = data
+                    emit(data)
+                    return
+                target(b"{")
+                first = True
+                for key in sorted(node):
+                    if first:
+                        first = False
+                    else:
+                        target(b",")
+                    kb = key_bytes.get(key)
+                    if kb is None:
+                        kb = (_CANONICAL_DUMPS(key) + ":").encode("utf-8")
+                        key_bytes[key] = kb
+                    target(kb)
+                    stream(node[key], target)
+                target(b"}")
+            else:
+                target(b"[")
+                first = True
+                for item in node:
+                    if first:
+                        first = False
+                    else:
+                        target(b",")
+                    stream(item, target)
+                target(b"]")
+            if buf is not None:
+                data = bytes(buf)
+                encoded[node_id] = data
+                emit(data)
+        finally:
+            on_stack.remove(node_id)
+
+    try:
+        stream(value, digest.update)
+    except _CycleDetected:
+        return hashlib.sha256(_dumps_canonical_bytes(value)).hexdigest()
+    return digest.hexdigest()
+
+
+class _CycleDetected(Exception):
+    pass
 
 
 def file_sha256(path, chunk_size=1024 * 1024):

@@ -272,7 +272,8 @@ def test_malformed_antigen_files_fail(inputs, tmp_path, change, match):
     change(document)
     path = tmp_path / 'bad.json'
     path.write_text(json.dumps(document))
-    with pytest.raises(ValueError, match=match):
+    import msgspec
+    with pytest.raises((ValueError, msgspec.ValidationError), match=match):
         AntigenDataset.load(path)
 
 

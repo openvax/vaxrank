@@ -486,17 +486,34 @@ def index_epitopes_by_offset(epitopes):
     return by_offset
 
 
-def slice_indexed_epitopes(indexed_epitopes, start_offset, end_offset):
-    """Slice pre-indexed epitopes within ``[start_offset, end_offset)`` in input order."""
+def slice_indexed_epitopes(
+    indexed_epitopes, start_offset, end_offset, *, isolate_mutable: bool = True
+):
+    """Slice pre-indexed epitopes within ``[start_offset, end_offset)`` in input order.
+
+    When ``isolate_mutable=False`` (used during transient window enumeration
+    before discarding unselected candidates), avoids deep-copying immutable
+    prediction/evidence mappings; callers must isolate retained windows before
+    returning them.
+    """
     matched: list[tuple[int, CandidateEpitope]] = []
     for pos in range(start_offset, end_offset):
         bucket = indexed_epitopes.get(pos)
         if not bucket:
             continue
         for idx, epitope in bucket:
-            sliced = epitope.sliced(start_offset, end_offset)
-            if sliced is not None:
+            if not isolate_mutable and type(epitope) is CandidateEpitope:
+                if not epitope._slice_fits(start_offset, end_offset):
+                    continue
+                sliced = object.__new__(CandidateEpitope)
+                sliced.__dict__.update(epitope.__dict__)
+                sliced.__dict__["source_sequence"] = epitope.source_sequence[start_offset:end_offset]
+                sliced.__dict__["offset"] = epitope.offset - start_offset
                 matched.append((idx, sliced))
+            else:
+                sliced = epitope.sliced(start_offset, end_offset)
+                if sliced is not None:
+                    matched.append((idx, sliced))
     if len(matched) > 1:
         matched.sort(key=lambda pair: pair[0])
     return [epitope for _, epitope in matched]

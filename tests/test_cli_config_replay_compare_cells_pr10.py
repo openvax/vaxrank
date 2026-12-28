@@ -181,9 +181,11 @@ def test_load_vaxrank_config_accepts_empty_yaml_sections_1292(tmp_path):
     assert loaded_with_override["vaccine_peptides"]["min_length"] == 20
     assert loaded_with_override["epitopes"]["selection_policy"]["min_score"] == pytest.approx(0.5)
 
+    import msgspec
+
     bad_section = tmp_path / "bad_section.yaml"
     bad_section.write_text("vaccine_peptides: 123\n", encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises((ValueError, msgspec.ValidationError)):
         load_vaxrank_config(config_path=str(bad_section))
 
 

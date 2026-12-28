@@ -148,6 +148,10 @@ def sort_versions(versions) -> list:
     return sorted(fallback) + [v for _, v in sorted(parsed)]
 
 
+_IS_STATED = None
+_STATED_STR_CACHE: dict[str, str] = {}
+
+
 def stated_or_blank(value):
     """Collapse every spelling of "the source stated nothing" onto ``""``.
 
@@ -169,9 +173,22 @@ def stated_or_blank(value):
     *allele-free* — a legitimate, load-bearing value: peptide-level
     predictions have no allele, and ``""`` is the group they live in.
     """
-    from topiary import is_stated
-
-    return value if is_stated(value) else ""
+    global _IS_STATED
+    if type(value) is str:
+        cached = _STATED_STR_CACHE.get(value)
+        if cached is not None:
+            return cached
+        if _IS_STATED is None:
+            from topiary import is_stated
+            _IS_STATED = is_stated
+        result = value if _IS_STATED(value) else ""
+        if len(_STATED_STR_CACHE) < 4096:
+            _STATED_STR_CACHE[value] = result
+        return result
+    if _IS_STATED is None:
+        from topiary import is_stated
+        _IS_STATED = is_stated
+    return value if _IS_STATED(value) else ""
 
 
 def canonical_prediction(prediction):
@@ -755,6 +772,8 @@ class CandidateEpitope(Peptide):
     @property
     def ms_increment(self) -> float:
         """One MS increment, restricted to the currently retained alleles."""
+        if not self.ms_scoring:
+            return 0.0
         return max((row['adjusted'] - row['baseline']
                     for allele, row in self.ms_scoring.items()
                     if allele in self.per_allele_scores), default=0.)

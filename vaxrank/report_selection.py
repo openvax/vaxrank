@@ -233,21 +233,25 @@ def junction_view(product):
 def attach_selection_decisions(data, selection, ranked, products):
     """Link compact decision summaries to existing report sources and products."""
     from .assembly_antigens import source_matches_candidate
+    from .file_digest import canonical_json_sha256
     from .input_coverage import report_source_key
-    from .native_serialization import from_native_json, to_native_json
+    from .native_serialization import WindowAuditArchive, from_native_repr, to_native_repr
     source_ids = {row['source_key']: row['source_id'] for row in data['ranked_candidates']}
     candidates = [(source_ids[report_source_key(source)], peptide)
                   for source, peptides in ranked if peptides for peptide in peptides]
     assembly_records = selection.get('construct_assembly', {})
-    graphs = {modality: json.loads(record['source_graph']) for modality, record in assembly_records.items()
-              if 'source_graph' in record}
+    graphs = {
+        modality: WindowAuditArchive.restore(json.loads(record['source_graph']))
+        for modality, record in assembly_records.items()
+        if 'source_graph' in record
+    }
     recorded_windows = {}
     for graph in graphs.values():
         for source in graph['inputs']:
             for candidate in source['candidates']:
-                key = (json.dumps(candidate['antigen'], sort_keys=True), candidate['amino_acids'])
+                key = (canonical_json_sha256(candidate['antigen']), candidate['amino_acids'])
                 audit = candidate.get('window_selection', {})
-                serialized = json.dumps(audit, sort_keys=True)
+                serialized = canonical_json_sha256(audit)
                 recorded_windows.setdefault(key, {})[serialized] = audit
     groups, by_value = [], {}
 
@@ -271,10 +275,10 @@ def attach_selection_decisions(data, selection, ranked, products):
         for source, peptide in candidates:
             if source != row['source_id']:
                 continue
-            key = (json.dumps(json.loads(to_native_json(peptide.antigen)), sort_keys=True), peptide.amino_acids)
+            key = (canonical_json_sha256(to_native_repr(peptide.antigen)), peptide.amino_acids)
             # A current reranking can produce new audit details. Historical
             # product reports use only decisions stored with those products.
-            audits = ([from_native_json(json.dumps(audit), dict)
+            audits = ([from_native_repr(audit, dict)
                        for audit in recorded_windows.get(key, {}).values()] if graphs else
                       [peptide.window_selection_audit])
             identifiers.extend(identifier for audit in audits

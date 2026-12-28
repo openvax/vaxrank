@@ -1,24 +1,13 @@
-# Build and deploy documentation from README.md
+# Build and deploy documentation from README.md on main pushes.
+# Pull requests validate `mkdocs build --strict` inside Tests/build (3.12).
 name: Docs
 
 on:
   push:
     branches: [main, master]
-  pull_request:
-    branches: [main, master]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 jobs:
   build:
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.state == 'open' &&
-       (github.event.action != 'edited' || github.event.changes.base != null))
-    # Only eligible builds compete. A title or body edit skips this job
-    # and must leave the current PR build running.
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -26,7 +15,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install mkdocs
         run: pip install mkdocs mkdocs-material
