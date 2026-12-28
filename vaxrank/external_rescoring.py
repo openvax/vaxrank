@@ -1150,10 +1150,11 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         # Historical metric columns must never look like fresh model values.
         # Keep the common biological evidence vocabulary directly accessible,
         # and retain every original annotation in an explicit input namespace.
-        from topiary import EVIDENCE_COLUMNS
-        biological = set(EVIDENCE_COLUMNS) | {
+        from topiary import ABUNDANCE_VOCABULARY_COLUMNS, EVIDENCE_COLUMNS
+        biological = set(EVIDENCE_COLUMNS) | set(ABUNDANCE_VOCABULARY_COLUMNS) | {
             'prediction_id', 'variant', 'gene', 'gene_id', 'transcript',
             'transcript_id', 'antigen_source', 'input_source', 'input_format', 'input_path',
+            'unavailable_reasons', 'translation_score_units',
         }
         biological.update(provenance_columns(reports[0].input_provenance))
         records = [replace(record, row={

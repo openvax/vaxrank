@@ -828,7 +828,16 @@ def score_prediction_frame(
     )
 
     if annotate is not None:
-        annotate(predictions_df)
+        annotate_frame_hook = getattr(annotate, "annotate_frame", None)
+        if callable(annotate_frame_hook):
+            annotate_frame_hook(
+                predictions_df,
+                antigen=antigen,
+                protein_fragment=protein_fragment,
+                genome=genome,
+            )
+        else:
+            annotate(predictions_df)
 
     from .epitope_dsl import (
         effective_kind_support,

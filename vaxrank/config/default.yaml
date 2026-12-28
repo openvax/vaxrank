@@ -115,6 +115,11 @@ epitopes:
   #   "affinity.logistic_normalized(350, 150)"
   #   "affinity[mhcflurry].logistic_normalized(350, 150) * 0.5
   #     + affinity[netmhcpan].logistic_normalized(350, 150) * 0.5"
+  #   "where(mhc_gene.eq('C'), 0.35, 1.0) * presentation[mhcflurry].score.odds(0.9999)
+  #     * (1 + column(protein_synthesis)).log2()"
+  #   "where(mhc_gene.eq('C'), 0.35, 1.0)
+  #     * inv_rank_geomean(presentation[mhcflurry].rank, presentation[mhcprime].rank)
+  #     * (1 + column(alt_protein_synthesis)).log2()"
   #
   # NOTE on multi-model blends: averaging *transformed* scores is
   # NOT the same thing as transforming an *averaged* affinity, because
@@ -210,8 +215,13 @@ vaccine_peptides:
   # expression_score, n_rna_alt, n_rna_ref, n_rna_overlapping,
   # n_rna_supporting_protein_sequence, n_alt_reads, n_ref_reads,
   # n_overlapping_reads, n_alt_reads_supporting_protein_sequence,
-  # n_dna_alt, n_dna_ref, n_dna_overlapping, n_mutant_amino_acids.
-  # Functions: sqrt, log, log1p, exp, min, max, abs, pow.
+  # n_dna_alt, n_dna_ref, n_dna_overlapping, n_mutant_amino_acids,
+  # plus canonical abundance bindings when attached (peptide_tpm,
+  # alt_tpm, translation_rate, predicted_te, te_residual,
+  # relative_translation_weight, protein_synthesis,
+  # alt_protein_synthesis, relative_protein_synthesis,
+  # protein_abundance).
+  # Functions: sqrt, log, log2, log1p, exp, min, max, abs, pow.
   # The default below IS the canonical formula — there is no
   # separate mode enum. Sample alternatives:
   #   "target_epitope_score"                        (epitope-only)

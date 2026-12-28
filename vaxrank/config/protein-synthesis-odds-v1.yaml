@@ -1,0 +1,44 @@
+# Uncompressed presentation-odds x nascent protein synthesis overlay; compose after builtin:openvax-v1.
+# Uses mhcgnomes-backed HLA-C down-weighting (0.35x), uncompressed presentation odds
+# p / (1 - min(p, 0.9999)), and log2(1 + protein_synthesis). Scores remain non-negative so
+# vaccine_peptides.combined_score_expr sums directly to the mutation level without double-counting RNA.
+name: protein-synthesis-odds-v1
+policy_metadata:
+  description: Uncompressed MHCflurry presentation odds x HLA-C 0.35x x log2(1 + protein_synthesis) with direct mutation summation
+  required_evidence:
+  - presentation[mhcflurry].score (eluted-ligand presentation probability in [0, 1])
+  - protein_synthesis (turnover-free nascent synthesis from coding transcripts; override to alt_protein_synthesis or relative_protein_synthesis as needed)
+  notes:
+  - Avoids raw sigmoid pres * sqrt(abundance) saturation near p = 1.0.
+  - protein_synthesis is turnover-free nascent production and remains distinct from steady-state MS protein_abundance.
+epitopes:
+  selection_policy:
+    schema_version: 2
+    name: protein-synthesis-odds-v1
+    score_by: criterion("locus_weight") * criterion("presentation_odds") * criterion("synthesis")
+    filter_by: null
+    ascending: false
+    duplicates: error
+    strata:
+    - candidate_mhc_class
+    default_methods: null
+    default_versions: null
+    score_fill: null
+    min_score: 1.0e-05
+    criteria:
+    - name: locus_weight
+      expression: where(mhc_gene.eq("C"), 0.35, 1.0)
+      role: score
+      applies_to: null
+    - name: presentation_odds
+      expression: (presentation["mhcflurry"].score).odds(0.9999)
+      role: score
+      applies_to: null
+    - name: synthesis
+      expression: (1 + column(protein_synthesis)).log2()
+      role: score
+      applies_to: null
+    ranking_by: []
+    unknown: exclude
+vaccine_peptides:
+  combined_score_expr: target_epitope_score

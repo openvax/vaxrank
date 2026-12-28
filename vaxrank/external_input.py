@@ -1064,6 +1064,19 @@ def _lens_source_metadata(row, antigen_source, *, sequence_source=""):
         "stdev_mtec_tpm",
         "tpm",
         "transcript_id",
+        "transcript_tpm",
+        "peptide_tpm",
+        "alt_tpm",
+        "translation_rate",
+        "predicted_te",
+        "te_residual",
+        "relative_translation_weight",
+        "protein_synthesis",
+        "alt_protein_synthesis",
+        "relative_protein_synthesis",
+        "protein_abundance",
+        "unavailable_reasons",
+        "translation_score_units",
     }
     if antigen_source == "FUSION":
         names.update({"fusion_annotation", "fusion_id", "fusion_type"})
