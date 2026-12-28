@@ -13,17 +13,23 @@ if [[ "$(uname)" == "Darwin" && -d /opt/homebrew/lib \
 fi
 
 usage() {
-  echo "Usage: ./deploy.sh [--dry-run] [version]" >&2
+  echo "Usage: ./deploy.sh [--dry-run] [--ci-verified] [version]" >&2
   echo "The optional version must match vaxrank/version.py; bump versions in a PR." >&2
+  echo "Pass --ci-verified after a CI-green PR merges to verify GitHub CI on the exact HEAD tree instead of re-running ./test.sh locally." >&2
 }
 
 DRY_RUN=0
+CI_VERIFIED=0
 VERSION_INPUT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --ci-verified)
+      CI_VERIFIED=1
       shift
       ;;
     -h|--help)
@@ -91,7 +97,25 @@ fi
 "$PYTHON" scripts/check_editable_metadata.py --repo-root "$(pwd)"
 
 ./lint.sh
-./test.sh
+if [[ "${CI_VERIFIED}" -eq 1 ]]; then
+  "$PYTHON" scripts/verify_ci_green.py --repo-root "$(pwd)"
+else
+  export OPENVAX_TEST_LOCK_TIMEOUT="${OPENVAX_TEST_LOCK_TIMEOUT:-600}"
+  # When running local deploy tests without --ci-verified, allow up to 2 xdist
+  # workers ONLY if live free RAM leaves an 8 GB OS reserve + 6 GB per worker
+  # (at least 20 GB free); otherwise test.sh automatically stays serial.
+  export PER_WORKER_GB="${PER_WORKER_GB:-6.0}"
+  export RAM_RESERVE_GB="${RAM_RESERVE_GB:-8}"
+  export TEST_SH_MAX="${TEST_SH_MAX:-2}"
+  export TEST_SH_AUTO_WORKERS="${TEST_SH_AUTO_WORKERS:-1}"
+  if [[ -n "${VAXRANK_DEPLOY_TEST_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    DEPLOY_TEST_ARGS=(${VAXRANK_DEPLOY_TEST_ARGS})
+    ./test.sh "${DEPLOY_TEST_ARGS[@]}"
+  else
+    ./test.sh
+  fi
+fi
 
 HEAD_COMMIT="$(git rev-parse HEAD)"
 if ! UPSTREAM_COMMIT="$(git rev-parse '@{upstream}')"; then

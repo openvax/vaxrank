@@ -15,8 +15,11 @@
 #   RAM_RESERVE_GB           RAM reserved for OS/apps in GB (default: 4 locally, 0 in CI)
 #   TEST_SH_MIN              floor on workers (default: 1)
 #   TEST_SH_MAX              hard ceiling on workers (default: unset)
+#   TEST_SH_AUTO_WORKERS     set to 1 to automatically pass -n WORKERS --dist loadscope when WORKERS > 1 and caller omitted -n
 #   TEST_SH_ALLOW_CONCURRENT set to 1 to skip the machine-wide local test lock
 #   OPENVAX_TEST_LOCK_FILE   override lock file path
+#   OPENVAX_TEST_LOCK_TIMEOUT optional seconds to wait for local lock before exiting 75
+#   VAXRANK_KEEP_FAILED_TEMPROOTS number of prior failed vaxrank-pytest.* dirs to keep (default: 1)
 
 set -eo pipefail
 
@@ -47,8 +50,11 @@ else
 fi
 TEST_SH_MIN="${TEST_SH_MIN:-1}"
 TEST_SH_MAX="${TEST_SH_MAX:-0}"
+TEST_SH_AUTO_WORKERS="${TEST_SH_AUTO_WORKERS:-0}"
 TEST_SH_ALLOW_CONCURRENT="${TEST_SH_ALLOW_CONCURRENT:-0}"
 OPENVAX_TEST_LOCK_FILE="${OPENVAX_TEST_LOCK_FILE:-/tmp/openvax-pytest-${UID:-$(id -u)}.lock}"
+OPENVAX_TEST_LOCK_TIMEOUT="${OPENVAX_TEST_LOCK_TIMEOUT:-}"
+VAXRANK_KEEP_FAILED_TEMPROOTS="${VAXRANK_KEEP_FAILED_TEMPROOTS:-1}"
 
 log() { printf '[test.sh] %s\n' "$*" >&2; }
 
@@ -216,38 +222,134 @@ acquire_local_lock() {
     return 0
   fi
   exec 9>>"$OPENVAX_TEST_LOCK_FILE"
+  local lock_status=0
   "$lock_py" -c '
-import fcntl, os, sys, time
-lock_path, repo, owner = sys.argv[1], sys.argv[2], sys.argv[3]
+import errno, fcntl, os, sys, time
+lock_path, repo, owner, timeout_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 fd = 9
-try:
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
+timeout = None
+if timeout_raw:
     try:
-        with open(lock_path, "r", errors="replace") as f:
-            holder = f.read().strip() or "unknown"
-    except OSError:
-        holder = "unknown"
-    sys.stderr.write(f"[test.sh] waiting for active local test run ({holder})...\n")
-    sys.stderr.flush()
-    fcntl.flock(fd, fcntl.LOCK_EX)
+        timeout = float(timeout_raw)
+    except ValueError:
+        sys.stderr.write(f"[test.sh] invalid OPENVAX_TEST_LOCK_TIMEOUT={timeout_raw!r}\n")
+        sys.exit(64)
+    if timeout < 0:
+        sys.stderr.write(f"[test.sh] invalid OPENVAX_TEST_LOCK_TIMEOUT={timeout_raw!r}\n")
+        sys.exit(64)
+start = time.monotonic()
+last_log = None
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        elapsed = time.monotonic() - start
+        try:
+            with open(lock_path, "r", errors="replace") as f:
+                holder = f.read().strip() or "unknown"
+        except OSError:
+            holder = "unknown"
+        if timeout is not None and elapsed >= timeout:
+            sys.stderr.write(
+                f"[test.sh] timed out after {int(elapsed)}s waiting for local test lock "
+                f"({holder}). Re-run with TEST_SH_ALLOW_CONCURRENT=1 or use "
+                f"./deploy.sh --ci-verified when GitHub CI is already green.\n"
+            )
+            sys.stderr.flush()
+            sys.exit(75)
+        if last_log is None or (elapsed - last_log) >= 60.0:
+            if last_log is None:
+                sys.stderr.write(f"[test.sh] waiting for active local test run ({holder})...\n")
+            else:
+                sys.stderr.write(
+                    f"[test.sh] still waiting ({int(elapsed)}s) for active local test run ({holder})...\n"
+                )
+            sys.stderr.flush()
+            last_log = elapsed
+        sleep_for = 1.0
+        if timeout is not None:
+            sleep_for = min(sleep_for, max(0.05, timeout - elapsed))
+        time.sleep(sleep_for)
+    except OSError as exc:
+        if exc.errno in (errno.ENOLCK, errno.EOPNOTSUPP):
+            sys.exit(0)
+        raise
 os.ftruncate(fd, 0)
 os.lseek(fd, 0, os.SEEK_SET)
 now = time.strftime("%H:%M:%S")
 os.write(fd, f"pid={owner} repo={repo} started={now}\n".encode())
-' "$OPENVAX_TEST_LOCK_FILE" "vaxrank" "$$" 2>&1 || true
+' "$OPENVAX_TEST_LOCK_FILE" "vaxrank" "$$" "$OPENVAX_TEST_LOCK_TIMEOUT" || lock_status=$?
+  if (( lock_status != 0 )); then
+    exit "$lock_status"
+  fi
   export OPENVAX_TEST_LOCK_OWNER="$$"
 }
 
 acquire_local_lock
 
 EXTRA_FLAGS=()
+if [[ -z "$CALLER_N" && "$TEST_SH_AUTO_WORKERS" == "1" && "$WORKERS" -gt 1 ]]; then
+  CALLER_N="$WORKERS"
+  EXTRA_FLAGS+=(-n "$WORKERS")
+  case " $* ${PYTEST_ADDOPTS:-} " in
+    *" --dist"*|*" --dist="*) ;;
+    *) EXTRA_FLAGS+=(--dist loadscope) ;;
+  esac
+fi
 if [[ -n "$CALLER_N" && "$CALLER_N" != "0" ]]; then
   case " $* ${PYTEST_ADDOPTS:-} " in
     *" --max-worker-restart"*) ;;
     *) EXTRA_FLAGS+=(--max-worker-restart=0) ;;
   esac
 fi
+
+# Prune stale vaxrank-pytest.* directories left by prior failed/interrupted runs
+# when this process owns the local lock, preventing multi-GB temp accumulation.
+prune_stale_temproots() {
+  local base_dir="$1"
+  local keep_count="$2"
+  local current_root="$3"
+  if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" || "$TEST_SH_ALLOW_CONCURRENT" == "1" ]]; then
+    return 0
+  fi
+  if ! [[ "$keep_count" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
+  local prune_py=""
+  if command -v python3 >/dev/null 2>&1; then
+    prune_py="python3"
+  else
+    return 0
+  fi
+  "$prune_py" -c '
+import os, shutil, sys
+from pathlib import Path
+
+base = Path(sys.argv[1])
+keep = int(sys.argv[2])
+current = Path(sys.argv[3]).resolve()
+candidates = []
+try:
+    entries = list(base.iterdir())
+except OSError:
+    sys.exit(0)
+for entry in entries:
+    if not entry.name.startswith("vaxrank-pytest."):
+        continue
+    try:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if entry.resolve() == current:
+            continue
+        candidates.append((entry.stat().st_mtime, entry))
+    except OSError:
+        continue
+candidates.sort(key=lambda pair: pair[0], reverse=True)
+for _, stale in candidates[keep:]:
+    shutil.rmtree(stale, ignore_errors=True)
+' "$base_dir" "$keep_count" "$current_root" 2>/dev/null || true
+}
 
 # Isolate this run from pytest cleanup in sibling repositories. A caller's
 # explicit root is preserved, including when nested tests invoke this script.
@@ -256,11 +358,18 @@ if [[ -z "${PYTEST_DEBUG_TEMPROOT:-}" ]]; then
   PYTEST_DEBUG_TEMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/vaxrank-pytest.XXXXXX")"
   export PYTEST_DEBUG_TEMPROOT
   own_temproot=1
+  prune_stale_temproots "${TMPDIR:-/tmp}" "$VAXRANK_KEEP_FAILED_TEMPROOTS" "$PYTEST_DEBUG_TEMPROOT"
+  cleanup_interrupted_temproot() {
+    rm -rf -- "${PYTEST_DEBUG_TEMPROOT}"
+  }
+  trap 'cleanup_interrupted_temproot; exit 130' INT
+  trap 'cleanup_interrupted_temproot; exit 143' TERM
 fi
 
 status=0
 "${PYTHON}" -m pytest tests "${EXTRA_FLAGS[@]}" "$@" || status=$?
 if (( own_temproot )); then
+  trap - INT TERM
   if (( status == 0 )); then
     rm -rf -- "${PYTEST_DEBUG_TEMPROOT}"
   else
