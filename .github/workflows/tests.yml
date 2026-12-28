@@ -141,15 +141,104 @@ jobs:
               if not genome.installed():
                   raise SystemExit(f"Canonical {species} release {release} is not fully indexed")
           PY
+      - name: Compute reference proteome cache key
+        id: refproteome-key
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pyensembl import EnsemblRelease
+          from vaxrank.reference_proteome import reference_proteome_cache_fingerprint
+
+          releases = [(75, "human"), (93, "human"), (93, "mouse"), (102, "mouse")]
+          genomes = [EnsemblRelease(release, species=species) for release, species in releases]
+          fp = reference_proteome_cache_fingerprint(genomes, include_cta=True)
+          prefix = (
+              f"vaxrank-refproteome-v5-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}"
+              "-human75-human93-mouse93-mouse102-"
+          )
+          key = f"{prefix}{fp['short_digest']}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"prefix={prefix}\n")
+              handle.write(f"key={key}\n")
+          print(f"Reference proteome cache key: {key}")
+          print(json.dumps(fp["payload"], indent=2, sort_keys=True))
+          PY
       - name: Restore vaxrank reference proteome index
         id: refproteome-cache
         uses: actions/cache/restore@v6
         with:
           path: .ci-cache/vaxrank
-          key: vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-${{ hashFiles('vaxrank/reference_proteome.py', 'vaxrank/compact_kmer_index.py') }}
+          key: ${{ steps.refproteome-key.outputs.key }}
           restore-keys: |
+            ${{ steps.refproteome-key.outputs.prefix }}
             vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-
-            vaxrank-refproteome-v3-human75-human93-full-mouse93-full-mouse102-
+      - name: Verify and prebake vaxrank reference proteome index
+        env:
+          REFPROTEOME_CACHE_HIT: ${{ steps.refproteome-cache.outputs.cache-hit }}
+          REFPROTEOME_MATCHED_KEY: ${{ steps.refproteome-cache.outputs.cache-matched-key }}
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          from pyensembl import EnsemblRelease
+          from vaxrank.reference_proteome import (
+              prebake_reference_proteome,
+              prune_unreferenced_proteome_caches,
+          )
+
+          t0 = time.perf_counter()
+          cache_hit = os.environ.get("REFPROTEOME_CACHE_HIT", "") == "true"
+          matched_key = os.environ.get("REFPROTEOME_MATCHED_KEY", "") or "<none>"
+          print(
+              f"Reference proteome cache restore: exact_hit={cache_hit} matched_key={matched_key}"
+          )
+          releases = [(75, "human"), (93, "human"), (93, "mouse"), (102, "mouse")]
+          keep_dirs = []
+          keep_ctas = []
+          source_builds = 0
+          cta_builds = 0
+          for release, species in releases:
+              genome = EnsemblRelease(release, species=species)
+              summary = prebake_reference_proteome(
+                  genome,
+                  include_cta=(species == "human"),
+                  verify_checksum=True,
+              )
+              keep_dirs.append(summary["source_proteome_dir"])
+              if summary["cta_cache_path"]:
+                  keep_ctas.append(summary["cta_cache_path"])
+              if summary["source_rebuilt"]:
+                  source_builds += 1
+              if summary["cta_rebuilt"]:
+                  cta_builds += 1
+              status = "rebuilt" if summary["rebuilt"] else "verified"
+              print(
+                  f"  {species} release {release}: {status} "
+                  f"(source_rebuilt={summary['source_rebuilt']}, cta_rebuilt={summary['cta_rebuilt']}, "
+                  f"entries={summary['n_entries']:,}, bytes={summary['total_bytes']:,}, "
+                  f"elapsed={summary['elapsed_seconds']:.2f}s)"
+              )
+          if not cache_hit:
+              removed = prune_unreferenced_proteome_caches(keep_dirs, keep_ctas)
+              if removed:
+                  print(f"Pruned {len(removed)} stale reference-proteome cache entry(s):")
+                  for path in removed:
+                      print(f"  removed {path}")
+          print(
+              f"Reference proteome summary: source_builds={source_builds} cta_builds={cta_builds} "
+              f"total_elapsed={time.perf_counter() - t0:.2f}s"
+          )
+          PY
+          du -sh .ci-cache/vaxrank
+      # Save verified reference-proteome caches before pytest on one matrix leg
+      # so parallel jobs do not collide and test-time files cannot pollute the cache.
+      - name: Save vaxrank reference proteome index
+        if: matrix.python-version == '3.12' && steps.refproteome-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .ci-cache/vaxrank
+          key: ${{ steps.refproteome-cache.outputs.cache-primary-key }}
       - name: Test with pytest
         run: |
           # Configure netmhc-bundle paths when private bundle is available.
@@ -168,9 +257,9 @@ jobs:
           # coverage only on Python 3.14 (PEP 669 sys.monitoring).
           export PER_WORKER_GB=4.5
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --cov=vaxrank/ --cov-report=term-missing
+            COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --durations=30 --cov=vaxrank/ --cov-report=term-missing
           else
-            ./test.sh -n 3 --dist loadscope
+            ./test.sh -n 3 --dist loadscope --durations=30
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'
@@ -194,9 +283,3 @@ jobs:
         with:
           path: .ci-cache/pyensembl
           key: ${{ steps.pyensembl-cache.outputs.cache-primary-key }}
-      - name: Save vaxrank reference proteome index
-        if: matrix.python-version == '3.12' && steps.refproteome-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: .ci-cache/vaxrank
-          key: ${{ steps.refproteome-cache.outputs.cache-primary-key }}
