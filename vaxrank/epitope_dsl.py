@@ -777,24 +777,32 @@ def epitopes_for_ranking(epitopes, cfg=None):
 def collect_dsl_references(node):
     """Walk a parsed DSL node and collect its external-data references.
 
-    Returns a dict with two keys:
+    Returns a dict with three keys:
 
-      ``columns`` - set of column names referenced via ``Column(...)``
-      ``kinds``   - set of (kind, method, version) tuples from ``Field`` nodes
+      ``columns``          - set of required column names referenced via ``Column(...)``
+      ``optional_columns`` - set of column names directly wrapped in ``FillMissing``
+                             (``.fillna(value)``), which Topiary evaluates to ``value``
+                             even when the column is absent from the DataFrame
+      ``kinds``            - set of (kind, method, version) tuples from ``Field`` nodes
 
     ``method`` and ``version`` may be ``None`` when the formula used a
     kind without qualification (``affinity.value``). Column refs are
     already validated by topiary's ``apply_filter``; vaxrank only uses
     this to drive :func:`validate_dsl_against_predictions`.
     """
-    from topiary.ranking.nodes import Field
+    from topiary.ranking.nodes import Column, Field
+    from topiary.ranking.population import FillMissing
 
     columns = set()
+    optional_columns = set()
     kinds = set()
     stack = [node]
     while stack:
         n = stack.pop()
         if n is None:
+            continue
+        if isinstance(n, FillMissing) and isinstance(n.inner, Column):
+            optional_columns.add(n.inner.col_name)
             continue
         col_name = getattr(n, "col_name", None)
         if isinstance(col_name, str):
@@ -804,7 +812,11 @@ def collect_dsl_references(node):
         child_iter = getattr(n, "child_nodes", None)
         if callable(child_iter):
             stack.extend(child_iter())
-    return {"columns": columns, "kinds": kinds}
+    return {
+        "columns": columns,
+        "optional_columns": optional_columns,
+        "kinds": kinds,
+    }
 
 
 def validate_dsl_against_predictions(cfg, epitopes, *, topiary_df=None):

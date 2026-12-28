@@ -80,7 +80,7 @@ their expression references one of these unavailable mutation fields.
 
 Functions:
 
-  ``sqrt``, ``log``, ``log1p``, ``exp``, ``min``, ``max``, ``abs``,
+  ``sqrt``, ``log``, ``log2``, ``log1p``, ``exp``, ``min``, ``max``, ``abs``,
   ``pow``.
 
 Operators:
@@ -143,6 +143,7 @@ _REQUIRED_HEADLINE_BINDINGS = (
 _FUNCTIONS = {
     'sqrt': math.sqrt,
     'log': math.log,
+    'log2': math.log2,
     'log1p': math.log1p,
     'exp': math.exp,
     'min': min,
@@ -153,7 +154,25 @@ _FUNCTIONS = {
 
 PROXY_EXPRESSION_BINDINGS = frozenset({"proxy_expression_tpm"})
 
-SOURCE_AGNOSTIC_BINDINGS = RNA_BINDINGS | SHARED_RNA_BINDINGS | frozenset({
+# Canonical 4-quantity abundance bindings aligned with topiary.protein_synthesis
+# (#1350): mRNA TPM (peptide_tpm, alt_tpm), translation rates/weights
+# (translation_rate, predicted_te, te_residual, relative_translation_weight),
+# turnover-free nascent synthesis (protein_synthesis, alt_protein_synthesis,
+# relative_protein_synthesis), and steady-state MS proteomics (protein_abundance).
+ABUNDANCE_BINDINGS = frozenset({
+    "peptide_tpm",
+    "alt_tpm",
+    "translation_rate",
+    "predicted_te",
+    "te_residual",
+    "relative_translation_weight",
+    "protein_synthesis",
+    "alt_protein_synthesis",
+    "relative_protein_synthesis",
+    "protein_abundance",
+})
+
+SOURCE_AGNOSTIC_BINDINGS = RNA_BINDINGS | SHARED_RNA_BINDINGS | ABUNDANCE_BINDINGS | frozenset({
     "target_epitope_score",
     "self_epitope_score",
     "window_epitope_score",
@@ -254,6 +273,32 @@ def _count(fragment, name):
     return float(getattr(fragment, name, None) or 0)
 
 
+def _finite_optional_float(value):
+    """Return a finite float or None; never coerces missing/NaN/bool to 0.0."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _abundance_bindings(vp):
+    """Extract canonical 4-quantity abundance bindings without fabricating zeros."""
+    frag = getattr(vp, "mutant_protein_fragment", None)
+    antigen = getattr(vp, "antigen", None)
+    metadata = dict(getattr(antigen, "source_metadata", ()) or ()) if antigen is not None else {}
+    out = {}
+    for name in ABUNDANCE_BINDINGS:
+        raw = getattr(frag, name, None) if frag is not None else None
+        val = _finite_optional_float(raw)
+        if val is None and name in metadata:
+            val = _finite_optional_float(metadata[name])
+        out[name] = val
+    return out
+
+
 def combined_score_bindings(vp):
     """Read-only namespace of the scalars exposed to the DSL.
 
@@ -273,6 +318,7 @@ def combined_score_bindings(vp):
                                               if vp.target_epitope_score > 0 else 0.)
     bindings.update(rna_support_bindings(getattr(vp, "antigen", None)))
     bindings.update(shared_sequence_rna_bindings(vp))
+    bindings.update(_abundance_bindings(vp))
     frag = vp.mutant_protein_fragment
     if frag is None:
         return bindings
@@ -392,6 +438,17 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
             "Unavailable proxy/fallback expression binding(s) %s. Supply "
             "--cancer-type (e.g. SKCM, melanoma, BRCA) or "
             "--gene-expression PATH to attach whole-gene expression." % sorted(missing_proxy)
+        )
+    missing_abundance = [
+        name for name in combined_score_binding_names(tree) & ABUNDANCE_BINDINGS
+        if bindings.get(name) is None
+    ]
+    if missing_abundance:
+        raise ValueError(
+            "Unavailable canonical abundance binding(s) %s. Attach the requested "
+            "peptide/antigen abundance metadata or score per-epitope protein_synthesis "
+            "through epitopes.score_expr with combined_score_expr='target_epitope_score'."
+            % sorted(missing_abundance)
         )
     namespace = dict(_FUNCTIONS)
     namespace.update(bindings)
