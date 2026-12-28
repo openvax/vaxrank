@@ -38,7 +38,7 @@ def evaluate_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
     if selected.empty:
         scores = pd.Series(dtype=float)
     else:
-        selected = selected.loc[np.isfinite(selected.score.astype(float))]
+        selected = selected.loc[np.isfinite(selected.score.to_numpy(dtype=float))]
         scores = selected.set_index(list(group_keys)).score.astype(float)
     scores.attrs["policy_evaluation"] = evaluation
     return scores

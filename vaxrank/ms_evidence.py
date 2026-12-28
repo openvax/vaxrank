@@ -317,7 +317,7 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
                 or not np.isclose(np.exp(log_base), base, rtol=1e-8, atol=0, equal_nan=True).all()):
             raise ValueError('log_base_score must be the natural logarithm of base_score, including missing values')
     present = base.dropna()
-    if not np.isfinite(present).all() or not present.between(0, 1).all():
+    if not np.isfinite(present.to_numpy(dtype=float)).all() or not present.between(0, 1).all():
         raise ValueError('MS base score must be finite and in [0, 1], or explicitly missing')
     if 'pMHC_affinity' in set(frame.get('kind', [])):
         qualification = parse(f'affinity.value <= {parameters.prediction_ic50_cutoff!r}').eval(context)
@@ -436,11 +436,11 @@ def score_frame(frame, cfg, *, group_keys, alleles=None, kind_support=None,
     selected = evaluation.selected
     if not selected.empty:
         finite = selected.score.dropna()
-        if not np.isfinite(finite).all() or not finite.between(0, 1).all():
+        if not np.isfinite(finite.to_numpy(dtype=float)).all() or not finite.between(0, 1).all():
             raise ValueError('MS adjusted/MS-only scores must be finite and in [0, 1]')
     scores = (selected.set_index(list(group_keys)).score.astype(float)
               if not selected.empty else pd.Series(dtype=float))
-    scores = scores.loc[np.isfinite(scores)]
+    scores = scores.loc[np.isfinite(scores.to_numpy(dtype=float))]
     baseline_decisions = parse(f'({base_expression}) {operator} {cutoff!r}').eval(context)
     computed = {tuple(getattr(row, name) for name in group_keys):
                 {c['criterion']: c['value'] for c in row.criteria}
