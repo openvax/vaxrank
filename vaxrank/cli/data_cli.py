@@ -110,6 +110,11 @@ def _build_parser(prog: str = "vaxrank data") -> argparse.ArgumentParser:
         action="store_true",
         help="Rebuild cached mmap index and CTA metadata even if already present",
     )
+    p_prebake.add_argument(
+        "--verify",
+        action="store_true",
+        help="Verify SHA-256 checksums of cached mmap indexes before reusing them",
+    )
     p_prebake.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     from ..testdata.download import add_cli_arguments as add_test_data_arguments
@@ -308,11 +313,17 @@ def run(argv: list[str] | None = None, prog: str = "vaxrank data") -> int:
             genome,
             include_cta=not args.no_cta,
             force=args.force,
+            verify_checksum=args.verify,
         )
         if args.json:
             print(json.dumps(summary, indent=2))
             return 0
-        print(f"Prebaked source proteome cache: {summary['source_proteome_dir']}")
+        heading = (
+            "Prebaked source proteome cache"
+            if summary.get("rebuilt", True)
+            else "Verified cached source proteome"
+        )
+        print(f"{heading}: {summary['source_proteome_dir']}")
         print(
             f"  Entries: {summary['n_entries']:,} proteins "
             f"({datacache.format_bytes(summary['haystack_bytes'])} haystack, "

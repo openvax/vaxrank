@@ -42,6 +42,7 @@ from pyensembl import Genome, normalize_ensembl_id
 from pyensembl.transcript import format_versioned_id
 from .compact_kmer_index import (
     COMPACT_INDEX_MAGIC,
+    MMAP_INDEX_FORMAT,
     CompactKmerIndex,
     _fsync_file,
     _open_readonly_mmap,
@@ -1318,63 +1319,10 @@ def _protein_source_index(genome, snapshot) -> CompactKmerIndex:
     return index
 
 
-def prebake_reference_proteome(
-    genome,
-    *,
-    include_cta: bool = True,
-    cta_selection_policy: str = "cta_selection",
-    force: bool = False,
-) -> dict[str, Any]:
-    """Pre-build and persist the mmap source proteome and CTA cache to disk.
-
-    Intended for container image builds (``prebake.sh``) and ``vaxrank data prebake``
-    so fresh worker processes open the reference proteome via zero-copy mmap in
-    milliseconds instead of rebuilding the 4-mer index in RAM.
-    """
-    t0 = time.perf_counter()
-    identity = unmodified_genome_cache_identity(genome)
-    if identity is None:
-        raise ValueError(
-            "prebake_reference_proteome requires a concrete unmodified local pyensembl Genome "
-            "with installed annotation and protein FASTA files."
-        )
-    snapshot = _protein_source_snapshot(genome, force_rebuild=force)
-    source_index = _protein_source_index(genome, snapshot)
-    source_dir = source_proteome_cache_dir(genome)
-    assert source_dir is not None
-    if not source_dir.is_dir() or force:
-        save_source_proteome_cache(
-            source_dir,
-            snapshot,
-            source_index,
-            dataset_identity=identity,
-            force=force,
-        )
-    _cache_genome_source_digests(genome)
-
-    cta_cache_path: Optional[str] = None
-    cta_gene_count: Optional[int] = None
-    if include_cta:
-        from .input_scope import InputScope, resolve_host_scope
-
-        if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
-            cta_ids = cta_source_gene_ids_for_genome(
-                genome,
-                selection_policy=cta_selection_policy,
-                force_reload=force,
-            )
-            cta_gene_count = len(cta_ids)
-            oncoref_ver = _installed_oncoref_version()
-            if oncoref_ver is not None:
-                candidate_path = _cta_gene_ids_disk_cache_path(
-                    identity,
-                    oncoref_ver,
-                    cta_selection_policy,
-                    _oncoref_env_fingerprint(),
-                )
-                if candidate_path.is_file():
-                    cta_cache_path = str(candidate_path)
-
+def _proteome_cache_total_bytes(
+    source_dir: Path,
+    cta_cache_path: Optional[str],
+) -> int:
     total_bytes = 0
     for dirpath, _dirnames, filenames in os.walk(source_dir, followlinks=False):
         for name in filenames:
@@ -1383,7 +1331,432 @@ def prebake_reference_proteome(
             except OSError:
                 pass
     if cta_cache_path and os.path.isfile(cta_cache_path):
-        total_bytes += os.lstat(cta_cache_path).st_size
+        try:
+            total_bytes += os.lstat(cta_cache_path).st_size
+        except OSError:
+            pass
+    return total_bytes
+
+
+def reference_proteome_cache_fingerprint(
+    genomes: Iterable[Any],
+    *,
+    include_cta: bool = True,
+    cta_selection_policy: str = "cta_selection",
+) -> dict[str, Any]:
+    """Compute a format- and data-input-based cache key fingerprint for installed genomes.
+
+    Unlike source-file hashes, this fingerprint changes only when an on-disk
+    index format/policy constant, platform byte order, Ensembl dataset content
+    identity, or OncoRef CTA selection input changes.
+
+    Parameters
+    ----------
+    genomes : iterable of pyensembl.Genome
+        Concrete unmodified local pyensembl genomes whose cached reference
+        proteomes will be stored together.
+    include_cta : bool
+        If True, include OncoRef CTA selection inputs whenever any supplied
+        genome is human (taxon 9606).
+    cta_selection_policy : str
+        OncoRef CTA selection policy name (default ``'cta_selection'``).
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary containing ``digest`` (64-hex SHA-256), ``short_digest``
+        (24-hex prefix), and canonical ``payload``.
+    """
+    from .input_scope import InputScope, resolve_host_scope
+
+    genome_entries: list[dict[str, Any]] = []
+    has_human_cta = False
+    for genome in genomes:
+        raw = _unwrap_unmodified_pyensembl_genome(genome)
+        identity = unmodified_genome_cache_identity(genome)
+        if raw is None or identity is None:
+            raise ValueError(
+                "reference_proteome_cache_fingerprint requires concrete unmodified local "
+                "pyensembl Genome instances with installed annotation and protein FASTA files."
+            )
+        species = str(getattr(getattr(raw, "species", None), "latin_name", "") or "")
+        release = getattr(raw, "release", None)
+        reference_name = str(getattr(raw, "reference_name", "") or "")
+        genome_entries.append({
+            "species": species,
+            "release": release,
+            "reference_name": reference_name,
+            "dataset_identity": identity,
+        })
+        if include_cta and resolve_host_scope(InputScope(), raw).host_taxon_id == 9606:
+            has_human_cta = True
+
+    if not genome_entries:
+        raise ValueError("reference_proteome_cache_fingerprint requires at least one genome.")
+
+    genome_entries.sort(
+        key=lambda item: (
+            str(item["species"]),
+            str(item["release"]),
+            str(item["dataset_identity"]),
+        )
+    )
+
+    payload: dict[str, Any] = {
+        "byteorder": sys.byteorder,
+        "reference_translation_policy": REFERENCE_TRANSLATION_POLICY,
+        "source_proteome_mmap_format": SOURCE_PROTEOME_MMAP_FORMAT,
+        "mmap_index_format": MMAP_INDEX_FORMAT,
+        "compact_index_magic": COMPACT_INDEX_MAGIC.decode("ascii"),
+        "genomes": genome_entries,
+    }
+    if has_human_cta:
+        from oncoref import data_bundle as oncoref_data_bundle
+        from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
+
+        payload.update({
+            "cta_gene_ids_cache_format": CTA_GENE_IDS_CACHE_FORMAT,
+            "cta_selection_policy": cta_selection_policy,
+            "cta_policy_token": list(_cta_selection_cache_token(cta_selection_policy)),
+            "gene_identity_contract_version": int(GENE_IDENTITY_CONTRACT_VERSION),
+            "oncoref_version": _installed_oncoref_version(),
+            "oncoref_data_version": getattr(oncoref_data_bundle, "DATA_VERSION", None),
+            "oncoref_source_matrix_version": getattr(
+                oncoref_data_bundle, "SOURCE_MATRIX_VERSION", None
+            ),
+            "oncoref_env_fingerprint": _oncoref_env_fingerprint(),
+        })
+
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    return {
+        "digest": digest,
+        "short_digest": digest[:24],
+        "payload": payload,
+    }
+
+
+def verify_reference_proteome_cache(
+    genome,
+    *,
+    include_cta: bool = True,
+    cta_selection_policy: str = "cta_selection",
+    verify_checksum: bool = True,
+) -> dict[str, Any]:
+    """Verify an on-disk mmap reference-proteome cache without modifying disk.
+
+    Validates the manifest format, translation-selection policy, Ensembl
+    dataset content identity, mmap array shapes/bounds, optional SHA-256
+    checksums, and (for human genomes when ``include_cta=True``) the OncoRef
+    CTA exclusion cache format, policy token, and contract version.
+
+    Parameters
+    ----------
+    genome : pyensembl.Genome
+        Concrete unmodified local pyensembl genome.
+    include_cta : bool
+        If True and ``genome`` is human (taxon 9606), also verify the disk CTA
+        exclusion gene-ID cache.
+    cta_selection_policy : str
+        OncoRef CTA selection policy name (default ``'cta_selection'``).
+    verify_checksum : bool
+        If True (default), verify SHA-256 digests of ``sources.bin`` and
+        ``haystack.bin``.
+
+    Returns
+    -------
+    dict[str, Any]
+        Structured verification summary.
+    """
+    t0 = time.perf_counter()
+    identity = unmodified_genome_cache_identity(genome)
+    if identity is None:
+        raise ValueError(
+            "verify_reference_proteome_cache requires a concrete unmodified local pyensembl Genome "
+            "with installed annotation and protein FASTA files."
+        )
+    source_dir = source_proteome_cache_dir(genome)
+    if source_dir is None or not source_dir.is_dir():
+        raise ValueError(f"Missing source-proteome cache directory: {source_dir}")
+
+    snapshot = load_source_proteome_cache(
+        source_dir,
+        expected_identity=identity,
+        verify_checksum=verify_checksum,
+    )
+    n_entries = len(snapshot)
+    haystack_bytes = snapshot.source_index.haystack_bytes
+
+    cta_cache_path: Optional[str] = None
+    cta_gene_count: Optional[int] = None
+    if include_cta:
+        from .input_scope import InputScope, resolve_host_scope
+
+        if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
+            from oncoref.gene_identity import GENE_IDENTITY_CONTRACT_VERSION
+
+            oncoref_ver = _installed_oncoref_version()
+            if oncoref_ver is None:
+                raise ValueError("Cannot verify CTA cache: oncoref version is unavailable")
+            env_fp = _oncoref_env_fingerprint()
+            candidate_path = _cta_gene_ids_disk_cache_path(
+                identity,
+                oncoref_ver,
+                cta_selection_policy,
+                env_fp,
+            )
+            disk_hit = _read_cta_gene_ids_disk_cache(
+                candidate_path,
+                dataset_identity=identity,
+                oncoref_version=oncoref_ver,
+                selection_policy=cta_selection_policy,
+                env_fingerprint=env_fp,
+            )
+            if disk_hit is None:
+                raise ValueError(
+                    f"Missing or invalid CTA gene-ID cache for {identity}: {candidate_path}"
+                )
+            gene_ids, cached_token, cached_contract = disk_hit
+            expected_token = _cta_selection_cache_token(cta_selection_policy)
+            expected_contract = int(GENE_IDENTITY_CONTRACT_VERSION)
+            if cached_token != expected_token:
+                raise ValueError(
+                    f"CTA cache policy token mismatch in {candidate_path}: "
+                    f"expected {expected_token!r}, got {cached_token!r}"
+                )
+            if cached_contract != expected_contract:
+                raise ValueError(
+                    f"CTA cache contract version mismatch in {candidate_path}: "
+                    f"expected {expected_contract}, got {cached_contract}"
+                )
+            cta_cache_path = str(candidate_path)
+            cta_gene_count = len(gene_ids)
+
+    total_bytes = _proteome_cache_total_bytes(source_dir, cta_cache_path)
+    return {
+        "cache_dir": get_cache_dir(),
+        "dataset_identity": identity,
+        "source_proteome_dir": str(source_dir),
+        "cta_cache_path": cta_cache_path,
+        "cta_gene_count": cta_gene_count,
+        "n_entries": n_entries,
+        "haystack_bytes": haystack_bytes,
+        "total_bytes": total_bytes,
+        "checksum_verified": verify_checksum,
+        "elapsed_seconds": round(time.perf_counter() - t0, 4),
+    }
+
+
+def prune_unreferenced_proteome_caches(
+    keep_directories: Iterable[str | os.PathLike[str]],
+    keep_cta_paths: Iterable[str | os.PathLike[str]] = (),
+    *,
+    cache_dir: Optional[str | os.PathLike[str]] = None,
+) -> list[str]:
+    """Remove stale Vaxrank proteome/CTA/k-mer cache entries outside the kept set.
+
+    Preserves ``source_file_digests_v1.json`` and any unrelated non-proteome
+    entries inside ``cache_dir``.
+
+    Parameters
+    ----------
+    keep_directories : iterable of path-like
+        Active ``source_proteome_v1_*`` directories to retain.
+    keep_cta_paths : iterable of path-like, optional
+        Active ``cta_genes_v1_*.json`` files to retain.
+    cache_dir : path-like, optional
+        Cache directory to prune (defaults to :func:`get_cache_dir`).
+
+    Returns
+    -------
+    list[str]
+        Sorted paths removed from ``cache_dir``.
+    """
+    root = Path(cache_dir) if cache_dir is not None else Path(get_cache_dir())
+    if not root.is_dir():
+        return []
+    keep_dirs = {os.path.realpath(os.fspath(p)) for p in keep_directories if p}
+    keep_files = {os.path.realpath(os.fspath(p)) for p in keep_cta_paths if p}
+    removed: list[str] = []
+    for entry in sorted(os.scandir(root), key=lambda item: item.name):
+        resolved = os.path.realpath(entry.path)
+        if entry.is_dir(follow_symlinks=False):
+            if (
+                entry.name.startswith(("source_proteome_v1_", ".tmp-", ".old-"))
+                and resolved not in keep_dirs
+            ):
+                shutil.rmtree(entry.path)
+                removed.append(entry.path)
+            continue
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        if entry.name == SOURCE_FILE_DIGESTS_FILENAME:
+            continue
+        is_managed_file = (
+            (entry.name.startswith("cta_genes_v1_") and entry.name.endswith(".json"))
+            or entry.name.endswith((".pkl.gz", ".pkl", ".part"))
+        )
+        if is_managed_file and resolved not in keep_files:
+            os.unlink(entry.path)
+            removed.append(entry.path)
+    return sorted(removed)
+
+
+def prebake_reference_proteome(
+    genome,
+    *,
+    include_cta: bool = True,
+    cta_selection_policy: str = "cta_selection",
+    force: bool = False,
+    verify_checksum: bool = False,
+) -> dict[str, Any]:
+    """Pre-build and persist the mmap source proteome and CTA cache to disk.
+
+    Intended for container image builds (``prebake.sh``), CI cache preparation,
+    and ``vaxrank data prebake`` so fresh worker processes open the reference
+    proteome via zero-copy mmap in milliseconds instead of rebuilding the 4-mer
+    index in RAM.
+
+    Parameters
+    ----------
+    genome : pyensembl.Genome
+        Concrete unmodified local pyensembl genome.
+    include_cta : bool
+        If True, also pre-build/verify the human OncoRef CTA exclusion cache.
+    cta_selection_policy : str
+        OncoRef CTA selection policy name (default ``'cta_selection'``).
+    force : bool
+        If True, rebuild cached mmap index and CTA metadata even if already
+        present and valid.
+    verify_checksum : bool
+        If True, verify SHA-256 checksums of cached ``sources.bin`` and
+        ``haystack.bin`` before reusing them (and after rebuilding).
+
+    Returns
+    -------
+    dict[str, Any]
+        Summary of cache location, sizes, entry counts, rebuild flags, and
+        elapsed time.
+    """
+    t0 = time.perf_counter()
+    identity = unmodified_genome_cache_identity(genome)
+    if identity is None:
+        raise ValueError(
+            "prebake_reference_proteome requires a concrete unmodified local pyensembl Genome "
+            "with installed annotation and protein FASTA files."
+        )
+
+    if not force:
+        try:
+            verified = verify_reference_proteome_cache(
+                genome,
+                include_cta=include_cta,
+                cta_selection_policy=cta_selection_policy,
+                verify_checksum=verify_checksum,
+            )
+        except (OSError, ValueError):
+            verified = None
+        if verified is not None:
+            _cache_genome_source_digests(genome)
+            verified["rebuilt"] = False
+            verified["source_rebuilt"] = False
+            verified["cta_rebuilt"] = False
+            verified["elapsed_seconds"] = round(time.perf_counter() - t0, 4)
+            return verified
+
+    source_valid = False
+    if not force:
+        try:
+            verify_reference_proteome_cache(
+                genome,
+                include_cta=False,
+                verify_checksum=verify_checksum,
+            )
+            source_valid = True
+        except (OSError, ValueError):
+            source_valid = False
+
+    source_rebuilt = not source_valid
+    if source_rebuilt:
+        snapshot = _protein_source_snapshot(genome, force_rebuild=True)
+        source_index = _protein_source_index(genome, snapshot)
+        source_dir = source_proteome_cache_dir(genome)
+        assert source_dir is not None
+        if not source_dir.is_dir():
+            save_source_proteome_cache(
+                source_dir,
+                snapshot,
+                source_index,
+                dataset_identity=identity,
+                force=True,
+            )
+        n_entries = len(snapshot)
+        haystack_bytes = source_index.haystack_bytes
+    else:
+        source_dir = source_proteome_cache_dir(genome)
+        assert source_dir is not None
+        loaded = load_source_proteome_cache(
+            source_dir,
+            expected_identity=identity,
+            verify_checksum=False,
+        )
+        n_entries = len(loaded)
+        haystack_bytes = loaded.source_index.haystack_bytes
+    _cache_genome_source_digests(genome)
+
+    cta_cache_path: Optional[str] = None
+    cta_gene_count: Optional[int] = None
+    cta_rebuilt = False
+    if include_cta:
+        from .input_scope import InputScope, resolve_host_scope
+
+        if resolve_host_scope(InputScope(), genome).host_taxon_id == 9606:
+            cta_valid = False
+            if not force:
+                try:
+                    cta_verified = verify_reference_proteome_cache(
+                        genome,
+                        include_cta=True,
+                        cta_selection_policy=cta_selection_policy,
+                        verify_checksum=False,
+                    )
+                    cta_cache_path = cta_verified["cta_cache_path"]
+                    cta_gene_count = cta_verified["cta_gene_count"]
+                    cta_valid = True
+                except (OSError, ValueError):
+                    cta_valid = False
+            if not cta_valid:
+                cta_rebuilt = True
+                cta_ids = cta_source_gene_ids_for_genome(
+                    genome,
+                    selection_policy=cta_selection_policy,
+                    force_reload=True,
+                )
+                cta_gene_count = len(cta_ids)
+                oncoref_ver = _installed_oncoref_version()
+                if oncoref_ver is not None:
+                    candidate_path = _cta_gene_ids_disk_cache_path(
+                        identity,
+                        oncoref_ver,
+                        cta_selection_policy,
+                        _oncoref_env_fingerprint(),
+                    )
+                    if candidate_path.is_file():
+                        cta_cache_path = str(candidate_path)
+
+    if verify_checksum:
+        verified_after = verify_reference_proteome_cache(
+            genome,
+            include_cta=include_cta,
+            cta_selection_policy=cta_selection_policy,
+            verify_checksum=True,
+        )
+        cta_cache_path = verified_after["cta_cache_path"]
+        cta_gene_count = verified_after["cta_gene_count"]
+        n_entries = verified_after["n_entries"]
+        haystack_bytes = verified_after["haystack_bytes"]
+
+    total_bytes = _proteome_cache_total_bytes(source_dir, cta_cache_path)
 
     return {
         "cache_dir": get_cache_dir(),
@@ -1391,9 +1764,13 @@ def prebake_reference_proteome(
         "source_proteome_dir": str(source_dir),
         "cta_cache_path": cta_cache_path,
         "cta_gene_count": cta_gene_count,
-        "n_entries": len(snapshot),
-        "haystack_bytes": source_index.haystack_bytes,
+        "n_entries": n_entries,
+        "haystack_bytes": haystack_bytes,
         "total_bytes": total_bytes,
+        "rebuilt": source_rebuilt or cta_rebuilt,
+        "source_rebuilt": source_rebuilt,
+        "cta_rebuilt": cta_rebuilt,
+        "checksum_verified": verify_checksum,
         "elapsed_seconds": round(time.perf_counter() - t0, 4),
     }
 

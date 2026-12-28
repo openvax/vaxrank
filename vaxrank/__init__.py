@@ -186,9 +186,12 @@ if TYPE_CHECKING:
         ensembl_dataset_cache_identity as ensembl_dataset_cache_identity,
         load_source_proteome_cache as load_source_proteome_cache,
         prebake_reference_proteome as prebake_reference_proteome,
+        prune_unreferenced_proteome_caches as prune_unreferenced_proteome_caches,
+        reference_proteome_cache_fingerprint as reference_proteome_cache_fingerprint,
         save_source_proteome_cache as save_source_proteome_cache,
         self_reference_matches as self_reference_matches,
         source_proteome_cache_dir as source_proteome_cache_dir,
+        verify_reference_proteome_cache as verify_reference_proteome_cache,
     )
     from .risk_ligand import (
         PROTEIN_RESOLUTION_ALL_ISOFORMS as PROTEIN_RESOLUTION_ALL_ISOFORMS,
@@ -425,9 +428,21 @@ _LAZY_EXPORTS = {
     ),
     "load_source_proteome_cache": (".reference_proteome", "load_source_proteome_cache"),
     "prebake_reference_proteome": (".reference_proteome", "prebake_reference_proteome"),
+    "prune_unreferenced_proteome_caches": (
+        ".reference_proteome",
+        "prune_unreferenced_proteome_caches",
+    ),
+    "reference_proteome_cache_fingerprint": (
+        ".reference_proteome",
+        "reference_proteome_cache_fingerprint",
+    ),
     "save_source_proteome_cache": (".reference_proteome", "save_source_proteome_cache"),
     "self_reference_matches": (".reference_proteome", "self_reference_matches"),
     "source_proteome_cache_dir": (".reference_proteome", "source_proteome_cache_dir"),
+    "verify_reference_proteome_cache": (
+        ".reference_proteome",
+        "verify_reference_proteome_cache",
+    ),
     "to_proteome": (".proteome", "to_proteome"),
     "PURITY_EVIDENCE_SCHEMA": (".purity_evidence", "PURITY_EVIDENCE_SCHEMA"),
     "ResolvedPurityEvidence": (".purity_evidence", "ResolvedPurityEvidence"),
