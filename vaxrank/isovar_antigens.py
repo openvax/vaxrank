@@ -59,6 +59,7 @@ _SOURCE_TYPE_TO_ANTIGEN_KIND = {
 }
 
 _SOMATIC_ISOVAR_KINDS = frozenset({'variant', 'ncorf', 'sv', 'fusion'})
+_SOMATIC_ANTIGEN_KINDS = frozenset({'mutation', 'SV', 'fusion'})
 _SOMATIC_FAMILIES = frozenset({'variant_orfs', 'protein_hypotheses', 'sv', 'fusion'})
 # Hard Isovar reconstruction blockers that hold out construct admission even when
 # allow_partial / allow_ambiguous are set; informational SV uncertainty_flags
@@ -427,6 +428,189 @@ def _protein_ids_from_fragment(fragment: Any, candidate_meta: Mapping[str, Any])
     return tuple(sorted(set(ids)))
 
 
+def resolve_batch_sample_id(
+    fragments: Sequence[Any],
+    scope: InputScope | None,
+    source_result: Mapping[str, Any] | None,
+) -> str:
+    """Resolve and validate one consistent sample identity across all batch inputs (#1333)."""
+    sample_ids: list[str] = []
+
+    def record(raw: Any) -> None:
+        if raw is None:
+            return
+        text = str(raw).strip()
+        if text and text not in sample_ids:
+            sample_ids.append(text)
+
+    if scope is not None:
+        record(scope.sample_id)
+    if isinstance(source_result, Mapping):
+        record(source_result.get('sample_id'))
+        provenance = source_result.get('provenance')
+        if isinstance(provenance, Mapping):
+            record(provenance.get('sample_id'))
+    for frag in fragments:
+        record(getattr(frag, 'sample_name', None))
+        annotations = getattr(frag, 'annotations', None)
+        if isinstance(annotations, Mapping):
+            record(annotations.get('sample_id'))
+
+    if not sample_ids:
+        raise ValueError('Isovar result requires a sample_id')
+    if len(sample_ids) > 1:
+        raise ValueError(
+            f"Isovar batch contains conflicting sample identities {sorted(sample_ids)}; "
+            "partition fragments by sample before calling antigens_from_fragments"
+        )
+    return sample_ids[0]
+
+
+def resolve_fragment_antigen_kind(fragment: Any) -> tuple[str | None, str]:
+    """Resolve and cross-validate biological antigen kind once per fragment (#1335)."""
+    annotations = getattr(fragment, 'annotations', None) or {}
+    raw_isovar_kind = str(annotations.get('isovar_kind') or '').strip()
+    raw_source_type = str(getattr(fragment, 'source_type', '') or '').strip()
+
+    if raw_isovar_kind and raw_isovar_kind not in _ISOVAR_KIND_TO_ANTIGEN_KIND:
+        raise ValueError(f"Unknown isovar_kind {raw_isovar_kind!r}")
+    kind_from_ann = _ISOVAR_KIND_TO_ANTIGEN_KIND.get(raw_isovar_kind)
+    kind_from_source = _SOURCE_TYPE_TO_ANTIGEN_KIND.get(raw_source_type)
+    if kind_from_ann and kind_from_source and kind_from_ann != kind_from_source:
+        raise ValueError(
+            f"Conflicting fragment provenance: isovar_kind={raw_isovar_kind!r} "
+            f"({kind_from_ann}) disagrees with source_type={raw_source_type!r} "
+            f"({kind_from_source})"
+        )
+    return (kind_from_ann or kind_from_source, raw_isovar_kind)
+
+
+_NORMAL_RNA_FIELDS = (
+    'normal_rna_source',
+    'normal_rna_status',
+    'num_normal_alt_reads',
+    'num_normal_ref_reads',
+    'num_normal_other_reads',
+)
+
+
+def extract_fragment_normal_rna_observations(
+    fragment: Any,
+    *,
+    raw_extra: Mapping[str, Any] | None = None,
+) -> tuple[tuple[Any, ...], list[str]]:
+    """Extract matched-normal RNA observations embedded by Isovar/Topiary (#1334).
+
+    Inspects flat Topiary ``fragment.annotations`` fields as well as nested
+    ``isovar_origin['normal_rna']`` (and raw Isovar candidate enrichment when
+    available). Rejects contradictory copies, avoids assuming absent counts are
+    zero, and flags records lacking a library identifier for review.
+    """
+    from .normal_observations import MatchedNormalObservation
+
+    annotations = getattr(fragment, 'annotations', None)
+    ann_map = annotations if isinstance(annotations, Mapping) else {}
+    sources: list[Mapping[str, Any]] = []
+
+    flat = {k: ann_map[k] for k in _NORMAL_RNA_FIELDS if k in ann_map}
+    if flat:
+        sources.append(flat)
+
+    origin = ann_map.get('isovar_origin')
+    if isinstance(origin, Mapping) and 'normal_rna' in origin:
+        nested = origin.get('normal_rna')
+        if nested is not None:
+            if not isinstance(nested, Mapping):
+                raise ValueError('Isovar origin normal_rna must be a mapping or None')
+            sources.append(nested)
+
+    if isinstance(raw_extra, Mapping):
+        raw_origin = raw_extra.get('origin')
+        if isinstance(raw_origin, Mapping) and 'normal_rna' in raw_origin:
+            extra_normal = raw_origin.get('normal_rna')
+            if extra_normal is not None:
+                if not isinstance(extra_normal, Mapping):
+                    raise ValueError('Isovar raw origin normal_rna must be a mapping or None')
+                sources.append(extra_normal)
+
+    if not sources:
+        return ((), [])
+
+    merged: dict[str, Any] = {}
+    for rec in sources:
+        for field in _NORMAL_RNA_FIELDS:
+            if field not in rec:
+                continue
+            val = rec[field]
+            if field in merged and merged[field] is not None and val is not None and merged[field] != val:
+                raise ValueError(
+                    f"Conflicting Isovar normal_rna field {field!r}: {merged[field]!r} vs {val!r}"
+                )
+            if field not in merged or merged[field] is None:
+                merged[field] = val
+
+    if all(merged.get(f) is None for f in _NORMAL_RNA_FIELDS):
+        return ((), [])
+
+    raw_source = merged.get('normal_rna_source')
+    library_id = str(raw_source).strip() if raw_source is not None else ''
+    raw_status = merged.get('normal_rna_status')
+    status = str(raw_status).strip().lower() if raw_status is not None else ''
+
+    counts: dict[str, int | None] = {}
+    for field in ('num_normal_alt_reads', 'num_normal_ref_reads', 'num_normal_other_reads'):
+        val = merged.get(field)
+        if val is None:
+            counts[field] = None
+        elif type(val) is int and val >= 0:
+            counts[field] = val
+        else:
+            raise ValueError(f"Isovar {field} must be a nonnegative integer or None, got {val!r}")
+
+    alt = counts['num_normal_alt_reads']
+    ref = counts['num_normal_ref_reads']
+    other = counts['num_normal_other_reads']
+    depth = (alt + ref + other) if (alt is not None and ref is not None and other is not None) else None
+
+    if status == 'alt_observed' and alt is not None and alt == 0:
+        raise ValueError(
+            'Conflicting Isovar normal_rna record: normal_rna_status is alt_observed '
+            'with num_normal_alt_reads=0'
+        )
+
+    review_reasons: list[str] = []
+    if not library_id:
+        library_id = 'unidentified_normal_rna'
+        review_reasons.append('normal_rna_missing_library_identity')
+    if status == 'alt_observed' and alt is None:
+        review_reasons.append('normal_rna_alt_count_missing')
+    if status in ('unassessed', 'unresolved_contig', 'unsupported_variant', 'unresolved_reference'):
+        review_reasons.append(f'normal_rna_{status}')
+
+    obs = MatchedNormalObservation(
+        assay='RNA',
+        library_id=library_id,
+        pipeline='isovar',
+        depth=depth,
+        alt_count=alt,
+    )
+    return ((obs,), review_reasons)
+
+
+def validate_attestation_sample_consistency(
+    attestation: TumorSpecificityAttestation,
+    sample_id: str,
+) -> None:
+    """Reject patient-specific evidence records whose sample_id disagrees with the batch (#1333)."""
+    for rec in attestation.evidence_records:
+        rec_sample = str(rec.sample_id or '').strip()
+        if rec.patient_specific and rec_sample and rec_sample != sample_id:
+            raise ValueError(
+                f"Patient-specific tumor_specificity sample_id {rec_sample!r} disagrees "
+                f"with Isovar sample_id {sample_id!r}"
+            )
+
+
 def antigens_from_fragments(
     fragments: Sequence[Any],
     *,
@@ -454,6 +638,7 @@ def antigens_from_fragments(
         NORMAL_CONFLICT_POLICIES,
         adjudicate_somatic_attestation_with_normal,
         summarize_normal_assessment,
+        validate_normal_observations,
     )
 
     fragments = list(fragments)
@@ -463,59 +648,6 @@ def antigens_from_fragments(
         raise ValueError(
             f"Unknown normal_conflict_policy {normal_conflict_policy!r}; "
             f"expected one of {sorted(NORMAL_CONFLICT_POLICIES)}"
-        )
-
-    candidate_kinds = [
-        str((getattr(f, 'annotations', None) or {}).get('isovar_kind') or '')
-        for f in fragments
-    ]
-    family = source_family or isovar_result_family(source_result, candidate_kinds=candidate_kinds)
-    nonempty_kinds = {k for k in candidate_kinds if k}
-    if somatic:
-        disallowed_kind = bool(nonempty_kinds - _SOMATIC_ISOVAR_KINDS)
-        unresolved_kinds = {
-            str(entry.get('kind'))
-            for entry in (
-                source_result.get('unresolved', ())
-                if isinstance(source_result, Mapping)
-                else ()
-            )
-            if isinstance(entry, Mapping) and entry.get('kind')
-        }
-        empty_somatic_candidate_set = (
-            family == 'rna_candidates'
-            and not nonempty_kinds
-            and not (unresolved_kinds - _SOMATIC_ISOVAR_KINDS)
-        )
-        disallowed_family = (
-            family not in _SOMATIC_FAMILIES
-            and not nonempty_kinds
-            and not empty_somatic_candidate_set
-        )
-        if disallowed_kind or disallowed_family:
-            raise ValueError('Somatic event declarations apply only to mutations, SVs and fusions')
-        if tumor_specificity is not None:
-            raise ValueError('Declare somatic origin or tumor_specificity, not both')
-        sample_for_attestation = (
-            (source_result.get('sample_id', '') if isinstance(source_result, Mapping) else '')
-            or (scope.sample_id if scope and scope.sample_id else '')
-            or next((f.sample_name for f in fragments if getattr(f, 'sample_name', None)), '')
-        )
-        tumor_specificity = TumorSpecificityAttestation(
-            status='admitted',
-            evidence_kind='declared_somatic_event',
-            evidence_source='Vaxrank somatic source input',
-            patient_specific=True,
-            rationale_code='somatic_event_with_source_supported_target',
-            evidence_records=(
-                TumorSpecificityEvidence(
-                    evidence_kind='somatic_origin_declaration',
-                    evidence_source='Vaxrank source input',
-                    sample_id=sample_for_attestation,
-                    patient_specific=True,
-                    passed=True,
-                ),
-            ),
         )
 
     options = source_options(options)
@@ -530,15 +662,56 @@ def antigens_from_fragments(
         source_result = source_result['reconstruction']
     elif extra_scorers:
         raise ValueError('RNA initiation scorers require a completed Isovar SV audit event')
-    sample = (
-        (source_result.get('sample_id') or (source_result.get('provenance') or {}).get('sample_id')
-         if isinstance(source_result, Mapping) else None)
-        or next((f.sample_name for f in fragments if getattr(f, 'sample_name', None)), None)
-        or (scope.sample_id if scope else None)
-    )
-    if not sample:
-        raise ValueError('Isovar result requires a sample_id')
+
+    resolved_kinds = [resolve_fragment_antigen_kind(f) for f in fragments]
+    candidate_kinds = [isovar_kind for _, isovar_kind in resolved_kinds]
+    family = source_family or isovar_result_family(source_result, candidate_kinds=candidate_kinds)
+
+    sample = resolve_batch_sample_id(fragments, scope, source_result)
     resolved_scope = combine_scopes(scope or InputScope(), InputScope(sample_id=sample), 'Isovar result')
+
+    if somatic:
+        unresolved_kinds = {
+            str(entry.get('kind'))
+            for entry in (
+                source_result.get('unresolved', ())
+                if isinstance(source_result, Mapping)
+                else ()
+            )
+            if isinstance(entry, Mapping) and entry.get('kind')
+        }
+        if fragments:
+            disallowed_fragment = any(
+                antigen_kind not in _SOMATIC_ANTIGEN_KINDS
+                for antigen_kind, _ in resolved_kinds
+            )
+            if disallowed_fragment:
+                raise ValueError('Somatic event declarations apply only to mutations, SVs and fusions')
+        else:
+            empty_somatic_candidate_set = (
+                family == 'rna_candidates'
+                and not (unresolved_kinds - _SOMATIC_ISOVAR_KINDS)
+            )
+            if family not in _SOMATIC_FAMILIES and not empty_somatic_candidate_set:
+                raise ValueError('Somatic event declarations apply only to mutations, SVs and fusions')
+        if tumor_specificity is not None:
+            raise ValueError('Declare somatic origin or tumor_specificity, not both')
+        tumor_specificity = TumorSpecificityAttestation(
+            status='admitted',
+            evidence_kind='declared_somatic_event',
+            evidence_source='Vaxrank somatic source input',
+            patient_specific=True,
+            rationale_code='somatic_event_with_source_supported_target',
+            evidence_records=(
+                TumorSpecificityEvidence(
+                    evidence_kind='somatic_origin_declaration',
+                    evidence_source='Vaxrank source input',
+                    sample_id=sample,
+                    patient_specific=True,
+                    passed=True,
+                ),
+            ),
+        )
     from .file_digest import is_sha256_digest
 
     def _reference_sha256_digest(name: str) -> str | None:
@@ -614,18 +787,13 @@ def antigens_from_fragments(
     }
     policy = options.admission
 
-    for fragment in fragments:
+    for fragment, (resolved_kind, _isovar_kind) in zip(fragments, resolved_kinds):
         annotations = getattr(fragment, 'annotations', None) or {}
         key = str(annotations.get('isovar_candidate_id') or fragment.fragment_id or '')
         if not key or key in antigens:
             raise ValueError('Isovar candidate identifiers must be nonempty and unique')
 
-        isovar_kind = str(annotations.get('isovar_kind') or '')
-        antigen_kind = (
-            _ISOVAR_KIND_TO_ANTIGEN_KIND.get(isovar_kind)
-            or _SOURCE_TYPE_TO_ANTIGEN_KIND.get(str(fragment.source_type))
-            or 'mutation'
-        )
+        antigen_kind = resolved_kind or 'mutation'
         raw_extra = enrichment.get(key)
         candidate_meta = _candidate_metadata_from_fragment(fragment, extra=raw_extra)
         if starts:
@@ -634,10 +802,23 @@ def antigens_from_fragments(
             if site in starts:
                 candidate_meta['start_support'] = starts[site]
         requested = _attestation(candidate_attestations.get(key, default_attestation))
-        normals = candidate_normals.get(key, default_normals)
+        validate_attestation_sample_consistency(requested, sample)
+        explicit_normals = candidate_normals.get(key, default_normals)
+        fragment_normals, normal_rna_review_reasons = extract_fragment_normal_rna_observations(
+            fragment, raw_extra=raw_extra
+        )
+        normals = validate_normal_observations((*explicit_normals, *fragment_normals))
         adjudicated = adjudicate_somatic_attestation_with_normal(
             requested, normals, conflict_policy=normal_conflict_policy
         )
+        if normal_rna_review_reasons:
+            extra_tag = ','.join(dict.fromkeys(normal_rna_review_reasons))
+            base = adjudicated.rationale_code or adjudicated.evidence_kind
+            adjudicated = replace(
+                adjudicated,
+                rationale_code=f'{base};normal_rna_review:{extra_tag}' if base else f'normal_rna_review:{extra_tag}',
+                requires_review=True,
+            )
 
         raw_reasons = [str(r) for r in (annotations.get('isovar_reasons') or ())]
         ann_passes = annotations.get('isovar_passes_all_filters')
