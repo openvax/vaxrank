@@ -1,0 +1,420 @@
+"""Regression tests for #1375: unified batch selection-policy scoring, multi-window
+slicing, lazy policy evaluation replay, cached allele validation, and lazy dnachisel imports.
+"""
+
+from pathlib import Path
+import subprocess
+import sys
+
+import pandas as pd
+import yaml
+from mhctools.base_predictor import BasePredictor
+from mhctools.pred import PeptideResult, Prediction
+from topiary import TopiaryPredictor, TopiaryResult
+
+import vaxrank.epitope_logic as epitope_logic
+import vaxrank.selection_policy as selection_policy
+from vaxrank.allele_validation import validate_peptide_alleles
+from vaxrank.candidate_epitope import CandidateEpitope
+from vaxrank.cli.entry_point import run_cli
+from vaxrank.epitope_config import EpitopeConfig
+from vaxrank.epitope_dataset import EpitopeDataset
+from vaxrank.epitope_logic import (
+    EpitopePredictionRequest,
+    predict_epitopes,
+    predict_epitopes_batch,
+    prediction_windows_for_antigen,
+)
+from vaxrank.vaccine_antigen import (
+    AminoAcidInterval,
+    TargetableMask,
+    TumorSpecificityAttestation,
+    VaccineAntigen,
+)
+
+
+class _TargetedAffinityPredictor(BasePredictor):
+    supported_kinds = ("pMHC_affinity",)
+
+    def __init__(self, alleles, strong_peptides, default_peptide_lengths=(9,)):
+        super().__init__(
+            alleles=alleles,
+            default_peptide_lengths=default_peptide_lengths,
+            min_peptide_length=min(default_peptide_lengths),
+            max_peptide_length=max(default_peptide_lengths),
+        )
+        self.strong_peptides = set(strong_peptides)
+        self.predicted_sequences: list[str] = []
+
+    def kind_support(self):
+        return {
+            "pMHC_affinity": {
+                "predictor_name": "stub_ba",
+                "predictor_version": "1.0",
+                "mhc_dependence": "single_allele",
+            }
+        }
+
+    def predict(self, peptides, alleles=None):
+        target_alleles = list(alleles) if alleles is not None else list(self.alleles)
+        out = []
+        for pep in peptides:
+            self.predicted_sequences.append(pep)
+            is_strong = pep in self.strong_peptides
+            ic50 = 25.0 if is_strong else 25000.0
+            rank = 0.2 if is_strong else 50.0
+            preds = tuple(
+                Prediction(
+                    peptide=pep,
+                    allele=allele,
+                    kind="pMHC_affinity",
+                    value=ic50,
+                    score=0.9 if is_strong else 0.01,
+                    percentile_rank=rank,
+                    predictor_name="stub_ba",
+                    predictor_version="1.0",
+                )
+                for allele in target_alleles
+            )
+            out.append(PeptideResult(preds=preds))
+        return out
+
+
+def _make_antigen(seq: str, intervals: tuple[tuple[int, int], ...], source_id: str) -> VaccineAntigen:
+    return VaccineAntigen(
+        kind="mutation",
+        amino_acids=seq,
+        targetable_mask=TargetableMask(tuple(AminoAcidInterval(s, e) for s, e in intervals)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status="admitted",
+            evidence_kind="synthetic_fixture",
+            evidence_source="test",
+            patient_specific=True,
+        ),
+        gene_name="TESTGENE",
+        gene_id="ENSG00000000001",
+        transcript_ids=("ENST00000000001",),
+        protein_ids=("ENSP00000000001",),
+        species="homo_sapiens",
+        source_identifier=source_id,
+    )
+
+
+def _openvax_v1_config() -> EpitopeConfig:
+    cfg_path = Path(__file__).resolve().parents[1] / "vaxrank" / "config" / "openvax-v1.yaml"
+    raw = yaml.safe_load(cfg_path.read_text())
+    return EpitopeConfig(selection_policy=raw["epitopes"]["selection_policy"])
+
+
+def test_batched_selection_policy_runs_once_filters_before_self_lookup_and_matches_single(monkeypatch):
+    """openvax-v1 batch scoring runs one PolicyEvaluation and skips self lookups on rejected rows."""
+    strong_a = "SIINFEKLA"
+    strong_b = "GILGFVFTL"
+    seq_a = "M" * 40 + strong_a + "G" * 40
+    seq_b = "K" * 40 + strong_b + "P" * 40
+    seq_c = "R" * 40 + "YYYYYYYYY" + "V" * 40  # zero binders
+
+    antigens = [
+        _make_antigen(seq_a, ((40, 49),), "var-a"),
+        _make_antigen(seq_b, ((40, 49),), "var-b"),
+        _make_antigen(seq_c, ((40, 49),), "var-c"),
+    ]
+    cfg = _openvax_v1_config()
+    predictor = TopiaryPredictor(
+        models=_TargetedAffinityPredictor(
+            alleles=["HLA-A*02:01", "HLA-B*07:02"],
+            strong_peptides={strong_a, strong_b},
+            default_peptide_lengths=(9,),
+        )
+    )
+
+    seen_self_peptides: list[tuple[str, ...]] = []
+    real_self_matches = epitope_logic.self_reference_matches
+
+    def spy_self_matches(peptides, antigen, genome, **kwargs):
+        seen_self_peptides.append(tuple(peptides))
+        return real_self_matches(peptides, antigen, genome, **kwargs)
+
+    monkeypatch.setattr(epitope_logic, "self_reference_matches", spy_self_matches)
+
+    evals = []
+    batched = predict_epitopes_batch(
+        mhc_predictor=predictor,
+        requests=[EpitopePredictionRequest(antigen=ag, genome=None) for ag in antigens],
+        epitope_config=cfg,
+        policy_evaluations=evals,
+    )
+
+    assert len(evals) == 1, "Expected one batched PolicyEvaluation across all 3 antigens"
+    assert len(seen_self_peptides) == 1, "Expected one batched self_reference_matches call"
+    assert set(seen_self_peptides[0]) == {strong_a, strong_b}
+    assert [[e.sequence for e in eps] for eps in batched] == [[strong_a], [strong_b], []]
+
+    # Exact parity with single-antigen predict_epitopes
+    for ag, batched_eps in zip(antigens, batched):
+        single_eps = predict_epitopes(
+            mhc_predictor=predictor,
+            antigen=ag,
+            epitope_config=cfg,
+            genome=None,
+        )
+        assert [e.sequence for e in batched_eps] == [e.sequence for e in single_eps]
+        assert [e.per_allele_scores for e in batched_eps] == [
+            e.per_allele_scores for e in single_eps
+        ]
+
+
+def test_prediction_windows_for_antigen_splits_distant_intervals_and_rebases_offsets():
+    """Widely separated targetable intervals skip the WT interior and rebase offsets exactly."""
+    pep_left = "SIINFEKLA"
+    pep_right = "GILGFVFTL"
+    # 600-aa sequence with targetable regions near residues 10 and 550 and
+    # a distinct marker peptide in the middle of the skipped (99, 470) WT gap.
+    interior_marker = "WWWWWWWWW"
+    seq = (
+        "A" * 10
+        + pep_left
+        + "C" * 260
+        + interior_marker
+        + "C" * 262
+        + pep_right
+        + "D" * 41
+    )
+    assert len(seq) == 600
+    antigen = _make_antigen(seq, ((10, 19), (550, 559)), "sv-two-ends")
+    windows = prediction_windows_for_antigen(antigen)
+    assert windows == ((0, 99), (470, 600))
+
+    model = _TargetedAffinityPredictor(
+        alleles=["HLA-A*02:01"],
+        strong_peptides={pep_left, pep_right},
+        default_peptide_lengths=(9,),
+    )
+    predictor = TopiaryPredictor(models=model)
+    cfg = _openvax_v1_config()
+
+    single = predict_epitopes(mhc_predictor=predictor, antigen=antigen, epitope_config=cfg, genome=None)
+    assert [(e.sequence, e.offset) for e in single] == [(pep_left, 10), (pep_right, 550)]
+    # Marker inside the skipped WT interior (99..470) was never sent to MHC prediction
+    assert interior_marker not in set(model.predicted_sequences)
+
+    batched = predict_epitopes_batch(
+        mhc_predictor=predictor,
+        requests=[
+            EpitopePredictionRequest(antigen=antigen, genome=None),
+            EpitopePredictionRequest(
+                antigen=_make_antigen("M" * 20 + pep_left + "G" * 20, ((20, 29),), "short"),
+                genome=None,
+            ),
+        ],
+        epitope_config=cfg,
+    )
+    assert [(e.sequence, e.offset) for e in batched[0]] == [(pep_left, 10), (pep_right, 550)]
+    assert [(e.sequence, e.offset) for e in batched[1]] == [(pep_left, 20)]
+
+
+def test_lazy_policy_replay_and_fast_loh_replay_skip_redundant_re_evaluation(tmp_path, monkeypatch):
+    """Saved native datasets keep policy_evaluations lazy and reuse representatives on LOH replay."""
+    cfg = _openvax_v1_config()
+    alleles = ("HLA-A*02:01", "HLA-B*08:01")
+    ep1 = CandidateEpitope(
+        sequence="SIINFEKLA",
+        source_sequence="AAASIINFEKLAGGG",
+        offset=3,
+        overlaps_targetable=True,
+        overlaps_mutation=True,
+        occurs_in_reference=False,
+        predictions={
+            "pMHC_affinity": {
+                "mhcflurry": {
+                    "HLA-A*02:01": (
+                        Prediction(
+                            peptide="SIINFEKLA",
+                            allele="HLA-A*02:01",
+                            kind="pMHC_affinity",
+                            value=25.0,
+                            score=0.89,
+                            percentile_rank=0.2,
+                            predictor_name="mhcflurry",
+                            predictor_version="2.1.1",
+                        ),
+                    ),
+                    "HLA-B*08:01": (
+                        Prediction(
+                            peptide="SIINFEKLA",
+                            allele="HLA-B*08:01",
+                            kind="pMHC_affinity",
+                            value=30.0,
+                            score=0.88,
+                            percentile_rank=0.3,
+                            predictor_name="mhcflurry",
+                            predictor_version="2.1.1",
+                        ),
+                    ),
+                }
+            }
+        },
+        per_allele_scores={"HLA-A*02:01": 0.89, "HLA-B*08:01": 0.88},
+        patient_alleles=alleles,
+        prediction_id="obs-1",
+    )
+    rows = [
+        {
+            "source_sequence_name": "obs-1",
+            "source_observation_id": "obs-1",
+            "candidate_id": f"cand-{al}",
+            "candidate_allele": al,
+            "candidate_mhc_class": "I",
+            "source_label": "run1",
+            "prediction_id": "obs-1",
+            "peptide": "SIINFEKLA",
+            "peptide_offset": 3,
+            "peptide_length": 9,
+            "allele": al,
+            "kind": "pMHC_affinity",
+            "value": val,
+            "percentile_rank": rank,
+            "prediction_method_name": "mhcflurry",
+            "predictor_version": "2.1.1",
+        }
+        for al, val, rank in (("HLA-A*02:01", 25.0, 0.2), ("HLA-B*08:01", 30.0, 0.3))
+    ]
+    df = pd.DataFrame(rows)
+    antigen = _make_antigen("AAASIINFEKLAGGG", ((3, 12),), "obs-1")
+    score_series = selection_policy.evaluate_frame(
+        df, cfg, group_keys=("prediction_id", "peptide", "peptide_offset", "allele")
+    )
+    ev = score_series.attrs["policy_evaluation"]
+    ds = EpitopeDataset(
+        result=TopiaryResult(df, form="long"),
+        epitopes=(ep1,),
+        provenance=(),
+        config=cfg,
+        antigens={"obs-1": antigen},
+        policy_evaluations=[ev],
+        selection={
+            "run_configuration": {
+                "evaluations": [{"name": ev.policy.name, "sha256": ev.policy.sha256}],
+            }
+        },
+    )
+    ds.select_representatives("best")
+    saved_path = tmp_path / "epitopes.tsv.gz"
+    ds.save(saved_path)
+
+    # Loading, reusing representatives, summarizing, re-saving, and LOH CLI replay
+    # must NOT eagerly decode or re-run policy evaluations.
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("Should not decode or re-evaluate policy_evaluations on unchanged replay")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(selection_policy, "decode_evaluations", forbidden)
+        mp.setattr(selection_policy, "combine_evaluations", forbidden)
+        mp.setattr(selection_policy, "evaluate_frame", forbidden)
+
+        loaded = EpitopeDataset.load(saved_path)
+        assert loaded.has_policy_evaluations()
+        assert loaded.policy_evaluation_summaries() == [
+            {"name": ev.policy.name, "sha256": ev.policy.sha256}
+        ]
+        selected = loaded.select_representatives("best")
+        assert selected == {("obs-1", "HLA-A*02:01"), ("obs-1", "HLA-B*08:01")}
+
+        resaved = tmp_path / "resaved.tsv.gz"
+        loaded.save(resaved)
+
+        out_csv = tmp_path / "loh_ranked.csv"
+        run_cli([
+            "--external-input", str(saved_path),
+            "--external-policy", "keep",
+            "--mhc-loh-alleles", "HLA-B*08:01",
+            "--duplicate-candidates", "best",
+            "--output-csv", str(out_csv),
+            "--no-output-epitopes",
+            "--no-processing-aware-annotation",
+        ])
+        assert out_csv.exists()
+        ranked_df = pd.read_csv(out_csv)
+        assert len(ranked_df) == 1
+
+    # Accessing policy_evaluations directly still lazily decodes exact occurrences.
+    loaded_direct = EpitopeDataset.load(resaved)
+    decoded = loaded_direct.policy_evaluations
+    assert len(decoded) == 1
+    pd.testing.assert_frame_equal(decoded[0].occurrences, ds.policy_evaluations[0].occurrences)
+
+
+def test_validate_peptide_alleles_reuses_cache_across_epitopes(monkeypatch):
+    """validate_peptide_alleles validates each unique (kind, allele, predictor) only once."""
+    import vaxrank.allele_validation as av
+
+    calls = []
+    real_validate = av.validate_prediction_allele
+
+    def spy_validate(kind, allele, location, **kwargs):
+        calls.append((kind, allele))
+        return real_validate(kind, allele, location, **kwargs)
+
+    monkeypatch.setattr(av, "validate_prediction_allele", spy_validate)
+    pred = Prediction(
+        peptide="SIINFEKLA",
+        allele="HLA-A*02:01",
+        kind="pMHC_affinity",
+        value=50.0,
+        score=0.8,
+        percentile_rank=0.5,
+        predictor_name="mhcflurry",
+        predictor_version="2.1.1",
+    )
+    epitopes = [
+        CandidateEpitope(
+            sequence="SIINFEKLA",
+            source_sequence="AAASIINFEKLAGGG",
+            offset=3,
+            predictions={"pMHC_affinity": {"mhcflurry": {"HLA-A*02:01": (pred,)}}},
+            patient_alleles=("HLA-A*02:01",),
+            prediction_id=f"obs-{i}",
+        )
+        for i in range(50)
+    ]
+    cache: set[tuple] = set()
+    for ep in epitopes:
+        validate_peptide_alleles(ep, "test", validated_keys=cache)
+    assert len(calls) == 1
+
+
+def test_epitope_dataset_save_and_load_do_not_import_dnachisel_or_matplotlib(tmp_path):
+    """Saving/loading EpitopeDataset must not pull in dnachisel or matplotlib font scanning."""
+    out_path = tmp_path / "clean.tsv.gz"
+    script = f"""
+import sys
+import pandas as pd
+from topiary import TopiaryResult
+from vaxrank.epitope_dataset import EpitopeDataset
+
+df = pd.DataFrame([{{
+    "source_sequence_name": "s1",
+    "peptide": "SIINFEKLA",
+    "peptide_offset": 0,
+    "peptide_length": 9,
+    "allele": "HLA-A*02:01",
+    "kind": "pMHC_affinity",
+    "value": 50.0,
+    "percentile_rank": 0.5,
+    "prediction_method_name": "mhcflurry",
+    "predictor_version": "2.1.1",
+}}])
+ds = EpitopeDataset(result=TopiaryResult(df, form="long"))
+ds.save({str(out_path)!r})
+EpitopeDataset.load({str(out_path)!r})
+assert "dnachisel" not in sys.modules, "dnachisel imported during EpitopeDataset save/load"
+assert "matplotlib" not in sys.modules, "matplotlib imported during EpitopeDataset save/load"
+print("OK")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.stdout.strip() == "OK"

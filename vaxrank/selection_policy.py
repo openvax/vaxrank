@@ -126,7 +126,15 @@ def decode_evaluations(encoded):
         return evaluations
 
 
-def write_run_policy(args, evaluations, epitope_config, vaccine_config, *, state=None):
+def write_run_policy(
+    args,
+    evaluations,
+    epitope_config,
+    vaccine_config,
+    *,
+    state=None,
+    evaluation_summaries=None,
+):
     """Record resolved settings, CLI overrides and predictor decision context."""
     import msgspec
     from .modalities import resolve_vaccine_types
@@ -141,12 +149,15 @@ def write_run_policy(args, evaluations, epitope_config, vaccine_config, *, state
                                       vaccine_types=resolve_vaccine_types(args))
     resolved["vaxrank_version"] = __version__
     resolved["effective_sha256"] = configuration_digest(resolved)
-    resolved["evaluations"] = [dict(name=e.policy.name, sha256=e.policy.sha256) for e in evaluations]
     if getattr(args, 'output_policy_dir', None):
         directory = Path(args.output_policy_dir)
         directory.mkdir(parents=True, exist_ok=True)
         resolved["evaluations"] = save_policy_evaluations(evaluations, directory / "policy_evidence")
         (directory / "selection_policy.json").write_text(json.dumps(resolved, indent=2) + "\n")
+    elif evaluation_summaries is not None:
+        resolved["evaluations"] = list(evaluation_summaries)
+    else:
+        resolved["evaluations"] = [dict(name=e.policy.name, sha256=e.policy.sha256) for e in evaluations]
     return resolved
 
 

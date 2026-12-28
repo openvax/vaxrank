@@ -616,13 +616,86 @@ class EpitopeDataset:
     mutation_fragments: dict = field(default_factory=dict)
     construction_reports: list = field(default_factory=list)
     direct_sources: list = field(default_factory=list)
-    policy_evaluations: list = field(default_factory=list)
+    policy_evaluations: list
     native_references: Any = field(default=None, repr=False, compare=False)
     host_reference: Any = field(default=None, repr=False, compare=False)
     assembly_references: Any = field(default=None, repr=False, compare=False)
+    _encoded_policy_evaluations: list[str] | None = field(
+        default=None, repr=False, compare=False
+    )
     _mutation_buffer: list[CandidateEpitope] | None = field(
         init=False, repr=False, compare=False, default=None
     )
+
+    def __post_init__(self):
+        if self._encoded_policy_evaluations is not None:
+            self._policy_evaluations = []
+
+    @property
+    def policy_evaluations(self) -> list:
+        if self._encoded_policy_evaluations is not None:
+            from .selection_policy import decode_evaluations
+
+            encoded = self._encoded_policy_evaluations
+            self._encoded_policy_evaluations = None
+            self._policy_evaluations = decode_evaluations(encoded)
+        return self._policy_evaluations
+
+    @policy_evaluations.setter
+    def policy_evaluations(self, value) -> None:
+        if isinstance(value, property):
+            if not hasattr(self, "_policy_evaluations"):
+                self._policy_evaluations = []
+            return
+        self._encoded_policy_evaluations = None
+        self._policy_evaluations = list(value) if value is not None else []
+
+    def has_policy_evaluations(self) -> bool:
+        """Return whether policy evaluations exist without forcing lazy decode."""
+        return bool(self._encoded_policy_evaluations or self._policy_evaluations)
+
+    def encoded_policy_evaluations(self) -> list[str]:
+        """Return serialized policy evaluations, preserving raw payloads when untouched."""
+        if self._encoded_policy_evaluations is not None:
+            return list(self._encoded_policy_evaluations)
+        if not self._policy_evaluations:
+            return []
+        from .selection_policy import encode_evaluations
+
+        return encode_evaluations(self._policy_evaluations)
+
+    def policy_evaluation_summaries(self) -> list[dict[str, str]]:
+        """Return ``[{name, sha256}, ...]`` summaries without forcing lazy decode when recorded."""
+        if self._encoded_policy_evaluations is not None:
+            saved = (
+                self.selection.get("run_configuration", {}).get("evaluations")
+                if isinstance(self.selection, dict)
+                else None
+            )
+            if (
+                isinstance(saved, list)
+                and len(saved) == len(self._encoded_policy_evaluations)
+                and all(
+                    isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                    and isinstance(item.get("sha256"), str)
+                    for item in saved
+                )
+            ):
+                return [{"name": item["name"], "sha256": item["sha256"]} for item in saved]
+        return [
+            {"name": evaluation.policy.name, "sha256": evaluation.policy.sha256}
+            for evaluation in self.policy_evaluations
+        ]
+
+    def copy_with(self, **changes) -> "EpitopeDataset":
+        """Shallow-copy this dataset with updated attributes while preserving lazy policy payloads."""
+        import copy
+
+        clone = copy.copy(self)
+        for key, value in changes.items():
+            setattr(clone, key, value)
+        return clone
 
     @contextmanager
     def batch_mutations(self):
@@ -715,6 +788,7 @@ class EpitopeDataset:
                     continue
                 grouped_records.setdefault(identity, []).append(dict(zip(columns, row_values)))
         epitopes, antigens = [], {}
+        validated_allele_keys: set[tuple] = set()
         for identity, group_records in grouped_records.items():
             row: Any = group_records[0]
             peptide = _value(row, "peptide")
@@ -776,7 +850,11 @@ class EpitopeDataset:
                 })),
                 source_class=_value(row, "source_class"),
                 overlaps_targetable=False)
-            validate_peptide_alleles(candidate, f"Topiary observation {identity}")
+            validate_peptide_alleles(
+                candidate,
+                f"Topiary observation {identity}",
+                validated_keys=validated_allele_keys,
+            )
             payload = _value(row, ANTIGEN_COLUMN)
             antigen = None
             if payload is not None:
@@ -875,10 +953,22 @@ class EpitopeDataset:
         from topiary import rank_candidates
         if 'candidate_id' not in self.result.df:
             return None
-        consumer_ids = self.consumer_observation_ids()
+        saved_reps = self.selection.get('representatives')
+        saved_dup = self.selection.get('duplicates')
         if self.config is not None and self.config.selection_policy is not None:
+            effective_dup = (
+                duplicates
+                if duplicates is not None
+                else self.config.selection_policy.get('duplicates', 'error')
+            )
+            if isinstance(saved_reps, list) and saved_dup == effective_dup:
+                return {
+                    (row['prediction_id'], row['candidate_allele'])
+                    for row in saved_reps
+                }
             from topiary import select_policy_representatives
             from .selection_policy import combine_evaluations
+            consumer_ids = self.consumer_observation_ids()
             evaluation = combine_evaluations(self.policy_evaluations, self.config.selection_policy,
                                              duplicates=duplicates)
             if evaluation is None:
@@ -895,6 +985,15 @@ class EpitopeDataset:
                 for row in ranked.itertuples()]
             return {(consumer_ids.get(row.source_observation_id, row.source_observation_id), row.allele)
                     for row in ranked.itertuples()}
+        policy = duplicates or self.selection.get('duplicates', 'error')
+        if policy not in {'error', 'best', 'worst'}:
+            raise ValueError("duplicates must be 'error', 'best', or 'worst'")
+        if isinstance(saved_reps, list) and saved_dup == policy:
+            return {
+                (row['prediction_id'], row['candidate_allele'])
+                for row in saved_reps
+            }
+        consumer_ids = self.consumer_observation_ids()
         frame = self.result.long_df
         frame = frame.loc[frame.source_observation_id.notna()].copy()
         scores = {(e.prediction_group_source, allele): score
@@ -906,9 +1005,6 @@ class EpitopeDataset:
                 frame['candidate_allele'].tolist(),
             )
         ]
-        policy = duplicates or self.selection.get('duplicates', 'error')
-        if policy not in {'error', 'best', 'worst'}:
-            raise ValueError("duplicates must be 'error', 'best', or 'worst'")
         required_fast_columns = {
             'source_label',
             'source_observation_id',
@@ -1086,7 +1182,6 @@ class EpitopeDataset:
 
     def save(self, path):
         """Persist evidence with Topiary and objects with the native codec."""
-        from .selection_policy import encode_evaluations
         archive = RNASupportArchive()
         inline_antigens, shared_antigens, antigen_keys = _stage_record_map(self.antigens, archive)
         inline_fragments, shared_fragments, fragment_keys = _stage_record_map(
@@ -1117,7 +1212,7 @@ class EpitopeDataset:
             "mutation_fragments": inline_fragments,
             "construction_reports": reports,
             "direct_sources": self.direct_sources,
-            "policy_evidence": encode_evaluations(self.policy_evaluations),
+            "policy_evidence": self.encoded_policy_evaluations(),
         }
         epitope_fields.write_to_payload(metadata)
         if shared_antigens:
@@ -1170,7 +1265,6 @@ class EpitopeDataset:
 
     @classmethod
     def load(cls, path):
-        from .selection_policy import decode_evaluations
         from .mutant_protein_fragment import MutantProteinFragment
         result = read_table(path)
         payload = result.extra.pop(DATASET_METADATA, None)
@@ -1202,8 +1296,11 @@ class EpitopeDataset:
             )
             for e in payload["epitopes"]
         )
+        validated_allele_keys: set[tuple] = set()
         for epitope in epitopes:
-            validate_peptide_alleles(epitope, str(path))
+            validate_peptide_alleles(
+                epitope, str(path), validated_keys=validated_allele_keys
+            )
         shared_antigens = {
             digest: from_native_json(archive.decode_json(value), VaccineAntigen)
             for digest, value in payload.pop("shared_antigens", {}).items()
@@ -1242,6 +1339,7 @@ class EpitopeDataset:
             if (fragment.supporting_reference_protein_ids is None and antigen is not None
                     and antigen.transcript_ids == transcript_ids):
                 fragments[key] = replace(fragment, supporting_reference_protein_ids=antigen.protein_ids)
+        encoded_policy_evidence = payload.get("policy_evidence", [])
         dataset = cls(
             result=result, epitopes=epitopes,
             provenance=tuple(from_native_json(p, InputProvenance) for p in payload["provenance"]),
@@ -1251,7 +1349,7 @@ class EpitopeDataset:
             mutation_fragments=fragments,
             construction_reports=reports,
             direct_sources=payload.get("direct_sources", []),
-            policy_evaluations=decode_evaluations(payload.get("policy_evidence", [])),
+            _encoded_policy_evaluations=list(encoded_policy_evidence) if encoded_policy_evidence else None,
             native_references=references, host_reference=payload.get('host_reference'))
         if dataset.host_reference is not None:
             for source in dataset.provenance:

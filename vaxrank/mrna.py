@@ -37,8 +37,6 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from dnachisel.biotools import reverse_translate
-
 from .assembly_antigens import antigens_for_assembly, pack_antigens, product_gene_names, record_assembly_decisions
 from .mrna_library import (
     MITDS,
@@ -307,6 +305,7 @@ def codon_optimize(amino_acids, species=None, method="use_best_codon",
     if not amino_acids:
         return ""
     species = resolve_codon_species(species)
+    from dnachisel.biotools import reverse_translate
     from .mrna_cds import optimize_cds_dna
     return optimize_cds_dna(
         amino_acids,

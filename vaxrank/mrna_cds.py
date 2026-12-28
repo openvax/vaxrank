@@ -47,17 +47,6 @@ from .codonfm import (
     resolve_codonfm_model,
     score_cds_candidates_with_codonfm,
 )
-from dnachisel import (
-    AvoidChanges,
-    AvoidPattern,
-    CodonOptimize,
-    DnaOptimizationProblem,
-    EnforceGCContent,
-    EnforceTranslation,
-    Location,
-)
-from dnachisel.DnaOptimizationProblem import NoSolutionError
-from dnachisel.biotools import reverse_translate
 
 logger = logging.getLogger(__name__)
 
@@ -424,12 +413,27 @@ def _run_dnachisel_cds(
     avoid_patterns: tuple[str, ...],
     frozen_segments: tuple,
     resolved: MRNACDSOptimizationPolicy,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
     initial_coding_override: Optional[str] = None,
     solve_objectives: bool = True,
 ) -> str:
     """Run DnaChisel constraint resolution (and optionally codon objectives)."""
+    from dnachisel import (
+        AvoidChanges,
+        AvoidPattern,
+        CodonOptimize,
+        DnaOptimizationProblem,
+        EnforceGCContent,
+        EnforceTranslation,
+        Location,
+    )
+    from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+    if reverse_translate_fn is None:
+        from dnachisel.biotools import reverse_translate
+
+        reverse_translate_fn = reverse_translate
     amino_acids, frozen_segments, stop_dna = validate_cds_inputs(
         amino_acids, frozen_segments, stop_codon=stop_codon
     )
@@ -607,10 +611,16 @@ def _run_codonfm_cds(
     avoid_patterns: tuple[str, ...],
     frozen_segments: tuple,
     resolved: MRNACDSOptimizationPolicy,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
 ) -> str:
     """Optimize CDS via isolated CodonFM (rerank or iterative mode) with synthesis guardrails."""
+    from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+    if reverse_translate_fn is None:
+        from dnachisel.biotools import reverse_translate
+
+        reverse_translate_fn = reverse_translate
     if len(amino_acids) > CODONFM_MAX_CODONS:
         raise ValueError(
             f"CDS length {len(amino_acids)} codons exceeds CodonFM context window "
@@ -737,7 +747,7 @@ def optimize_cds_dna(
     avoid_patterns: tuple[str, ...] = (),
     frozen_segments: tuple = (),
     policy: Optional[MRNACDSOptimizationPolicy] = None,
-    reverse_translate_fn=reverse_translate,
+    reverse_translate_fn=None,
     stop_codon: str = "",
 ) -> str:
     """Optimize coding DNA under DnaChisel, LinearDesign, or opt-in CodonFM."""
