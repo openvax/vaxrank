@@ -477,6 +477,50 @@ def verified_evidence_store(directory, manifest_digest):
     return store
 
 
+def _verified_store_artifact_digests(store) -> dict[str, str]:
+    """Return verified relative-path -> SHA-256 digests for every bound EvidenceStore artifact."""
+    raw_dir = getattr(store, 'directory', None)
+    if raw_dir is None:
+        return {}
+    directory = Path(raw_dir)
+    manifest = getattr(store, 'manifest', None) or {}
+    manifest_files = manifest.get('files') if isinstance(manifest, dict) else None
+    digests: dict[str, str] = {}
+    for binding in (getattr(store, 'bindings', None) or {}).values():
+        if not isinstance(binding, (tuple, list)) or not binding:
+            continue
+        item = binding[0]
+        rel = getattr(item, 'materialized_artifact', None)
+        if not rel or rel in digests:
+            continue
+        if isinstance(manifest_files, dict) and isinstance(manifest_files.get(rel), str):
+            digests[rel] = manifest_files[rel]
+        else:
+            digests[rel] = file_sha256(directory / rel)
+    return digests
+
+
+def _verify_store_artifacts_unchanged(directory: Path, digest: str, store) -> Any:
+    """Re-verify bound EvidenceStore parquet files against their verified digests (#1354)."""
+    expected = getattr(store, '_vaxrank_verified_digests', None)
+    if expected is None:
+        expected = _verified_store_artifact_digests(store)
+        setattr(store, '_vaxrank_verified_digests', expected)
+    for rel, expected_sha in expected.items():
+        artifact_path = directory / rel
+        if not artifact_path.is_file() or file_sha256(artifact_path) != expected_sha:
+            verified_evidence_store.cache_clear()
+            refreshed = verified_evidence_store(str(directory), file_sha256(directory / 'manifest.json'))
+            if file_sha256(directory / 'manifest.json') != digest:
+                raise ValueError('Hitlist package changed during capture')
+            refreshed_digests = _verified_store_artifact_digests(refreshed)
+            setattr(refreshed, '_vaxrank_verified_digests', refreshed_digests)
+            if not artifact_path.is_file() or file_sha256(artifact_path) != refreshed_digests.get(rel):
+                raise ValueError(f'Hitlist EvidenceStore artifact mismatch: {rel}')
+            return refreshed
+    return store
+
+
 def _query_store_df(store, evidence_type, *, where=None):
     """Query an EvidenceStore relation/observation table as a pandas DataFrame."""
     result = store.query(evidence_type, where=where, limit=None)
@@ -580,6 +624,7 @@ def _filter_current_curation_revision(df: pd.DataFrame) -> pd.DataFrame:
 def _capture_evidence_store_package(directory, digest, peptides, species):
     """Capture mhc_positive_ms + reviewed typing/lineage from a verified EvidenceStore."""
     store = verified_evidence_store(str(directory), digest)
+    store = _verify_store_artifacts_unchanged(directory, digest, store)
     bindings = set(getattr(store, 'bindings', {}) or ())
     if 'mhc_positive_ms' not in bindings:
         raise ValueError(
@@ -908,6 +953,11 @@ def _capture_evidence_store_package(directory, digest, peptides, species):
 
     if file_sha256(directory / 'manifest.json') != digest:
         raise ValueError('Hitlist package changed during capture')
+    for rel, expected_sha in (getattr(store, '_vaxrank_verified_digests', None) or {}).items():
+        artifact_path = directory / rel
+        if not artifact_path.is_file() or file_sha256(artifact_path) != expected_sha:
+            verified_evidence_store.cache_clear()
+            raise ValueError('Hitlist package changed during capture')
 
     manifest = dict(store.manifest)
     diagnostics = _summarize_coverage_diagnostics(
@@ -970,6 +1020,17 @@ def capture_package(directory, sequences, alleles):
         return _capture_evidence_store_package(directory, digest, peptides, species)
 
     manifest = verified_package(str(directory), digest)
+    manifest_files = manifest.get('files') if isinstance(manifest, dict) else None
+    expected_obs_sha = (
+        manifest_files.get('native/observations.parquet')
+        if isinstance(manifest_files, dict)
+        else None
+    )
+    if not legacy_path.is_file() or (
+        isinstance(expected_obs_sha, str) and file_sha256(legacy_path) != expected_obs_sha
+    ):
+        verified_package.cache_clear()
+        manifest = verified_package(str(directory), digest)
     before = legacy_path.stat()
     frame = ds.dataset(legacy_path, format='parquet').to_table(
         filter=ds.field('peptide').isin(peptides)
@@ -977,9 +1038,13 @@ def capture_package(directory, sequences, alleles):
     # Current package verification establishes the positive-ligand partition's
     # modality/outcome contract. Retain every field and the package identity.
     after = legacy_path.stat()
-    if (before.st_ino, before.st_mtime_ns, before.st_size) != (
-            after.st_ino, after.st_mtime_ns, after.st_size) or (
-                file_sha256(manifest_path) != digest):
+    if (
+        (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size)
+        != (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size)
+        or file_sha256(manifest_path) != digest
+        or (isinstance(expected_obs_sha, str) and file_sha256(legacy_path) != expected_obs_sha)
+    ):
+        verified_package.cache_clear()
         raise ValueError('Hitlist package changed during capture')
     species_observations = {}
     for species_name in species:

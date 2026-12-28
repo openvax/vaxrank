@@ -225,7 +225,19 @@ def build_longitudinal_support_view(
     """
     from .assembly_antigens import emitted_antigens_for_candidate
     from .cta_expression import CTAExpressionResult, load_cta_expression_result
+    from .rna_support import applicable_rna_support
     from .species_cta import SpeciesCTAExpressionResult
+
+    def _rna_evidence_matches_library(rna_ev, lib_key: tuple[str, str]) -> bool:
+        ev_scope = rna_ev.measurement["evidence_scope"]
+        ev_sample = ev_scope[0] if len(ev_scope) > 0 else ""
+        ev_lib = ev_scope[1] if len(ev_scope) > 1 else ""
+        lib_sample, lib_id = lib_key
+        if ev_sample != lib_sample:
+            return False
+        if ev_lib:
+            return ev_lib == lib_id
+        return lib_id == lib_sample
 
     def _parse_cta_admission(raw):
         if isinstance(raw, (CTAExpressionResult, SpeciesCTAExpressionResult)):
@@ -360,10 +372,11 @@ def build_longitudinal_support_view(
 
     for _, peptides in ranked:
         for vp in peptides:
-            for rna_ev in getattr(vp.antigen, "rna_support", ()):
-                sample, src = rna_ev.measurement["evidence_scope"]
-                existing = next((k for k in libraries_by_key if k[0] == sample), None)
-                if existing is None:
+            for rna_ev in applicable_rna_support(vp.antigen):
+                ev_scope = rna_ev.measurement["evidence_scope"]
+                sample = ev_scope[0]
+                src = ev_scope[1] if len(ev_scope) > 1 and ev_scope[1] else sample
+                if (sample, src) not in libraries_by_key:
                     _register_library(sample, library_id=src, pipeline="rna_feature_support")
 
     has_timepoints = any(lib["timepoint"] for lib in libraries_by_key.values())
@@ -472,10 +485,9 @@ def build_longitudinal_support_view(
             matched_libs = {
                 input_to_lib_key[iid] for iid in input_ids if iid in input_to_lib_key
             }
-            for rna_ev in getattr(antigen, "rna_support", ()):
-                sample = rna_ev.measurement["evidence_scope"][0]
+            for rna_ev in applicable_rna_support(antigen):
                 for lk in ordered_lib_keys:
-                    if lk[0] == sample:
+                    if _rna_evidence_matches_library(rna_ev, lk):
                         matched_libs.add(lk)
             for lk in matched_libs:
                 ranked_windows_by_lib_event[(lk, ev_key)].append(vp)
@@ -656,13 +668,13 @@ def build_longitudinal_support_view(
                 exact_vps = [vp for vp in lib_vps if vp.amino_acids == window]
                 other_vps = [vp for vp in lib_vps if vp.amino_acids != window]
 
-                # Also check attached RNAFeatureEvidence on any peptide for this sample
+                # Also check applicable RNAFeatureEvidence matching this (sample, library)
                 exact_rna_ev = []
                 for _, vp in entry["peptides"]:
                     if vp.amino_acids != window:
                         continue
-                    for rna_ev in getattr(vp.antigen, "rna_support", ()):
-                        if rna_ev.measurement["evidence_scope"][0] == sample:
+                    for rna_ev in applicable_rna_support(vp.antigen):
+                        if _rna_evidence_matches_library(rna_ev, lk):
                             exact_rna_ev.append(rna_ev)
 
                 if exact_vps or exact_rna_ev:

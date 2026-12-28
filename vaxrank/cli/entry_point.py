@@ -2323,19 +2323,58 @@ def rna_sample_runs(args):
         validate_input_paths(run)
         validate_output_destinations(run)
         runs.append(run)
-    # Reject cross-sample output collisions before launching any sample.
-    cross_sample_owners = {}
+    # Reject cross-sample output-vs-output and output-vs-input collisions
+    # before launching any sample (#1162, #1357).
+    all_outputs: list[tuple[str, str, str]] = []
+    all_managed_dirs: list[tuple[str, str]] = []
+    all_input_files: list[tuple[str, str, str]] = []
+    all_input_dirs: list[tuple[str, str]] = []
     for sample, run in zip(samples, runs):
-        file_owners, _ = collect_planned_output_files(run)
+        file_owners, managed_dirs = collect_planned_output_files(run)
         for owner, raw_path in file_owners:
-            canon = _canonical_path(raw_path)
-            labeled = f"{sample.sample_id}:{owner}"
-            if canon in cross_sample_owners:
+            all_outputs.append((f"{sample.sample_id}:{owner}", raw_path, _canonical_path(raw_path)))
+        for dir_owner, raw_dir in managed_dirs:
+            all_managed_dirs.append((f"{sample.sample_id}:{dir_owner}", _canonical_path(raw_dir)))
+        input_files, input_dirs = collect_local_input_paths(run)
+        for in_owner, in_raw in input_files:
+            all_input_files.append((f"{sample.sample_id}:{in_owner}", in_raw, _canonical_path(in_raw)))
+        for in_dir_owner, in_dir_raw in input_dirs:
+            all_input_dirs.append((f"{sample.sample_id}:{in_dir_owner}", _canonical_path(in_dir_raw)))
+
+    seen_by_canon: dict[str, str] = {}
+    seen_entries: list[tuple[str, str, str]] = []
+    for labeled, raw_path, canon in all_outputs:
+        prev_owner = seen_by_canon.get(canon)
+        if prev_owner is None and os.path.exists(raw_path):
+            for existing_owner, existing_raw, existing_canon in seen_entries:
+                if _same_resolved_path(raw_path, canon, existing_raw, existing_canon):
+                    prev_owner = existing_owner
+                    break
+        if prev_owner is not None:
+            raise ValueError(
+                "%s and %s must use different output files (both resolve to %r)"
+                % (prev_owner, labeled, canon)
+            )
+        for dir_owner, canon_dir in all_managed_dirs:
+            if _path_is_within_dir(canon, canon_dir):
                 raise ValueError(
-                    "%s and %s must use different output files (both resolve to %r)"
-                    % (cross_sample_owners[canon], labeled, canon)
+                    "%s and %s must use different output files (%r collides with %r)"
+                    % (dir_owner, labeled, canon, canon_dir)
                 )
-            cross_sample_owners[canon] = labeled
+        for in_owner, in_raw, in_canon in all_input_files:
+            if _same_resolved_path(raw_path, canon, in_raw, in_canon):
+                raise ValueError(
+                    "%s must not overwrite input %s (both resolve to %r)"
+                    % (labeled, in_owner, canon)
+                )
+        for in_dir_owner, in_dir_canon in all_input_dirs:
+            if _path_is_within_dir(canon, in_dir_canon):
+                raise ValueError(
+                    "%s must not write inside input directory %s (%r is inside %r)"
+                    % (labeled, in_dir_owner, canon, in_dir_canon)
+                )
+        seen_by_canon[canon] = labeled
+        seen_entries.append((labeled, raw_path, canon))
     return runs
 
 
