@@ -19,9 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from numbers import Real
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
@@ -201,8 +201,50 @@ class TumorBoardOverrides:
         }
 
 
+def normalize_report_payload(value: Any) -> Any:
+    """Recursively normalize a tumor board report payload into YAML/JSON-safe primitives.
+
+    Converts ``Mapping`` subclasses (such as ``OrderedDict`` from deserialized
+    replay metadata) into plain ``dict`` objects preserving key order,
+    ``tuple``/``set``/``frozenset`` into ``list``, 0-d NumPy scalars into
+    Python primitives, string/integer enums into plain ``str``/``int``, and
+    non-finite floats into ``None``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, str):
+        return value if type(value) is str else str(value)
+    if hasattr(value, "item") and getattr(value, "ndim", None) == 0:
+        return normalize_report_payload(value.item())
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        f = float(value)
+        return f if math.isfinite(f) else None
+    if isinstance(value, Mapping):
+        return {
+            normalize_report_payload(k): normalize_report_payload(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [normalize_report_payload(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [
+            normalize_report_payload(item)
+            for item in sorted(value, key=lambda x: (type(x).__name__, repr(x)))
+        ]
+    return value
+
+
 def _canonical_sha256(obj: Any) -> str:
-    payload = json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    payload = json.dumps(
+        normalize_report_payload(obj),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -1019,7 +1061,8 @@ def build_tumor_board_dossier(
             "protein_count": oncovirus_classification.get("catalog_protein_count", 0),
             "viral_ligand_count": oncovirus_classification.get("viral_ligand_count", 0),
         }
-    hash_body = {**body, "candidates": hash_candidates}
+    body = normalize_report_payload(body)
+    hash_body = {**body, "candidates": normalize_report_payload(hash_candidates)}
     dossier_sha256 = _canonical_sha256(hash_body)
     return {"dossier_sha256": dossier_sha256, **body}
 
@@ -1029,11 +1072,12 @@ def write_tumor_board_report(report: dict[str, Any], path: str | Path) -> str:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     suffix = p.suffix.lower()
+    normalized = normalize_report_payload(report)
     with open(p, "w", encoding="utf-8") as handle:
         if suffix in (".yaml", ".yml"):
-            yaml.safe_dump(report, handle, sort_keys=False, allow_unicode=True)
+            yaml.safe_dump(normalized, handle, sort_keys=False, allow_unicode=True)
         else:
-            json.dump(report, handle, indent=2, allow_nan=False)
+            json.dump(normalized, handle, indent=2, allow_nan=False)
     return str(p)
 
 

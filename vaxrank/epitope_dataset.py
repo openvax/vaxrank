@@ -225,25 +225,34 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
         constant_cols = payload.get(CONSTANT_COLUMNS_FIELD)
         if not isinstance(constant_cols, dict):
             raise ValueError("Invalid constant_table_columns metadata in native epitope dataset")
+        restored_const: dict[str, Any] = {}
         for col, val in constant_cols.items():
             if col in df.columns:
                 continue
             if isinstance(val, dict) and all(
                 v is None or isinstance(v, (bool, int, float, str)) for v in val.values()
             ):
-                df[col] = pd.Series([dict(val) for _ in range(n_rows)], index=df.index, dtype=object)
+                restored_const[col] = pd.Series(
+                    [dict(val) for _ in range(n_rows)], index=df.index, dtype=object
+                )
             elif isinstance(val, (dict, list)):
-                df[col] = pd.Series([deepcopy(val) for _ in range(n_rows)], index=df.index, dtype=object)
+                restored_const[col] = pd.Series(
+                    [deepcopy(val) for _ in range(n_rows)], index=df.index, dtype=object
+                )
             elif isinstance(val, str):
-                df[col] = pd.Series([val] * n_rows, index=df.index, dtype="str")
+                restored_const[col] = pd.Series([val] * n_rows, index=df.index, dtype="str")
             elif val is None:
-                df[col] = pd.Series([None] * n_rows, index=df.index, dtype=object)
+                restored_const[col] = pd.Series([None] * n_rows, index=df.index, dtype=object)
             else:
-                df[col] = val
+                restored_const[col] = val
+        if restored_const:
+            df = pd.concat([df, pd.DataFrame(restored_const, index=df.index)], axis=1)
+            result.df = df
     if has_shared:
         shared_cols = payload.get(SHARED_TABLE_COLUMNS_FIELD)
         if not isinstance(shared_cols, dict):
             raise ValueError("Invalid shared_table_column_values metadata in native epitope dataset")
+        restored_shared: dict[str, pd.Series] = {}
         for col, palette in shared_cols.items():
             if col not in df.columns:
                 continue
@@ -264,11 +273,19 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
                 val = palette[idx]
                 restored.append(_copy_if_mutable(val) if has_mutable else val)
             if has_mutable:
-                df[col] = pd.Series(restored, index=df.index, dtype=object)
+                restored_shared[col] = pd.Series(restored, index=df.index, dtype=object)
             elif all_str_or_none and all(isinstance(v, str) for v in palette):
-                df[col] = pd.Series(restored, index=df.index, dtype="str")
+                restored_shared[col] = pd.Series(restored, index=df.index, dtype="str")
             else:
-                df[col] = pd.Series(restored, index=df.index, dtype=object)
+                restored_shared[col] = pd.Series(restored, index=df.index, dtype=object)
+        if restored_shared:
+            original_cols = list(df.columns)
+            keep_cols = [c for c in original_cols if c not in restored_shared]
+            df = pd.concat(
+                [df[keep_cols], pd.DataFrame(restored_shared, index=df.index)],
+                axis=1,
+            )[original_cols]
+            result.df = df
     col_order = payload.get(CONSTANT_COLUMN_ORDER_FIELD)
     if isinstance(col_order, list) and col_order:
         ordered = [c for c in col_order if c in df.columns]

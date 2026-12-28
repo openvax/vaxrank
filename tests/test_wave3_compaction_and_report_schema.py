@@ -407,3 +407,164 @@ def test_multi_source_dictionary_encoded_columns_and_per_input_selection_graph_d
     # Restored dict cells must not alias across rows.
     loaded.result.df.iloc[0]["measurement_context"]["status"] = "mutated"
     assert loaded.result.df.iloc[2]["measurement_context"]["status"] == "available"
+
+
+def test_restore_constant_and_shared_columns_emits_no_fragmentation_warning(tmp_path):
+    """Restoring 100+ constant/shared columns on a wide Topiary table emits no PerformanceWarning (#1364)."""
+    import warnings
+    from vaxrank.epitope_dataset import (
+        CONSTANT_COLUMN_ORDER_FIELD,
+        SHARED_TABLE_COLUMNS_FIELD,
+        _restore_constant_table_columns,
+    )
+    from vaxrank.text_io import DATASET_METADATA
+    from topiary import TopiaryResult
+
+    n_rows = 4
+    base_data: dict[str, object] = {
+        "peptide": [f"SIINFEK{c}" for c in "ABCD"],
+        "allele": ["HLA-A*02:01"] * n_rows,
+        "kind": ["pMHC_affinity"] * n_rows,
+        "value": [10.0, 20.0, 30.0, 40.0],
+    }
+    shared_cols_meta: dict[str, list[object]] = {}
+    for idx in range(110):
+        col = f"shared_col_{idx:03d}"
+        base_data[col] = [0, 1, 0, 1]
+        shared_cols_meta[col] = [f"val_a_{idx}", f"val_b_{idx}"]
+    constant_cols_meta: dict[str, object] = {}
+    for idx in range(140):
+        col = f"const_col_{idx:03d}"
+        if idx % 4 == 0:
+            constant_cols_meta[col] = None
+        elif idx % 4 == 1:
+            constant_cols_meta[col] = f"constant_{idx}"
+        elif idx % 4 == 2:
+            constant_cols_meta[col] = {"k": idx, "status": "ok"}
+        else:
+            constant_cols_meta[col] = idx
+
+    expected_order = list(base_data.keys()) + list(constant_cols_meta.keys())
+    result = TopiaryResult(pd.DataFrame(base_data))
+    result.extra = {
+        DATASET_METADATA: {
+            CONSTANT_COLUMNS_FIELD: constant_cols_meta,
+            SHARED_TABLE_COLUMNS_FIELD: shared_cols_meta,
+            CONSTANT_COLUMN_ORDER_FIELD: expected_order,
+        }
+    }
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pd.errors.PerformanceWarning)
+        _restore_constant_table_columns(result)
+
+    assert list(result.df.columns) == expected_order
+    assert result.df["const_col_000"].isna().all()
+    assert result.df["const_col_001"].tolist() == ["constant_1"] * n_rows
+    assert result.df["const_col_002"].iloc[0] == {"k": 2, "status": "ok"}
+    result.df["const_col_002"].iloc[0]["status"] = "changed"
+    assert result.df["const_col_002"].iloc[1]["status"] == "ok"
+    assert result.df["const_col_003"].tolist() == [3] * n_rows
+    assert result.df["shared_col_109"].tolist() == [
+        "val_a_109", "val_b_109", "val_a_109", "val_b_109"
+    ]
+
+
+def test_write_tumor_board_report_yaml_handles_ordereddict_and_replay(tmp_path):
+    """YAML tumor board emission normalizes OrderedDict/tuple/NumPy values across primary and replay runs (#1366)."""
+    from collections import OrderedDict
+    from enum import StrEnum
+    import numpy as np
+    from vaxrank.cli.entry_point import run_cli
+
+    class _Status(StrEnum):
+        READY = "ready"
+
+    raw_report = OrderedDict([
+        ("schema", "vaxrank.tumor_board_dossier.v1"),
+        ("patient_id", "COLO829_UNC_LOH"),
+        ("purity_evidence", OrderedDict([
+            ("value", np.float64(1.0)),
+            ("source", "cli:--tumor-purity"),
+            ("modality", "dna"),
+            ("ci", None),
+            ("flags", ("calibrated", _Status.READY)),
+            ("count", np.int64(3)),
+            ("ok", np.bool_(True)),
+            ("missing", np.float64(float("nan"))),
+        ])),
+    ])
+    yaml_path = tmp_path / "direct.yaml"
+    write_tumor_board_report(raw_report, yaml_path)
+    loaded_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert loaded_yaml["purity_evidence"] == {
+        "value": 1.0,
+        "source": "cli:--tumor-purity",
+        "modality": "dna",
+        "ci": None,
+        "flags": ["calibrated", "ready"],
+        "count": 3,
+        "ok": True,
+        "missing": None,
+    }
+
+    # End-to-end 2-step primary -> --external-input replay with --mhc-loh-alleles
+    # and YAML tumor board report (#1366).
+    seq = "AAAAAAAAASIINFEKLAAAAAAAA"
+    lens_tsv = tmp_path / "patient.lens.tsv"
+    lens_tsv.write_text(
+        "allele\tpeptide\tnetmhcpan_4.1b.score_el\tnetmhcpan_4.1b.perc_rank_el\t"
+        "netmhcpan_4.1b.score_ba\tnetmhcpan_4.1b.perc_rank_ba\tnetmhcpan_4.1b.aff_nm\t"
+        "mhcflurry_2.1.1.aff\tmhcflurry_2.1.1.aff_perc\tmhcflurry_2.1.1.pres_score\t"
+        "mhcflurry_2.1.1.pres_perc\tantigen_source\tmut_aa_pos\tvariant_coords\t"
+        "gene_name\ttpm\tpep_context\tsnv_ref_allele\tsnv_alt_allele\t"
+        "indel_ref_allele\tindel_alt_allele\n"
+        f"HLA-A01:01\tSIINFEKL\t0.92\t0.3\t0.85\t0.5\t35.0\t"
+        f"40.0\t0.4\t0.9\t0.2\tSNV\t10\tchr7:140753336:A:T\t"
+        f"BRAF\t50.0\t{seq}\tA\t[T]\t\t\n"
+        f"HLA-B08:01\tSIINFEKL\t0.88\t0.4\t0.80\t0.6\t45.0\t"
+        f"50.0\t0.5\t0.85\t0.3\tSNV\t10\tchr7:140753336:A:T\t"
+        f"BRAF\t50.0\t{seq}\tA\t[T]\t\t\n",
+        encoding="utf-8",
+    )
+    saved_path = tmp_path / "all-five" / "epitopes.tsv.gz"
+    primary_yaml = tmp_path / "all-five" / "tumor_board_report.yaml"
+    run_cli([
+        "--external-input", str(lens_tsv),
+        "--output-patient-id", "COLO829",
+        "--output-epitopes", str(saved_path),
+        "--output-tumor-board-report", str(primary_yaml),
+        "--tumor-purity", "1.0",
+        "--no-processing-aware-annotation",
+        "--force-overwrite",
+        "--log-path", str(tmp_path / "primary.log"),
+    ])
+    assert yaml.safe_load(primary_yaml.read_text(encoding="utf-8"))["candidates"]
+
+    # Confirm step 1 saved clonality + purity metadata that deserializes with
+    # OrderedDict containers when replayed from epitopes.tsv.gz.
+    ds = EpitopeDataset.load(saved_path)
+    assert ds.selection.get("clonality")
+
+    replay_yaml = tmp_path / "unc-loh" / "tumor_board_report.yaml"
+    replay_csv = tmp_path / "unc-loh" / "ranked.csv"
+    run_cli([
+        "--external-input", str(saved_path),
+        "--external-policy", "keep",
+        "--mhc-loh-alleles", "HLA-B*08:01",
+        "--output-patient-id", "COLO829_UNC_LOH",
+        "--output-csv", str(replay_csv),
+        "--output-tumor-board-report", str(replay_yaml),
+        "--no-output-epitopes",
+        "--no-processing-aware-annotation",
+        "--force-overwrite",
+        "--log-path", str(tmp_path / "replay.log"),
+    ])
+    replayed = yaml.safe_load(replay_yaml.read_text(encoding="utf-8"))
+    assert replayed["patient_id"] == "COLO829_UNC_LOH"
+    assert replayed["mhc_allele_status"]["masked_alleles"] == ["HLA-B*08:01"]
+    assert replayed["candidates"]
+    assert replayed["candidates"][0]["tumor_evolution_and_mhc"]["active_mhc_alleles"] == [
+        "HLA-A*01:01"
+    ]
+
