@@ -585,3 +585,35 @@ def test_native_export_can_be_explicitly_disabled_without_disabling_reports():
         parse_vaxrank_args(['--output-epitopes', '/tmp/export.tsv', '--no-output-epitopes'])
 
 
+def test_lazy_imports_do_not_leak_upstream_or_local_monkeypatches():
+    """Patching an upstream module attribute must not permanently cache the
+    patched object on ``entry_point``, and restoring a direct ``entry_point``
+    patch must not block subsequent upstream patches in the same worker."""
+    import varcode.cli
+    from vaxrank.cli import entry_point
+
+    real_fn = varcode.cli.variant_collection_from_args
+    entry_point.__dict__.pop("variant_collection_from_args", None)
+    entry_point._LAZY_ORIGINALS.pop("variant_collection_from_args", None)
+
+    fake_upstream_1 = object()
+    fake_local = object()
+    fake_upstream_2 = object()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(varcode.cli, "variant_collection_from_args", fake_upstream_1)
+        assert entry_point._lazy("variant_collection_from_args") is fake_upstream_1
+    assert entry_point._lazy("variant_collection_from_args") is real_fn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(entry_point, "variant_collection_from_args", fake_local)
+        assert entry_point._lazy("variant_collection_from_args") is fake_local
+    assert entry_point._lazy("variant_collection_from_args") is real_fn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(varcode.cli, "variant_collection_from_args", fake_upstream_2)
+        assert entry_point._lazy("variant_collection_from_args") is fake_upstream_2
+    assert entry_point._lazy("variant_collection_from_args") is real_fn
+
+
+

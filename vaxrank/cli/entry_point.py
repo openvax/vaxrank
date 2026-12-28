@@ -39,6 +39,7 @@ from .vaccine_config_args import (
 )
 
 _UNSET = object()
+_LAZY_ORIGINALS: dict[str, object] = {}
 _LAZY_IMPORTS = {
     "serializable": ("serializable", None),
     "VariantCollection": ("varcode", "VariantCollection"),
@@ -88,21 +89,35 @@ _LAZY_IMPORTS = {
 }
 
 
-def _lazy(name):
-    """Resolve a lazily imported symbol while respecting module-level monkeypatches."""
-    value = globals().get(name, _UNSET)
-    if value is not _UNSET:
-        return value
+def _resolve_upstream(name):
     module_name, attr_name = _LAZY_IMPORTS[name]
     mod = import_module(module_name, package=__package__)
-    value = mod if attr_name is None else getattr(mod, attr_name)
-    globals()[name] = value
-    return value
+    return mod if attr_name is None else getattr(mod, attr_name)
+
+
+def _lazy(name):
+    """Resolve a lazily imported symbol without leaking monkeypatches across calls.
+
+    Explicit overrides placed directly on this module (such as
+    ``monkeypatch.setattr(entry_point, name, fake)``) take precedence over the
+    upstream module attribute. When ``monkeypatch`` later restores the original
+    symbol onto ``entry_point`` during teardown, the restored value matches the
+    upstream default recorded by ``__getattr__``, so subsequent patches on the
+    upstream module (``monkeypatch.setattr(varcode.cli, name, fake)``) continue
+    to take effect cleanly.
+    """
+    upstream = _resolve_upstream(name)
+    local = globals().get(name, _UNSET)
+    if local is _UNSET or local is _LAZY_ORIGINALS.get(name, _UNSET):
+        return upstream
+    return local
 
 
 def __getattr__(name):
     if name in _LAZY_IMPORTS:
-        return _lazy(name)
+        value = _resolve_upstream(name)
+        _LAZY_ORIGINALS.setdefault(name, value)
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
