@@ -10,9 +10,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Regression tests for openvax/vaxrank#1350:
-standardized 4-quantity abundance vocabulary and uncompressed inv_rank/odds
-protein-synthesis scoring across Vaxrank.
+"""Regression tests for openvax/vaxrank#1350 and #1376:
+standardized 4-quantity abundance vocabulary with explicit ln_/log2_/linear_
+translation efficiency scales, protein_synthesis_rate naming, and uncompressed
+inv_rank/odds synthesis scoring across Vaxrank.
 """
 
 from dataclasses import dataclass
@@ -46,21 +47,30 @@ from vaxrank.external_input import _lens_source_metadata
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
 from vaxrank.protein_synthesis import (
     ABUNDANCE_VOCABULARY_COLUMNS,
-    ALT_PROTEIN_SYNTHESIS_COLUMN,
+    ALT_PROTEIN_SYNTHESIS_RATE_COLUMN,
     ALT_TPM_COLUMN,
-    COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+    CANONICAL_PEPTIDE_ABUNDANCE_COLUMNS,
+    DEFAULT_TRANSLATION_EFFICIENCY_ALPHA,
+    LINEAR_MEAN_RIBOSOME_LOAD_UNITS,
+    LINEAR_TRANSLATION_RATE_UNITS,
+    LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+    LN_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_UNITS,
+    LOG2_TRANSLATION_EFFICIENCY_COLUMN,
+    LOG2_TRANSLATION_EFFICIENCY_UNITS,
     PEPTIDE_TPM_COLUMN,
-    PREDICTED_TE_COLUMN,
     PROTEIN_ABUNDANCE_COLUMN,
-    PROTEIN_SYNTHESIS_COLUMN,
-    RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
+    PROTEIN_SYNTHESIS_RATE_COLUMN,
+    RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN,
     RELATIVE_TRANSLATION_WEIGHT_COLUMN,
-    TE_RESIDUAL_COLUMN,
     TRANSLATION_RATE_COLUMN,
     ProteinSynthesisAnnotator,
+    attach_protein_synthesis_rate,
     chain_annotators,
-    compute_protein_synthesis,
+    load_orfdata_translation_table,
     load_peptide_abundance_table,
+    predict_protein_synthesis_rate,
     protein_synthesis_epitope_config,
     protein_synthesis_vaccine_config,
     resolve_antigen_peptide_transcripts,
@@ -194,39 +204,94 @@ def test_public_exports_and_four_quantity_vocabulary():
     assert vaxrank.PEPTIDE_TPM_COLUMN == PEPTIDE_TPM_COLUMN == "peptide_tpm"
     assert vaxrank.ALT_TPM_COLUMN == ALT_TPM_COLUMN == "alt_tpm"
     assert vaxrank.TRANSLATION_RATE_COLUMN == TRANSLATION_RATE_COLUMN == "translation_rate"
-    assert vaxrank.PREDICTED_TE_COLUMN == PREDICTED_TE_COLUMN == "predicted_te"
-    assert vaxrank.TE_RESIDUAL_COLUMN == TE_RESIDUAL_COLUMN == "te_residual"
+    assert (
+        vaxrank.LOG2_TRANSLATION_EFFICIENCY_COLUMN
+        == LOG2_TRANSLATION_EFFICIENCY_COLUMN
+        == "log2_translation_efficiency"
+    )
+    assert (
+        vaxrank.LN_TRANSLATION_EFFICIENCY_COLUMN
+        == LN_TRANSLATION_EFFICIENCY_COLUMN
+        == "ln_translation_efficiency"
+    )
+    assert (
+        vaxrank.LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN
+        == LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN
+        == "ln_translation_efficiency_residual"
+    )
     assert (
         vaxrank.RELATIVE_TRANSLATION_WEIGHT_COLUMN
         == RELATIVE_TRANSLATION_WEIGHT_COLUMN
         == "relative_translation_weight"
     )
-    assert vaxrank.PROTEIN_SYNTHESIS_COLUMN == PROTEIN_SYNTHESIS_COLUMN == "protein_synthesis"
     assert (
-        vaxrank.ALT_PROTEIN_SYNTHESIS_COLUMN
-        == ALT_PROTEIN_SYNTHESIS_COLUMN
-        == "alt_protein_synthesis"
+        vaxrank.PROTEIN_SYNTHESIS_RATE_COLUMN
+        == PROTEIN_SYNTHESIS_RATE_COLUMN
+        == "protein_synthesis_rate"
     )
     assert (
-        vaxrank.RELATIVE_PROTEIN_SYNTHESIS_COLUMN
-        == RELATIVE_PROTEIN_SYNTHESIS_COLUMN
-        == "relative_protein_synthesis"
+        vaxrank.ALT_PROTEIN_SYNTHESIS_RATE_COLUMN
+        == ALT_PROTEIN_SYNTHESIS_RATE_COLUMN
+        == "alt_protein_synthesis_rate"
+    )
+    assert (
+        vaxrank.RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN
+        == RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN
+        == "relative_protein_synthesis_rate"
     )
     assert vaxrank.PROTEIN_ABUNDANCE_COLUMN == PROTEIN_ABUNDANCE_COLUMN == "protein_abundance"
-    for col in (
-        PEPTIDE_TPM_COLUMN,
-        ALT_TPM_COLUMN,
-        TRANSLATION_RATE_COLUMN,
-        PROTEIN_SYNTHESIS_COLUMN,
-        ALT_PROTEIN_SYNTHESIS_COLUMN,
-        RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
-        PROTEIN_ABUNDANCE_COLUMN,
-    ):
+    assert (
+        vaxrank.LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+        == LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+        == "ln_compositional_regression_residual"
+    )
+    assert (
+        vaxrank.LN_TRANSLATION_EFFICIENCY_UNITS
+        == LN_TRANSLATION_EFFICIENCY_UNITS
+        == "ln_translation_efficiency"
+    )
+    assert (
+        vaxrank.LOG2_TRANSLATION_EFFICIENCY_UNITS
+        == LOG2_TRANSLATION_EFFICIENCY_UNITS
+        == "log2_translation_efficiency"
+    )
+    assert (
+        vaxrank.LINEAR_TRANSLATION_RATE_UNITS
+        == LINEAR_TRANSLATION_RATE_UNITS
+        == "linear_translation_rate"
+    )
+    assert (
+        vaxrank.LINEAR_MEAN_RIBOSOME_LOAD_UNITS
+        == LINEAR_MEAN_RIBOSOME_LOAD_UNITS
+        == "linear_mean_ribosome_load"
+    )
+    assert vaxrank.DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == 1.0
+    assert vaxrank.predict_protein_synthesis_rate is predict_protein_synthesis_rate
+    assert vaxrank.attach_protein_synthesis_rate is attach_protein_synthesis_rate
+    assert vaxrank.load_orfdata_translation_table is load_orfdata_translation_table
+    for col in CANONICAL_PEPTIDE_ABUNDANCE_COLUMNS:
         assert col in ABUNDANCE_VOCABULARY_COLUMNS
+
+    # Clean replacement without legacy abbreviated TE or un-suffixed synthesis shims.
+    for removed in (
+        "PREDICTED_TE_COLUMN",
+        "TE_RESIDUAL_COLUMN",
+        "LOG2_TE_UNITS",
+        "LINEAR_RATE_UNITS",
+        "COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS",
+        "DEFAULT_TE_ALPHA",
+        "PROTEIN_SYNTHESIS_COLUMN",
+        "ALT_PROTEIN_SYNTHESIS_COLUMN",
+        "RELATIVE_PROTEIN_SYNTHESIS_COLUMN",
+        "compute_protein_synthesis",
+        "attach_protein_synthesis",
+        "load_orfdata_translation_rate",
+    ):
+        assert not hasattr(vaxrank, removed)
 
 
 def test_rna_plus_translation_rate_paralog_sum_and_noncoding_exclusion():
-    """Paralog-shared coding transcripts sum TPM * 2^(alpha * TE) while excluding NMD/retained_intron."""
+    """Paralog-shared coding transcripts sum TPM * 2^(alpha * log2_te) while excluding NMD/retained_intron."""
     pt = pd.DataFrame([
         {"peptide": "YEFLWGPRAL", "transcript_id": "ENST00000370275.4", "transcript_biotype": "protein_coding"},
         {"peptide": "YEFLWGPRAL", "transcript_id": "ENST00000370276.2", "transcript_biotype": "protein_coding"},
@@ -239,70 +304,159 @@ def test_rna_plus_translation_rate_paralog_sum_and_noncoding_exclusion():
         "ENST00000999999.1": 500.0,
         "ENST00000888888.1": 300.0,
     }
-    tx_te = {
+    tx_log2_te = {
         "ENST00000370275.4": 1.0,   # 2^1 = 2.0x
         "ENST00000370276.2": -1.0,  # 2^-1 = 0.5x
     }
-    out = compute_protein_synthesis(pt, transcript_tpm=tx_tpm, transcript_te=tx_te)
+    # Bare {transcript_id: float} dicts require explicit translation_units.
+    with pytest.raises(ValueError, match="translation_units"):
+        predict_protein_synthesis_rate(pt, transcript_tpm=tx_tpm, transcript_translation=tx_log2_te)
+
+    out = predict_protein_synthesis_rate(
+        pt,
+        transcript_tpm=tx_tpm,
+        transcript_translation=tx_log2_te,
+        translation_units=LOG2_TRANSLATION_EFFICIENCY_UNITS,
+    )
     row = out.iloc[0]
     assert row[PEPTIDE_TPM_COLUMN] == pytest.approx(30.0)
-    assert row[PROTEIN_SYNTHESIS_COLUMN] == pytest.approx(20.0 * 2.0 + 10.0 * 0.5)
+    assert row[PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(20.0 * 2.0 + 10.0 * 0.5)
     assert row[TRANSLATION_RATE_COLUMN] == pytest.approx(45.0 / 30.0)
     assert row["n_encoding_coding_transcripts"] == 2
+    assert row["n_translation_matched_transcripts"] == 2
+    assert row["n_translation_missing_transcripts"] == 0
+    assert out.attrs["topiary_translation_efficiency_alpha"] == 1.0
+
+
+def test_ln_translation_efficiency_and_linear_mean_ribosome_load_rejection():
+    """ln_translation_efficiency uses exp(alpha * score); linear_mean_ribosome_load is rejected loudly."""
+    pt = pd.DataFrame([
+        {"peptide": "SIINFEKL", "transcript_id": "ENST00000100001.1", "transcript_biotype": "protein_coding"},
+    ])
+    tx_tpm = {"ENST00000100001.1": 10.0}
+    ln_df = pd.DataFrame([
+        {
+            "transcript_id": "ENST00000100001.1",
+            LN_TRANSLATION_EFFICIENCY_COLUMN: math.log(4.0),
+        }
+    ])
+    # Untagged DataFrame with one canonical column infers ln_translation_efficiency automatically.
+    out = predict_protein_synthesis_rate(
+        pt,
+        transcript_tpm=tx_tpm,
+        transcript_translation=ln_df,
+        alpha=0.5,
+    )
+    # exp(0.5 * ln(4.0)) = 2.0 -> 10.0 * 2.0 = 20.0.
+    assert LN_TRANSLATION_EFFICIENCY_COLUMN in out.columns
+    assert out.iloc[0][TRANSLATION_RATE_COLUMN] == pytest.approx(2.0)
+    assert out.iloc[0][PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(20.0)
+    assert out.attrs["topiary_translation_efficiency_alpha"] == pytest.approx(0.5)
+    assert out.attrs["units"] == LN_TRANSLATION_EFFICIENCY_UNITS
+
+    # linear_mean_ribosome_load (and legacy mean_ribosome_load) must never be exponentiated.
+    for mrl_units in (LINEAR_MEAN_RIBOSOME_LOAD_UNITS, "mean_ribosome_load"):
+        with pytest.raises(ValueError, match="Mean Ribosome Load"):
+            predict_protein_synthesis_rate(
+                pt,
+                transcript_tpm=tx_tpm,
+                transcript_translation={"ENST00000100001.1": 3.2},
+                translation_units=mrl_units,
+            )
 
 
 def test_orfdata_compositional_residual_uses_exp_and_stays_distinct_from_calibrated_rate():
-    """orfdata compositional_regression_residual tables use exp(score) -> relative_protein_synthesis."""
+    """orfdata ln_compositional_regression_residual tables use exp(score) -> relative_protein_synthesis_rate."""
     pt = pd.DataFrame([
         {"peptide": "SIINFEKL", "transcript_id": "ENST00000100001.1", "transcript_biotype": "protein_coding"},
         {"peptide": "SIINFEKL", "transcript_id": "ENST00000100002.1", "transcript_biotype": "protein_coding"},
     ])
     tx_tpm = {"ENST00000100001.1": 10.0, "ENST00000100002.1": 5.0}
     residuals = pd.DataFrame([
-        {"transcript_id": "ENST00000100001.1", "te_residual": math.log(2.0), "units": COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS},
-        {"transcript_id": "ENST00000100002.1", "te_residual": 0.0, "units": COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS},
+        {
+            "transcript_id": "ENST00000100001.1",
+            LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN: math.log(2.0),
+            "units": LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+        },
+        {
+            "transcript_id": "ENST00000100002.1",
+            LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN: 0.0,
+            "units": LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+        },
     ])
-    residuals.attrs["units"] = COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+    residuals.attrs["units"] = LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
 
-    # Reject feeding compositional residuals into log2 TE or calibrated rate slots.
-    with pytest.raises(ValueError, match="compositional_regression_residual"):
-        compute_protein_synthesis(pt, transcript_tpm=tx_tpm, transcript_te=residuals)
-    with pytest.raises(ValueError, match="compositional_regression_residual"):
-        compute_protein_synthesis(pt, transcript_tpm=tx_tpm, transcript_translation_rate=residuals)
+    # Reject overriding self-describing compositional residuals as log2 or linear translation rate.
+    with pytest.raises(ValueError, match="ln_compositional_regression_residual"):
+        predict_protein_synthesis_rate(
+            pt,
+            transcript_tpm=tx_tpm,
+            transcript_translation=residuals,
+            translation_units=LOG2_TRANSLATION_EFFICIENCY_UNITS,
+        )
+    with pytest.raises(ValueError, match="ln_compositional_regression_residual"):
+        predict_protein_synthesis_rate(
+            pt,
+            transcript_tpm=tx_tpm,
+            transcript_translation=residuals,
+            translation_units=LINEAR_TRANSLATION_RATE_UNITS,
+        )
 
-    # Proper path applies exp(score) per transcript before summing -> 10 * 2 + 5 * 1 = 25.0.
-    out = compute_protein_synthesis(pt, transcript_tpm=tx_tpm, transcript_te_residual=residuals)
-    assert RELATIVE_PROTEIN_SYNTHESIS_COLUMN in out.columns
-    assert PROTEIN_SYNTHESIS_COLUMN not in out.columns
+    # Self-describing table dispatches automatically without specifying translation_units -> 10*2 + 5*1 = 25.0.
+    out = predict_protein_synthesis_rate(pt, transcript_tpm=tx_tpm, transcript_translation=residuals)
+    assert RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN in out.columns
+    assert PROTEIN_SYNTHESIS_RATE_COLUMN not in out.columns
     assert out.iloc[0][PEPTIDE_TPM_COLUMN] == pytest.approx(15.0)
-    assert out.iloc[0][RELATIVE_PROTEIN_SYNTHESIS_COLUMN] == pytest.approx(25.0)
+    assert out.iloc[0][RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(25.0)
+    assert out.attrs["units"] == LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+
+    # Also accepts orfdata 0.85.x units="compositional_regression_residual" on read.
+    orfdata_085_residuals = residuals.assign(units="compositional_regression_residual")
+    orfdata_085_residuals.attrs = {"units": "compositional_regression_residual"}
+    compat_out = predict_protein_synthesis_rate(
+        pt, transcript_tpm=tx_tpm, transcript_translation=orfdata_085_residuals
+    )
+    assert compat_out.iloc[0][RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(25.0)
+    assert compat_out.attrs["units"] == LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
 
 
 def test_missing_canine_5utr_translation_rate_stays_neutral_in_rna_and_dna_only_modes():
-    """Unannotated canine 5' UTR (NaN TE) acts neutrally as 1.0x in RNA sums and DNA-only scoring."""
+    """Unannotated canine 5' UTR (NaN log2_translation_efficiency) stays neutral 1.0x in RNA and DNA-only modes."""
     dog_pt = pd.DataFrame([
         {"peptide": "KLLPTVAGV", "transcript_id": "ENSCAFT00845000001.1", "transcript_biotype": "protein_coding"},
         {"peptide": "RLQEDVNNL", "transcript_id": "ENSCAFT00845000002.1", "transcript_biotype": "protein_coding"},
     ])
     dog_tpm = {"ENSCAFT00845000001.1": 15.0, "ENSCAFT00845000002.1": 15.0}
-    dog_te = pd.DataFrame([
-        {"transcript_id": "ENSCAFT00845000001.1", "predicted_te": float("nan"), "unavailable_reason": "missing_5utr"},
-        {"transcript_id": "ENSCAFT00845000002.1", "predicted_te": 1.0, "unavailable_reason": pd.NA},
+    dog_log2_te = pd.DataFrame([
+        {
+            "transcript_id": "ENSCAFT00845000001.1",
+            LOG2_TRANSLATION_EFFICIENCY_COLUMN: float("nan"),
+            "unavailable_reason": "missing_5utr",
+        },
+        {
+            "transcript_id": "ENSCAFT00845000002.1",
+            LOG2_TRANSLATION_EFFICIENCY_COLUMN: 1.0,
+            "unavailable_reason": pd.NA,
+        },
     ])
 
-    # RNA mode: missing TE stays NaN in translation_rate, contributes neutral 1.0x to protein_synthesis.
-    rna_out = compute_protein_synthesis(dog_pt, transcript_tpm=dog_tpm, transcript_te=dog_te)
+    # RNA mode: missing log2_translation_efficiency stays NaN in translation_rate, contributes 1.0x to synthesis rate.
+    rna_out = predict_protein_synthesis_rate(
+        dog_pt, transcript_tpm=dog_tpm, transcript_translation=dog_log2_te
+    )
     missing_row = rna_out.loc[rna_out["peptide"] == "KLLPTVAGV"].iloc[0]
     scored_row = rna_out.loc[rna_out["peptide"] == "RLQEDVNNL"].iloc[0]
     assert math.isnan(missing_row[TRANSLATION_RATE_COLUMN])
     assert missing_row["unavailable_reasons"] == "missing_5utr"
-    assert missing_row[PROTEIN_SYNTHESIS_COLUMN] == pytest.approx(15.0)
-    assert scored_row[PROTEIN_SYNTHESIS_COLUMN] == pytest.approx(30.0)
+    assert missing_row[PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(15.0)
+    assert scored_row[PROTEIN_SYNTHESIS_RATE_COLUMN] == pytest.approx(30.0)
+    assert missing_row["n_translation_missing_transcripts"] == 1
+    assert scored_row["n_translation_matched_transcripts"] == 1
 
-    # DNA-only mode: peptide_tpm and protein_synthesis stay NaN; scoring uses fillna(1.0).
+    # DNA-only mode: peptide_tpm and protein_synthesis_rate stay NaN; scoring uses fillna(1.0).
     dna_annotator = ProteinSynthesisAnnotator(
         peptide_transcripts=dog_pt,
-        transcript_te=dog_te,
+        transcript_translation=dog_log2_te,
         compute_alt_synthesis=False,
     )
     stub = _StubPresentationPredictor({
@@ -324,7 +478,7 @@ def test_missing_canine_5utr_translation_rate_stays_neutral_in_rna_and_dna_only_
     )
     by_pep = {e.sequence: e.per_allele_scores["DLA-88*508:01"] for e in epitopes}
     expected_odds = 0.90 / (1.0 - 0.90)
-    # Canine DLA-88 is NOT HLA-C -> locus weight = 1.0; missing TE -> neutral 1.0; TE=1.0 -> 2.0x.
+    # Canine DLA-88 is NOT HLA-C -> locus weight = 1.0; missing translation -> neutral 1.0; log2=1.0 -> 2.0x.
     assert by_pep["KLLPTVAGV"] == pytest.approx(expected_odds * 1.0)
     assert by_pep["RLQEDVNNL"] == pytest.approx(expected_odds * 2.0)
 
@@ -366,7 +520,7 @@ def test_uncompressed_odds_avoids_sigmoid_saturation_and_applies_hlac_weight():
             "affinity": np.nan,
             "percentile_rank": 0.05,
             "score": 0.995,
-            PROTEIN_SYNTHESIS_COLUMN: 4.0,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 4.0,
         },
         {
             "prediction_id": "elite-c",
@@ -382,7 +536,7 @@ def test_uncompressed_odds_avoids_sigmoid_saturation_and_applies_hlac_weight():
             "affinity": np.nan,
             "percentile_rank": 0.05,
             "score": 0.995,
-            PROTEIN_SYNTHESIS_COLUMN: 4.0,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 4.0,
         },
         {
             "prediction_id": "mediocre-a",
@@ -398,7 +552,7 @@ def test_uncompressed_odds_avoids_sigmoid_saturation_and_applies_hlac_weight():
             "affinity": np.nan,
             "percentile_rank": 2.0,
             "score": 0.65,
-            PROTEIN_SYNTHESIS_COLUMN: 500.0,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 500.0,
         },
     ])
 
@@ -407,7 +561,7 @@ def test_uncompressed_odds_avoids_sigmoid_saturation_and_applies_hlac_weight():
     naive_mediocre = 0.65 * math.sqrt(500.0)
     assert naive_mediocre > naive_elite
 
-    # Uncompressed odds * log2(1 + protein_synthesis) with HLA-C = 0.35x fixes it cleanly.
+    # Uncompressed odds * log2(1 + protein_synthesis_rate) with HLA-C = 0.35x fixes it cleanly.
     odds_cfg = protein_synthesis_epitope_config(
         scoring="odds",
         presentation_methods="mhcflurry",
@@ -424,11 +578,11 @@ def test_uncompressed_odds_avoids_sigmoid_saturation_and_applies_hlac_weight():
 
 
 def test_multimodel_inv_rank_geomean_mutation_summation_and_nan_renormalization():
-    """0.35_HLAC * inv_rank_geomean(mf_pr, prime_pr) * log2(1 + alt_protein_synthesis) sums cleanly per mutation."""
+    """0.35_HLAC * inv_rank_geomean(mf_pr, prime_pr) * log2(1 + alt_protein_synthesis_rate) sums cleanly per mutation."""
     # Mutation 1 has two target peptides:
     # - 9-mer scored by BOTH mhcflurry (rank 0.1) and mhcprime (rank 0.4) on HLA-A*02:01 & HLA-C*07:01
     # - 15-mer scored ONLY by mhcflurry (rank 0.2; mhcprime missing -> NaN weight renormalization!)
-    # Mutation 2 has one weaker target peptide (mhcflurry rank 1.0, mhcprime rank 2.0, higher alt_protein_synthesis).
+    # Mutation 2 has one weaker target peptide (mhcflurry rank 1.0, mhcprime rank 2.0, higher alt_protein_synthesis_rate).
     seq1 = "AAAYLMDTSVKLMMQWERSTVWYYKKKGG"
     seq2 = "AAAKLMDTSVKGGG"
     pep1a = "YLMDTSVKL"       # offset 3, len 9
@@ -471,12 +625,12 @@ def test_multimodel_inv_rank_geomean_mutation_summation_and_nan_renormalization(
 
     df = epitopes_to_topiary_df([ep1a, ep1b, ep2])
     alt_synth_by_pep = {pep1a: 15.0, pep1b: 15.0, pep2: 63.0}
-    df[ALT_PROTEIN_SYNTHESIS_COLUMN] = df["peptide"].map(alt_synth_by_pep)
+    df[ALT_PROTEIN_SYNTHESIS_RATE_COLUMN] = df["peptide"].map(alt_synth_by_pep)
 
     ep_cfg = protein_synthesis_epitope_config(
         scoring="inv_rank_geomean",
         presentation_methods=("mhcflurry", "mhcprime"),
-        abundance_column=ALT_PROTEIN_SYNTHESIS_COLUMN,
+        abundance_column=ALT_PROTEIN_SYNTHESIS_RATE_COLUMN,
         weights=[0.6, 0.4],
     )
     vac_cfg = protein_synthesis_vaccine_config()
@@ -522,7 +676,7 @@ def test_multimodel_inv_rank_geomean_mutation_summation_and_nan_renormalization(
 
 
 def test_protein_synthesis_annotator_transcript_and_alt_vaf_end_to_end():
-    """ProteinSynthesisAnnotator wires transcript TPM + TE + measured RNA VAF into predict_epitopes_batch."""
+    """ProteinSynthesisAnnotator wires transcript TPM + log2/ln translation efficiency + measured RNA VAF."""
     tx_coding = _FakeTranscript(id="ENST00000300001.5", biotype="protein_coding")
     tx_nmd = _FakeTranscript(id="ENST00000300002.1", biotype="nonsense_mediated_decay")
     frag_rna = _fragment(
@@ -540,7 +694,7 @@ def test_protein_synthesis_annotator_transcript_and_alt_vaf_end_to_end():
         mut_end=12,
         transcripts=[tx_coding],
         n_alt_reads=0,
-        n_overlapping_reads=0,  # unmeasured RNA VAF -> alt_tpm / alt_protein_synthesis stay NaN
+        n_overlapping_reads=0,  # unmeasured RNA VAF -> alt_tpm / alt_protein_synthesis_rate stay NaN
         variant_pos=200,
     )
     stub = _StubPresentationPredictor({
@@ -549,7 +703,8 @@ def test_protein_synthesis_annotator_transcript_and_alt_vaf_end_to_end():
     })
     annotator = ProteinSynthesisAnnotator(
         transcript_tpm={"ENST00000300001.5": 40.0, "ENST00000300002.1": 900.0},
-        transcript_te={"ENST00000300001.5": 1.0},  # 2.0x -> protein_synthesis = 80.0, alt = 20.0
+        transcript_translation={"ENST00000300001.5": 1.0},
+        translation_units=LOG2_TRANSLATION_EFFICIENCY_UNITS,  # 2.0x -> rate=80.0, alt=20.0
     )
     captured: list[pd.DataFrame] = []
 
@@ -560,7 +715,7 @@ def test_protein_synthesis_annotator_transcript_and_alt_vaf_end_to_end():
     ep_cfg = protein_synthesis_epitope_config(
         scoring="inv_rank",
         presentation_methods="mhcflurry",
-        abundance_column=PROTEIN_SYNTHESIS_COLUMN,
+        abundance_column=PROTEIN_SYNTHESIS_RATE_COLUMN,
     )
     batch_out = predict_epitopes_batch(
         stub,
@@ -575,45 +730,83 @@ def test_protein_synthesis_annotator_transcript_and_alt_vaf_end_to_end():
     assert len(captured) == 2
     rna_df, dna_df = captured
     assert rna_df[PEPTIDE_TPM_COLUMN].iloc[0] == pytest.approx(40.0)
-    assert rna_df[PROTEIN_SYNTHESIS_COLUMN].iloc[0] == pytest.approx(80.0)
+    assert rna_df[PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0] == pytest.approx(80.0)
     assert rna_df[ALT_TPM_COLUMN].iloc[0] == pytest.approx(10.0)
-    assert rna_df[ALT_PROTEIN_SYNTHESIS_COLUMN].iloc[0] == pytest.approx(20.0)
+    assert rna_df[ALT_PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0] == pytest.approx(20.0)
+    assert rna_df.attrs["topiary_translation_efficiency_alpha"] == pytest.approx(1.0)
     assert math.isnan(dna_df[ALT_TPM_COLUMN].iloc[0])
-    assert math.isnan(dna_df[ALT_PROTEIN_SYNTHESIS_COLUMN].iloc[0])
+    assert math.isnan(dna_df[ALT_PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0])
 
     # Verify scored epitopes received exact inv_rank(0.2) * log2(1 + 80.0).
     expected = (1.0 / (0.2 + 0.01)) * math.log2(81.0)
     assert batch_out[0][0].per_allele_scores["HLA-A*02:01"] == pytest.approx(expected)
 
+    # Also verify ln_translation_efficiency attaches ln_translation_efficiency & protein_synthesis_rate.
+    ln_annotator = ProteinSynthesisAnnotator(
+        transcript_tpm={"ENST00000300001.5": 40.0},
+        transcript_translation={"ENST00000300001.5": math.log(3.0)},
+        translation_units=LN_TRANSLATION_EFFICIENCY_UNITS,
+    )
+    ln_captured: list[pd.DataFrame] = []
+    predict_epitopes(
+        stub,
+        protein_fragment=frag_rna,
+        epitope_config=ep_cfg,
+        genome=None,
+        annotate=chain_annotators(ln_annotator, lambda df: ln_captured.append(df.copy())),
+    )
+    assert LN_TRANSLATION_EFFICIENCY_COLUMN in ln_captured[0].columns
+    assert ln_captured[0][PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0] == pytest.approx(120.0)
+    assert ln_captured[0][ALT_PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0] == pytest.approx(30.0)
+
+    # translation_units without transcript_translation fails early and loudly.
+    with pytest.raises(ValueError, match="transcript_translation"):
+        ProteinSynthesisAnnotator(
+            transcript_tpm={"ENST00000300001.5": 40.0},
+            translation_units=LOG2_TRANSLATION_EFFICIENCY_UNITS,
+        )
+
 
 def test_precomputed_peptide_abundance_table_validation_and_proteomics_separation(tmp_path):
-    """Precomputed tsamerge-style TSV attaches cleanly, rejects conflicts, and preserves NaN MS abundance."""
+    """Precomputed tsamerge-style TSV attaches cleanly, allows signed log efficiencies, rejects conflicts & negative rates."""
     tsv = tmp_path / "tsamerge_peptides.tsv"
     pd.DataFrame([
         {
             "peptide": "SIINFEKL",
             PEPTIDE_TPM_COLUMN: 25.0,
             TRANSLATION_RATE_COLUMN: 1.5,
-            PROTEIN_SYNTHESIS_COLUMN: 37.5,
+            LOG2_TRANSLATION_EFFICIENCY_COLUMN: -0.5,
+            LN_TRANSLATION_EFFICIENCY_COLUMN: -0.35,
+            LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN: -0.25,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 37.5,
             PROTEIN_ABUNDANCE_COLUMN: np.nan,  # MS not detected -> must stay NaN, NOT 0.0!
         },
         {
             "peptide": "GILGFVFTL",
             PEPTIDE_TPM_COLUMN: 10.0,
             TRANSLATION_RATE_COLUMN: np.nan,
-            PROTEIN_SYNTHESIS_COLUMN: 10.0,
+            LOG2_TRANSLATION_EFFICIENCY_COLUMN: np.nan,
+            LN_TRANSLATION_EFFICIENCY_COLUMN: np.nan,
+            LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN: np.nan,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 10.0,
             PROTEIN_ABUNDANCE_COLUMN: 1200.0,
         },
     ]).to_csv(tsv, sep="\t", index=False)
 
     loaded = load_peptide_abundance_table(tsv)
     assert math.isnan(loaded.loc[loaded["peptide"] == "SIINFEKL", PROTEIN_ABUNDANCE_COLUMN].iloc[0])
+    assert loaded.loc[loaded["peptide"] == "SIINFEKL", LN_TRANSLATION_EFFICIENCY_COLUMN].iloc[0] == pytest.approx(-0.35)
     assert loaded.loc[loaded["peptide"] == "GILGFVFTL", PROTEIN_ABUNDANCE_COLUMN].iloc[0] == pytest.approx(1200.0)
+
+    # Negative linear synthesis rate must still fail loudly.
+    neg_df = pd.DataFrame([{"peptide": "SIINFEKL", PROTEIN_SYNTHESIS_RATE_COLUMN: -1.0}])
+    with pytest.raises(ValueError, match="non-negative"):
+        load_peptide_abundance_table(neg_df)
 
     # Conflicting duplicate peptide values fail loudly.
     bad_df = pd.DataFrame([
-        {"peptide": "SIINFEKL", PROTEIN_SYNTHESIS_COLUMN: 10.0},
-        {"peptide": "SIINFEKL", PROTEIN_SYNTHESIS_COLUMN: 20.0},
+        {"peptide": "SIINFEKL", PROTEIN_SYNTHESIS_RATE_COLUMN: 10.0},
+        {"peptide": "SIINFEKL", PROTEIN_SYNTHESIS_RATE_COLUMN: 20.0},
     ])
     with pytest.raises(ValueError, match="Conflicting duplicate"):
         load_peptide_abundance_table(bad_df)
@@ -625,7 +818,7 @@ def test_precomputed_peptide_abundance_table_validation_and_proteomics_separatio
     ])
     ProteinSynthesisAnnotator(peptide_abundance=tsv)(pred_df)
     assert pred_df["score"].tolist() == [0.91, 0.72]
-    assert pred_df[PROTEIN_SYNTHESIS_COLUMN].tolist() == pytest.approx([37.5, 10.0])
+    assert pred_df[PROTEIN_SYNTHESIS_RATE_COLUMN].tolist() == pytest.approx([37.5, 10.0])
     assert math.isnan(pred_df[PROTEIN_ABUNDANCE_COLUMN].iloc[0])
     assert pred_df[PROTEIN_ABUNDANCE_COLUMN].iloc[1] == pytest.approx(1200.0)
 
@@ -645,20 +838,22 @@ def test_combined_score_dsl_supports_log2_and_canonical_abundance_bindings():
         source_identifier="MAGEA3",
         source_metadata=(
             (PEPTIDE_TPM_COLUMN, "31.0"),
-            (PROTEIN_SYNTHESIS_COLUMN, "63.0"),
-            (RELATIVE_PROTEIN_SYNTHESIS_COLUMN, "15.0"),
+            (PROTEIN_SYNTHESIS_RATE_COLUMN, "63.0"),
+            (RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN, "15.0"),
         ),
     )
     vp = VaccinePeptide(
         antigen=cta_antigen,
         epitopes=[],
-        combined_score_expr="log2(1 + protein_synthesis) * target_epitope_score",
+        combined_score_expr="log2(1 + protein_synthesis_rate) * target_epitope_score",
     )
     vp.target_epitope_score = 4.0
     assert vp.combined_score == pytest.approx(math.log2(64.0) * 4.0)
 
-    # Also verify log2() works with relative_protein_synthesis and fails loudly on missing protein_abundance.
-    rel_tree = parse_combined_score_expr("log2(1 + relative_protein_synthesis) * target_epitope_score")
+    # Also verify log2() works with relative_protein_synthesis_rate and fails loudly on missing protein_abundance.
+    rel_tree = parse_combined_score_expr(
+        "log2(1 + relative_protein_synthesis_rate) * target_epitope_score"
+    )
     assert evaluate_combined_score(rel_tree, vp) == pytest.approx(math.log2(16.0) * 4.0)
 
     ms_tree = parse_combined_score_expr("log2(1 + protein_abundance) * target_epitope_score")
@@ -678,7 +873,7 @@ def test_bundled_synthesis_policies_compose_and_replay_via_cli(tmp_path, monkeyp
         assert cfg.selection_policy is not None
         assert show_policy(name)["vaccine_peptides"]["combined_score_expr"] == "target_epitope_score"
 
-    # End-to-end CLI scoring & replay on a Topiary table carrying canonical protein_synthesis.
+    # End-to-end CLI scoring & replay on a Topiary table carrying canonical protein_synthesis_rate.
     table = pd.DataFrame([
         {
             "source_sequence_name": "var1",
@@ -695,7 +890,7 @@ def test_bundled_synthesis_policies_compose_and_replay_via_cli(tmp_path, monkeyp
             "percentile_rank": 0.05,
             PEPTIDE_TPM_COLUMN: 20.0,
             TRANSLATION_RATE_COLUMN: 2.0,
-            PROTEIN_SYNTHESIS_COLUMN: 40.0,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 40.0,
             "sample_name": "patient-1",
         },
         {
@@ -713,7 +908,7 @@ def test_bundled_synthesis_policies_compose_and_replay_via_cli(tmp_path, monkeyp
             "percentile_rank": 0.05,
             PEPTIDE_TPM_COLUMN: 20.0,
             TRANSLATION_RATE_COLUMN: 2.0,
-            PROTEIN_SYNTHESIS_COLUMN: 40.0,
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 40.0,
             "sample_name": "patient-1",
         },
     ])
@@ -758,24 +953,27 @@ def test_report_fields_and_lens_metadata_keep_synthesis_and_proteomics_distinct(
         PEPTIDE_TPM_COLUMN: 12.5,
         ALT_TPM_COLUMN: 6.25,
         TRANSLATION_RATE_COLUMN: 1.8,
-        PROTEIN_SYNTHESIS_COLUMN: 22.5,
-        ALT_PROTEIN_SYNTHESIS_COLUMN: 11.25,
-        RELATIVE_PROTEIN_SYNTHESIS_COLUMN: 19.0,
+        LN_TRANSLATION_EFFICIENCY_COLUMN: 0.59,
+        PROTEIN_SYNTHESIS_RATE_COLUMN: 22.5,
+        ALT_PROTEIN_SYNTHESIS_RATE_COLUMN: 11.25,
+        RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN: 19.0,
         PROTEIN_ABUNDANCE_COLUMN: 420.0,
     }
     projected = _expression_report_fields(row)
     assert projected["Peptide TPM"] == pytest.approx(12.5)
     assert projected["Alt TPM"] == pytest.approx(6.25)
     assert projected["Translation rate"] == pytest.approx(1.8)
-    assert projected["Protein synthesis"] == pytest.approx(22.5)
-    assert projected["Alt protein synthesis"] == pytest.approx(11.25)
-    assert projected["Relative protein synthesis"] == pytest.approx(19.0)
+    assert projected["Translation efficiency (ln)"] == pytest.approx(0.59)
+    assert projected["Protein synthesis rate"] == pytest.approx(22.5)
+    assert projected["Alt protein synthesis rate"] == pytest.approx(11.25)
+    assert projected["Relative protein synthesis rate"] == pytest.approx(19.0)
     assert projected["Protein abundance (MS)"] == pytest.approx(420.0)
     # Missing columns remain absent.
-    assert "Predicted TE (log2)" not in projected
+    assert "Translation efficiency (log2)" not in projected
 
     meta = dict(_lens_source_metadata(row, "CTA/SELF"))
-    assert meta[PROTEIN_SYNTHESIS_COLUMN] == "22.5"
+    assert meta[PROTEIN_SYNTHESIS_RATE_COLUMN] == "22.5"
+    assert meta[LN_TRANSLATION_EFFICIENCY_COLUMN] == "0.59"
     assert meta[PROTEIN_ABUNDANCE_COLUMN] == "420.0"
     assert meta[PEPTIDE_TPM_COLUMN] == "12.5"
 
@@ -808,7 +1006,8 @@ def test_fresh_rescoring_preserves_canonical_abundance_columns_without_input_pre
             "mhcflurry_2.1.1.presentation_percentile": 0.1,
             PEPTIDE_TPM_COLUMN: 15.0,
             TRANSLATION_RATE_COLUMN: 2.0,
-            PROTEIN_SYNTHESIS_COLUMN: 30.0,
+            LN_TRANSLATION_EFFICIENCY_COLUMN: math.log(2.0),
+            PROTEIN_SYNTHESIS_RATE_COLUMN: 30.0,
             PROTEIN_ABUNDANCE_COLUMN: 500.0,
         }
     ]).to_csv(lens_path, sep="\t", index=False)
@@ -845,7 +1044,7 @@ def test_fresh_rescoring_preserves_canonical_abundance_columns_without_input_pre
     cfg = protein_synthesis_epitope_config(
         scoring="odds",
         presentation_methods="mhcflurry",
-        abundance_column=PROTEIN_SYNTHESIS_COLUMN,
+        abundance_column=PROTEIN_SYNTHESIS_RATE_COLUMN,
     )
     reports, frame, _ = prepare_reports(
         [("lens", lens_path)],
@@ -855,9 +1054,10 @@ def test_fresh_rescoring_preserves_canonical_abundance_columns_without_input_pre
         alleles=["HLA-A*02:01"],
     )
     scoring_df = frame.attrs["topiary_df"]
-    assert PROTEIN_SYNTHESIS_COLUMN in scoring_df.columns
+    assert PROTEIN_SYNTHESIS_RATE_COLUMN in scoring_df.columns
     assert PEPTIDE_TPM_COLUMN in scoring_df.columns
     assert TRANSLATION_RATE_COLUMN in scoring_df.columns
+    assert LN_TRANSLATION_EFFICIENCY_COLUMN in scoring_df.columns
     assert PROTEIN_ABUNDANCE_COLUMN in scoring_df.columns
     scored_ep = reports[0].epitopes[0]
     assert scored_ep.per_allele_scores["HLA-A*02:01"] == pytest.approx(
@@ -866,12 +1066,12 @@ def test_fresh_rescoring_preserves_canonical_abundance_columns_without_input_pre
 
 
 def test_protein_synthesis_selection_policy_soft_or_and_relative_weight_annotator():
-    """use_selection_policy=True, inv_rank_mean (Soft-OR), and relative_protein_synthesis work end to end."""
+    """use_selection_policy=True, inv_rank_mean (Soft-OR), and relative_protein_synthesis_rate work end to end."""
     # Soft-OR inv_rank_mean with weights and use_selection_policy=True.
     policy_cfg = protein_synthesis_epitope_config(
         scoring="inv_rank_mean",
         presentation_methods=("mhcflurry", "mhcprime"),
-        abundance_column=RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
+        abundance_column=RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN,
         weights=[0.7, 0.3],
         use_selection_policy=True,
     )
@@ -890,15 +1090,15 @@ def test_protein_synthesis_selection_policy_soft_or_and_relative_weight_annotato
     residuals = pd.DataFrame([
         {
             "transcript_id": "ENST00000400001.2",
-            "te_residual": math.log(3.0),
-            "units": COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+            LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN: math.log(3.0),
+            "units": LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
         }
     ])
-    residuals.attrs["units"] = COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+    residuals.attrs["units"] = LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
 
     annotator = ProteinSynthesisAnnotator(
         transcript_tpm={"ENST00000400001.2": 10.0},
-        transcript_te_residual=residuals,
+        transcript_translation=residuals,
     )
     captured = []
     stub = _StubPresentationPredictor({
@@ -915,10 +1115,10 @@ def test_protein_synthesis_selection_policy_soft_or_and_relative_weight_annotato
         annotate=chain_annotators(annotator, lambda df: captured.append(df.copy())),
     )
     assert len(captured) == 1
-    assert RELATIVE_PROTEIN_SYNTHESIS_COLUMN in captured[0].columns
-    assert PROTEIN_SYNTHESIS_COLUMN not in captured[0].columns
-    assert ALT_PROTEIN_SYNTHESIS_COLUMN not in captured[0].columns
-    assert captured[0][RELATIVE_PROTEIN_SYNTHESIS_COLUMN].iloc[0] == pytest.approx(30.0)
+    assert RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN in captured[0].columns
+    assert PROTEIN_SYNTHESIS_RATE_COLUMN not in captured[0].columns
+    assert ALT_PROTEIN_SYNTHESIS_RATE_COLUMN not in captured[0].columns
+    assert captured[0][RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN].iloc[0] == pytest.approx(30.0)
     expected_soft_or = (0.7 * (1.0 / 0.11) + 0.3 * (1.0 / 2.01)) * math.log2(31.0)
     assert epitopes[0].per_allele_scores["HLA-A*02:01"] == pytest.approx(expected_soft_or)
 

@@ -1,17 +1,17 @@
-# Uncompressed inverse-%rank x nascent protein synthesis overlay; compose after builtin:openvax-v1.
+# Uncompressed inverse-%rank x nascent protein synthesis rate overlay; compose after builtin:openvax-v1.
 # Uses mhcgnomes-backed HLA-C down-weighting (0.35x), 1 / (max(%Rank, 0) + 0.01), and
-# log2(1 + protein_synthesis). Override presentation_inv_rank with inv_rank_geomean(...) for
-# multi-model consensus and override synthesis to alt_protein_synthesis or relative_protein_synthesis
+# log2(1 + protein_synthesis_rate). Override presentation_inv_rank with inv_rank_geomean(...) for
+# multi-model consensus and override synthesis to alt_protein_synthesis_rate or relative_protein_synthesis_rate
 # when scoring mutant alleles or orfdata compositional regression residual weights.
 name: protein-synthesis-inv-rank-v1
 policy_metadata:
-  description: Uncompressed inverse percentile-rank x HLA-C 0.35x x log2(1 + protein_synthesis) with direct mutation summation
+  description: Uncompressed inverse percentile-rank x HLA-C 0.35x x log2(1 + protein_synthesis_rate) with direct mutation summation
   required_evidence:
   - presentation.rank (eluted-ligand percentile rank on 0..100)
-  - protein_synthesis (turnover-free nascent synthesis from coding transcripts; override to alt_protein_synthesis or relative_protein_synthesis as needed)
+  - protein_synthesis_rate (turnover-free nascent synthesis flux from coding transcripts; override to alt_protein_synthesis_rate or relative_protein_synthesis_rate as needed)
   notes:
   - Works with any rank-based presentation predictor; swap presentation_inv_rank for inv_rank_geomean(...) across multiple models.
-  - protein_synthesis is turnover-free nascent production and remains distinct from steady-state MS protein_abundance.
+  - protein_synthesis_rate is turnover-free nascent production flux and remains distinct from steady-state MS protein_abundance.
 epitopes:
   selection_policy:
     schema_version: 2
@@ -36,7 +36,7 @@ epitopes:
       role: score
       applies_to: null
     - name: synthesis
-      expression: (1 + column(protein_synthesis)).log2()
+      expression: (1 + column(protein_synthesis_rate)).log2()
       role: score
       applies_to: null
     ranking_by: []

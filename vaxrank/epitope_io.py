@@ -640,12 +640,17 @@ _EXPRESSION_REPORT_COLUMNS = (
     ("peptide_tpm", "Peptide TPM", cells.number),
     ("alt_tpm", "Alt TPM", cells.number),
     ("translation_rate", "Translation rate", cells.number),
-    ("predicted_te", "Predicted TE (log2)", cells.number),
-    ("te_residual", "TE residual", cells.number),
+    ("log2_translation_efficiency", "Translation efficiency (log2)", cells.number),
+    ("ln_translation_efficiency", "Translation efficiency (ln)", cells.number),
+    (
+        "ln_translation_efficiency_residual",
+        "Translation efficiency residual (ln)",
+        cells.number,
+    ),
     ("relative_translation_weight", "Relative translation weight", cells.number),
-    ("protein_synthesis", "Protein synthesis", cells.number),
-    ("alt_protein_synthesis", "Alt protein synthesis", cells.number),
-    ("relative_protein_synthesis", "Relative protein synthesis", cells.number),
+    ("protein_synthesis_rate", "Protein synthesis rate", cells.number),
+    ("alt_protein_synthesis_rate", "Alt protein synthesis rate", cells.number),
+    ("relative_protein_synthesis_rate", "Relative protein synthesis rate", cells.number),
     ("protein_abundance", "Protein abundance (MS)", cells.number),
 )
 

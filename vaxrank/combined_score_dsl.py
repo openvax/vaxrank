@@ -155,20 +155,23 @@ _FUNCTIONS = {
 PROXY_EXPRESSION_BINDINGS = frozenset({"proxy_expression_tpm"})
 
 # Canonical 4-quantity abundance bindings aligned with topiary.protein_synthesis
-# (#1350): mRNA TPM (peptide_tpm, alt_tpm), translation rates/weights
-# (translation_rate, predicted_te, te_residual, relative_translation_weight),
-# turnover-free nascent synthesis (protein_synthesis, alt_protein_synthesis,
-# relative_protein_synthesis), and steady-state MS proteomics (protein_abundance).
+# (#1350, #1376): mRNA TPM (peptide_tpm, alt_tpm), translation rates/weights
+# (translation_rate, log2_translation_efficiency, ln_translation_efficiency,
+# ln_translation_efficiency_residual, relative_translation_weight),
+# turnover-free nascent synthesis rate (protein_synthesis_rate,
+# alt_protein_synthesis_rate, relative_protein_synthesis_rate), and
+# steady-state MS proteomics (protein_abundance).
 ABUNDANCE_BINDINGS = frozenset({
     "peptide_tpm",
     "alt_tpm",
     "translation_rate",
-    "predicted_te",
-    "te_residual",
+    "log2_translation_efficiency",
+    "ln_translation_efficiency",
+    "ln_translation_efficiency_residual",
     "relative_translation_weight",
-    "protein_synthesis",
-    "alt_protein_synthesis",
-    "relative_protein_synthesis",
+    "protein_synthesis_rate",
+    "alt_protein_synthesis_rate",
+    "relative_protein_synthesis_rate",
     "protein_abundance",
 })
 
@@ -446,7 +449,7 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
     if missing_abundance:
         raise ValueError(
             "Unavailable canonical abundance binding(s) %s. Attach the requested "
-            "peptide/antigen abundance metadata or score per-epitope protein_synthesis "
+            "peptide/antigen abundance metadata or score per-epitope protein_synthesis_rate "
             "through epitopes.score_expr with combined_score_expr='target_epitope_score'."
             % sorted(missing_abundance)
         )

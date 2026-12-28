@@ -10,32 +10,43 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Standardized 4-quantity abundance vocabulary and uncompressed synthesis scoring (#1350).
+"""Standardized 4-quantity abundance vocabulary and uncompressed synthesis scoring (#1350, #1376).
 
 Thin Vaxrank domain adapter over :mod:`topiary.protein_synthesis` keeping the
-four OpenVax / PIRL-UNC abundance quantities cleanly separated:
+four OpenVax / PIRL-UNC abundance quantities cleanly separated with explicit
+``ln_`` / ``log2_`` / ``linear_`` scale prefixes:
 
 1. ``tpm`` / ``gene_tpm`` / ``transcript_tpm`` / ``peptide_tpm`` / ``alt_tpm``:
    mRNA abundance in linear TPM (``peptide_tpm = sum_{t: p in ORF(t)} TPM(t)``
    across encoding coding transcripts, excluding non-coding / retained-intron /
    NMD biotypes).
-2. ``translation_rate`` (calibrated linear proteins translated per mRNA from
-   paired Ribo-seq ``RPF / RNA`` or genuine log2 ``predicted_te`` via
-   ``2^(alpha * TE)``) distinct from ``relative_translation_weight``
-   (dimensionless ``exp(te_residual)`` from ``orfdata`` RiboNN / SimpleTE
-   predictions with ``units="compositional_regression_residual"``). Missing
-   values remain ``NaN`` in tables and act neutrally as ``1.0`` inside RNA
-   synthesis sums or via ``Column(...).fillna(1.0)`` in DNA-only expressions.
-3. ``protein_synthesis`` / ``alt_protein_synthesis`` (turnover-free nascent
-   protein production per unit time) and ``relative_protein_synthesis``
-   (``sum_{t: p in ORF(t)} TPM(t) * exp(te_residual(t))``, weighted TPM never
-   labeled as calibrated absolute copies per cell per hour).
+2. Per-mRNA translation efficiency and linear rate (turnover-free):
+   - ``ln_translation_efficiency_residual`` (``units="ln_compositional_regression_residual"``,
+     also accepting ``orfdata 0.85.x`` ``"compositional_regression_residual"``)
+     transforms via ``exp(score)`` into dimensionless ``relative_translation_weight``.
+   - ``ln_translation_efficiency`` (``units="ln_translation_efficiency"``,
+     natural-log ``ln(RPF / mRNA)`` from UTR-LM translation efficiency heads,
+     Cao-RF, and MTtrans) transforms via ``exp(alpha * score)`` into
+     ``translation_rate``.
+   - ``log2_translation_efficiency`` (``units="log2_translation_efficiency"``,
+     base-2 ``log2(RPF / mRNA)`` from paired Ribo-seq) transforms via
+     ``2^(alpha * score)`` into ``translation_rate``.
+   - ``translation_rate`` (``units="linear_translation_rate"``) carries
+     calibrated linear proteins translated per mRNA directly.
+   - ``linear_mean_ribosome_load`` (polysome profiling ribosomes/mRNA) is
+     rejected from log exponentiation.
+   Missing values remain ``NaN`` in tables and act neutrally as ``1.0`` inside
+   RNA synthesis sums or via ``Column(...).fillna(1.0)`` in DNA-only expressions.
+3. ``protein_synthesis_rate`` / ``alt_protein_synthesis_rate`` (turnover-free
+   nascent protein production flux) and ``relative_protein_synthesis_rate``
+   (``sum_{t: p in ORF(t)} TPM(t) * exp(ln_translation_efficiency_residual(t))``,
+   weighted TPM never labeled as calibrated absolute copies per cell per hour).
 4. ``protein_abundance``: reserved strictly for steady-state MS proteomics
    measurements (which incorporate protein half-life/turnover); missing
    detections remain ``NaN`` and are never conflated with ``0.0``.
 
 Also exposes uncompressed ``odds`` / ``inv_rank`` / ``inv_rank_geomean`` /
-``inv_rank_mean`` × ``HLA-C 0.35x`` × ``log2(1 + protein_synthesis)``
+``inv_rank_mean`` × ``HLA-C 0.35x`` × ``log2(1 + protein_synthesis_rate)``
 configurations alongside legacy Vaxrank scoring so strictly non-negative
 per-epitope scores sum cleanly to the mutation/vaccine-peptide level without
 sigmoid probability compression.
@@ -52,32 +63,37 @@ import numpy as np
 import pandas as pd
 from topiary.protein_synthesis import (
     ABUNDANCE_VOCABULARY_COLUMNS,
-    ALT_PROTEIN_SYNTHESIS_COLUMN,
-    COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+    ALT_PROTEIN_SYNTHESIS_RATE_COLUMN,
     DEFAULT_HLA_C_WEIGHT,
     DEFAULT_INV_RANK_FLOOR,
     DEFAULT_ODDS_MAX_P,
-    DEFAULT_TE_ALPHA,
-    LINEAR_RATE_UNITS,
-    LOG2_TE_UNITS,
+    DEFAULT_TRANSLATION_EFFICIENCY_ALPHA,
+    LINEAR_MEAN_RIBOSOME_LOAD_UNITS,
+    LINEAR_TRANSLATION_RATE_UNITS,
+    LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS,
+    LN_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_UNITS,
+    LOG2_TRANSLATION_EFFICIENCY_COLUMN,
+    LOG2_TRANSLATION_EFFICIENCY_UNITS,
     NONCODING_TRANSCRIPT_BIOTYPES,
     PEPTIDE_TPM_COLUMN,
-    PREDICTED_TE_COLUMN,
     PROTEIN_ABUNDANCE_COLUMN,
-    PROTEIN_SYNTHESIS_COLUMN,
-    RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
+    PROTEIN_SYNTHESIS_RATE_COLUMN,
+    RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN,
     RELATIVE_TRANSLATION_WEIGHT_COLUMN,
+    RELATIVE_TRANSLATION_WEIGHT_UNITS,
     SUPPORTED_ORFDATA_TRANSLATION_UNITS,
-    TE_RESIDUAL_COLUMN,
+    SUPPORTED_TRANSLATION_UNITS,
     TRANSLATION_RATE_COLUMN,
-    attach_protein_synthesis,
-    compute_protein_synthesis,
+    attach_protein_synthesis_rate,
     hla_c_locus_weight,
     inv_rank_synthesis_expression,
-    load_orfdata_translation_rate,
+    load_orfdata_translation_table,
     normalize_transcript_id,
     odds_synthesis_expression,
     predict_orfdata_translation_weights,
+    predict_protein_synthesis_rate,
 )
 
 from .config.defaults import DEFAULT_MIN_EPITOPE_SCORE
@@ -97,50 +113,62 @@ CANONICAL_PEPTIDE_ABUNDANCE_COLUMNS: tuple[str, ...] = (
     PEPTIDE_TPM_COLUMN,
     ALT_TPM_COLUMN,
     TRANSLATION_RATE_COLUMN,
-    PREDICTED_TE_COLUMN,
-    TE_RESIDUAL_COLUMN,
+    LOG2_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN,
     RELATIVE_TRANSLATION_WEIGHT_COLUMN,
-    PROTEIN_SYNTHESIS_COLUMN,
-    ALT_PROTEIN_SYNTHESIS_COLUMN,
-    RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
+    PROTEIN_SYNTHESIS_RATE_COLUMN,
+    ALT_PROTEIN_SYNTHESIS_RATE_COLUMN,
+    RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN,
     PROTEIN_ABUNDANCE_COLUMN,
 )
 
+_SIGNED_ABUNDANCE_COLUMNS: frozenset[str] = frozenset({
+    LOG2_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_COLUMN,
+    LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN,
+})
+
 __all__ = [
     "ABUNDANCE_VOCABULARY_COLUMNS",
-    "ALT_PROTEIN_SYNTHESIS_COLUMN",
+    "ALT_PROTEIN_SYNTHESIS_RATE_COLUMN",
     "ALT_TPM_COLUMN",
     "CANONICAL_PEPTIDE_ABUNDANCE_COLUMNS",
-    "COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS",
     "DEFAULT_HLA_C_WEIGHT",
     "DEFAULT_INV_RANK_FLOOR",
     "DEFAULT_ODDS_MAX_P",
-    "DEFAULT_TE_ALPHA",
-    "LINEAR_RATE_UNITS",
-    "LOG2_TE_UNITS",
+    "DEFAULT_TRANSLATION_EFFICIENCY_ALPHA",
+    "LINEAR_MEAN_RIBOSOME_LOAD_UNITS",
+    "LINEAR_TRANSLATION_RATE_UNITS",
+    "LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS",
+    "LN_TRANSLATION_EFFICIENCY_COLUMN",
+    "LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN",
+    "LN_TRANSLATION_EFFICIENCY_UNITS",
+    "LOG2_TRANSLATION_EFFICIENCY_COLUMN",
+    "LOG2_TRANSLATION_EFFICIENCY_UNITS",
     "NONCODING_TRANSCRIPT_BIOTYPES",
     "PEPTIDE_TPM_COLUMN",
-    "PREDICTED_TE_COLUMN",
     "PROTEIN_ABUNDANCE_COLUMN",
-    "PROTEIN_SYNTHESIS_COLUMN",
-    "RELATIVE_PROTEIN_SYNTHESIS_COLUMN",
+    "PROTEIN_SYNTHESIS_RATE_COLUMN",
+    "RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN",
     "RELATIVE_TRANSLATION_WEIGHT_COLUMN",
+    "RELATIVE_TRANSLATION_WEIGHT_UNITS",
     "SUPPORTED_ORFDATA_TRANSLATION_UNITS",
+    "SUPPORTED_TRANSLATION_UNITS",
     "SYNTHESIS_SCORING_MODES",
-    "TE_RESIDUAL_COLUMN",
     "TRANSLATION_RATE_COLUMN",
     "ChainedAnnotator",
     "ProteinSynthesisAnnotator",
-    "attach_protein_synthesis",
+    "attach_protein_synthesis_rate",
     "chain_annotators",
-    "compute_protein_synthesis",
     "hla_c_locus_weight",
     "inv_rank_synthesis_expression",
-    "load_orfdata_translation_rate",
+    "load_orfdata_translation_table",
     "load_peptide_abundance_table",
     "normalize_transcript_id",
     "odds_synthesis_expression",
     "predict_orfdata_translation_weights",
+    "predict_protein_synthesis_rate",
     "protein_synthesis_epitope_config",
     "protein_synthesis_vaccine_config",
     "resolve_antigen_peptide_transcripts",
@@ -155,7 +183,7 @@ def load_peptide_abundance_table(
     """Load and validate a precomputed peptide-level canonical abundance table.
 
     Accepts a :class:`pandas.DataFrame` or path to a TSV, CSV, or Parquet table
-    (for example from ``tsamerge`` or :func:`compute_protein_synthesis`).
+    (for example from ``tsamerge`` or :func:`predict_protein_synthesis_rate`).
     Retains only *peptide_column*, canonical columns from
     :data:`ABUNDANCE_VOCABULARY_COLUMNS`, and optional ``unavailable_reasons``.
     Rejects conflicting numeric values for duplicate peptides and preserves
@@ -276,7 +304,7 @@ def _parse_optional_abundance_float(value: Any, *, column: str, peptide: str) ->
             f"Canonical abundance column {column!r} for peptide {peptide!r} "
             f"must be finite or NaN, got {value!r}."
         )
-    if column not in (PREDICTED_TE_COLUMN, TE_RESIDUAL_COLUMN) and num < 0.0:
+    if column not in _SIGNED_ABUNDANCE_COLUMNS and num < 0.0:
         raise ValueError(
             f"Canonical abundance column {column!r} for peptide {peptide!r} "
             f"must be non-negative, got {value!r}."
@@ -481,21 +509,21 @@ def resolve_antigen_peptide_transcripts(
 
 
 class ProteinSynthesisAnnotator:
-    """Attach canonical 4-quantity abundance & nascent synthesis columns to prediction frames.
+    """Attach canonical 4-quantity abundance & nascent synthesis rate columns to prediction frames.
 
     Compatible with ``predict_epitopes(..., annotate=...)``,
     ``predict_epitopes_batch(..., annotate=...)``, and
     ``run_vaxrank(..., annotate=...)``. Supports two mutually exclusive sources:
 
     1. **Precomputed peptide-level abundance table** (``peptide_abundance``, e.g.
-       from ``tsamerge`` or :func:`compute_protein_synthesis`).
-    2. **Transcript-level TPM and optional translation rates/weights**
-       (``transcript_tpm`` plus at most one of ``transcript_te``,
-       ``transcript_translation_rate``, ``transcript_te_residual``, or
-       ``transcript_relative_weight``), delegating coding-transcript summing,
-       non-coding/NMD exclusion, scope/version validation, DNA-only ``NaN``
-       preservation, and missing-TE neutrality (``NaN -> 1.0`` inside RNA
-       synthesis sums) to :func:`topiary.compute_protein_synthesis`.
+       from ``tsamerge`` or :func:`predict_protein_synthesis_rate`).
+    2. **Transcript-level TPM and optional translation table/mapping**
+       (``transcript_tpm`` plus optional ``transcript_translation`` with
+       explicit or self-describing ``translation_units``), delegating
+       coding-transcript summing, non-coding/NMD exclusion, scope/version
+       validation, DNA-only ``NaN`` preservation, and missing-translation
+       neutrality (``NaN -> 1.0`` inside RNA synthesis sums) to
+       :func:`topiary.predict_protein_synthesis_rate`.
 
     Parameters
     ----------
@@ -505,25 +533,32 @@ class ProteinSynthesisAnnotator:
         transcript-level arguments.
     transcript_tpm : mapping or pandas.DataFrame, optional
         Transcript-level linear TPM. Leave ``None`` for DNA-only mode (keeps
-        ``peptide_tpm`` and ``protein_synthesis`` /
-        ``relative_protein_synthesis`` explicitly ``NaN``).
-    transcript_te : mapping or pandas.DataFrame, optional
-        Transcript-level genuine log2 TE ratios (``2^(alpha * TE)``).
-    transcript_translation_rate : mapping or pandas.DataFrame, optional
-        Transcript-level calibrated linear translation rates (proteins per mRNA).
-    transcript_te_residual : mapping, pandas.DataFrame, or orfdata TranslationTable, optional
-        Transcript-level natural-log compositional regression residuals
-        (``units="compositional_regression_residual"``), transformed per
-        transcript via ``exp(score)`` into ``relative_protein_synthesis``.
-    transcript_relative_weight : mapping or pandas.DataFrame, optional
-        Transcript-level pre-exponentiated relative weights (e.g. from
-        :func:`load_orfdata_translation_rate` or
-        :func:`predict_orfdata_translation_weights`).
+        ``peptide_tpm`` and ``protein_synthesis_rate`` /
+        ``relative_protein_synthesis_rate`` explicitly ``NaN``).
+    transcript_translation : mapping, pandas.DataFrame, or orfdata TranslationTable, optional
+        Transcript-level translation table or mapping. Self-describing
+        ``orfdata`` tables (carrying ``units`` metadata, e.g. from
+        :func:`load_orfdata_translation_table` or
+        :func:`predict_orfdata_translation_weights`) dispatch automatically;
+        untagged DataFrames with one canonical translation column auto-infer
+        *translation_units*; bare ``{transcript_id: float}`` dicts require
+        explicit *translation_units*.
+    translation_units : str, optional
+        Explicit scale units for *transcript_translation*
+        (``"ln_compositional_regression_residual"``,
+        ``"relative_translation_weight"``, ``"ln_translation_efficiency"``,
+        ``"log2_translation_efficiency"``, or ``"linear_translation_rate"``;
+        ``"linear_mean_ribosome_load"`` is rejected loudly).
+    translation_column : str, optional
+        Optional explicit value column name in a DataFrame
+        *transcript_translation* input.
     peptide_transcripts : pandas.DataFrame or mapping, optional
         Optional explicit mapping ``{peptide: [transcript_ids]}`` or DataFrame
         overriding automatic resolution from ``antigen`` / ``protein_fragment``.
     alpha : float, optional
-        Scaling exponent for genuine log2 ``transcript_te`` only.
+        Scaling exponent for ``"ln_translation_efficiency"``
+        (``exp(alpha * score)``) or ``"log2_translation_efficiency"``
+        (``2^(alpha * score)``) inputs only.
     ensembl_release : int, optional
         Expected Ensembl release verified across transcript inputs.
     species : str, optional
@@ -541,9 +576,10 @@ class ProteinSynthesisAnnotator:
     compute_alt_synthesis : bool, default True
         When ``True`` and a mutation ``protein_fragment`` carries measured RNA
         support (``n_rna_overlapping > 0``) in RNA mode, attach allele-specific
-        ``alt_tpm`` and (in calibrated/log2 mode) ``alt_protein_synthesis`` for
-        target-overlapping mutant peptides using ``rna_vaf = n_rna_alt / n_rna_overlapping``.
-        Leaves ``alt_tpm`` and ``alt_protein_synthesis`` explicitly ``NaN`` when
+        ``alt_tpm`` and (in calibrated/log-ratio mode)
+        ``alt_protein_synthesis_rate`` for target-overlapping mutant peptides
+        using ``rna_vaf = n_rna_alt / n_rna_overlapping``. Leaves ``alt_tpm``
+        and ``alt_protein_synthesis_rate`` explicitly ``NaN`` when
         allele-specific RNA depth is absent or in DNA-only mode.
     """
 
@@ -552,10 +588,9 @@ class ProteinSynthesisAnnotator:
         *,
         peptide_abundance: pd.DataFrame | str | Path | None = None,
         transcript_tpm: Mapping[str, Any] | pd.DataFrame | None = None,
-        transcript_te: Mapping[str, Any] | pd.DataFrame | None = None,
-        transcript_translation_rate: Mapping[str, Any] | pd.DataFrame | None = None,
-        transcript_te_residual: Mapping[str, Any] | pd.DataFrame | Any | None = None,
-        transcript_relative_weight: Mapping[str, Any] | pd.DataFrame | None = None,
+        transcript_translation: Mapping[str, Any] | pd.DataFrame | Any | None = None,
+        translation_units: str | None = None,
+        translation_column: str | None = None,
         peptide_transcripts: pd.DataFrame | Mapping[str, Iterable[str]] | None = None,
         alpha: float | None = None,
         ensembl_release: int | None = None,
@@ -570,25 +605,31 @@ class ProteinSynthesisAnnotator:
             x is not None
             for x in (
                 transcript_tpm,
-                transcript_te,
-                transcript_translation_rate,
-                transcript_te_residual,
-                transcript_relative_weight,
+                transcript_translation,
                 peptide_transcripts,
             )
         )
-        if peptide_abundance is not None and has_transcript_inputs:
+        has_translation_options = (
+            translation_units is not None
+            or translation_column is not None
+            or alpha is not None
+        )
+        if peptide_abundance is not None and (has_transcript_inputs or has_translation_options):
             raise ValueError(
                 "Supply either peptide_abundance or transcript-level inputs "
-                "(transcript_tpm / transcript_te / transcript_translation_rate / "
-                "transcript_te_residual / transcript_relative_weight), not both."
+                "(transcript_tpm / transcript_translation / peptide_transcripts), not both."
             )
         if peptide_abundance is None and not has_transcript_inputs:
             raise ValueError(
                 "ProteinSynthesisAnnotator requires peptide_abundance or at least one "
-                "transcript-level input (transcript_tpm, transcript_te, "
-                "transcript_translation_rate, transcript_te_residual, or "
-                "transcript_relative_weight)."
+                "transcript-level input (transcript_tpm, transcript_translation, or "
+                "peptide_transcripts)."
+            )
+        if transcript_translation is None and (
+            translation_units is not None or translation_column is not None
+        ):
+            raise ValueError(
+                "translation_units and translation_column require transcript_translation."
             )
         self.peptide_abundance_df = (
             load_peptide_abundance_table(peptide_abundance)
@@ -596,10 +637,9 @@ class ProteinSynthesisAnnotator:
             else None
         )
         self.transcript_tpm = transcript_tpm
-        self.transcript_te = transcript_te
-        self.transcript_translation_rate = transcript_translation_rate
-        self.transcript_te_residual = transcript_te_residual
-        self.transcript_relative_weight = transcript_relative_weight
+        self.transcript_translation = transcript_translation
+        self.translation_units = translation_units
+        self.translation_column = translation_column
         self.peptide_transcripts = peptide_transcripts
         self.alpha = alpha
         self.ensembl_release = ensembl_release
@@ -655,13 +695,12 @@ class ProteinSynthesisAnnotator:
                 include_reference_paralogs=self.include_reference_paralogs,
             )
 
-        synth_df = compute_protein_synthesis(
+        synth_df = predict_protein_synthesis_rate(
             pt_input,
             transcript_tpm=self.transcript_tpm,
-            transcript_te=self.transcript_te,
-            transcript_translation_rate=self.transcript_translation_rate,
-            transcript_te_residual=self.transcript_te_residual,
-            transcript_relative_weight=self.transcript_relative_weight,
+            transcript_translation=self.transcript_translation,
+            translation_units=self.translation_units,
+            translation_column=self.translation_column,
             alpha=self.alpha,
             ensembl_release=self.ensembl_release,
             species=self.species,
@@ -669,27 +708,12 @@ class ProteinSynthesisAnnotator:
             require_release_match=self.require_release_match,
             exclude_noncoding=self.exclude_noncoding,
         )
-        relative_mode = (
-            self.transcript_te_residual is not None
-            or self.transcript_relative_weight is not None
-        )
-        attach_cols = (
-            [
-                PEPTIDE_TPM_COLUMN,
-                RELATIVE_TRANSLATION_WEIGHT_COLUMN,
-                TE_RESIDUAL_COLUMN,
-                RELATIVE_PROTEIN_SYNTHESIS_COLUMN,
-            ]
-            if relative_mode
-            else [
-                PEPTIDE_TPM_COLUMN,
-                TRANSLATION_RATE_COLUMN,
-                PREDICTED_TE_COLUMN,
-                PROTEIN_SYNTHESIS_COLUMN,
-            ]
-        )
-        if "unavailable_reasons" in synth_df.columns:
-            attach_cols.append("unavailable_reasons")
+        attach_cols = [
+            col
+            for col in synth_df.columns
+            if col != "peptide" and not col.startswith("n_")
+        ]
+        relative_mode = RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN in synth_df.columns
 
         indexed_synth = synth_df.set_index("peptide")
         pep_series = predictions_df["peptide"].astype(str).str.strip()
@@ -705,7 +729,7 @@ class ProteinSynthesisAnnotator:
             )
 
         for attr_key in (
-            "topiary_te_alpha",
+            "topiary_translation_efficiency_alpha",
             "ensembl_release",
             "species",
             "assembly",
@@ -753,8 +777,8 @@ class ProteinSynthesisAnnotator:
         peps = predictions_df["peptide"].tolist()
         pep_tpms = predictions_df[PEPTIDE_TPM_COLUMN].tolist()
         synths = (
-            predictions_df[PROTEIN_SYNTHESIS_COLUMN].tolist()
-            if not relative_mode and PROTEIN_SYNTHESIS_COLUMN in predictions_df.columns
+            predictions_df[PROTEIN_SYNTHESIS_RATE_COLUMN].tolist()
+            if not relative_mode and PROTEIN_SYNTHESIS_RATE_COLUMN in predictions_df.columns
             else [float("nan")] * len(predictions_df)
         )
         for pep, offset, pep_tpm, synth in zip(peps, offsets, pep_tpms, synths, strict=True):
@@ -774,7 +798,7 @@ class ProteinSynthesisAnnotator:
 
         predictions_df[ALT_TPM_COLUMN] = alt_tpm_vals
         if not relative_mode:
-            predictions_df[ALT_PROTEIN_SYNTHESIS_COLUMN] = alt_synth_vals
+            predictions_df[ALT_PROTEIN_SYNTHESIS_RATE_COLUMN] = alt_synth_vals
 
 
 class ChainedAnnotator:
@@ -879,9 +903,10 @@ def protein_synthesis_epitope_config(
         unqualified ``Presentation``.
     abundance_column : str, optional
         Abundance column scaled via ``log2(1 + col)`` in RNA mode. Defaults to
-        ``"protein_synthesis"``; may also be ``"alt_protein_synthesis"``,
-        ``"relative_protein_synthesis"``, ``"peptide_tpm"``, ``"alt_tpm"``, or
-        ``"protein_abundance"``. Cannot be set with ``dna_only=True``.
+        ``"protein_synthesis_rate"``; may also be
+        ``"alt_protein_synthesis_rate"``, ``"relative_protein_synthesis_rate"``,
+        ``"peptide_tpm"``, ``"alt_tpm"``, or ``"protein_abundance"``. Cannot be
+        set with ``dna_only=True``.
     rate_column : str, optional
         Rate/weight column used via ``.fillna(1.0)`` when ``dna_only=True``.
         Defaults to ``"translation_rate"``; pass
@@ -996,15 +1021,16 @@ def protein_synthesis_vaccine_config(
 
     Defaults ``combined_score_expr`` to ``"target_epitope_score"`` so that
     strictly non-negative per-epitope ``odds`` / ``inv_rank`` ×
-    ``log2(1 + protein_synthesis)`` scores sum cleanly across all target
+    ``log2(1 + protein_synthesis_rate)`` scores sum cleanly across all target
     epitopes of a mutation without double-counting RNA abundance.
 
     Parameters
     ----------
     combined_score_expr : str, default "target_epitope_score"
-        Combined-score DSL expression (also accepts ``log2(1 + protein_synthesis) * target_epitope_score``
-        when scoring abundance at the vaccine-peptide level instead of the
-        epitope level).
+        Combined-score DSL expression (also accepts
+        ``log2(1 + protein_synthesis_rate) * target_epitope_score`` when
+        scoring abundance at the vaccine-peptide level instead of the epitope
+        level).
     **kwargs : Any
         Additional fields forwarded to :class:`~vaxrank.vaccine_config.VaccineConfig`.
 

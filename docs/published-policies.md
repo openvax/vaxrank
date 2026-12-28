@@ -21,8 +21,8 @@ a derived configuration; the saved effective definition and digest identify it.
 | `pvacseq-aggregate-v1` | Retains upstream best-peptide/Tier decisions and reproduces pVACtools 7.1.4 default aggregate ordering: Tier, summed dense ranks of expression/IC50/percentile, IC50 rank, Gene, AA Change. |
 | `tesla-presentation-v1` | Experimental Wells et al. presentation gates: affinity `<34 nM`, tumor epitope abundance `>33 TPM`, and pMHC binding stability `>1.4 hours`. Passing epitopes order by affinity. |
 | `tesla-recognition-v1` | Adds recognition gates: mutant/WT affinity `<0.1` with positive WT affinity, or published foreignness `>10⁻¹⁶`. A known passing OR branch is sufficient; otherwise missing evidence excludes the occurrence. |
-| `protein-synthesis-odds-v1` | Uncompressed MHCflurry presentation odds `p / (1 - min(p, 0.9999))` × `HLA-C 0.35x` × `log2(1 + protein_synthesis)` with `target_epitope_score` mutation summation. |
-| `protein-synthesis-inv-rank-v1` | Uncompressed inverse percentile rank `1 / (max(%Rank, 0) + 0.01)` × `HLA-C 0.35x` × `log2(1 + protein_synthesis)` with `target_epitope_score` mutation summation. |
+| `protein-synthesis-odds-v1` | Uncompressed MHCflurry presentation odds `p / (1 - min(p, 0.9999))` × `HLA-C 0.35x` × `log2(1 + protein_synthesis_rate)` with `target_epitope_score` mutation summation. |
+| `protein-synthesis-inv-rank-v1` | Uncompressed inverse percentile rank `1 / (max(%Rank, 0) + 0.01)` × `HLA-C 0.35x` × `log2(1 + protein_synthesis_rate)` with `target_epitope_score` mutation summation. |
 
 These bundles compare epitope selection. Vaccine construction, multiple-epitope
 aggregation and manufacturability remain Vaxrank procedures. Their combined
@@ -85,21 +85,21 @@ Vaxrank adopts the standardized four-quantity abundance vocabulary shared with
 | Quantity | Canonical columns | Notes |
 | --- | --- | --- |
 | mRNA abundance (linear TPM) | `tpm`, `gene_tpm`, `transcript_tpm`, `peptide_tpm`, `alt_tpm` | `peptide_tpm` sums linear TPM across encoding coding transcripts (excluding retained-intron, NMD, and non-coding biotypes). |
-| Translation rate / weight | `translation_rate`, `predicted_te` (calibrated/log2) vs. `relative_translation_weight`, `te_residual` (ORFdata residuals) | Missing estimates stay `NaN` in tables and act neutrally as `1.0` inside RNA synthesis sums or via `.fillna(1.0)` in DNA-only expressions. |
-| Nascent protein synthesis (turnover-free) | `protein_synthesis`, `alt_protein_synthesis`, `relative_protein_synthesis` | `protein_synthesis` is turnover-free nascent production; `relative_protein_synthesis` uses per-transcript `exp(te_residual)` weighted TPM from ORFdata RiboNN / SimpleTE tables. Both stay `NaN` without mRNA TPM. |
+| Translation efficiency / rate | `translation_rate`, `log2_translation_efficiency`, `ln_translation_efficiency` vs. `relative_translation_weight`, `ln_translation_efficiency_residual` | Explicit `ln_` / `log2_` / `linear_` scale prefixes (`2^(alpha * log2_translation_efficiency)`, `exp(alpha * ln_translation_efficiency)`, `exp(ln_translation_efficiency_residual)`). `linear_mean_ribosome_load` is rejected from log exponentiation. Missing estimates stay `NaN` in tables and act neutrally as `1.0` inside RNA synthesis sums or via `.fillna(1.0)` in DNA-only expressions. |
+| Nascent protein synthesis rate (turnover-free) | `protein_synthesis_rate`, `alt_protein_synthesis_rate`, `relative_protein_synthesis_rate` | `protein_synthesis_rate` is turnover-free nascent production flux; `relative_protein_synthesis_rate` uses per-transcript `exp(ln_translation_efficiency_residual)` weighted TPM from ORFdata RiboNN / CPU translation tables. Both stay `NaN` without mRNA TPM. |
 | Steady-state MS proteomics | `protein_abundance` | Reserved strictly for steady-state protein mass or copies per cell (includes half-life/turnover); missing detections stay `NaN` and are distinct from `0.0`. |
 
 Multiplying sigmoid-saturated presentation probabilities (`p` near `1.0`) by raw
 abundance compresses large odds gaps among top binders. `protein-synthesis-odds-v1`
 and `protein-synthesis-inv-rank-v1` operate in uncompressed odds or inverse-rank
 space with `mhcgnomes`-backed `HLA-C 0.35x` locus weighting and
-`log2(1 + protein_synthesis)`. Scores remain non-negative, so
+`log2(1 + protein_synthesis_rate)`. Scores remain non-negative, so
 `vaccine_peptides.combined_score_expr: target_epitope_score` sums directly to
 the mutation level without double-counting abundance. For mutant-allele or
 multi-model consensus ranking, derive an overlay via
 `protein_synthesis_epitope_config()` or `--config-text` using
-`inv_rank_geomean(...)` and `alt_protein_synthesis` or
-`relative_protein_synthesis`.
+`inv_rank_geomean(...)` and `alt_protein_synthesis_rate` or
+`relative_protein_synthesis_rate`.
 
 ## Save and replay
 
