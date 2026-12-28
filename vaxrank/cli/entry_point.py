@@ -15,7 +15,6 @@
 
 from contextlib import contextmanager, nullcontext
 from importlib import import_module
-from importlib.resources import files
 import json
 import logging
 import logging.config
