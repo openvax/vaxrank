@@ -392,21 +392,21 @@ def test_nc_orf_antigens_from_isovar_results_scopes_multi_variant_attestations(m
 
     frag1 = ProteinFragment(
         fragment_id="cand_v1",
-        source_type="nc_orf",
+        source_type="variant:ncorf_rna_assembled",
         sequence="AAAASIINFEKLAAA",
         gene="G1",
         sample_name="S1",
         target_intervals=[(4, 12)],
-        annotations={"isovar_candidate_id": "cand_v1", "isovar_kind": "nc_orf"},
+        annotations={"isovar_candidate_id": "cand_v1", "isovar_kind": "ncorf"},
     )
     frag2 = ProteinFragment(
         fragment_id="cand_v2",
-        source_type="nc_orf",
+        source_type="variant:ncorf_rna_assembled",
         sequence="CCCSSIINFEKLCCC",
         gene="G2",
         sample_name="S1",
         target_intervals=[(4, 12)],
-        annotations={"isovar_candidate_id": "cand_v2", "isovar_kind": "nc_orf"},
+        annotations={"isovar_candidate_id": "cand_v2", "isovar_kind": "ncorf"},
     )
     res1 = SimpleNamespace(nc_orf_result=None, nc_orf_protein_candidates=[frag1])
     res2 = SimpleNamespace(nc_orf_result=None, nc_orf_protein_candidates=[frag2])
