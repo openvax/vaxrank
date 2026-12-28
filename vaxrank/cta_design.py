@@ -7,7 +7,7 @@ import pandas as pd
 from topiary import TopiaryResult
 
 from .cta_expression import load_cta_expression_result
-from .native_serialization import WindowAuditArchive, from_native_json, to_native_json, to_native_repr
+from .native_serialization import WindowAuditArchive, from_native_json, to_native_repr
 
 
 def selected_regions(ranked, dataset):
@@ -80,6 +80,7 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
         state=state,
     )
     saved = dataset.selection.get('cta_product_audit')
+    audit_repr = None
     if saved is not None and saved['identity'] == identity:
         audit = from_native_json(saved['payload'], dict)
     else:
@@ -161,7 +162,11 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
                              reason='processing_unassessed', predictions=frame.to_dict('records'))
             else:
                 audit['reason'] = 'unsupported_chemical_modifications'
-        dataset.selection['cta_product_audit'] = dict(identity=identity, payload=to_native_json(audit))
+        audit_repr = to_native_repr(audit)
+        compact_audit_repr = WindowAuditArchive.compact_copy(audit_repr)
+        dataset.selection['cta_product_audit'] = dict(
+            identity=identity, payload=json.dumps(compact_audit_repr, allow_nan=False)
+        )
     if args.output_dir:
         directory = Path(args.output_dir)
         directory.mkdir(parents=True, exist_ok=True)
@@ -182,9 +187,11 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
                           else 'no_eligible_region' if d.status == 'admitted' else d.status)
                      for d in admission.decisions]
         pd.DataFrame(decisions).to_csv(directory / 'cta_target_decisions.csv', index=False)
-        design = to_native_repr(dict(
-            admission=admission, final_product_audit=audit,
-            interpretation='Public MS is not a patient measurement. MHC inventories and target masks do not establish processing, immunogenicity or clinical safety.'))
+        design = dict(
+            admission=to_native_repr(admission),
+            final_product_audit=audit_repr if audit_repr is not None else to_native_repr(audit),
+            interpretation='Public MS is not a patient measurement. MHC inventories and target masks do not establish processing, immunogenicity or clinical safety.',
+        )
         windows = WindowAuditArchive()
         windows.transform(design['final_product_audit'])
         if windows.records:

@@ -20,10 +20,17 @@ def text_sha256(text: str) -> str:
 
 _CONTAINER_TYPES = (dict, list, tuple)
 _CANONICAL_DUMPS = json.dumps
+_MIN_SHARED_CONTAINER_LEN = 32
 
 
 def _find_shared_containers(root):
-    """Identify shared non-empty containers and their ancestors in one linear pass."""
+    """Identify large shared containers and their ancestors in one linear pass.
+
+    Only containers with at least ``_MIN_SHARED_CONTAINER_LEN`` elements (such
+    as multi-thousand-row window-selection ``alternatives`` lists) are marked
+    shared so small dicts/lists continue to serialize in a single C
+    ``json.dumps`` call rather than descending per-element in Python.
+    """
     seen: set[int] = set()
     shared: set[int] = set()
     order: list = []
@@ -35,7 +42,7 @@ def _find_shared_containers(root):
             continue
         node_id = id(node)
         if node_id in seen:
-            if node:
+            if len(node) >= _MIN_SHARED_CONTAINER_LEN:
                 shared.add(node_id)
             continue
         seen.add(node_id)

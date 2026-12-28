@@ -114,7 +114,7 @@ def test_canonical_json_sha256_shared_containers_match_json_dumps():
             "score": i * 0.25,
             "eligible": i % 2 == 0,
         }
-        for i in range(25)
+        for i in range(40)
     ]
     payload = {
         "z": (shared_alternatives, {"nested": shared_alternatives}),

@@ -7,7 +7,13 @@ from pathlib import Path
 import msgspec
 
 from .modalities import known_modalities
-from .native_serialization import from_native_json, to_native_json, to_native_repr
+from .native_serialization import (
+    WindowAuditArchive,
+    _json_loads,
+    from_native_repr,
+    to_native_json,
+    to_native_repr,
+)
 
 
 def pipeline_native_dataset(args, variants, epitope_config, *, patient_background=None):
@@ -294,7 +300,8 @@ def _canonical_native(value, _memo=None):
     if _memo is None:
         _memo = {}
     if isinstance(value, list):
-        if value:
+        memoize = len(value) >= 8
+        if memoize:
             cached = _memo.get(id(value))
             if cached is not None and cached[0] is value:
                 return cached[1]
@@ -307,12 +314,13 @@ def _canonical_native(value, _memo=None):
                         out_list = list(value)
                     out_list[idx] = new_item
         result = value if out_list is None else out_list
-        if value:
+        if memoize:
             _memo[id(value)] = (value, result)
         return result
     if not isinstance(value, dict):
         return value
-    if value:
+    memoize = len(value) >= 4
+    if memoize:
         cached = _memo.get(id(value))
         if cached is not None and cached[0] is value:
             return cached[1]
@@ -327,7 +335,8 @@ def _canonical_native(value, _memo=None):
                 del value[key]
         mc = value.get('measurement_context')
         if value.get('peptide_input') is None and (mc is None or (isinstance(mc, dict) and '__class__' not in mc)):
-            _memo[id(original)] = (original, value)
+            if memoize:
+                _memo[id(original)] = (original, value)
             return value
     out_dict = None
     for key, item in value.items():
@@ -339,7 +348,7 @@ def _canonical_native(value, _memo=None):
                 out_dict[key] = new_item
     result = value if out_dict is None else out_dict
     if metadata is None:
-        if original:
+        if memoize:
             _memo[id(original)] = (original, result)
         return result
     if result is value:
@@ -404,7 +413,7 @@ def _canonical_native(value, _memo=None):
             result['__value__'] = sorted(
                 items, key=lambda item: json.dumps(item, sort_keys=True, allow_nan=False)
             )
-    if original:
+    if memoize:
         _memo[id(original)] = (original, result)
     return result
 
@@ -582,15 +591,37 @@ def restore_products(args, ranked, modality, options, context=None, *, state=Non
         return None
     if saved['contract'] != 1:
         raise ValueError('Unsupported saved construct replay contract')
-    if saved['payload_sha256'] != _payload_digest(args,
-            saved['products'], saved.get('window_audit'), saved['source_graph'], state=state):
+    products_repr = _json_loads(saved['products'])
+    if isinstance(products_repr, list):
+        # Share identical window-selection alternatives lists decoded from inline
+        # JSON across constructs so downstream digests hash each unique list once.
+        seen_alts: list = []
+        for item in products_repr:
+            if not isinstance(item, dict):
+                continue
+            components = item.get('components')
+            if not isinstance(components, dict):
+                continue
+            ws = components.get('window_selection')
+            if not isinstance(ws, dict):
+                continue
+            alts = ws.get('alternatives')
+            if isinstance(alts, list) and len(alts) >= 32:
+                matched = next((prev for prev in seen_alts if len(prev) == len(alts) and prev == alts), None)
+                if matched is not None:
+                    ws['alternatives'] = matched
+                else:
+                    seen_alts.append(alts)
+    graph_repr = WindowAuditArchive.restore(_json_loads(saved['source_graph']))
+    if saved['payload_sha256'] != _payload_digest(
+            args, products_repr, saved.get('window_audit'), graph_repr, state=state):
         raise ValueError('Saved construct products do not match their checksum')
     if (
         saved['identity'] == _assembly_identity(args, ranked, options, context, state=state)
         or saved['identity'] == _assembly_identity(
             args, ranked, options, context, legacy_names=True, state=state)
     ):
-        products = from_native_json(saved['products'], list)
+        products = from_native_repr(products_repr, list)
         # Older snapshots can contain the duplicate-slot bug. Rebuild those
         # designs under the corrected policy, retaining their input evidence.
         # Unique historical products remain exactly replayable offline.
@@ -665,9 +696,12 @@ def record_products(args, ranked, modality, options, products, context=None, win
     if selection_audit is not None:
         graph_obj['assembly_decisions'] = selection_audit
     graph_repr = to_native_repr(graph_obj)
-    graph = json.dumps(graph_repr, allow_nan=False)
+    payload_sha256 = _payload_digest(
+        args, payload_repr, window_audit, graph_repr, state=state
+    )
+    compact_graph_repr = WindowAuditArchive.compact_copy(graph_repr)
+    graph = json.dumps(compact_graph_repr, allow_nan=False)
     assembly[modality] = dict(
         contract=1, identity=identity,
         configuration=configuration, products=payload, window_audit=window_audit,
-        source_graph=graph, payload_sha256=_payload_digest(
-            args, payload_repr, window_audit, graph_repr, state=state))
+        source_graph=graph, payload_sha256=payload_sha256)

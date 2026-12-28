@@ -297,10 +297,12 @@ def test_invalid_translation_reference_attestations_and_controls_fail():
         antigens_from_isovar(result('ncorf'), options={'reads': {'min_mapping_quality': 10}})
     with pytest.raises(ValueError, match='positive integer'):
         IsovarAdmission(min_fragments=0)
-    with pytest.raises(ValueError, match='unknown field'):
+    import msgspec
+
+    with pytest.raises((ValueError, msgspec.ValidationError), match='unknown field'):
         antigens_from_isovar(result('ncorf'), options={'admission': {'allow_partal': True}})
     for malformed in (False, [], {'admission': {'min_fragments': True}}):
-        with pytest.raises(ValueError):
+        with pytest.raises((ValueError, msgspec.ValidationError)):
             antigens_from_isovar(result('ncorf'), options=malformed)
 
 

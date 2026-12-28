@@ -218,7 +218,8 @@ class NativeReferences:
 
     def _walk(self, value, operation, memo=None):
         if isinstance(value, list):
-            if memo is not None and value:
+            memoize = memo is not None and len(value) >= 8
+            if memoize:
                 cached = memo.get(id(value))
                 if cached is not None and cached[0] is value:
                     return cached[1]
@@ -231,12 +232,13 @@ class NativeReferences:
                             out_list = list(value)
                         out_list[idx] = new_item
             result = value if out_list is None else out_list
-            if memo is not None and value:
+            if memo is not None and memoize:
                 memo[id(value)] = (value, result)
             return result
         if not isinstance(value, dict):
             return value
-        if memo is not None and value:
+        memoize = memo is not None and len(value) >= 4
+        if memo is not None and memoize:
             cached = memo.get(id(value))
             if cached is not None and cached[0] is value:
                 return cached[1]
@@ -257,7 +259,7 @@ class NativeReferences:
                         out_dict = dict(value)
                     out_dict[key] = new_item
         result = value if out_dict is None else out_dict
-        if memo is not None and original:
+        if memo is not None and memoize:
             memo[id(original)] = (original, result)
         return result
 

@@ -222,33 +222,29 @@ class VaccinePeptide(DataclassSerializable):
         # by kind and take ``min``. Epitopes with no affinity record
         # sort to the end via +inf.
         sort_by = self.sort_epitopes_by
-
-        def _usable_prediction_values(predictions, attr):
-            values = []
-            for p in predictions:
-                value = getattr(p, attr)
-                if value is None:
-                    continue
-                try:
-                    if np.isnan(value):
-                        continue
-                except TypeError:
-                    pass
-                values.append(value)
-            return values
+        use_rank = sort_by == "percentile_rank"
 
         def _epitope_sort_key(e):
-            affinity_leaves = [
-                p for p in e.predictions_flat()
-                if p.kind == 'pMHC_affinity']
-            if not affinity_leaves:
+            by_predictor = e.predictions.get('pMHC_affinity')
+            if not by_predictor:
                 return float("inf")
-            if sort_by == "percentile_rank":
-                ranks = _usable_prediction_values(
-                    affinity_leaves, "percentile_rank")
-                return min(ranks) if ranks else float("inf")
-            ic50s = _usable_prediction_values(affinity_leaves, "value")
-            return min(ic50s) if ic50s else float("inf")
+            best = float("inf")
+            for by_version in by_predictor.values():
+                for records in by_version.values():
+                    for p in records:
+                        if p.kind != 'pMHC_affinity':
+                            continue
+                        value = p.percentile_rank if use_rank else p.value
+                        if value is None:
+                            continue
+                        try:
+                            if value != value:
+                                continue
+                            if value < best:
+                                best = value
+                        except TypeError:
+                            pass
+            return best
 
         # Source-agnostic target/self split. New producers require explicit
         # targetable-mask overlap and use the antigen-aware exact-self result.

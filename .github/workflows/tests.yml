@@ -149,6 +149,7 @@ jobs:
           key: vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-${{ hashFiles('vaxrank/reference_proteome.py', 'vaxrank/compact_kmer_index.py') }}
           restore-keys: |
             vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-
+            vaxrank-refproteome-v3-human75-human93-full-mouse93-full-mouse102-
       - name: Test with pytest
         run: |
           # Configure netmhc-bundle paths when private bundle is available.
@@ -161,15 +162,15 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Run 2 xdist workers via ./test.sh on GitHub's 4-vCPU / 16 GB runner
+          # Run 3 xdist workers via ./test.sh on GitHub's 4-vCPU / 16 GB runner
           # with --dist loadscope to keep per-module genome caches warm and
-          # BoundedCache capping per-worker RSS well under 6 GB. Collect coverage
-          # only on Python 3.14 (PEP 669 sys.monitoring).
-          export PER_WORKER_GB=6.0
+          # BoundedCache capping per-worker RSS well under 4.5 GB. Collect
+          # coverage only on Python 3.14 (PEP 669 sys.monitoring).
+          export PER_WORKER_GB=4.5
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon ./test.sh -n 2 --dist loadscope --cov=vaxrank/ --cov-report=term-missing
+            COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --cov=vaxrank/ --cov-report=term-missing
           else
-            ./test.sh -n 2 --dist loadscope
+            ./test.sh -n 3 --dist loadscope
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'

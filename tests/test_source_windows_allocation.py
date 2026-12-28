@@ -325,7 +325,9 @@ def test_named_type_limits_cover_every_kind_and_override_only_named_yaml_values(
     (['--min-cta-antigens', '3', '--max-cta-antigens', '2'], 'minimum exceeds maximum'),
 ])
 def test_named_type_limits_reject_invalid_bounds(options, message):
-    with pytest.raises(ValueError, match=message):
+    import msgspec
+
+    with pytest.raises((ValueError, msgspec.ValidationError), match=message):
         vaccine_config_from_args(external_input_arg_parser().parse_args(options))
 
 

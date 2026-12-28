@@ -53,7 +53,7 @@ class WindowSelection:
         return msgspec.convert(value, cls)
 
 
-def window_metrics(peptide, policy, *, n_term='free', c_term='free'):
+def window_metrics(peptide, policy, *, n_term='free', c_term='free', include_details=True):
     """Count each sequence/allele once; a surviving copy preserves its content.
 
     Only a supported cut strictly inside an epitope destroys that epitope.
@@ -75,25 +75,33 @@ def window_metrics(peptide, policy, *, n_term='free', c_term='free'):
     target, protected, self_scores = {}, {}, {}
     target_ms, protected_ms, self_ms = {}, {}, {}
     target_details, self_details = [], []
+    has_cuts = bool(cuts)
     for epitope in peptide.target_epitopes:
-        internal_cuts = sorted(bond for bond in cuts
-                               if epitope.offset < bond < epitope.offset + len(epitope.sequence))
-        damaged = bool(internal_cuts)
+        if has_cuts:
+            internal_cuts = sorted(bond for bond in cuts
+                                   if epitope.offset < bond < epitope.offset + len(epitope.sequence))
+            damaged = bool(internal_cuts)
+        else:
+            internal_cuts = []
+            damaged = False
         increment = epitope.ms_increment
         if not math.isfinite(increment) or increment < 0:
             raise ValueError('Window utility requires finite, nonnegative MS increments')
         target_ms[epitope.sequence] = max(target_ms.get(epitope.sequence, 0.), increment)
-        protected_ms[epitope.sequence] = max(protected_ms.get(epitope.sequence, 0.),
-                                             0. if damaged else increment)
+        if has_cuts:
+            protected_ms[epitope.sequence] = max(protected_ms.get(epitope.sequence, 0.),
+                                                 0. if damaged else increment)
         for allele, score in epitope.per_allele_scores.items():
             if not math.isfinite(score) or score < 0:
                 raise ValueError('Window utility requires finite, nonnegative epitope scores')
             key = epitope.sequence, allele
             target[key] = max(target.get(key, 0.), score)
-            protected[key] = max(protected.get(key, 0.), 0. if damaged else score)
-        target_details.append(dict(sequence=epitope.sequence, offset=epitope.offset,
-                                   **({'ms_increment': increment} if increment else {}),
-                                   allele_scores=epitope.per_allele_scores, internal_cuts=internal_cuts))
+            if has_cuts:
+                protected[key] = max(protected.get(key, 0.), 0. if damaged else score)
+        if include_details:
+            target_details.append(dict(sequence=epitope.sequence, offset=epitope.offset,
+                                       **({'ms_increment': increment} if increment else {}),
+                                       allele_scores=epitope.per_allele_scores, internal_cuts=internal_cuts))
     for epitope in peptide.epitopes:
         if epitope.occurs_in_non_CTA_reference:
             increment = epitope.ms_increment
@@ -105,12 +113,13 @@ def window_metrics(peptide, policy, *, n_term='free', c_term='free'):
                     raise ValueError('Window utility requires finite, nonnegative self scores')
                 key = epitope.sequence, allele
                 self_scores[key] = max(self_scores.get(key, 0.), score)
-            self_details.append(dict(sequence=epitope.sequence, offset=epitope.offset,
-                                     allele_scores=epitope.per_allele_scores,
-                                     source_match=(asdict(epitope.self_reference_match)
-                                                   if epitope.self_reference_match else None)))
+            if include_details:
+                self_details.append(dict(sequence=epitope.sequence, offset=epitope.offset,
+                                         allele_scores=epitope.per_allele_scores,
+                                         source_match=(asdict(epitope.self_reference_match)
+                                                       if epitope.self_reference_match else None)))
     total = sum(target.values()) + sum(target_ms.values())
-    at_risk = total - sum(protected.values()) - sum(protected_ms.values())
+    at_risk = (total - sum(protected.values()) - sum(protected_ms.values())) if has_cuts else 0.0
     burden = sum(self_scores.values()) + sum(self_ms.values())
     utility = (total - policy.serum_weight * at_risk) / (1 + policy.self_weight * burden)
     return dict(target_score=total, non_cta_self_score=burden, at_risk_target_score=at_risk,
@@ -118,7 +127,7 @@ def window_metrics(peptide, policy, *, n_term='free', c_term='free'):
                 target_details=target_details, non_cta_self_details=self_details,
                 self_provenance_complete=all(e.self_reference_match is not None and
                     e.self_reference_match.source_provenance_complete for e in peptide.epitopes),
-                cleavage_profiles=[asdict(p) for p in profiles],
+                cleavage_profiles=[asdict(p) for p in profiles] if include_details else [],
                 unassessed_models=[p.model.name for p in profiles
                                    if p.status in ('unassessed', 'failed')])
 
@@ -153,7 +162,10 @@ def select_windows(candidates, policy, *, preferred_length, limit,
     policy = WindowSelection.resolve(policy)
     if not candidates:
         return []
-    metrics = [window_metrics(vp, policy, n_term=n_term, c_term=c_term) for vp in candidates]
+    metrics = [
+        window_metrics(vp, policy, n_term=n_term, c_term=c_term, include_details=False)
+        for vp in candidates
+    ]
     best_target = max(m['target_score'] for m in metrics)
     policy_dict = asdict(policy)
     source_cache = {}
@@ -199,6 +211,10 @@ def select_windows(candidates, policy, *, preferred_length, limit,
             vp.window_selection_audit['parent_window'] = alternative['parent_window']
     selected = [candidates[index] for index in retained[:limit]]
     for vp in selected:
+        full_metrics = window_metrics(vp, policy, n_term=n_term, c_term=c_term, include_details=True)
+        vp.window_selection_audit['target_details'] = full_metrics['target_details']
+        vp.window_selection_audit['non_cta_self_details'] = full_metrics['non_cta_self_details']
+        vp.window_selection_audit['cleavage_profiles'] = full_metrics['cleavage_profiles']
         vp.window_selection_audit['alternatives'] = alternatives
     if audit_out is not None:
         audit_out.append(dict(policy=policy_dict, alternatives=alternatives,
@@ -268,12 +284,16 @@ def select_source_windows(candidates, *, limit=3, score_fraction=.99, policy=Non
         raise ValueError('Source windows require exact parent sequence coordinates')
     if len({p['sequence'] for p in parents}) != 1:
         raise ValueError('Select windows separately for competing translated source contexts')
-    if policy is not None:
-        resolved_policy = WindowSelection.resolve(policy)
+    resolved_policy = WindowSelection.resolve(policy) if policy is not None else None
+    if resolved_policy is not None:
         for vp in candidates:
             # Populate every score before comparing regions: a DSL expression
             # may use window utility, including self/cleavage penalties.
-            vp.window_selection_audit.update(window_metrics(vp, resolved_policy, n_term=n_term, c_term=c_term))
+            vp.window_selection_audit.update(
+                window_metrics(
+                    vp, resolved_policy, n_term=n_term, c_term=c_term, include_details=False
+                )
+            )
     contents = [target_content(vp) for vp in candidates]
     available = [i for i, vp in enumerate(candidates) if not required_content
                  or required_content <= target_content(vp, positioned=True)]
@@ -343,6 +363,13 @@ def select_source_windows(candidates, *, limit=3, score_fraction=.99, policy=Non
     result = []
     for rank, i in enumerate(selected, 1):
         vp = candidates[i]
+        if resolved_policy is not None:
+            full_metrics = window_metrics(
+                vp, resolved_policy, n_term=n_term, c_term=c_term, include_details=True
+            )
+            vp.window_selection_audit['target_details'] = full_metrics['target_details']
+            vp.window_selection_audit['non_cta_self_details'] = full_metrics['non_cta_self_details']
+            vp.window_selection_audit['cleavage_profiles'] = full_metrics['cleavage_profiles']
         required = positioned_contents[i]
         manufacturing = [
             dict(sequence=alt.amino_acids, parent_window=parents[j])
@@ -445,7 +472,9 @@ def optimize_peptide_windows(ranked, options, audit_out=None, *, source_limit=No
                     antigen = peptide.antigen.sliced(start, end)
                     candidates.append(replace(
                         peptide, mutant_protein_fragment=part, antigen=antigen,
-                        epitopes=slice_indexed_epitopes(indexed_epitopes, start, end),
+                        epitopes=slice_indexed_epitopes(
+                            indexed_epitopes, start, end, isolate_mutable=False
+                        ),
                         shared_sequence_rna_support=(),
                         combined_score_expr=target_combined_expr,
                         window_selection_audit={'parent_window': dict(
@@ -485,7 +514,17 @@ def optimize_peptide_windows(ranked, options, audit_out=None, *, source_limit=No
                 refined_item.window_selection_audit['source_window'] = saved_sw
                 chosen = [refined_item]
         if chosen:
-            chosen_by_idx.setdefault(source_idx, (source, []))[1].extend(chosen)
+            isolated = [
+                replace(
+                    vp,
+                    epitopes=[
+                        ep.sliced(0, len(ep.source_sequence)) or ep
+                        for ep in vp.epitopes
+                    ],
+                )
+                for vp in chosen
+            ]
+            chosen_by_idx.setdefault(source_idx, (source, []))[1].extend(isolated)
     output = [chosen_by_idx[idx] for idx in sorted(chosen_by_idx)]
     return rank_constructs(output)
 

@@ -133,13 +133,15 @@ def test_cli_rejects_negative_max_sources_and_non_finite_scoring_before_loading(
     ])
     check_args(args_zero)
 
+    import msgspec
+
     # Non-finite --min-epitope-score fails before opening inputs
     args_nan = parse_vaxrank_args([
         "--external-input", str(missing_input),
         "--min-epitope-score", "nan",
         "--output-csv", str(out_csv),
     ])
-    with pytest.raises(ValueError, match="min_epitope_score must be finite"):
+    with pytest.raises((ValueError, msgspec.ValidationError), match="min_epitope_score must be finite"):
         check_args(args_nan)
 
     # Non-finite YAML overrides (.inf / .nan) via --config-value fail before opening inputs
@@ -148,7 +150,7 @@ def test_cli_rejects_negative_max_sources_and_non_finite_scoring_before_loading(
         "--config-value", "epitopes.logistic_midpoint=.inf",
         "--output-csv", str(out_csv),
     ])
-    with pytest.raises(ValueError, match="logistic_epitope_score_midpoint must be finite"):
+    with pytest.raises((ValueError, msgspec.ValidationError), match="logistic_epitope_score_midpoint must be finite"):
         check_args(args_yaml_inf)
 
     args_yaml_nan = parse_vaxrank_args([
@@ -156,7 +158,7 @@ def test_cli_rejects_negative_max_sources_and_non_finite_scoring_before_loading(
         "--config-value", "epitopes.logistic_width=.nan",
         "--output-csv", str(out_csv),
     ])
-    with pytest.raises(ValueError, match="logistic_epitope_score_width must be finite"):
+    with pytest.raises((ValueError, msgspec.ValidationError), match="logistic_epitope_score_width must be finite"):
         check_args(args_yaml_nan)
 
 

@@ -447,6 +447,20 @@ def write_peptide_outputs(constructs, fasta_path, manifest_path=None,
                 f.write(c.sequence[i:i + 80] + "\n")
 
     if manifest_path:
+        def _manifest_components(components):
+            ws = components.get('window_selection')
+            if not isinstance(ws, dict) or 'alternatives' not in ws:
+                return components
+            # Retain the selected window's own metrics/decision and count in
+            # manifest.json without repeating thousands of unselected candidate
+            # alternatives per construct (full alternatives remain in
+            # window_selection.json, cta_design.json, and native.tsv).
+            compact_ws = {k: v for k, v in ws.items() if k != 'alternatives'}
+            alts = ws['alternatives']
+            if isinstance(alts, list):
+                compact_ws['alternative_count'] = len(alts)
+            return {**components, 'window_selection': compact_ws}
+
         manifest = [
             {
                 'modality': 'peptide',
@@ -457,7 +471,7 @@ def write_peptide_outputs(constructs, fasta_path, manifest_path=None,
                 'length_unit': 'aa',
                 'antigen_names': c.antigen_names,
                 **({'antigens': c.antigens} if c.antigens else {}),
-                'components': c.components,
+                'components': _manifest_components(c.components),
                 'manufacturability': c.manufacturability,
                 **({'construct_provenance': json.loads(to_native_json(c.construct_placements))}
                    if c.construct_placements else {}),

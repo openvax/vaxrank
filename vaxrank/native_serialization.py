@@ -405,6 +405,37 @@ class WindowAuditArchive:
         self._alt_by_id[id(rows)] = (rows, ref)
         return dict(ref)
 
+    _WALK_KEYS = (
+        "inputs", "candidates", "products", "peptide", "mrna",
+        "components", "selected_regions", "final_product_audit",
+    )
+
+    def _transform_parent_list(self, rows):
+        if not isinstance(rows, list):
+            return rows
+        changed = False
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                result.append(row)
+                continue
+            parent = row.get("parent_window")
+            if isinstance(parent, dict) and "sequence" in parent:
+                sequence = parent["sequence"]
+                if self.reading:
+                    if isinstance(sequence, dict) and self.marker in sequence:
+                        sequence = self.resolve(sequence, str)
+                        result.append(dict(row, parent_window=dict(parent, sequence=sequence)))
+                        changed = True
+                        continue
+                elif isinstance(sequence, str):
+                    sequence = self.reference(sequence)
+                    result.append(dict(row, parent_window=dict(parent, sequence=sequence)))
+                    changed = True
+                    continue
+            result.append(row)
+        return result if changed else rows
+
     def transform(self, node):
         """Visit only the window-bearing parts of a native product or source graph."""
         if isinstance(node, list):
@@ -412,15 +443,88 @@ class WindowAuditArchive:
                 self.transform(item)
         elif isinstance(node, dict):
             audit = node.get("window_selection")
-            if isinstance(audit, dict) and "alternatives" in audit:
-                audit["alternatives"] = self.alternatives(audit["alternatives"])
-            for key in ("inputs", "candidates", "products", "peptide", "mrna", "components", "selected_regions"):
+            if isinstance(audit, dict):
+                if "alternatives" in audit:
+                    audit["alternatives"] = self.alternatives(audit["alternatives"])
+                if "manufacturing_alternatives" in audit:
+                    audit["manufacturing_alternatives"] = self._transform_parent_list(
+                        audit["manufacturing_alternatives"]
+                    )
+            for key in self._WALK_KEYS:
                 if key in node:
                     self.transform(node[key])
 
+    def _copy_transform(self, node):
+        """Non-mutating copy-on-write variant of :meth:`transform`."""
+        if isinstance(node, list):
+            out = None
+            for idx, item in enumerate(node):
+                if isinstance(item, (dict, list)):
+                    new_item = self._copy_transform(item)
+                    if new_item is not item:
+                        if out is None:
+                            out = list(node)
+                        out[idx] = new_item
+            return node if out is None else out
+        if not isinstance(node, dict):
+            return node
+        out = None
+        audit = node.get("window_selection")
+        if isinstance(audit, dict) and (
+            "alternatives" in audit or "manufacturing_alternatives" in audit
+        ):
+            new_audit = dict(audit)
+            audit_changed = False
+            if "alternatives" in new_audit:
+                new_alts = self.alternatives(new_audit["alternatives"])
+                if new_alts is not new_audit["alternatives"]:
+                    new_audit["alternatives"] = new_alts
+                    audit_changed = True
+            if "manufacturing_alternatives" in new_audit:
+                new_mfg = self._transform_parent_list(new_audit["manufacturing_alternatives"])
+                if new_mfg is not new_audit["manufacturing_alternatives"]:
+                    new_audit["manufacturing_alternatives"] = new_mfg
+                    audit_changed = True
+            if audit_changed:
+                out = dict(node)
+                out["window_selection"] = new_audit
+        for key in self._WALK_KEYS:
+            if key in node:
+                item = node[key]
+                if isinstance(item, (dict, list)):
+                    new_item = self._copy_transform(item)
+                    if new_item is not item:
+                        if out is None:
+                            out = dict(node)
+                        out[key] = new_item
+        return node if out is None else out
+
+    @classmethod
+    def compact_copy(cls, node: dict[str, Any]) -> dict[str, Any]:
+        """Return a self-contained compacted copy of a native dict without mutating ``node``."""
+        archive = cls()
+        compacted = archive._copy_transform(node)
+        if archive.records:
+            if compacted is node:
+                compacted = dict(node)
+            compacted[cls.table] = archive.records
+        return compacted
+
+    @classmethod
+    def restore(cls, node: Any) -> Any:
+        """Resolve a self-contained ``shared_window_evidence`` table on a native dict, if present."""
+        if isinstance(node, dict) and cls.table in node:
+            archive = cls(payload=node)
+            archive.transform(node)
+        return node
+
     def transform_json(self, payload):
         """Transform an embedded native JSON string without touching unrelated records."""
-        if '"window_selection"' not in payload or (self.marker if self.reading else '"alternatives"') not in payload:
+        if f'"{self.table}"' in payload:
+            return payload
+        if '"window_selection"' not in payload or (
+            self.marker if self.reading else '"alternatives"'
+        ) not in payload:
             return payload
         if not hasattr(self, "_json_cache"):
             self._json_cache = {}
@@ -1033,9 +1137,11 @@ def to_native_json(value):
 
 def from_native_repr(node, expected_type):
     """Decode one already-parsed native object graph and enforce its root type."""
-    if isinstance(node, dict) and "final_product_audit" in node:
+    if isinstance(node, dict) and (
+        WindowAuditArchive.table in node or "final_product_audit" in node
+    ):
         archive = WindowAuditArchive(payload=node)
-        archive.transform(node["final_product_audit"])
+        archive.transform(node)
     value = _decode_native_repr(
         node, _native_serializable_classes(), native_graph_node_classes())
     expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)

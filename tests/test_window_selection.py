@@ -122,6 +122,8 @@ vaccine_peptides:
     _emit_peptide_constructs(args, [(vp.antigen, [vp])], str(output))
     manifest = json.loads((output / 'manifest.json').read_text())
     assert manifest[0]['components']['window_selection']['non_cta_self_score'] == 0.
+    assert 'alternatives' not in manifest[0]['components']['window_selection']
     audit = json.loads((output / 'window_selection.json').read_text())
+    assert manifest[0]['components']['window_selection']['alternative_count'] == len(audit[0]['alternatives'])
     assert audit[0]['selected'] == [manifest[0]['sequence']]
     assert any(not row['eligible'] for row in audit[0]['alternatives'])
