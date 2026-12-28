@@ -53,6 +53,13 @@ from .native_serialization import to_native_json
 logger = logging.getLogger(__name__)
 
 
+def reverse_translate(*args, **kwargs):
+    """Lazy wrapper around ``dnachisel.biotools.reverse_translate``."""
+    from dnachisel.biotools import reverse_translate as _reverse_translate
+
+    return _reverse_translate(*args, **kwargs)
+
+
 STOP_CODON = "TAA"
 
 
@@ -305,7 +312,6 @@ def codon_optimize(amino_acids, species=None, method="use_best_codon",
     if not amino_acids:
         return ""
     species = resolve_codon_species(species)
-    from dnachisel.biotools import reverse_translate
     from .mrna_cds import optimize_cds_dna
     return optimize_cds_dna(
         amino_acids,

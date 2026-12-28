@@ -56,7 +56,7 @@ from vaxrank.epitope_dsl import (
 from vaxrank.epitope_logic import (
     EpitopePredictionRequest,
     IncompatibleCandidateModelError,
-    _filter_frame_by_min_score,
+    filter_surviving_predictions,
     assemble_candidate_epitopes,
     index_wt_predictions,
     predict_epitopes_batch,
@@ -503,7 +503,7 @@ def test_nan_allele_preserves_companion_and_nan_version_matches_wt_comparator():
         {("src1", "SIINFEKL", 4, "HLA-A*02:01"): 0.9},
         dtype=float,
     )
-    kept, total, dropped = _filter_frame_by_min_score(df, score_series, 0.5)
+    kept, total, dropped = filter_surviving_predictions(df, score_series, min_score=0.5)
     assert total == 2
     assert dropped == 0
     assert len(kept) == 2

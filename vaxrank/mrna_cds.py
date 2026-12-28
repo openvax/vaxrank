@@ -50,6 +50,32 @@ from .codonfm import (
 
 logger = logging.getLogger(__name__)
 
+_LAZY_DNACHISEL_EXPORTS = frozenset({
+    "AvoidChanges",
+    "AvoidPattern",
+    "CodonOptimize",
+    "DnaOptimizationProblem",
+    "EnforceGCContent",
+    "EnforceTranslation",
+    "Location",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_DNACHISEL_EXPORTS:
+        import dnachisel
+
+        return getattr(dnachisel, name)
+    if name == "NoSolutionError":
+        from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+        return NoSolutionError
+    if name == "reverse_translate":
+        from dnachisel.biotools import reverse_translate
+
+        return reverse_translate
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 T7_CLASS_II_TERMINATOR = "ATCTGTT"
 CANONICAL_AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 STANDARD_STOP_CODONS = frozenset(("TAA", "TAG", "TGA"))
@@ -423,12 +449,14 @@ def _run_dnachisel_cds(
         AvoidChanges,
         AvoidPattern,
         CodonOptimize,
-        DnaOptimizationProblem,
+        DnaOptimizationProblem as _DnaOptimizationProblem,
         EnforceGCContent,
         EnforceTranslation,
         Location,
     )
     from dnachisel.DnaOptimizationProblem import NoSolutionError
+
+    problem_cls = globals().get("DnaOptimizationProblem") or _DnaOptimizationProblem
 
     if reverse_translate_fn is None:
         from dnachisel.biotools import reverse_translate
@@ -531,7 +559,7 @@ def _run_dnachisel_cds(
                 )
             )
 
-    problem = DnaOptimizationProblem(
+    problem = problem_cls(
         sequence=initial,
         constraints=hard_constraints + extra_constraints,
         objectives=objectives,
@@ -559,7 +587,7 @@ def _run_dnachisel_cds(
             demoted_soft = list(extra_constraints)
         else:
             for spec in extra_constraints:
-                trial = DnaOptimizationProblem(
+                trial = problem_cls(
                     sequence=initial,
                     constraints=hard_constraints + kept_hard + [spec],
                     objectives=[],
@@ -586,7 +614,7 @@ def _run_dnachisel_cds(
               for spec in demoted_soft),
             *objectives,
         ]
-        relaxed = DnaOptimizationProblem(
+        relaxed = problem_cls(
             sequence=initial,
             constraints=hard_constraints + kept_hard,
             objectives=soft_objectives,
