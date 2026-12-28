@@ -717,7 +717,7 @@ def classify_ranked_ligands(
                         continue
                     occurs_self = bool(getattr(ep, "occurs_in_reference", False))
                     occurs_non_cta = bool(
-                        getattr(ep, "occurs_in_non_cta_reference", occurs_self)
+                        getattr(ep, "occurs_in_non_CTA_reference", occurs_self)
                     )
                     if pep not in meta_by_peptide:
                         order.append(pep)
