@@ -299,8 +299,18 @@ def test_predict_epitopes_batch_isolates_wt_batch_failure():
         for r in isovar_results
         if (frag := MutantProteinFragment.from_isovar_result(r)) is not None
     ]
-    assert len(frags) >= 2
-    frag_ok, frag_fail = frags[0], frags[1]
+    # Pick two fragments that actually carry position-aligned WT 9-mers
+    # (skipping frameshifts such as Klf6 rescued in isovar>=2.39.3).
+    wt_frags = [
+        frag
+        for frag in frags
+        if any(
+            frag.wildtype_peptide_at(off, 9) is not None
+            for off in range(max(0, len(frag.amino_acids) - 8))
+        )
+    ]
+    assert len(wt_frags) >= 2
+    frag_ok, frag_fail = wt_frags[0], wt_frags[1]
     fail_wt_peptides = {
         wt
         for off in range(len(frag_fail.amino_acids) - 8)

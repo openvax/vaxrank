@@ -1168,19 +1168,15 @@ def run_direct_variants(
         hitlist_lookup = MSLookup(epitope_config.ms_evidence)
     prediction_config = epitope_config
     if epitope_dataset is not None and not capture_native:
-        from .epitope_dsl import can_prefilter_direct_predictions
-
-        if not can_prefilter_direct_predictions(epitope_config):
-            from msgspec.structs import replace as struct_replace
-
-            prediction_config = struct_replace(
-                epitope_config,
-                selection_policy=None,
-                filter_expr=None,
-                score_expr='1.0',
-                min_epitope_score=0,
-                ms_evidence=None,
-            )
+        from msgspec.structs import replace as struct_replace
+        prediction_config = struct_replace(
+            epitope_config,
+            selection_policy=None,
+            filter_expr=None,
+            score_expr='1.0',
+            min_epitope_score=0,
+            ms_evidence=None,
+        )
     policy_evaluations = []
     patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
     ref_fallback_arg = getattr(args, 'reference_fallback', None)

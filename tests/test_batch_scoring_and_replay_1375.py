@@ -701,34 +701,6 @@ def test_clean_gene_name_strips_blank_semicolon_entries():
     assert ag2.gene_name == "OC90"
 
 
-def test_can_prefilter_direct_predictions_for_mhc_only_vs_enrichment_configs():
-    """Pooled direct prediction pre-filters MHC-only configs but defers enrichment/population configs (#1389)."""
-    from topiary import load_selection_policy
-    from vaxrank.epitope_dsl import can_prefilter_direct_predictions
-
-    assert can_prefilter_direct_predictions(EpitopeConfig()) is True
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(score_expr="(affinity < 5000.0) * affinity.logistic(500, 150)")
-    ) is True
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(filter_expr="affinity <= 500", score_expr="1 / affinity.value")
-    ) is True
-    # Enrichment columns and population transforms require the full pooled frame.
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(filter_expr="dna_vaf >= 0.1")
-    ) is False
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(score_expr="n_rna_alt * affinity.logistic(500, 150)")
-    ) is False
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(score_expr="affinity.zscore()")
-    ) is False
-    pol = load_selection_policy("class1_dna_only:mhcflurry_ba")
-    assert can_prefilter_direct_predictions(
-        EpitopeConfig(selection_policy=pol.to_dict())
-    ) is False
-
-
 def test_novel_prediction_windows_skips_100pct_reference_sv_and_narrows_sparse_sv(monkeypatch):
     """Long SV antigens skip 100%-reference-self proteins and narrow around sparse novel k-mers (#1389)."""
     from vaxrank.compact_kmer_index import CompactKmerIndex
