@@ -26,6 +26,7 @@ from varcode import (
 from varcode.effects import top_priority_effect
 from topiary import FRAGMENTS
 
+from .identifiers import clean_gene_name
 from .rna_support import RNAFeatureEvidence, slice_rna_support, validate_rna_support
 from .varcode_effects import (
     OUTCOME_SELECTION_HIGHEST_PRIORITY,
@@ -741,6 +742,10 @@ class MutantProteinFragment(DataclassSerializable):
     )
 
     def __post_init__(self):
+        if isinstance(self.gene_name, str) and (
+            ";" in self.gene_name or self.gene_name != self.gene_name.strip()
+        ):
+            self.gene_name = clean_gene_name(self.gene_name)
         self.rna_support = validate_rna_support(self.rna_support, len(self.amino_acids))
 
     @staticmethod
@@ -873,7 +878,7 @@ class MutantProteinFragment(DataclassSerializable):
         return cls(
             variant=isovar_result.variant,
             annotated_effect=effect,
-            gene_name=protein_sequence.gene_name,
+            gene_name=clean_gene_name(protein_sequence.gene_name),
             amino_acids=protein_sequence.amino_acids,
             mutant_amino_acid_start_offset=protein_sequence.mutation_start_idx,
             mutant_amino_acid_end_offset=protein_sequence.mutation_end_idx,

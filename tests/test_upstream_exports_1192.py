@@ -2,9 +2,11 @@
 
 import gzip
 import hashlib
+from importlib.metadata import version as pkg_version
 import json
 from pathlib import Path
 
+from packaging.version import Version
 import pandas as pd
 import pytest
 from isovar import load_rna_candidates, run_isovar_with_exports
@@ -27,6 +29,9 @@ B16_VCF = B16_DIR / "b16.vcf"
 B16_NOT_EXPRESSED_VCF = B16_DIR / "b16.not-expressed.vcf"
 B16_BAM = B16_DIR / "b16.combined.bam"
 LENS_EXAMPLE = Path(__file__).parent / "data/epitope_fixtures/lens_example.tsv"
+# Isovar 2.39.3 (#1070) fixed MD-less indel left-alignment, rescuing the 57-read
+# Klf6 homopolymer frameshift insertion (chr13:5864876 C>CG) in B16.
+ISOVAR_2_39_3_PLUS = Version(pkg_version("isovar")) >= Version("2.39.3")
 
 
 class _DeterministicBindingPredictor(RandomBindingPredictor):
@@ -65,7 +70,7 @@ def _patch_deterministic_predictor(monkeypatch):
 
 @pytest.mark.parametrize(
     "max_proteins,expected_candidates",
-    [(1, 2), (0, 185)],
+    [(1, 3 if ISOVAR_2_39_3_PLUS else 2), (0, 274 if ISOVAR_2_39_3_PLUS else 185)],
 )
 def test_b16_direct_upstream_exports_match_isovar_and_preserve_ranking(
     tmp_path, monkeypatch, max_proteins, expected_candidates
@@ -336,9 +341,19 @@ def test_zero_support_rna_candidates_round_trip_and_somatic_envelope(
     effects_json = tmp_path / "zero_support_effects.json"
     ranked_csv = tmp_path / "zero_support_ranked.csv"
 
+    # Use only the genuinely 0-read chr4:45802539 G>C variant (b16.not-expressed.vcf
+    # also lists chr13:5864876 C>CG Klf6, which has 57 alt reads rescued by isovar>=2.39.3).
+    zero_vcf = tmp_path / "zero_support.vcf"
+    zero_vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "##reference=mm10\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr4\t45802539\t.\tG\tC\t.\t.\t.\n"
+    )
+
     run_cli(
         [
-            "--vcf", str(B16_NOT_EXPRESSED_VCF),
+            "--vcf", str(zero_vcf),
             "--bam", str(B16_BAM),
             "--genome", "GRCm38:102",
             "--mhc-predictor", "random",
@@ -507,7 +522,7 @@ def test_separate_samples_per_sample_upstream_exports_and_validation(
         assert (tmp_path / f"{sid}_phased.json").is_file()
         cs = load_rna_candidates(tmp_path / f"{sid}_rna.json.gz")
         assert cs.sample_id == sid
-        assert len(cs.candidates) == 2
+        assert len(cs.candidates) == (3 if ISOVAR_2_39_3_PLUS else 2)
 
 
 def test_unavailable_stage_labeling_and_rejection_for_dna_only_and_imported_inputs(

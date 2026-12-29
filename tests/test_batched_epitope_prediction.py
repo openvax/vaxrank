@@ -299,8 +299,18 @@ def test_predict_epitopes_batch_isolates_wt_batch_failure():
         for r in isovar_results
         if (frag := MutantProteinFragment.from_isovar_result(r)) is not None
     ]
-    assert len(frags) >= 2
-    frag_ok, frag_fail = frags[0], frags[1]
+    # Pick two fragments that actually carry position-aligned WT 9-mers
+    # (skipping frameshifts such as Klf6 rescued in isovar>=2.39.3).
+    wt_frags = [
+        frag
+        for frag in frags
+        if any(
+            frag.wildtype_peptide_at(off, 9) is not None
+            for off in range(max(0, len(frag.amino_acids) - 8))
+        )
+    ]
+    assert len(wt_frags) >= 2
+    frag_ok, frag_fail = wt_frags[0], wt_frags[1]
     fail_wt_peptides = {
         wt
         for off in range(len(frag_fail.amino_acids) - 8)
@@ -413,8 +423,8 @@ def test_long_antigen_windowed_prediction_preserves_targetable_epitopes_and_offs
         tumor_specificity=_somatic_attestation(),
     )
 
-    assert prediction_window_for_antigen(sv_antigen) == (870, 1000)
-    assert prediction_window_for_antigen(fusion_antigen) == (519, 679)
+    assert prediction_window_for_antigen(sv_antigen) == (905, 1000)
+    assert prediction_window_for_antigen(fusion_antigen) == (554, 644)
     assert prediction_window_for_antigen(cta_antigen) is None
 
     seen_seq_lens: list[int] = []
@@ -436,7 +446,7 @@ def test_long_antigen_windowed_prediction_preserves_targetable_epitopes_and_offs
         ],
         epitope_config=cfg,
     )
-    assert seen_seq_lens == [130, 160]
+    assert seen_seq_lens == [95, 90]
     assert sv_eps and fusion_eps
     for ep in sv_eps:
         assert ep.source_sequence == sv_seq

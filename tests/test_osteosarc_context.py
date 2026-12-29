@@ -3,10 +3,12 @@
 These are reconstruction contracts, not historical vaccine-ranking goldens.
 """
 
+from importlib.metadata import version as pkg_version
 from unittest.mock import Mock
 
 from isovar import run_isovar
 from isovar.cli import protein_sequence_creator_from_args, read_collector_from_args
+from packaging.version import Version
 import pysam
 import pytest
 
@@ -18,6 +20,8 @@ from vaxrank.vaccine_config import VaccineConfig
 
 from .osteosarc_helpers import load_osteosarc
 from .test_core_logic_config import _make_epitope
+
+ISOVAR_2_39_3_PLUS = Version(pkg_version("isovar")) >= Version("2.39.3")
 
 
 @pytest.fixture(scope="module")
@@ -49,12 +53,20 @@ def test_original_rna_yields_expected_mutation_windows(osteosarc, sample, gene, 
     result = reconstruct(osteosarc, sample, gene)
     protein = result.top_protein_sequence
     if window_count is None:
-        # Isovar #264: one putative template has competing deletion/nondeletion
-        # placements. One unambiguous merged pair is below default coverage.
-        assert protein is None
-        assert result.num_alt_reads == 2 and result.num_alt_fragments == 1
-        assert MutantProteinFragment.from_isovar_result(result) is None
-        return
+        if ISOVAR_2_39_3_PLUS:
+            # Isovar 2.39.3 (#1061) rescues microhomology-overaligned STAR
+            # soft-clipped 15-bp deletion templates for H1-2 (6 reads / 3 fragments,
+            # 24 aa -> 0 full 25-aa windows).
+            assert result.num_alt_reads == 6 and result.num_alt_fragments == 3
+            assert protein is not None and len(protein.amino_acids) == 24
+            window_count = 0
+        else:
+            # Isovar #264: one putative template has competing deletion/nondeletion
+            # placements. One unambiguous merged pair is below default coverage.
+            assert protein is None
+            assert result.num_alt_reads == 2 and result.num_alt_fragments == 1
+            assert MutantProteinFragment.from_isovar_result(result) is None
+            return
     assert protein is not None
     assert protein.amino_acids in osteosarc[2][gene]
     fragment = MutantProteinFragment.from_isovar_result(result)
@@ -104,6 +116,24 @@ def test_small_ont_fixture_cannot_silently_relax_relative_support_budget(osteosa
 
 def test_absolute_coverage_floor_is_independent_of_relative_budget(osteosarc):
     default = reconstruct(osteosarc, "bulk_star_t0", "H1-2")
+    if ISOVAR_2_39_3_PLUS:
+        # Isovar 2.39.3 (#1061) rescues 3 independent templates (6 alt reads) for H1-2;
+        # test the absolute coverage floor just above 6 reads (7) so context-first
+        # preference still cannot bypass an unsatisfied coverage floor.
+        assert default.top_protein_sequence is not None
+        assert default.num_alt_reads == 6 and default.num_alt_fragments == 3
+        strict = reconstruct(osteosarc, "bulk_star_t0", "H1-2", [
+            "--min-variant-sequence-coverage", "7"])
+        assert strict.top_protein_sequence is None
+        context = reconstruct(osteosarc, "bulk_star_t0", "H1-2", [
+            "--min-variant-sequence-coverage", "7",
+            "--protein-sequence-preference", "context"])
+        assert context.top_protein_sequence is None
+        permissive = reconstruct(osteosarc, "bulk_star_t0", "H1-2", [
+            "--min-variant-sequence-coverage", "1"])
+        assert permissive.top_protein_sequence.num_supporting_fragments == 3
+        assert permissive.top_protein_sequence.amino_acids in osteosarc[2]["H1-2"]
+        return
     assert default.top_protein_sequence is None
     assert default.num_alt_reads == 2 and default.num_alt_fragments == 1
     # Context-first cannot bypass the unchanged absolute coverage floor.

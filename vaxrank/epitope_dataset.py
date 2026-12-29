@@ -287,11 +287,33 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
                 continue
             if not isinstance(palette, list) or not palette:
                 raise ValueError(f"Invalid shared column palette for {col!r}")
-            codes = df[col].tolist()
             has_mutable = any(isinstance(v, (dict, list)) for v in palette)
             all_str_or_none = all(v is None or isinstance(v, str) for v in palette)
-            restored: list[Any] = []
             pal_len = len(palette)
+            col_series = df[col]
+            col_dtype = col_series.dtype
+            if (
+                not has_mutable
+                and pd.api.types.is_integer_dtype(col_dtype)
+                and not pd.api.types.is_bool_dtype(col_dtype)
+                and not col_series.isna().any()
+            ):
+                codes_arr = col_series.to_numpy(dtype=np.int64, copy=False)
+                if codes_arr.size > 0:
+                    min_code = int(codes_arr.min())
+                    max_code = int(codes_arr.max())
+                    if min_code < 0 or max_code >= pal_len:
+                        bad_idx = min_code if min_code < 0 else max_code
+                        raise ValueError(f"Out-of-range shared column index {bad_idx} in {col!r}")
+                pal_arr = np.asarray(palette, dtype=object)
+                decoded_arr = pal_arr[codes_arr]
+                if all_str_or_none and all(isinstance(v, str) for v in palette):
+                    restored_shared[col] = pd.Series(decoded_arr, index=df.index, dtype="str")
+                else:
+                    restored_shared[col] = pd.Series(decoded_arr, index=df.index, dtype=object)
+                continue
+            codes = col_series.tolist()
+            restored: list[Any] = []
             for raw_code in codes:
                 if isinstance(raw_code, (bool, np.bool_)):
                     raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")

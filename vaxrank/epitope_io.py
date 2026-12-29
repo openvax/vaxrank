@@ -1700,27 +1700,37 @@ def write_neoepitope_report(report_df, epitopes, excel_report_path=None,
     filter_passed = []
     rank_eligible = []
     exclusion_reasons = []
-    for row in report_df.to_dict(orient="records"):
-        offset = cells.number(row.get(offset_col))
-        score_key = (
-            (row.get(identity_col), row[peptide_col], int(offset),
-             row[allele_col])
-            if offset is not None else None)
-        passed = score_key in scores_by_key
-        score = scores_by_key.get(score_key)
+    has_policy_or_ms = (
+        epitope_config.selection_policy is not None
+        or epitope_config.ms_evidence is not None
+    )
+    min_score = epitope_config.min_epitope_score
+    fail_reason = "selection_policy" if epitope_config.selection_policy is not None else "dsl_filter"
+    id_col_vals = report_df[identity_col].tolist()
+    pep_col_vals = report_df[peptide_col].tolist()
+    off_col_vals = report_df[offset_col].tolist()
+    allele_col_vals = report_df[allele_col].tolist()
+    for pid, pep, raw_off, allele in zip(
+        id_col_vals, pep_col_vals, off_col_vals, allele_col_vals
+    ):
+        if type(raw_off) is int:
+            score_key = (pid, pep, raw_off, allele)
+        else:
+            offset = cells.number(raw_off)
+            score_key = (pid, pep, int(offset), allele) if offset is not None else None
+        score = scores_by_key.get(score_key) if score_key is not None else None
+        passed = score_key in scores_by_key if score_key is not None else False
         eligible = (
             passed
             and score is not None
-            and (epitope_config.selection_policy is not None or epitope_config.ms_evidence is not None
-                 or float(score) >= epitope_config.min_epitope_score)
+            and (has_policy_or_ms or float(score) >= min_score)
         )
         scores.append(float(score) if passed and score is not None else None)
         filter_passed.append(passed)
         rank_eligible.append(eligible)
         exclusion_reasons.append(
-            "" if eligible else (
-                ("selection_policy" if epitope_config.selection_policy is not None else "dsl_filter")
-                if not passed else "min_epitope_score"))
+            "" if eligible else (fail_reason if not passed else "min_epitope_score")
+        )
     report_df.insert(2, 'vaxrank_score', scores)
     report_df.insert(3, 'vaxrank_filter_passed', filter_passed)
     report_df.insert(4, 'vaxrank_rank_eligible', rank_eligible)

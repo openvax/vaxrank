@@ -141,3 +141,50 @@ def test_dna_vaf_ad_with_none_entry_returns_none():
     coll = _stub_collection({'a.vcf': {v: _entry(sample, alt_allele_index=1)}})
     out = extract_dna_vaf_by_variant(coll, tumor_sample_name='TUMOR')
     assert v not in out
+
+
+def test_dna_vaf_and_depths_support_sv_format_vaf_dv_dr_and_info_fallbacks():
+    """SV FORMAT/VAF, FORMAT/DV+DR, and INFO/AF+VAF are extracted cleanly (#1391)."""
+    from vaxrank.vaf import extract_dna_allele_depths_by_variant
+
+    v_vaf = object()
+    v_dv_dr = object()
+    v_info = object()
+    v_info_only = object()
+    coll = _stub_collection({
+        'sv.vcf': {
+            v_vaf: _entry({'TUMOR': {'VAF': 0.37, 'DV': 11, 'DR': 19}}),
+            v_dv_dr: _entry({'TUMOR': {'DV': 12, 'DR': 28}}),
+            v_info: {
+                'id': '.', 'qual': None, 'filter': 'PASS',
+                'info': {'VAF': 0.45},
+                'sample_info': {'TUMOR': {'GT': '0/1'}},
+                'alt_allele_index': 0,
+            },
+            v_info_only: {
+                'id': '.', 'qual': None, 'filter': 'PASS',
+                'info': {'AF': [0.22]},
+                'sample_info': {},
+                'alt_allele_index': 0,
+            },
+        }
+    })
+    vafs = extract_dna_vaf_by_variant(coll, tumor_sample_name='TUMOR')
+    assert abs(vafs[v_vaf] - 0.37) < 1e-9
+    assert abs(vafs[v_dv_dr] - 0.30) < 1e-9
+    assert abs(vafs[v_info] - 0.45) < 1e-9
+    assert abs(vafs[v_info_only] - 0.22) < 1e-9
+
+    depths = extract_dna_allele_depths_by_variant(coll, tumor_sample_name='TUMOR')
+    assert depths[v_vaf].alt_reads == 11
+    assert depths[v_vaf].ref_reads == 19
+    assert depths[v_vaf].total_depth == 30
+    assert abs(depths[v_vaf].vaf - 0.37) < 1e-9
+    assert depths[v_vaf].depth_source == 'FORMAT:DV/DR'
+    assert depths[v_vaf].status == 'measured'
+
+    assert depths[v_dv_dr].alt_reads == 12
+    assert depths[v_dv_dr].ref_reads == 28
+    assert depths[v_dv_dr].total_depth == 40
+    assert abs(depths[v_dv_dr].vaf - 0.30) < 1e-9
+    assert depths[v_dv_dr].depth_source == 'FORMAT:DV/DR'
