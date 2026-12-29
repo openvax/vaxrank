@@ -339,14 +339,6 @@ def test_lens_source_antigen_vaccine_entry_syncs_reference_flags(monkeypatch):
         source_sequence="AAAASIINFEKLAAA",
         offset=4,
     )
-    rec = ExternalRecord(
-        key=key,
-        row={
-            "fusion_id": "BCR--ABL1",
-            "fusion_left_gene": "BCR",
-            "fusion_right_gene": "ABL1",
-        },
-    )
     ep = CandidateEpitope(
         sequence="SIINFEKL",
         source_sequence="AAAASIINFEKLAAA",
@@ -368,10 +360,18 @@ def test_lens_source_antigen_vaccine_entry_syncs_reference_flags(monkeypatch):
         per_allele_scores={"HLA-A*02:01": 0.9},
         patient_alleles=("HLA-A*02:01",),
     )
-    selection = SimpleNamespace(representative=rec, epitopes=[ep])
+    rec = ExternalRecord(
+        key=key,
+        row={
+            "fusion_id": "BCR--ABL1",
+            "fusion_left_gene": "BCR",
+            "fusion_right_gene": "ABL1",
+        },
+        epitope=ep,
+    )
     entry = lens_source_antigen_vaccine_entry(
         ExternalVariantEntry(),
-        selection,
+        (rec, (rec,)),
         genome=None,
         options=ExternalConstructOptions(),
     )
