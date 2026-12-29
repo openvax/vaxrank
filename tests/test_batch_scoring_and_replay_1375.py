@@ -418,3 +418,122 @@ print("OK")
         text=True,
     )
     assert proc.stdout.strip() == "OK"
+
+
+def test_failed_lazy_policy_decode_preserves_encoded_payload_on_retry_and_resave(tmp_path):
+    """A failed lazy policy decode must keep raising on retry and preserve raw payload on save (#1380)."""
+    import pytest
+
+    path = tmp_path / "bad_policy.tsv"
+    ds = EpitopeDataset(
+        result=TopiaryResult(pd.DataFrame({"id": [1, 2]})),
+        _encoded_policy_evaluations=["invalid"],
+    )
+    ds.save(path)
+
+    loaded = EpitopeDataset.load(path)
+    for _ in range(2):
+        assert loaded.has_policy_evaluations() is True
+        assert loaded.encoded_policy_evaluations() == ["invalid"]
+        with pytest.raises(ValueError, match="policy_evaluation"):
+            _ = loaded.policy_evaluations
+
+    resaved = tmp_path / "bad_policy_resaved.tsv"
+    loaded.save(resaved)
+    reloaded = EpitopeDataset.load(resaved)
+    assert reloaded.has_policy_evaluations() is True
+    assert reloaded.encoded_policy_evaluations() == ["invalid"]
+    with pytest.raises(ValueError, match="policy_evaluation"):
+        _ = reloaded.policy_evaluations
+
+
+def test_constant_metadata_only_tables_preserve_row_count_on_tsv_and_csv(tmp_path):
+    """Metadata-only constant tables retain at least one physical column so rows survive save/load (#1381)."""
+    cases = [
+        ({"input_sample_id": ["S", "S"]}, 2),
+        ({"input_sample_id": ["S", "S"], "input_patient_id": ["P", "P"]}, 2),
+        ({"input_sample_id": ["S", "S"], "id": [1, 2]}, 2),
+        ({"input_sample_id": pd.Series([], dtype="str"), "input_patient_id": pd.Series([], dtype="str")}, 0),
+    ]
+    for ext in (".tsv", ".csv"):
+        for idx, (cols, expected_rows) in enumerate(cases):
+            path = tmp_path / f"case_{idx}{ext}"
+            orig_df = pd.DataFrame(cols)
+            ds = EpitopeDataset(result=TopiaryResult(orig_df))
+            ds.save(path)
+            reloaded = EpitopeDataset.load(path).result.df
+            assert len(reloaded) == expected_rows
+            assert [c for c in reloaded.columns if c in orig_df.columns] == list(orig_df.columns)
+            for col in orig_df.columns:
+                assert list(reloaded[col]) == list(orig_df[col])
+
+
+def test_replace_policy_evaluations_overrides_lazy_payload_before_and_after_read(tmp_path, monkeypatch):
+    """dataclasses.replace(ds, policy_evaluations=...) overrides lazy payloads regardless of read order (#1382)."""
+    from dataclasses import replace
+
+    cfg = _openvax_v1_config()
+
+    def _build_eval(peptide: str):
+        df = pd.DataFrame([{
+            "source_sequence_name": f"obs-{peptide}",
+            "source_observation_id": f"obs-{peptide}",
+            "candidate_id": f"cand-{peptide}",
+            "candidate_allele": "HLA-A*02:01",
+            "candidate_mhc_class": "I",
+            "source_label": "run1",
+            "prediction_id": f"obs-{peptide}",
+            "peptide": peptide,
+            "peptide_offset": 0,
+            "peptide_length": len(peptide),
+            "allele": "HLA-A*02:01",
+            "kind": "pMHC_affinity",
+            "value": 25.0,
+            "percentile_rank": 0.2,
+            "prediction_method_name": "mhcflurry",
+            "predictor_version": "2.1.1",
+        }])
+        scored = selection_policy.evaluate_frame(
+            df, cfg, group_keys=("prediction_id", "peptide", "peptide_offset", "allele")
+        )
+        return df, scored.attrs["policy_evaluation"]
+
+    df1, ev1 = _build_eval("SIINFEKLA")
+    _df2, ev2 = _build_eval("GILGFVFTL")
+    saved_path = tmp_path / "policy.tsv.gz"
+    EpitopeDataset(
+        result=TopiaryResult(df1, form="long"),
+        config=cfg,
+        policy_evaluations=[ev1],
+    ).save(saved_path)
+
+    for force_read in (False, True):
+        loaded = EpitopeDataset.load(saved_path)
+        if force_read:
+            assert len(loaded.policy_evaluations) == 1
+
+        cleared = replace(loaded, policy_evaluations=[])
+        assert cleared.has_policy_evaluations() is False
+        assert cleared.encoded_policy_evaluations() == []
+        assert cleared.policy_evaluations == []
+
+        cleared_none = replace(loaded, policy_evaluations=None)
+        assert cleared_none.has_policy_evaluations() is False
+        assert cleared_none.encoded_policy_evaluations() == []
+        assert cleared_none.policy_evaluations == []
+
+        swapped = replace(loaded, policy_evaluations=[ev2])
+        assert swapped.has_policy_evaluations() is True
+        assert len(swapped.policy_evaluations) == 1
+        assert list(swapped.policy_evaluations[0].occurrences["peptide"]) == ["GILGFVFTL"]
+        assert swapped.encoded_policy_evaluations() != loaded.encoded_policy_evaluations()
+
+    # Unchanged lazy reuse via copy_with still avoids decoding.
+    def _forbid_decode(*_args, **_kwargs):
+        raise AssertionError("Lazy copy_with must not decode policy_evaluations")
+
+    monkeypatch.setattr(selection_policy, "decode_evaluations", _forbid_decode)
+    lazy = EpitopeDataset.load(saved_path)
+    cloned = lazy.copy_with(selection={"tag": "kept"})
+    assert cloned.has_policy_evaluations() is True
+    assert len(cloned.encoded_policy_evaluations()) == 1

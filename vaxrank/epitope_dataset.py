@@ -188,6 +188,23 @@ def _extract_constant_table_columns(
             shared_cols[col] = palette
             encoded_series[col] = codes
 
+    if constant_cols and len(constant_cols) == len(df.columns):
+        # Retain at least one physical column in the serialized table so row
+        # count survives CSV/TSV round-trips (#1381). Prefer the shortest
+        # non-empty scalar column to avoid empty-line skipping.
+        keep_col = min(
+            constant_cols,
+            key=lambda col: (
+                0
+                if isinstance(constant_cols[col], str) and constant_cols[col]
+                else 1
+                if constant_cols[col] is not None
+                and not isinstance(constant_cols[col], (dict, list))
+                else 2,
+                len(str(constant_cols[col])),
+            ),
+        )
+        del constant_cols[keep_col]
     if not constant_cols and not shared_cols:
         return df, {}, {}, []
     original_order = list(df.columns)
@@ -629,29 +646,41 @@ class EpitopeDataset:
     _encoded_policy_evaluations: list[str] | None = field(
         default=None, repr=False, compare=False
     )
+    _policy_evaluations: list[Any] = field(
+        init=False, repr=False, compare=False
+    )
     _mutation_buffer: list[CandidateEpitope] | None = field(
         init=False, repr=False, compare=False, default=None
     )
 
     def __post_init__(self):
-        if self._encoded_policy_evaluations is not None:
+        if not hasattr(self, "_policy_evaluations"):
+            # ``policy_evaluations`` was omitted at construction; keep any lazy
+            # ``_encoded_policy_evaluations`` payload untouched until read.
             self._policy_evaluations = []
+            if self._encoded_policy_evaluations is not None:
+                self._encoded_policy_evaluations = list(self._encoded_policy_evaluations)
+        else:
+            # Explicit ``policy_evaluations`` (including ``dataclasses.replace``)
+            # takes precedence over any inherited lazy payload (#1382).
+            self._encoded_policy_evaluations = None
 
     @property
     def policy_evaluations(self) -> list:
         if self._encoded_policy_evaluations is not None:
             from .selection_policy import decode_evaluations
 
-            encoded = self._encoded_policy_evaluations
+            decoded = decode_evaluations(self._encoded_policy_evaluations)
+            self._policy_evaluations = decoded
             self._encoded_policy_evaluations = None
-            self._policy_evaluations = decode_evaluations(encoded)
         return self._policy_evaluations
 
     @policy_evaluations.setter
     def policy_evaluations(self, value) -> None:
         if isinstance(value, property):
-            if not hasattr(self, "_policy_evaluations"):
-                self._policy_evaluations = []
+            # Default sentinel passed by dataclass __init__ when omitted; leave
+            # ``_policy_evaluations`` unset so ``__post_init__`` distinguishes
+            # omitted defaults from explicit ``policy_evaluations=[]`` (#1382).
             return
         self._encoded_policy_evaluations = None
         self._policy_evaluations = list(value) if value is not None else []
@@ -699,6 +728,8 @@ class EpitopeDataset:
         import copy
 
         clone = copy.copy(self)
+        if clone._encoded_policy_evaluations is not None:
+            clone._encoded_policy_evaluations = list(clone._encoded_policy_evaluations)
         for key, value in changes.items():
             setattr(clone, key, value)
         return clone
