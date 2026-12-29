@@ -7,8 +7,9 @@ they never replace source rows or reconstruct missing biological evidence.
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
-import json
 from dataclasses import dataclass, field, replace
+import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,11 @@ SHARED_SELECTION_GRAPHS_FIELD = "shared_selection_graphs"
 # completely into metadata; low-cardinality heavy columns (<=64 unique values)
 # are dictionary-encoded with compact integer codes and transparently restored
 # by ``read_table`` / ``EpitopeDataset.load`` (#1346).
+#
+# Keep ``"source"`` physical in the table (#1385): Topiary automatically
+# populates ``df["source"] = Path(path).name`` whenever a file lacks a physical
+# ``source`` column, so lifting ``"source"`` into metadata would make direct
+# ``topiary.read_tsv`` / ``read_csv`` readers replace it with the filename.
 _CONSTANT_TABLE_CANDIDATE_COLUMNS = frozenset({
     "input_provenance_json",
     "input_path",
@@ -60,7 +66,6 @@ _CONSTANT_TABLE_CANDIDATE_COLUMNS = frozenset({
     "input_observed_mhc_alleles",
     "input_source",
     "source_label",
-    "source",
     "measurement_context",
     "proxy_expression_source",
     "source_predictor_version",
@@ -243,9 +248,15 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
         if not isinstance(constant_cols, dict):
             raise ValueError("Invalid constant_table_columns metadata in native epitope dataset")
         restored_const: dict[str, Any] = {}
+        replaced_cols: list[str] = []
         for col, val in constant_cols.items():
             if col in df.columns:
-                continue
+                # Older archives lifted ``source`` into constant_table_columns,
+                # causing Topiary's reader to auto-populate ``df["source"]``
+                # with the filename. Give the saved provenance precedence (#1385).
+                if col != "source":
+                    continue
+                replaced_cols.append(col)
             if isinstance(val, dict) and all(
                 v is None or isinstance(v, (bool, int, float, str)) for v in val.values()
             ):
@@ -263,7 +274,8 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
             else:
                 restored_const[col] = val
         if restored_const:
-            df = pd.concat([df, pd.DataFrame(restored_const, index=df.index)], axis=1)
+            base_df = df.drop(columns=replaced_cols) if replaced_cols else df
+            df = pd.concat([base_df, pd.DataFrame(restored_const, index=df.index)], axis=1)
             result.df = df
     if has_shared:
         shared_cols = payload.get(SHARED_TABLE_COLUMNS_FIELD)
@@ -281,10 +293,31 @@ def _restore_constant_table_columns(result: TopiaryResult) -> None:
             restored: list[Any] = []
             pal_len = len(palette)
             for raw_code in codes:
-                try:
+                if isinstance(raw_code, (bool, np.bool_)):
+                    raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")
+                if isinstance(raw_code, (int, np.integer)):
                     idx = int(raw_code)
-                except (TypeError, ValueError):
-                    raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}") from None
+                elif isinstance(raw_code, (float, np.floating)):
+                    fval = float(raw_code)
+                    if (
+                        not math.isfinite(fval)
+                        or not fval.is_integer()
+                        or math.copysign(1.0, fval) < 0
+                    ):
+                        raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")
+                    idx = int(fval)
+                elif isinstance(raw_code, str):
+                    stripped = raw_code.strip()
+                    if not stripped or not stripped.isascii():
+                        raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")
+                    if stripped.isdigit():
+                        idx = int(stripped)
+                    elif stripped.startswith("-") and len(stripped) > 1 and stripped[1:].isdigit():
+                        idx = int(stripped)
+                    else:
+                        raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")
+                else:
+                    raise ValueError(f"Invalid shared column index {raw_code!r} in {col!r}")
                 if not 0 <= idx < pal_len:
                     raise ValueError(f"Out-of-range shared column index {idx} in {col!r}")
                 val = palette[idx]
