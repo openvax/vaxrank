@@ -269,11 +269,12 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Use all 4 vCPUs on GitHub's 16 GB runner with worksteal across
-          # each half-suite shard so no straggler test stalls a single worker.
+          # Use up to all 4 vCPUs on GitHub's 16 GB runner via test.sh's
+          # memory-aware worker auto-sizing with worksteal across each shard.
           export VAXRANK_TEST_SHARD="${{ matrix.shard }}"
-          export PER_WORKER_GB=3.5
-          ./test.sh -n 4 --dist worksteal --durations=30
+          export PER_WORKER_GB=3.0
+          export TEST_SH_AUTO_WORKERS=1
+          ./test.sh --dist worksteal --durations=30
       # One shard owns each cache save to avoid cross-job key collisions.
       - name: Save openvax-v3 test reads
         if: matrix.python-version == '3.12' && matrix.shard == '1/2' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
@@ -426,11 +427,12 @@ jobs:
           PY
       - name: Test with pytest
         run: |
-          export PER_WORKER_GB=3.5
+          export PER_WORKER_GB=3.0
+          export TEST_SH_AUTO_WORKERS=1
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon ./test.sh -n 4 --dist worksteal --durations=30 --cov=vaxrank/ --cov-report=term-missing
+            COVERAGE_CORE=sysmon ./test.sh --dist worksteal --durations=30 --cov=vaxrank/ --cov-report=term-missing
           else
-            ./test.sh -n 4 --dist worksteal --durations=30
+            ./test.sh --dist worksteal --durations=30
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'
