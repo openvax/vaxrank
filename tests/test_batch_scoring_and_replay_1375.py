@@ -540,16 +540,16 @@ def test_replace_policy_evaluations_overrides_lazy_payload_before_and_after_read
 
 
 def test_constant_source_column_survives_save_load_and_resave_tsv_and_csv(tmp_path):
-    """Constant source labels are not replaced with the output filename on TSV/CSV round-trips (#1385)."""
-    from topiary import read_csv, read_tsv
-    from vaxrank.epitope_dataset import (
+    """Constant source labels are not replaced with the output filename on Parquet/TSV/CSV round-trips (#1385)."""
+    from topiary import read_csv, read_parquet, read_tsv
+    from vaxrank.legacy_epitope_tsv import (
         CONSTANT_COLUMN_ORDER_FIELD,
         CONSTANT_COLUMNS_FIELD,
-        _restore_constant_table_columns,
+        restore_legacy_v1_table_columns,
     )
     from vaxrank.text_io import DATASET_METADATA
 
-    for ext, raw_reader in ((".tsv", read_tsv), (".csv", read_csv)):
+    for ext, raw_reader in ((".parquet", read_parquet), (".tsv", read_tsv), (".csv", read_csv)):
         path = tmp_path / f"combined{ext}"
         resaved = tmp_path / f"renamed{ext}"
         for labels in (
@@ -572,19 +572,21 @@ def test_constant_source_column_survives_save_load_and_resave_tsv_and_csv(tmp_pa
             assert reloaded.result.df["source"].tolist() == labels
             assert list(reloaded.result.df.columns) == ["row", "source"]
 
-    # Backwards compatibility: previously saved archives that lifted ``source``
+    # Backwards compatibility: previously saved v1 archives that lifted ``source``
     # into ``constant_table_columns`` still override Topiary's auto-injected filename.
     legacy_path = tmp_path / "legacy_combined.tsv"
-    EpitopeDataset(result=TopiaryResult(pd.DataFrame({"row": [0, 1]}))).save(legacy_path)
-    legacy_result = read_tsv(legacy_path)
-    legacy_result.df = legacy_result.df.drop(columns=["source"])
-    legacy_result.extra[DATASET_METADATA][CONSTANT_COLUMNS_FIELD] = {"source": "origin.tsv"}
-    legacy_result.extra[DATASET_METADATA][CONSTANT_COLUMN_ORDER_FIELD] = ["source", "row"]
+    legacy_result = TopiaryResult(pd.DataFrame({"row": [0, 1]}))
+    legacy_result.extra[DATASET_METADATA] = {
+        "schema": "vaxrank.epitope_dataset.v1",
+        "epitopes": [],
+        CONSTANT_COLUMNS_FIELD: {"source": "origin.tsv"},
+        CONSTANT_COLUMN_ORDER_FIELD: ["source", "row"],
+    }
     legacy_result.to_tsv(legacy_path)
     # Confirm Topiary injects the filename when reading without restoration.
     raw = read_tsv(legacy_path)
     assert raw.df["source"].tolist() == ["legacy_combined.tsv", "legacy_combined.tsv"]
-    _restore_constant_table_columns(raw)
+    restore_legacy_v1_table_columns(raw)
     assert raw.df["source"].tolist() == ["origin.tsv", "origin.tsv"]
     assert list(raw.df.columns) == ["source", "row"]
 
@@ -594,24 +596,32 @@ def test_constant_source_column_survives_save_load_and_resave_tsv_and_csv(tmp_pa
 
 
 def test_shared_column_codes_reject_fractional_negative_and_invalid_values(tmp_path):
-    """Shared-column dictionary decoding requires exact integer indices (#1386)."""
+    """Legacy v1 shared-column dictionary decoding requires exact integer indices (#1386)."""
     import pytest
-    from vaxrank.epitope_dataset import (
+    from vaxrank.legacy_epitope_tsv import (
         SHARED_TABLE_COLUMNS_FIELD,
-        _restore_constant_table_columns,
+        restore_legacy_v1_table_columns,
     )
     from vaxrank.text_io import DATASET_METADATA
 
     ids = ["sample-with-long-identifier-A", "sample-with-long-identifier-B"]
-    for ext, sep in ((".tsv", "\t"), (".csv", ",")):
-        intact_path = tmp_path / f"intact{ext}"
-        df = pd.DataFrame({"input_sample_id": ids, "row": [1, 2]})
-        EpitopeDataset(result=TopiaryResult(df)).save(intact_path)
+    for ext, sep, writer in (
+        (".tsv", "\t", lambda res, p: res.to_tsv(p)),
+        (".csv", ",", lambda res, p: res.to_csv(p)),
+    ):
+        intact_path = tmp_path / f"intact_v1{ext}"
+        res = TopiaryResult(pd.DataFrame({"input_sample_id": [0, 1], "row": [1, 2]}))
+        res.extra[DATASET_METADATA] = {
+            "schema": "vaxrank.epitope_dataset.v1",
+            "epitopes": [],
+            SHARED_TABLE_COLUMNS_FIELD: {"input_sample_id": ids},
+        }
+        writer(res, intact_path)
         text = intact_path.read_text(encoding="utf-8")
         needle = f"\n0{sep}1\n"
         assert needle in text
 
-        # Intact archive loads cleanly.
+        # Intact legacy v1 archive loads cleanly.
         assert EpitopeDataset.load(intact_path).result.df["input_sample_id"].tolist() == ids
 
         # Corrupted fractional, negative-fractional, negative, out-of-range,
@@ -665,7 +675,7 @@ def test_shared_column_codes_reject_fractional_negative_and_invalid_values(tmp_p
             }
         }
         with pytest.raises(ValueError, match="shared column index"):
-            _restore_constant_table_columns(res)
+            restore_legacy_v1_table_columns(res)
 
 
 def test_clean_gene_name_strips_blank_semicolon_entries():
@@ -789,26 +799,69 @@ def test_self_reference_match_sources_interned_across_distinct_peptides(tmp_path
         )
         for i, pep in enumerate(peps)
     ]
-    path = tmp_path / "interned_sources.tsv.gz"
-    EpitopeDataset.from_predictions(epitopes).save(path)
+    from topiary import read_parquet
+    from vaxrank.dataset_codec import dataset_v2_summary_payload
+    from vaxrank.text_io import DATASET_METADATA_V2
 
-    meta = read_tsv(path).extra["vaxrank_epitope_dataset"]
-    # The 6-isoform sources tuple is stored ONCE in shared_epitope_fields,
-    # not duplicated 4 times across the 4 distinct SelfReferenceMatch dicts.
-    source_tables = [
-        rec for rec in meta["shared_epitope_fields"]
-        if isinstance(rec, dict)
-        and rec.get("__class__") == {"__module__": "builtins", "__name__": "tuple"}
-        and rec.get("__value__")
-        and isinstance(rec["__value__"][0], dict)
-        and rec["__value__"][0].get("__class__", {}).get("__name__") == "SelfReferenceSource"
-    ]
-    assert len(source_tables) == 1
+    for ext, raw_reader in ((".parquet", read_parquet), (".tsv.gz", read_tsv)):
+        path = tmp_path / f"interned_sources{ext}"
+        EpitopeDataset.from_predictions(epitopes).save(path)
 
-    loaded = EpitopeDataset.load(path)
-    assert list(loaded.epitopes) == epitopes
-    # Decoded sources tuples share object identity across all 4 epitopes.
-    assert (
-        loaded.epitopes[0].self_reference_match.sources
-        is loaded.epitopes[-1].self_reference_match.sources
-    )
+        payload = dataset_v2_summary_payload(raw_reader(path).extra[DATASET_METADATA_V2])
+        # The 6-isoform sources tuple is stored ONCE in the v2 reference-sources table.
+        assert len(payload["epitopes_v2"]["rs"]) == 1
+
+        loaded = EpitopeDataset.load(path)
+        assert list(loaded.epitopes) == epitopes
+        # Decoded sources tuples share object identity across all 4 epitopes.
+        assert (
+            loaded.epitopes[0].self_reference_match.sources
+            is loaded.epitopes[-1].self_reference_match.sources
+        )
+
+
+def test_default_parquet_output_fast_loh_replay_and_compare_discovery(tmp_path):
+    """--output-dir emits candidate_predictions.parquet, replays LOH cleanly without building report_df, and compare discovers it (#1387, #1390)."""
+    from pathlib import Path
+    import yaml
+    from vaxrank.cli.entry_point import run_cli
+    from vaxrank.compare import compare_runs, load_run_bundle
+    from vaxrank.external_rescoring import detect_external_input_format
+
+    fixture = Path(__file__).parent / "data/epitope_fixtures/lens_example.tsv"
+    base_dir = tmp_path / "base"
+    loh_dir = tmp_path / "loh"
+
+    run_cli([
+        "--external-input", str(fixture),
+        "--output-dir", str(base_dir),
+        "--vaccine-type", "peptide",
+        "--no-processing-aware-annotation",
+    ])
+    parquet_path = base_dir / "candidate_predictions.parquet"
+    assert parquet_path.is_file()
+    assert not (base_dir / "candidate_predictions.tsv").exists()
+    assert detect_external_input_format(parquet_path) == "epitopes"
+
+    tb_yaml = loh_dir / "tumor_board_report.yaml"
+    run_cli([
+        "--external-input", str(parquet_path),
+        "--mhc-loh-alleles", "HLA-A*02:01",
+        "--no-output-epitopes",
+        "--output-dir", str(loh_dir),
+        "--output-tumor-board-report", str(tb_yaml),
+        "--vaccine-type", "peptide",
+        "--no-processing-aware-annotation",
+    ])
+    assert not (loh_dir / "candidate_predictions.parquet").exists()
+    assert (loh_dir / "ranked_candidates.csv").is_file()
+    assert tb_yaml.is_file()
+    tb = yaml.safe_load(tb_yaml.read_text(encoding="utf-8"))
+    assert "HLA-A*02:01" in tb["mhc_allele_status"]["masked_alleles"]
+
+    # compare_runs discovers candidate_predictions.parquet automatically.
+    bundle = load_run_bundle(base_dir)
+    assert bundle["files_loaded"]["predictions_tsv"].endswith("candidate_predictions.parquet")
+    diff = compare_runs(base_dir, loh_dir)
+    assert diff["run_a"]["ranked_count"] >= 1
+    assert diff["rank_preservation"]["total_unique_targets"] >= 1

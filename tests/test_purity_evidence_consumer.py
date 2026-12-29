@@ -163,11 +163,14 @@ def _record(specimen_id, estimates, *, conflicts=None):
     }
 
 
-def test_top_level_lazy_exports():
-    assert vaxrank.PURITY_EVIDENCE_SCHEMA == PURITY_EVIDENCE_SCHEMA
-    assert vaxrank.ResolvedPurityEvidence is ResolvedPurityEvidence
-    assert vaxrank.load_purity_evidence_file is load_purity_evidence_file
-    assert vaxrank.resolve_purity_evidence is resolve_purity_evidence
+def test_purity_evidence_submodule_exports():
+    from vaxrank import purity_evidence as pe
+
+    assert pe.PURITY_EVIDENCE_SCHEMA == PURITY_EVIDENCE_SCHEMA
+    assert pe.ResolvedPurityEvidence is ResolvedPurityEvidence
+    assert pe.load_purity_evidence_file is load_purity_evidence_file
+    assert pe.resolve_purity_evidence is resolve_purity_evidence
+    assert "PURITY_EVIDENCE_SCHEMA" not in vaxrank.__all__
 
 
 def test_resolve_matched_dna_over_rna_and_preserves_non_calibrated_interval(tmp_path):

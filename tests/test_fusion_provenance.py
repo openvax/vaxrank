@@ -10,10 +10,12 @@ import pytest
 from isovar import RNACandidate, RNACandidateSet, RNASupport, write_rna_candidates
 
 from vaxrank import (
-    FusionAdmissionPolicy,
     antigens_from_fusions,
-    evaluate_antigen_admission,
     load_fusion_input,
+)
+from vaxrank.fusion_input import (
+    FusionAdmissionPolicy,
+    evaluate_antigen_admission,
     separate_target_antigens,
 )
 from vaxrank.antigen_input import AntigenDataset

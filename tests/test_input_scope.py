@@ -11,7 +11,7 @@ import pytest
 from vaxrank.cli.arg_parser import parse_vaxrank_args
 from vaxrank.cli.entry_point import main, write_run_summary
 from vaxrank.epitope_io import load_predictions, save_predictions
-from vaxrank.external_input import load_external_ranked
+from vaxrank.external_input import load_ranked_run
 from vaxrank.external_rescoring import prepare_reports, external_inputs
 from vaxrank.input_scope import read_input_manifest
 from .input_scope_helpers import FIXTURE_SCOPE, write_input_manifest
@@ -45,7 +45,7 @@ def test_output_patient_label_cannot_authorize_pooling():
     args = SimpleNamespace(external_input=[f'{fmt}={path}' for fmt, path in INPUTS],
                            output_patient_id='a-label')
     with pytest.raises(ValueError, match='--input-manifest'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 def test_complete_producer_declarations_allow_pooling_without_a_manifest(tmp_path):
@@ -57,7 +57,8 @@ def test_complete_producer_declarations_allow_pooling_without_a_manifest(tmp_pat
         path = tmp_path / f'{fmt}.tsv'
         frame.to_csv(path, sep='\t', index=False)
         inputs.append(f'{fmt}={path}')
-    ranked, _, _, patient, _ = load_external_ranked(SimpleNamespace(external_input=inputs))
+    run = load_ranked_run(SimpleNamespace(external_input=inputs))
+    ranked, patient = run.ranked, run.patient_info
     assert ranked
     assert patient.patient_id == 'fixture-patient'
     assert all(p.manifest_path is None for p in patient.input_provenance)
@@ -78,7 +79,7 @@ def test_per_input_conflicts_are_rejected_without_a_shared_default(tmp_path, fie
         entry[field] = value
     path.write_text(json.dumps(document))
     with pytest.raises(ValueError, match=f'conflicting {field}'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 @pytest.mark.parametrize('field,other', [
@@ -99,7 +100,7 @@ def test_conflicting_input_declarations_fail_before_models_or_scoring(tmp_path, 
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     monkeypatch.setattr(module, 'attach_per_allele_scores', forbidden)
     with pytest.raises(ValueError, match=f'conflicting {field}'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 @pytest.mark.parametrize('field,value', [
@@ -115,7 +116,7 @@ def test_manifest_cannot_override_producer_declarations(tmp_path, field, value):
     args = manifest_args(tmp_path, [('pvacseq', str(path))],
                          annotation='ensembl:109', sample_id='first-sample')
     with pytest.raises(ValueError, match=f'conflicting {field}'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 def test_all_producer_rows_are_checked_including_late_lens_build_marker(tmp_path):
@@ -138,7 +139,8 @@ def test_partial_allele_coverage_is_not_a_genotype_conflict(tmp_path):
         frame.to_csv(path, sep='\t', index=False)
         inputs.append((fmt, str(path)))
     args = manifest_args(tmp_path, inputs, mhc_alleles=['A0201', 'B0702', 'C0702'])
-    ranked, report, predictions, patient, _ = load_external_ranked(args)
+    run = load_ranked_run(args)
+    ranked, report, predictions, patient = run.ranked, run.report_df, run.predictions, run.patient_info
     assert ranked and predictions
     assert patient.mhc_alleles == ['HLA-A*02:01', 'HLA-B*07:02', 'HLA-C*07:02']
     assert [p.observed_mhc_alleles for p in patient.input_provenance] == [
@@ -151,7 +153,7 @@ def test_partial_allele_coverage_is_not_a_genotype_conflict(tmp_path):
 def test_observed_allele_outside_declared_genotype_is_rejected(tmp_path):
     args = manifest_args(tmp_path, mhc_alleles=['HLA-A*02:01'])
     with pytest.raises(ValueError, match='reported alleles outside declared'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 def test_fresh_prediction_cannot_ignore_declared_genotype(tmp_path, monkeypatch):
@@ -162,7 +164,7 @@ def test_fresh_prediction_cannot_ignore_declared_genotype(tmp_path, monkeypatch)
     monkeypatch.setattr(mhctools.cli, 'mhc_alleles_from_args', lambda _: ['HLA-A*01:01'])
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
     with pytest.raises(ValueError, match='Fresh prediction alleles outside'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 @pytest.mark.parametrize('genome,field', [
@@ -173,7 +175,7 @@ def test_configured_genome_must_match_input_declarations(tmp_path, genome, field
     args = manifest_args(tmp_path, annotation='ensembl:110')
     args.genome = genome
     with pytest.raises(ValueError, match=f'conflicting {field}'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 @pytest.mark.parametrize('suffix', ['csv', 'tsv'])
@@ -189,7 +191,8 @@ def test_samples_and_rna_observations_survive_selection_slice_and_native_reload(
         path = tmp_path / f'{sample}.tsv'
         frame.to_csv(path, sep='\t', index=False)
         inputs.append(('pvacseq', str(path)))
-    ranked, _, predictions, patient, _ = load_external_ranked(manifest_args(tmp_path, inputs))
+    run = load_ranked_run(manifest_args(tmp_path, inputs))
+    ranked, predictions, patient = run.ranked, run.predictions, run.patient_info
     assert len(ranked) == 1
     assert patient.num_somatic_variants == 1
     assert len(predictions) == 2
@@ -212,8 +215,8 @@ def test_samples_and_rna_observations_survive_selection_slice_and_native_reload(
 
 
 def test_legacy_single_report_remains_usable_with_explicitly_unknown_scope():
-    ranked, _, predictions, patient, _ = load_external_ranked(
-        SimpleNamespace(external_input=[INPUTS[1][1]]))
+    run = load_ranked_run(SimpleNamespace(external_input=[INPUTS[1][1]]))
+    ranked, predictions, patient = run.ranked, run.predictions, run.patient_info
     assert ranked and predictions
     assert patient.input_provenance[0].scope.patient_id is None
     assert patient.input_provenance[0].scope.mhc_alleles is None
@@ -222,16 +225,17 @@ def test_legacy_single_report_remains_usable_with_explicitly_unknown_scope():
 
 @pytest.mark.parametrize('fmt,path', INPUTS)
 def test_declared_reference_reaches_variant_identity_without_guessing_annotation(tmp_path, fmt, path):
-    ranked, _, predictions, _, _ = load_external_ranked(
+    run = load_ranked_run(
         manifest_args(tmp_path, [(fmt, path)], reference_assembly='GRCh37'))
+    ranked, predictions = run.ranked, run.predictions
     assert ranked
     assert all(source.reference_name == 'GRCh37' for source, _ in ranked)
     assert all(e.input_provenance.scope.annotation is None for e in predictions)
 
 
 def test_same_report_in_different_samples_has_distinct_saved_occurrence_ids(tmp_path):
-    one = load_external_ranked(manifest_args(tmp_path, INPUTS[:1], sample_id='first'))[2]
-    two = load_external_ranked(manifest_args(tmp_path, INPUTS[:1], sample_id='second'))[2]
+    one = load_ranked_run(manifest_args(tmp_path, INPUTS[:1], sample_id='first')).predictions
+    two = load_ranked_run(manifest_args(tmp_path, INPUTS[:1], sample_id='second')).predictions
     assert {e.prediction_id for e in one}.isdisjoint(e.prediction_id for e in two)
     assert one[0].input_provenance.content_sha256 == two[0].input_provenance.content_sha256
 
@@ -252,16 +256,16 @@ def test_manifest_cannot_hide_extra_cli_inputs(tmp_path):
     args = manifest_args(tmp_path)
     args.external_input = [INPUTS[0][1]]
     with pytest.raises(ValueError, match='cannot be combined'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 @pytest.mark.parametrize('fmt,path', INPUTS)
 def test_compressed_reports_preserve_scope_and_evidence(tmp_path, fmt, path):
     compressed = tmp_path / f'{fmt}.tsv.gz'
     pd.read_csv(path, sep='\t').to_csv(compressed, sep='\t', index=False)
-    _, _, original, _, _ = load_external_ranked(manifest_args(tmp_path, [(fmt, path)]))
-    ranked, _, recovered, patient, _ = load_external_ranked(
-        manifest_args(tmp_path, [(fmt, str(compressed))]))
+    original = load_ranked_run(manifest_args(tmp_path, [(fmt, path)])).predictions
+    run = load_ranked_run(manifest_args(tmp_path, [(fmt, str(compressed))]))
+    ranked, recovered, patient = run.ranked, run.predictions, run.patient_info
     assert ranked
     assert patient.input_provenance[0].scope.patient_id == 'fixture-patient'
     assert [e.predictions for e in recovered] == [e.predictions for e in original]
@@ -270,28 +274,29 @@ def test_compressed_reports_preserve_scope_and_evidence(tmp_path, fmt, path):
 
 def test_invalid_genotype_diagnostic_names_the_field(tmp_path):
     with pytest.raises(ValueError, match='invalid mhc_alleles'):
-        load_external_ranked(manifest_args(tmp_path, mhc_alleles=['not-an-allele']))
+        load_ranked_run(manifest_args(tmp_path, mhc_alleles=['not-an-allele']))
 
 
 def test_invalid_assembly_fails_before_scoring_instead_of_dropping_variants(tmp_path, monkeypatch):
     import vaxrank.external_rescoring as module
     monkeypatch.setattr(module, 'attach_per_allele_scores', forbidden)
     with pytest.raises(ValueError, match='unsupported reference_assembly'):
-        load_external_ranked(manifest_args(tmp_path, reference_assembly='not-an-assembly'))
+        load_ranked_run(manifest_args(tmp_path, reference_assembly='not-an-assembly'))
 
 
 def test_configured_genome_string_is_checked(tmp_path):
     args = manifest_args(tmp_path)
     args.genome = 'GRCh37'
     with pytest.raises(ValueError, match='conflicting reference_assembly'):
-        load_external_ranked(args)
+        load_ranked_run(args)
 
 
 def test_configured_custom_reference_is_not_reinferred_after_ranking(tmp_path):
     from pyensembl import Genome
     args = manifest_args(tmp_path, INPUTS[1:], reference_assembly='custom-assembly')
     args.genome = Genome(reference_name='custom-assembly', annotation_name='fixture')
-    ranked, _, _, patient, _ = load_external_ranked(args)
+    run = load_ranked_run(args)
+    ranked, patient = run.ranked, run.patient_info
     assert ranked
     assert ranked[0][0].reference_name == 'custom-assembly'
     assert patient.input_provenance[0].scope.reference_assembly == 'custom-assembly'
@@ -302,8 +307,9 @@ def test_nonhuman_alleles_are_normalized_without_hla_string_rules(tmp_path):
     frame['allele'] = 'H2-Kb'
     path = tmp_path / 'mouse.tsv'
     frame.to_csv(path, sep='\t', index=False)
-    ranked, _, _, patient, _ = load_external_ranked(manifest_args(
+    run = load_ranked_run(manifest_args(
         tmp_path, [('lens', str(path))], reference_assembly='GRCm38', mhc_alleles=['H-2-Kb']))
+    ranked, patient = run.ranked, run.patient_info
     assert ranked
     assert ranked[0][0].reference_name == 'GRCm38'
     assert patient.mhc_alleles == ['H2-K*b']
@@ -328,7 +334,7 @@ def test_cli_reports_and_resolved_provenance_preserve_scope(tmp_path):
     frame = pd.read_csv(report)
     assert set(frame['input_patient_id']) == {'fixture-patient'}
     assert set(frame['input_sample_id']) == {'tumor'}
-    patient = load_external_ranked(args)[3]
+    patient = load_ranked_run(args).patient_info
     args.output_dir = str(tmp_path)
     write_run_summary(args, patient, 'external')
     saved = recovered[0].input_provenance
@@ -341,7 +347,7 @@ def test_cli_reports_and_resolved_provenance_preserve_scope(tmp_path):
 
 def test_fresh_summary_distinguishes_prediction_targets_from_declared_genotype(tmp_path):
     args = manifest_args(tmp_path)
-    patient = load_external_ranked(args)[3]
+    patient = load_ranked_run(args).patient_info
     args = parse_vaxrank_args([
         '--input-manifest', args.input_manifest, '--external-policy', 'rescore',
         '--mhc-predictor', 'random', '--mhc-alleles', 'HLA-A*02:01'])
@@ -356,7 +362,7 @@ def test_fresh_summary_distinguishes_prediction_targets_from_declared_genotype(t
 
 def test_run_summary_creates_directory_before_writing_provenance(tmp_path):
     args = manifest_args(tmp_path)
-    patient = load_external_ranked(args)[3]
+    patient = load_ranked_run(args).patient_info
     destination = tmp_path / 'new' / 'output'
     args.output_dir = str(destination)
     write_run_summary(args, patient, 'external')

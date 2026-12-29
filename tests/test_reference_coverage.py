@@ -244,7 +244,7 @@ def test_cli_reports_native_coverage_and_replays_offline(inputs, tmp_path, monke
         '--vaccine-type', 'peptide',
         '--output-dir', str(output), '--pdf-backend', 'weasyprint',
         '--config-text', 'epitopes.score_expr=1.0', '--no-processing-aware-annotation'])
-    native = output / 'candidate_predictions.tsv'
+    native = output / 'candidate_predictions.parquet'
     saved = EpitopeDataset.load(native)
     assert saved.host_reference.coverage == host.coverage
     monkeypatch.setattr('orfdata.catalog_status', forbidden)

@@ -50,7 +50,14 @@ from .external_report import (
 )
 from .native_serialization import from_native_json, to_native_json
 from .prediction_input import physical_prediction_value
-from .text_io import is_tsv_path, native_table_separator, open_text_auto, pandas_compression
+from .text_io import (
+    is_parquet_file,
+    is_parquet_path,
+    is_tsv_path,
+    native_table_separator,
+    open_text_auto,
+    pandas_compression,
+)
 from .candidate_epitope import (
     SOURCE_CLASS_MUTATION, CandidateEpitope, candidate_epitopes_from_rows,
 )
@@ -268,6 +275,10 @@ def save_predictions(epitopes, path, *, dataset=None):
         from dataclasses import replace
         replace(dataset, epitopes=tuple(epitopes)).save(path)
         return
+    if is_parquet_path(path):
+        from .epitope_dataset import EpitopeDataset
+        EpitopeDataset.from_predictions(epitopes).save(path)
+        return
     df = predictions_to_dataframe(epitopes)
     sep = "\t" if is_tsv_path(path) else ","
     ensure_parent_dir(path)
@@ -276,7 +287,7 @@ def save_predictions(epitopes, path, *, dataset=None):
 
 
 def load_predictions(path):
-    """Load a vaxrank-native CSV/TSV file.
+    """Load a vaxrank-native Parquet/CSV/TSV file.
 
     Current files reconstruct each complete ``CandidateEpitope`` from its
     canonical dataclass payload. Files written before that payload was added
@@ -284,6 +295,9 @@ def load_predictions(path):
     rows must carry an explicit prediction kind and score, while the oldest
     affinity-only rows retain their historical defaults.
     """
+    if is_parquet_file(path):
+        from .epitope_dataset import EpitopeDataset
+        return list(EpitopeDataset.load(path).epitopes)
     with open_text_auto(path) as stream:
         header = stream.readline()
         if header.startswith("#"):

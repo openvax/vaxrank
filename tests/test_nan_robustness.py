@@ -32,7 +32,7 @@ import pytest
 
 
 def test_finite_prediction_value_passes_through_finite():
-    from vaxrank import finite_prediction_value
+    from vaxrank.prediction_input import finite_prediction_value
 
     assert finite_prediction_value(0.0) == 0.0
     assert finite_prediction_value(123.456) == 123.456
@@ -40,7 +40,7 @@ def test_finite_prediction_value_passes_through_finite():
 
 
 def test_finite_prediction_value_coerces_nan_and_inf():
-    from vaxrank import finite_prediction_value
+    from vaxrank.prediction_input import finite_prediction_value
 
     assert finite_prediction_value(float('nan')) is None
     assert finite_prediction_value(float('inf')) is None
@@ -48,13 +48,13 @@ def test_finite_prediction_value_coerces_nan_and_inf():
 
 
 def test_finite_prediction_value_passes_none():
-    from vaxrank import finite_prediction_value
+    from vaxrank.prediction_input import finite_prediction_value
 
     assert finite_prediction_value(None) is None
 
 
 def test_finite_prediction_value_accepts_ints_and_numeric_strings():
-    from vaxrank import finite_prediction_value
+    from vaxrank.prediction_input import finite_prediction_value
 
     assert finite_prediction_value(0) == 0.0
     assert finite_prediction_value(42) == 42.0
@@ -62,14 +62,14 @@ def test_finite_prediction_value_accepts_ints_and_numeric_strings():
 
 
 def test_finite_prediction_value_rejects_non_numeric_input():
-    from vaxrank import finite_prediction_value
+    from vaxrank.prediction_input import finite_prediction_value
 
     with pytest.raises(ValueError, match="not numeric"):
         finite_prediction_value("strong")
 
 
 def test_prediction_integer_accepts_pandas_style_integral_float_only():
-    from vaxrank import prediction_integer
+    from vaxrank.prediction_input import prediction_integer
 
     assert prediction_integer(9.0, "Peptide length") == 9
     with pytest.raises(ValueError, match="Peptide length must be an integer"):

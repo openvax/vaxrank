@@ -19,7 +19,7 @@ def test_explicit_junction_endpoint_is_reported_and_replayed_without_inference(t
         '--mrna-junction-rank-kind', 'pMHC_presentation',
         '--mrna-junction-rank-strong', '0.7', '--mrna-junction-rank-mild', '3',
         '--output-html-report', str(tmp_path / 'first.html'), '--report-candidate-details'])
-    first = EpitopeDataset.load(directory / 'candidate_predictions.tsv')
+    first = EpitopeDataset.load(directory / 'candidate_predictions.parquet')
     stages = first.selection['run_configuration']['effective_predictions']
     assert stages['candidate']['status'] == 'recorded evidence; no new inference'
     assert stages['candidate']['policy']['unqualified_methods']['pMHC_affinity'] == 'mhcflurry'
@@ -44,10 +44,10 @@ def test_explicit_junction_endpoint_is_reported_and_replayed_without_inference(t
     monkeypatch.setattr('vaxrank.cli.entry_point.mhc_binding_predictor_from_args', forbidden)
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--external-input', str(directory / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(directory / 'candidate_predictions.parquet'),
              '--output-dir', str(replay), '--pdf-backend', 'weasyprint',
              '--no-processing-aware-annotation'])
-    restored = EpitopeDataset.load(replay / 'candidate_predictions.tsv')
+    restored = EpitopeDataset.load(replay / 'candidate_predictions.parquet')
     assert restored.selection['construct_assembly'] == first.selection['construct_assembly']
     assert restored.selection['run_configuration']['effective_predictions']['junction']['status'] == (
         'replayed evidence; no new inference')

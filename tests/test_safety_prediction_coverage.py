@@ -8,9 +8,9 @@ import pytest
 from topiary import TopiaryPredictor
 
 from tests.test_safety_assessment import _antigen, _Reference, _row
-from vaxrank import MHCRequest
 from vaxrank.native_serialization import from_native_json, to_native_json
 from vaxrank.safety_assessment import (
+    MHCRequest,
     SAFETY_REASON_INCOMPLETE_PREDICTIONS,
     SAFETY_REASON_MISSING_PREDICTION_SCOPE,
     SafetyAssessmentError,

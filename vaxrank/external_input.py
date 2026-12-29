@@ -12,7 +12,7 @@
 
 """Build vaccine candidates from normalized LENS and pVACseq reports.
 
-All CLI spellings enter ``external_rescoring.load_unified_external`` for
+All CLI spellings enter ``external_rescoring.load_unified_run`` for
 source identity, prediction-mode validation and DSL scoring. Format-specific
 adapters here supply context and antigen evidence to the shared
 ``(source, list[VaccinePeptide])`` output interface.
@@ -263,15 +263,6 @@ class ExternalVariantEntry:
         return self.source if self.source is not None else self.variant
 
 
-@dataclasses.dataclass(frozen=True)
-class ExternalInputSummary:
-    """Filter-independent counts recovered from a parseable input report."""
-
-    num_somatic_variants: int = 0
-    num_coding_effect_variants: int = 0
-    num_variants_with_rna_support: int = 0
-
-
 @dataclasses.dataclass
 class ExternalRankingResult:
     """Construct ranking plus metadata from the same external-file parse."""
@@ -280,34 +271,28 @@ class ExternalRankingResult:
     entries: tuple = ()
     dna_vaf_by_variant: dict = dataclasses.field(default_factory=dict)
     source_vaf_by_variant: dict = dataclasses.field(default_factory=dict)
-    input_summary: ExternalInputSummary = dataclasses.field(
-        default_factory=ExternalInputSummary)
+    num_somatic_variants: int = 0
+    num_coding_effect_variants: int = 0
+    num_variants_with_rna_support: int = 0
     excluded_sources: tuple = ()
 
 
-@dataclasses.dataclass(frozen=True)
-class ExternalConstructSelection:
-    """DSL-selected source window and the candidates it contains."""
-
-    representative: ExternalRecord
-    records: tuple[ExternalRecord, ...]
-
-    @property
-    def epitopes(self):
-        """Candidates in the selected source window, without duplicates."""
-        seen = set()
-        result = []
-        for record in self.records:
-            identity = record.epitope.prediction_id
-            if identity not in seen:
-                seen.add(identity)
-                result.append(record.epitope)
-        return tuple(result)
+def unique_selection_epitopes(records: tuple[ExternalRecord, ...]):
+    """Return deduplicated candidate epitopes for *records* in file order."""
+    seen = set()
+    result = []
+    for record in records:
+        identity = record.epitope.prediction_id
+        if identity not in seen:
+            seen.add(identity)
+            result.append(record.epitope)
+    return tuple(result)
 
 
 def select_external_construct(records):
     """Select one source window by configured DSL score.
 
+    Returns ``(representative, selected_records)`` or ``None`` when empty.
     The highest ``CandidateEpitope.epitope_score`` chooses the construct
     context. Other eligible epitopes from that exact context accompany it;
     evidence from another context can never inflate the selected construct.
@@ -332,10 +317,7 @@ def select_external_construct(records):
         for record in records
         if record.key.construct_identifier == construct_id
     )
-    return ExternalConstructSelection(
-        representative=representative,
-        records=selected,
-    )
+    return representative, selected
 
 
 def parse_lens_variant_coordinates(coords):
@@ -670,51 +652,43 @@ def _read_provenance_from_lens_row(row):
     )
 
 
-@dataclasses.dataclass
-class ExternalRankingAccumulator:
-    """Fold per-variant entries into a ranking result.
+def summarize_external_entries(
+    entries,
+    *,
+    source_name: str,
+    transcript_id_label: str = "transcript IDs",
+    require_target_epitopes: bool = True,
+    excluded_sources=(),
+) -> ExternalRankingResult:
+    """Fold per-variant external entries into a ranked :class:`ExternalRankingResult`."""
+    ranked = []
+    kept_entries = []
+    dna_vaf_by_variant = {}
+    source_vaf_by_variant = {}
+    annotation_results = []
+    n_parseable = 0
+    n_with_rna = 0
+    n_with_transcript_ids = 0
+    n_resolved_transcripts = 0
+    n_resolved_protein_contexts = 0
+    seen_variants = {}
 
-    Both external formats walk their variant groups the same way: build the
-    filter-independent metadata, build the construct, then tally the same six
-    facts. Only *how* a group is turned into an entry differs per format, so
-    that is the only thing the callers still supply. Keeping the tally here
-    means the LENS and pVACseq ``PatientInfo`` counts cannot drift apart the
-    way two hand-maintained counter blocks did.
-    """
-
-    require_target_epitopes: bool = True
-    ranked: list = dataclasses.field(default_factory=list)
-    entries: list = dataclasses.field(default_factory=list)
-    excluded_sources: list = dataclasses.field(default_factory=list)
-    dna_vaf_by_variant: dict = dataclasses.field(default_factory=dict)
-    source_vaf_by_variant: dict = dataclasses.field(default_factory=dict)
-    annotation_results: list = dataclasses.field(default_factory=list)
-    n_unparseable: int = 0
-    n_parseable: int = 0
-    n_with_rna: int = 0
-    n_with_transcript_ids: int = 0
-    n_resolved_transcripts: int = 0
-    n_resolved_protein_contexts: int = 0
-    _seen_variants: dict = dataclasses.field(default_factory=dict)
-
-    def add(self, entry):
-        """Record one variant's metadata and construct outcome."""
+    for entry in entries:
         if entry is None or entry.unparseable:
-            self.n_unparseable += 1
-            return
+            continue
         source = entry.ranking_source
         if source is None:
-            return
-        if (self.require_target_epitopes and entry.ranking_peptides
+            continue
+        if (require_target_epitopes and entry.ranking_peptides
                 and not any(p.contains_target_epitopes() for p in entry.ranking_peptides)):
             # Match direct-input admission before either final ranking or
             # repeated-source selection. Input evidence still enters the audit.
             entry = dataclasses.replace(entry, vaccine_peptide=None, vaccine_peptides=())
-        self.entries.append(entry)
+        kept_entries.append(entry)
         if entry.annotation is not None:
-            self.annotation_results.append(entry.annotation)
+            annotation_results.append(entry.annotation)
         if entry.source is None and entry.variant is not None:
-            prev = self._seen_variants.get(entry.variant)
+            prev = seen_variants.get(entry.variant)
             if prev is None:
                 prev = {
                     "had_tx": False,
@@ -722,57 +696,53 @@ class ExternalRankingAccumulator:
                     "resolved_ctx": False,
                     "has_rna": False,
                 }
-                self._seen_variants[entry.variant] = prev
-                self.n_parseable += 1
+                seen_variants[entry.variant] = prev
+                n_parseable += 1
             if entry.had_transcript_ids and not prev["had_tx"]:
                 prev["had_tx"] = True
-                self.n_with_transcript_ids += 1
+                n_with_transcript_ids += 1
             if entry.had_transcript_ids and entry.resolved_transcript and not prev["resolved_tx"]:
                 prev["resolved_tx"] = True
-                self.n_resolved_transcripts += 1
+                n_resolved_transcripts += 1
             if entry.resolved_protein_context and not prev["resolved_ctx"]:
                 prev["resolved_ctx"] = True
-                self.n_resolved_protein_contexts += 1
+                n_resolved_protein_contexts += 1
             if entry.has_rna_support and not prev["has_rna"]:
                 prev["has_rna"] = True
-                self.n_with_rna += 1
+                n_with_rna += 1
         else:
-            self.n_parseable += 1
+            n_parseable += 1
             if entry.had_transcript_ids:
-                self.n_with_transcript_ids += 1
+                n_with_transcript_ids += 1
                 if entry.resolved_transcript:
-                    self.n_resolved_transcripts += 1
+                    n_resolved_transcripts += 1
             if entry.resolved_protein_context:
-                self.n_resolved_protein_contexts += 1
+                n_resolved_protein_contexts += 1
             if entry.has_rna_support:
-                self.n_with_rna += 1
+                n_with_rna += 1
         if entry.dna_vaf is not None and entry.variant is not None:
-            self.dna_vaf_by_variant[entry.variant] = entry.dna_vaf
+            dna_vaf_by_variant[entry.variant] = entry.dna_vaf
         if entry.source_vaf is not None and entry.variant is not None:
-            self.source_vaf_by_variant[entry.variant] = entry.source_vaf
+            source_vaf_by_variant[entry.variant] = entry.source_vaf
         if entry.ranking_peptides:
-            self.ranked.append((source, list(entry.ranking_peptides)))
+            ranked.append((source, list(entry.ranking_peptides)))
 
-    def result(self, source_name, transcript_id_label="transcript IDs"):
-        """Emit the summaries every external format owes its caller."""
-        log_transcript_resolution(
-            self.n_with_transcript_ids, self.n_resolved_transcripts,
-            source_name, id_label=transcript_id_label)
-        log_varcode_agreement(self.annotation_results, source_name)
-        return ExternalRankingResult(
-            entries=tuple(self.entries),
-            excluded_sources=tuple(self.excluded_sources),
-            ranked=rank_constructs(self.ranked),
-            dna_vaf_by_variant=self.dna_vaf_by_variant,
-            source_vaf_by_variant=self.source_vaf_by_variant,
-            input_summary=ExternalInputSummary(
-                num_somatic_variants=self.n_parseable,
-                # Legacy field name. For source-agnostic inputs this counts
-                # sources with a usable protein context, including fusions.
-                num_coding_effect_variants=self.n_resolved_protein_contexts,
-                num_variants_with_rna_support=self.n_with_rna,
-            ),
-        )
+    log_transcript_resolution(
+        n_with_transcript_ids, n_resolved_transcripts,
+        source_name, id_label=transcript_id_label)
+    log_varcode_agreement(annotation_results, source_name)
+    return ExternalRankingResult(
+        entries=tuple(kept_entries),
+        excluded_sources=tuple(excluded_sources),
+        ranked=rank_constructs(ranked),
+        dna_vaf_by_variant=dna_vaf_by_variant,
+        source_vaf_by_variant=source_vaf_by_variant,
+        num_somatic_variants=n_parseable,
+        # Legacy field name. For source-agnostic inputs this counts
+        # sources with a usable protein context, including fusions.
+        num_coding_effect_variants=n_resolved_protein_contexts,
+        num_variants_with_rna_support=n_with_rna,
+    )
 
 
 def lens_variant_metadata(variant_id, group_rows, genome=None):
@@ -1204,9 +1174,10 @@ def lens_source_antigen_vaccine_entry(
     """
     if selection is None:
         return metadata
+    representative, selected_records = selection
     options = source_agnostic_construct_options(
         options or ExternalConstructOptions())
-    key = selection.representative.key
+    key = representative.key
     antigen_source = key.antigen_source.upper()
     antigen_kind = _LENS_ANTIGEN_KINDS.get(antigen_source)
     if antigen_kind is None:
@@ -1230,11 +1201,13 @@ def lens_source_antigen_vaccine_entry(
     window_end = window_start + len(windowed)
     if context[window_start:window_end] != windowed:
         raise ValueError("Could not locate the antigen SLP window in its context")
-    epitopes = slice_epitopes(selection.epitopes, window_start, window_end)
+    epitopes = slice_epitopes(
+        unique_selection_epitopes(selected_records), window_start, window_end
+    )
     if not epitopes:
         return metadata
 
-    row = selection.representative.row
+    row = representative.row
     source_identifier = key.variant_id
     gene_name = key.primary_gene_name or (
         key.gene_names[0] if len(key.gene_names) == 1 else ""
@@ -1427,7 +1400,10 @@ def external_vaccine_peptide(variant, selection, context, mutant_start,
         raise ValueError(
             "Could not locate the SLP window inside its source context")
 
-    epitopes = slice_epitopes(selection.epitopes, window_start, window_end)
+    _representative, selected_records = selection
+    epitopes = slice_epitopes(
+        unique_selection_epitopes(selected_records), window_start, window_end
+    )
     if not epitopes:
         logger.debug(
             "No candidate epitope from variant %r fits the %d-aa construct "
@@ -1477,14 +1453,15 @@ def lens_vaccine_entry(metadata, selection, genome=None, options=None):
     """Build one LENS vaccine peptide from a DSL-selected source window."""
     if selection is None:
         return metadata
-    if selection.representative.key.antigen_source.upper() in _LENS_ANTIGEN_KINDS:
+    representative, selected_records = selection
+    if representative.key.antigen_source.upper() in _LENS_ANTIGEN_KINDS:
         return lens_source_antigen_vaccine_entry(
             metadata, selection, genome=genome, options=options
         )
     if metadata.variant is None:
         return metadata
     options = options or ExternalConstructOptions()
-    key = selection.representative.key
+    key = representative.key
     peptide = truncate_at_stop_codon(key.peptide)
     pep_context = truncate_at_stop_codon(key.source_sequence or key.peptide)
     if not peptide or not pep_context:
@@ -1501,7 +1478,7 @@ def lens_vaccine_entry(metadata, selection, genome=None, options=None):
     start_off, end_off = maximal_mutant_span(
         start_off,
         end_off,
-        [record.key.peptide for record in selection.records],
+        [record.key.peptide for record in selected_records],
         pep_context,
         variant_is_frameshift(metadata.variant),
     )
@@ -1516,7 +1493,7 @@ def lens_vaccine_entry(metadata, selection, genome=None, options=None):
     observations = [
         (_read_counts_from_lens_row(record.row),
          _read_provenance_from_lens_row(record.row))
-        for record in selection.records]
+        for record in selected_records]
     (n_total, n_alt_reads, n_ref_reads, n_alt_protein), provenance = max(
         observations, key=lambda o: (o[0][1], o[0][0]),
         default=((0, 0, 0, 0), ("", "", "")))
@@ -1666,9 +1643,8 @@ def lens_ranking_result(report, epitopes, genome=None, options=None):
                 sum(unexpected.values()),
                 '/'.join(sorted(unexpected)))
 
-    tally = ExternalRankingAccumulator(
-        require_target_epitopes=options.require_target_epitopes_in_variant,
-        excluded_sources=exclusions)
+    entries = []
+    n_unparseable = 0
     for variant_id, group_rows in groups.items():
         antigen_source = external_text(
             group_rows[0].get('antigen_source')).upper()
@@ -1688,11 +1664,17 @@ def lens_ranking_result(report, epitopes, genome=None, options=None):
             options=options,
         )
         if entry.unparseable:
-            tally.excluded_sources.append(dict(identity=variant_id, family=antigen_source,
+            n_unparseable += 1
+            exclusions.append(dict(identity=variant_id, family=antigen_source,
                 reason='Source coordinates or alleles could not be parsed', stage='Source resolution'))
-        tally.add(entry)
-    n_unparseable = tally.n_unparseable
-    ranked = tally.ranked
+        entries.append(entry)
+    result = summarize_external_entries(
+        entries,
+        source_name="LENS",
+        require_target_epitopes=options.require_target_epitopes_in_variant,
+        excluded_sources=exclusions,
+    )
+    ranked = result.ranked
 
     if n_unparseable:
         logger.warning(
@@ -1826,7 +1808,7 @@ def lens_ranking_result(report, epitopes, genome=None, options=None):
     # Top candidates first so they win greedy bin-packing in the construct
     # assemblers. The transcript-resolution and varcode-agreement summaries
     # every external format owes its caller are emitted by the accumulator.
-    return tally.result("LENS")
+    return result
 
 
 
@@ -2046,7 +2028,8 @@ def pvacseq_vaccine_entry(metadata, selection, genome=None, options=None):
     _validate_pvacseq_options(options)
     if selection is None or metadata.variant is None:
         return metadata
-    key = selection.representative.key
+    representative, selected_records = selection
+    key = representative.key
     context = truncate_at_stop_codon(key.source_sequence or key.peptide)
     if not context or not has_only_standard_amino_acids(context):
         logger.warning(
@@ -2070,7 +2053,7 @@ def pvacseq_vaccine_entry(metadata, selection, genome=None, options=None):
           cells.text(record.row.get("sequence_source")),
           cells.text(record.row.get("rna_evidence_subject"))),
          _dna_evidence_from_row(record.row))
-        for record in selection.records]
+        for record in selected_records]
     (n_total, n_alt_reads, n_ref_reads), provenance, dna_evidence = max(
         observations, key=lambda o: (o[0][1], o[0][0]),
         default=((0, 0, 0), ("", "", ""), {}))
@@ -2136,9 +2119,8 @@ def pvacseq_ranking_result(report, epitopes, genome=None, options=None):
         records_by_variant.setdefault(
             pvacseq_variant_id(record.row), []).append(record)
 
-    tally = ExternalRankingAccumulator(
-        require_target_epitopes=options.require_target_epitopes_in_variant,
-        excluded_sources=exclusions)
+    entries = []
+    n_unparseable = 0
     for variant_id, group_rows in groups.items():
         entry = pvacseq_vaccine_entry(
             pvacseq_variant_metadata(variant_id, group_rows, genome=genome),
@@ -2147,20 +2129,30 @@ def pvacseq_ranking_result(report, epitopes, genome=None, options=None):
             options=options,
         )
         if entry.unparseable:
-            tally.excluded_sources.append(dict(identity=variant_id, family='mutation',
+            n_unparseable += 1
+            exclusions.append(dict(identity=variant_id, family='mutation',
                 reason='Source coordinates could not be parsed', stage='Source resolution'))
-        tally.add(entry)
-    if tally.n_unparseable:
+        entries.append(entry)
+    if n_unparseable:
         logger.warning(
             "Skipped %d pVACseq row group(s) whose rows carried no genomic "
             "coordinates and whose identifier could not be parsed as one; "
-            "see DEBUG log for details.", tally.n_unparseable)
-    return tally.result("pVACseq", transcript_id_label="Best Transcript IDs")
+            "see DEBUG log for details.", n_unparseable)
+    return summarize_external_entries(
+        entries,
+        source_name="pVACseq",
+        transcript_id_label="Best Transcript IDs",
+        require_target_epitopes=options.require_target_epitopes_in_variant,
+        excluded_sources=exclusions,
+    )
 
 
 
 def patient_info_from_external(ranked, source_path, patient_id,
-                               input_summary,
+                               *,
+                               num_somatic_variants=0,
+                               num_coding_effect_variants=0,
+                               num_variants_with_rna_support=0,
                                input_label='External report',
                                predictions=None):
     """Build a :class:`PatientInfo` from external-input data.
@@ -2182,10 +2174,6 @@ def patient_info_from_external(ranked, source_path, patient_id,
 
       - ``num_variants_with_vaccine_peptides`` = ``len(ranked)``,
         same definition as the pipeline path
-
-    ``input_summary`` is required: deriving these counts from ``ranked``
-    instead would report post-filter design output as if it were input
-    composition, which is the opposite of what the header claims.
     """
     from .patient_info import PatientInfo
     n_with_peptides = sum(1 for _variant, vps in ranked if vps)
@@ -2220,17 +2208,17 @@ def patient_info_from_external(ranked, source_path, patient_id,
         vcf_paths=[],
         bam_path=None,
         mhc_alleles=mhc_alleles,
-        num_somatic_variants=input_summary.num_somatic_variants,
-        num_coding_effect_variants=input_summary.num_coding_effect_variants,
-        num_variants_with_rna_support=(
-            input_summary.num_variants_with_rna_support),
+        num_somatic_variants=num_somatic_variants,
+        num_coding_effect_variants=num_coding_effect_variants,
+        num_variants_with_rna_support=num_variants_with_rna_support,
         num_variants_with_vaccine_peptides=n_with_peptides,
         inputs=([(input_label, source_path)] if source_path else []),
     )
 
 
 def load_ranked_run(args, epitope_config=None, vaccine_config=None,
-                    manufacturability_config=None, *, state=None, direct_runner=None):
+                    manufacturability_config=None, *, state=None, direct_runner=None,
+                    build_report_frame=True):
     """Rank direct, imported, and saved evidence into an explicit :class:`RankedRun`."""
     from .external_rescoring import cta_gene_expression_path, external_inputs, load_unified_run
 
@@ -2254,46 +2242,11 @@ def load_ranked_run(args, epitope_config=None, vaccine_config=None,
     genome = getattr(args, 'genome', None)
 
     return load_unified_run(
-        args, epitope_config, options, genome, state=state, direct_runner=direct_runner
-    )
-
-
-def load_ranked_inputs(args, epitope_config=None, vaccine_config=None,
-                         manufacturability_config=None, *, state=None, direct_runner=None):
-    """Rank direct, imported and saved evidence through one policy.
-
-    Return ``(ranked, report_df, predictions, patient_info, dna_vaf)`` or
-    ``None`` when no input is supplied. Single-file aliases, manifests and
-    repeatable inputs share preparation, validation and selection.
-
-    ``patient_info`` carries the variant-count metadata template reports
-    (ASCII / HTML / PDF) need. Input counts are captured before filtering;
-    only the vaccine-peptide count follows the filtered design output.
-
-    ``epitope_config`` is evaluated by the selected loader before vaccine
-    peptides are constructed, so ranking and template reports consume the
-    configured DSL scores rather than the default affinity score.
-    ``vaccine_config`` / ``manufacturability_config`` reach construct
-    assembly through :class:`ExternalConstructOptions`. Occurrence/window
-    selection uses target-epitope scores. The resulting constructs, including
-    alternatives from repeated reports, use the common combined-score ordering
-    in :func:`vaxrank.ranking.rank_constructs`.
-
-    The returned ``predictions`` collection retains every loaded input group
-    for audit reports and patient-genotype inference. ``ranked`` is built from
-    separate copies narrowed to groups retained by the Topiary filter and
-    meeting the configured minimum epitope score.
-    """
-    run = load_ranked_run(
         args,
-        epitope_config=epitope_config,
-        vaccine_config=vaccine_config,
-        manufacturability_config=manufacturability_config,
+        epitope_config,
+        options,
+        genome,
         state=state,
         direct_runner=direct_runner,
+        build_report_frame=build_report_frame,
     )
-    return None if run is None else run.as_legacy_tuple()
-
-
-# Compatibility for callers using the former import-only name.
-load_external_ranked = load_ranked_inputs

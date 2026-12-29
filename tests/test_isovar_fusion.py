@@ -12,12 +12,11 @@ from mhctools import RandomBindingPredictor
 
 from vaxrank import (
     EpitopeConfig,
-    IsovarAdmission,
-    IsovarSourceOptions,
     VaccinePeptide,
     antigens_from_isovar,
     predict_epitopes,
 )
+from vaxrank.isovar_options import IsovarAdmission, IsovarSourceOptions
 from vaxrank.testdata.sid import sid_test_data
 from vaxrank.vaccine_antigen import TumorSpecificityAttestation
 

@@ -7,15 +7,20 @@ import yaml
 import pandas as pd
 
 from mhctools.pred import Prediction
-from topiary import read_tsv
+from topiary import read_parquet, read_tsv
 
 from vaxrank.candidate_epitope import CandidateEpitope
 from vaxrank.epitope_dataset import (
-    CONSTANT_COLUMNS_FIELD,
-    SHARED_SELECTION_GRAPHS_FIELD,
     EpitopeDataset,
     read_table,
 )
+from vaxrank.legacy_epitope_tsv import (
+    CONSTANT_COLUMN_ORDER_FIELD,
+    CONSTANT_COLUMNS_FIELD,
+    SHARED_TABLE_COLUMNS_FIELD,
+    restore_legacy_v1_table_columns,
+)
+from vaxrank.text_io import DATASET_METADATA_V2
 from vaxrank.input_scope import InputProvenance, InputScope, provenance_columns
 from vaxrank.native_serialization import from_native_json, to_native_json
 from vaxrank.report import make_csv_report, new_columns
@@ -99,38 +104,33 @@ def test_constant_provenance_columns_and_shared_selection_graphs_roundtrip(tmp_p
         "mrna": {"products": to_native_json([]), "source_graph": big_graph},
     }
 
-    path = tmp_path / "compact.tsv.gz"
-    dataset.save(path)
+    for ext, raw_reader in ((".parquet", read_parquet), (".tsv.gz", read_tsv)):
+        path = tmp_path / f"compact{ext}"
+        dataset.save(path)
 
-    raw_table = read_tsv(path)
-    meta = raw_table.extra["vaxrank_epitope_dataset"]
-    assert CONSTANT_COLUMNS_FIELD in meta
-    assert "input_provenance_json" in meta[CONSTANT_COLUMNS_FIELD]
-    assert "input_provenance_json" not in raw_table.df.columns
-    assert SHARED_SELECTION_GRAPHS_FIELD in meta
-    assert len(meta[SHARED_SELECTION_GRAPHS_FIELD]) == 1
+        raw_table = raw_reader(path)
+        assert DATASET_METADATA_V2 in raw_table.extra
 
-    # read_table and EpitopeDataset.load transparently restore all lifted columns in order.
-    restored_table = read_table(path)
-    assert "input_provenance_json" in restored_table.df.columns
-    assert (restored_table.df["input_provenance_json"] == pcols["input_provenance_json"]).all()
+        restored_table = read_table(path)
+        assert "input_provenance_json" in restored_table.df.columns
+        assert (restored_table.df["input_provenance_json"] == pcols["input_provenance_json"]).all()
 
-    loaded = EpitopeDataset.load(path)
-    assert list(loaded.epitopes) == epitopes
-    assert loaded.selection["construct_assembly"]["peptide"]["source_graph"] == big_graph
-    assert loaded.selection["construct_assembly"]["mrna"]["source_graph"] == big_graph
-    assert list(loaded.result.df.columns[: len(dataset.result.df.columns)]) == list(
-        dataset.result.df.columns
-    )
-    # Measurement context cells must round-trip and never alias across rows.
-    assert (
-        loaded.result.df.iloc[0]["measurement_context"]
-        == dataset.result.df.iloc[0]["measurement_context"]
-    )
-    for k, v in mc.items():
-        assert loaded.result.df.iloc[0]["measurement_context"][k] == v
-    loaded.result.df.iloc[0]["measurement_context"]["status"] = "mutated"
-    assert loaded.result.df.iloc[1]["measurement_context"]["status"] == "available"
+        loaded = EpitopeDataset.load(path)
+        assert list(loaded.epitopes) == epitopes
+        assert loaded.selection["construct_assembly"]["peptide"]["source_graph"] == big_graph
+        assert loaded.selection["construct_assembly"]["mrna"]["source_graph"] == big_graph
+        assert list(loaded.result.df.columns[: len(dataset.result.df.columns)]) == list(
+            dataset.result.df.columns
+        )
+        # Measurement context cells must round-trip and never alias across rows.
+        assert (
+            loaded.result.df.iloc[0]["measurement_context"]
+            == dataset.result.df.iloc[0]["measurement_context"]
+        )
+        for k, v in mc.items():
+            assert loaded.result.df.iloc[0]["measurement_context"][k] == v
+        loaded.result.df.iloc[0]["measurement_context"]["status"] = "mutated"
+        assert loaded.result.df.iloc[1]["measurement_context"]["status"] == "available"
 
 
 def test_tumor_board_report_explicit_loh_masking_yaml_and_ranked_csv_alleles(tmp_path):
@@ -307,8 +307,7 @@ def test_native_serialization_supports_serializable_2_escaped_dict_and_enum():
 
 
 def test_multi_source_dictionary_encoded_columns_and_per_input_selection_graph_dedup(tmp_path):
-    """Multi-source datasets (nuniq == 2) dictionary-encode heavy TSV columns and share repeated graph inputs."""
-    from vaxrank.epitope_dataset import SHARED_TABLE_COLUMNS_FIELD
+    """Multi-source v2 datasets compact provenance & selection graphs across Parquet and TSV."""
 
     scope = InputScope(
         patient_id="P1",
@@ -386,37 +385,28 @@ def test_multi_source_dictionary_encoded_columns_and_per_input_selection_graph_d
         "mrna": {"products": to_native_json([]), "source_graph": mrna_graph},
     }
 
-    path = tmp_path / "multi.tsv.gz"
-    dataset.save(path)
+    for ext, raw_reader in ((".parquet", read_parquet), (".tsv.gz", read_tsv)):
+        path = tmp_path / f"multi{ext}"
+        dataset.save(path)
 
-    raw_table = read_tsv(path)
-    meta = raw_table.extra["vaxrank_epitope_dataset"]
-    assert SHARED_TABLE_COLUMNS_FIELD in meta
-    assert "input_provenance_json" in meta[SHARED_TABLE_COLUMNS_FIELD]
-    assert "measurement_context" in meta[SHARED_TABLE_COLUMNS_FIELD]
-    assert len(meta[SHARED_TABLE_COLUMNS_FIELD]["input_provenance_json"]) == 2
-    assert set(raw_table.df["input_provenance_json"].tolist()) == {0, 1}
-    assert SHARED_SELECTION_GRAPHS_FIELD in meta
-    assert len(meta[SHARED_SELECTION_GRAPHS_FIELD]) == 1
+        raw_table = raw_reader(path)
+        assert DATASET_METADATA_V2 in raw_table.extra
+        # Zstd-compressed v2 envelope keeps repeated provenance + selection graphs tiny.
+        assert len(raw_table.extra[DATASET_METADATA_V2]) < len(pep_graph) + len(mrna_graph)
 
-    loaded = EpitopeDataset.load(path)
-    assert list(loaded.epitopes) == epitopes
-    assert loaded.result.df["input_provenance_json"].tolist() == dataset.result.df["input_provenance_json"].tolist()
-    assert json.loads(loaded.selection["construct_assembly"]["peptide"]["source_graph"]) == json.loads(pep_graph)
-    assert json.loads(loaded.selection["construct_assembly"]["mrna"]["source_graph"]) == json.loads(mrna_graph)
-    # Restored dict cells must not alias across rows.
-    loaded.result.df.iloc[0]["measurement_context"]["status"] = "mutated"
-    assert loaded.result.df.iloc[2]["measurement_context"]["status"] == "available"
+        loaded = EpitopeDataset.load(path)
+        assert list(loaded.epitopes) == epitopes
+        assert loaded.result.df["input_provenance_json"].tolist() == dataset.result.df["input_provenance_json"].tolist()
+        assert json.loads(loaded.selection["construct_assembly"]["peptide"]["source_graph"]) == json.loads(pep_graph)
+        assert json.loads(loaded.selection["construct_assembly"]["mrna"]["source_graph"]) == json.loads(mrna_graph)
+        # Restored dict cells must not alias across rows.
+        loaded.result.df.iloc[0]["measurement_context"]["status"] = "mutated"
+        assert loaded.result.df.iloc[2]["measurement_context"]["status"] == "available"
 
 
 def test_restore_constant_and_shared_columns_emits_no_fragmentation_warning(tmp_path):
-    """Restoring 100+ constant/shared columns on a wide Topiary table emits no PerformanceWarning (#1364)."""
+    """Restoring 100+ legacy v1 constant/shared columns emits no PerformanceWarning (#1364)."""
     import warnings
-    from vaxrank.epitope_dataset import (
-        CONSTANT_COLUMN_ORDER_FIELD,
-        SHARED_TABLE_COLUMNS_FIELD,
-        _restore_constant_table_columns,
-    )
     from vaxrank.text_io import DATASET_METADATA
     from topiary import TopiaryResult
 
@@ -456,7 +446,7 @@ def test_restore_constant_and_shared_columns_emits_no_fragmentation_warning(tmp_
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", pd.errors.PerformanceWarning)
-        _restore_constant_table_columns(result)
+        restore_legacy_v1_table_columns(result)
 
     assert list(result.df.columns) == expected_order
     assert result.df["const_col_000"].isna().all()

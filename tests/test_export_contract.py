@@ -78,7 +78,7 @@ def test_native_bundle_replays_without_optional_policy_exports(tmp_path, monkeyp
     run_cli(['--external-input', str(DATA / 'lens_example.tsv'), '--config', 'builtin:lens-v1',
              '--output-dir', str(first), '--vaccine-type', 'peptide', '--output-policy-dir', str(policy),
              '--no-processing-aware-annotation'])
-    native = first / 'candidate_predictions.tsv'
+    native = first / 'candidate_predictions.parquet'
     saved = EpitopeDataset.load(native)
     assert saved.policy_evaluations and saved.provenance
     assert (policy / 'selection_policy.json').is_file()
@@ -91,7 +91,7 @@ def test_native_bundle_replays_without_optional_policy_exports(tmp_path, monkeyp
     run_cli(['--external-input', str(native), '--output-dir', str(second),
              '--no-processing-aware-annotation'])
     assert (first / 'vaccine.fasta').read_bytes() == (second / 'vaccine.fasta').read_bytes()
-    restored = EpitopeDataset.load(second / 'candidate_predictions.tsv')
+    restored = EpitopeDataset.load(second / 'candidate_predictions.parquet')
     assert restored.provenance == saved.provenance and restored.policy_evaluations
     assert restored.selection['construct_assembly'] == saved.selection['construct_assembly']
 

@@ -397,7 +397,7 @@ def test_ms_scaling_cli_keeps_components_and_replays_without_data(
         expression, sep='\t', index=False)
     first, second = tmp_path / 'first', tmp_path / 'replay'
     run_cli(test_cta_input.argv(expression, first) + ['--ms-evidence', '--vaccine-type', 'peptide'])
-    native = first / 'candidate_predictions.tsv'
+    native = first / 'candidate_predictions.parquet'
     original = EpitopeDataset.load(native)
     supported = [e for e in original.epitopes if e.ms_increment > 0]
     assert supported
@@ -409,7 +409,7 @@ def test_ms_scaling_cli_keeps_components_and_replays_without_data(
     monkeypatch.setattr('vaxrank.hitlist_evidence.capture_local_hitlist_evidence', forbidden)
     run_cli(['--external-input', str(native), '--output-dir', str(second),
              '--vaccine-type', 'peptide', '--no-processing-aware-annotation'])
-    replayed = EpitopeDataset.load(second / 'candidate_predictions.tsv')
+    replayed = EpitopeDataset.load(second / 'candidate_predictions.parquet')
     assert [e.ms_scoring for e in replayed.epitopes] == [e.ms_scoring for e in original.epitopes]
     assert (first / 'vaccine.fasta').read_bytes() == (second / 'vaccine.fasta').read_bytes()
 

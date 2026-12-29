@@ -86,15 +86,20 @@ def test_design_flags_are_not_listed_under_output_options(capsys):
 
 # --- activities and help topics -------------------------------------------
 
-def test_activity_words_rewrite_to_the_equivalent_flags():
+def test_activity_words_rewrite_to_the_equivalent_flags(capsys):
     from vaxrank.cli.discoverability import resolve_command_line
 
-    assert resolve_command_line(["policies"]) == (False, ["--list-policies"])
+    assert resolve_command_line(["policies"]) == (True, ["policies"])
+    assert "openvax-v1" in capsys.readouterr().out
     assert resolve_command_line(["policies", "show", "lens-v1"]) == (
-        False, ["--show-policy", "lens-v1"])
-    assert resolve_command_line(["config"]) == (False, ["--print-default-config"])
+        True, ["policies", "show", "lens-v1"])
+    assert "lens-v1" in capsys.readouterr().out
+    assert resolve_command_line(["config"]) == (True, ["config"])
+    assert "vaccine_peptides" in capsys.readouterr().out
     assert resolve_command_line(["replay", "ranked.json", "--output-dir", "o"]) == (
         False, ["--input-json-file", "ranked.json", "--output-dir", "o"])
+    assert resolve_command_line(["replay", "candidate_predictions.parquet"]) == (
+        False, ["--external-input", "candidate_predictions.parquet"])
     assert resolve_command_line(["replay", "design.tsv"]) == (
         False, ["--external-input", "design.tsv"])
     # A run takes flags only: nothing is rewritten.
@@ -138,34 +143,140 @@ def test_short_help_is_one_screen_and_help_all_topic_is_the_full_listing(capsys)
 def test_policies_and_config_run_without_flags(capsys):
     from vaxrank.cli.entry_point import main
 
-    with pytest.raises(SystemExit) as exit_info:
-        main(["policies"])
-    assert exit_info.value.code == 0
+    assert main(["policies"]) is None
     assert "openvax-v1" in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        main(["config"])
+    assert main(["config"]) is None
     assert "vaccine_peptides" in capsys.readouterr().out
 
 
-def test_every_help_group_belongs_to_a_topic():
-    from vaxrank.cli.arg_parser import external_input_arg_parser, make_vaxrank_arg_parser
+def test_every_visible_action_across_all_parsers_is_covered_by_topics():
+    """Union of named help topics + help all covers 100% of visible actions across all 3 modes (#1394)."""
+    import argparse
+    from vaxrank.cli.arg_parser import (
+        _GLOBAL_OPTIONS,
+        cached_run_arg_parser,
+        external_input_arg_parser,
+        make_vaxrank_arg_parser,
+    )
     from vaxrank.cli.discoverability import HELP_TOPICS, topic_help
 
-    covered = [title for _, titles in HELP_TOPICS.values() for title in titles]
-    assert len(covered) == len(set(covered))
-    present_titles = set()
-    for parser in (make_vaxrank_arg_parser(), external_input_arg_parser()):
+    topic_texts = {topic: topic_help(topic) for topic in HELP_TOPICS}
+    for topic, text in topic_texts.items():
+        if topic == "replay":
+            assert text.startswith("usage: vaxrank replay")
+            assert "--input-json-file" in text
+        else:
+            assert text.startswith("vaxrank help %s:" % topic)
+
+    all_topics_text = "\n".join(topic_texts.values())
+    help_all_text = topic_help("all")
+    assert "--input-json-file" in help_all_text
+    assert "[replay mode only]" in help_all_text
+
+    for mode_name, parser in (
+        ("main", make_vaxrank_arg_parser()),
+        ("external", external_input_arg_parser()),
+        ("replay", cached_run_arg_parser()),
+    ):
+        # No non-global options stranded in argparse's default 'options' bucket.
         for group in parser._action_groups:
-            if group.title in ("positional arguments", "options"):
+            if group.title in ("options", "optional arguments"):
+                for action in group._group_actions:
+                    assert set(action.option_strings) <= _GLOBAL_OPTIONS, (
+                        f"{mode_name} parser left {action.option_strings} in generic 'options' group"
+                    )
+        # Every visible non-global option is reachable in a named topic and in `help all`.
+        for action in parser._actions:
+            if action.help is argparse.SUPPRESS or not action.option_strings:
                 continue
-            present_titles.add(group.title)
-            assert group.title in covered, "%s has no help topic" % group.title
-    for topic in HELP_TOPICS:
-        text = topic_help(topic)
-        assert text.startswith("vaxrank help %s:" % topic)
-        for title in HELP_TOPICS[topic][1]:
-            if title in present_titles:
-                assert title + ":" in text
+            if set(action.option_strings) & _GLOBAL_OPTIONS:
+                continue
+            assert any(opt in all_topics_text for opt in action.option_strings), (
+                f"{mode_name} option {action.option_strings} missing from HELP_TOPICS"
+            )
+            assert any(opt in help_all_text for opt in action.option_strings), (
+                f"{mode_name} option {action.option_strings} missing from `vaxrank help all`"
+            )
+
+
+def test_upstream_group_title_rename_does_not_drop_options_from_topic_help(monkeypatch):
+    """Renaming upstream Isovar or MHCtools group titles preserves topic coverage (#1394)."""
+    from vaxrank.cli import arg_parser as ap
+    from vaxrank.cli.discoverability import topic_help
+
+    orig_make_isovar = ap.make_isovar_arg_parser
+    orig_add_mhc = ap.add_mhc_args
+
+    def renamed_isovar(*args, **kwargs):
+        parser = orig_make_isovar(*args, **kwargs)
+        for group in parser._action_groups:
+            if group.title == "RNA":
+                group.title = "Renamed Upstream RNA Inputs"
+        return parser
+
+    def renamed_mhc(parser, *args, **kwargs):
+        before = {id(g) for g in parser._action_groups}
+        res = orig_add_mhc(parser, *args, **kwargs)
+        for group in parser._action_groups:
+            if id(group) not in before:
+                group.title = "Renamed Upstream MHC Predictor Options"
+        return res
+
+    monkeypatch.setattr(ap, "make_isovar_arg_parser", renamed_isovar)
+    monkeypatch.setattr(ap, "add_mhc_args", renamed_mhc)
+
+    isovar_text = topic_help("isovar")
+    assert "Renamed Upstream RNA Inputs:" in isovar_text
+    assert "--bam" in isovar_text
+
+    predict_text = topic_help("predict")
+    assert "Renamed Upstream MHC Predictor Options:" in predict_text
+    assert "--mhc-predictor" in predict_text
+
+
+def test_replay_help_shows_replay_parser_options(capsys):
+    """`vaxrank replay --help` renders replay-specific usage and options (#1394)."""
+    from vaxrank.cli.entry_point import main
+
+    for argv in (["replay", "--help"], ["replay", "x.json", "--help"]):
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv)
+        assert exit_info.value.code == 0
+        out = capsys.readouterr().out
+        assert out.startswith("usage: vaxrank replay")
+        assert "--input-json-file" in out
+        assert "--output-dir" in out
+
+
+def test_independent_rna_thresholds_and_worker_counts_and_retired_flag_hints(capsys):
+    """Isovar --min-alt-rna-reads and fallback --fallback-min-alt-reads parse independently (#1394)."""
+    ns = parse_vaxrank_args([
+        "--vcf", "a.vcf",
+        "--bam", "b.bam",
+        "--mhc-predictor", "random",
+        "--mhc-alleles", "HLA-A*02:01",
+        "--output-dir", "out",
+        "--min-alt-rna-reads", "7",
+        "--reference-fallback", "rna_alt",
+        "--fallback-min-alt-reads", "2",
+        "--num-workers", "3",
+        "--mhc-num-workers", "4",
+    ])
+    assert ns.min_alt_rna_reads == 7
+    assert ns.fallback_min_alt_reads == 2
+    assert ns.num_workers == 3
+    assert ns.mhc_num_workers == 4
+
+    for retired, expected_hint in (
+        ("--min-rna-alt-reads", "--fallback-min-alt-reads"),
+        ("--print-default-config", "vaxrank config"),
+        ("--list-policies", "vaxrank policies"),
+        ("--show-policy", "vaxrank policies show"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            parse_vaxrank_args([retired])
+        assert exit_info.value.code == 2
+        assert expected_hint in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("argv", [

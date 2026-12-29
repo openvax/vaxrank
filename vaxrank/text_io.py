@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Literal
 
 GZIP_MAGIC = b"\x1f\x8b"
+PARQUET_MAGIC = b"PAR1"
 DATASET_METADATA = "vaxrank_epitope_dataset"
+DATASET_METADATA_V2 = "vaxrank_epitope_dataset_v2"
 
 
 def is_gzip_file(path: str | PathLike[str]) -> bool:
@@ -28,6 +30,21 @@ def is_gzip_file(path: str | PathLike[str]) -> bool:
     try:
         with open(path, "rb") as raw:
             return raw.read(2) == GZIP_MAGIC
+    except OSError:
+        return False
+
+
+def is_parquet_path(path: str | PathLike[str]) -> bool:
+    """Return True if *path* has a Parquet filename extension."""
+    name = Path(path).name.lower()
+    return name.endswith((".parquet", ".pq"))
+
+
+def is_parquet_file(path: str | PathLike[str]) -> bool:
+    """Return True if *path* begins with the four-byte Apache Parquet magic header."""
+    try:
+        with open(path, "rb") as raw:
+            return raw.read(4) == PARQUET_MAGIC
     except OSError:
         return False
 

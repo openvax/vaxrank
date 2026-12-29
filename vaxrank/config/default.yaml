@@ -8,7 +8,7 @@
 #
 # You can also dump it any time via:
 #
-#     vaxrank --print-default-config > my-config.yaml
+#     vaxrank config > my-config.yaml
 #
 # Top-level sections:
 #

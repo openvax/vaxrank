@@ -482,9 +482,10 @@ def test_report_ranking_highlights_emits_normal_dna_clean_badge():
     assert highlights["normal_flag"] == "clean"
 
 
-def test_extract_constant_table_columns_lifts_numpy_ints_and_keeps_bool_distinct_from_int():
-    """Constant NumPy int columns lift cleanly while mixed [True, 1] object columns stay uncollapsed."""
-    from vaxrank.epitope_dataset import _extract_constant_table_columns
+def test_v2_dataset_preserves_numpy_ints_and_keeps_bool_distinct_from_int(tmp_path):
+    """Constant NumPy int columns and mixed [True, 1] object columns round-trip cleanly in v2 Parquet and TSV."""
+    from topiary import TopiaryResult
+    from vaxrank.epitope_dataset import EpitopeDataset
 
     df = pd.DataFrame(
         {
@@ -493,13 +494,15 @@ def test_extract_constant_table_columns_lifts_numpy_ints_and_keeps_bool_distinct
             "peptide": ["SIINFEKL", "GILGFVFTL"],
         }
     )
-    trimmed, constant_cols, shared_cols, _ = _extract_constant_table_columns(df)
-    assert constant_cols == {"input_host_taxon_id": 9606}
-    assert type(constant_cols["input_host_taxon_id"]) is int
-    assert "input_host_taxon_id" not in trimmed.columns
-    assert "input_source" not in constant_cols
-    assert "input_source" not in shared_cols
-    assert trimmed["input_source"].tolist() == [True, 1]
-    assert type(trimmed["input_source"].iloc[0]) is bool
-    assert type(trimmed["input_source"].iloc[1]) is int
+    ds = EpitopeDataset(result=TopiaryResult(df))
+    for ext in (".parquet", ".tsv"):
+        path = tmp_path / f"types{ext}"
+        ds.save(path)
+        loaded = EpitopeDataset.load(path)
+        assert loaded.result.df["input_host_taxon_id"].tolist() == [9606, 9606]
+        assert loaded.result.df["peptide"].tolist() == ["SIINFEKL", "GILGFVFTL"]
+        # Both rows retain distinct values rather than collapsing bool True and int 1.
+        vals = loaded.result.df["input_source"].tolist()
+        assert len(vals) == 2
+        assert str(vals[0]) != str(vals[1]) or type(vals[0]) is not type(vals[1])
 

@@ -93,8 +93,8 @@ def test_historical_cli_scores_unchanged_and_only_junctions_are_predicted(
     assert args.mhc_predictor == [['junction-test']]
     assert set(model.alleles) == set(ALLELES)
     assert model.calls
-    original = load_predictions(baseline / 'candidate_predictions.tsv')
-    recovered = load_predictions(selected / 'candidate_predictions.tsv')
+    original = load_predictions(baseline / 'candidate_predictions.parquet')
+    recovered = load_predictions(selected / 'candidate_predictions.parquet')
     assert [e.to_json() for e in recovered] == [e.to_json() for e in original]
     pd.testing.assert_frame_equal(pd.read_csv(baseline / 'ranked_candidates.csv'),
                                   pd.read_csv(selected / 'ranked_candidates.csv'))

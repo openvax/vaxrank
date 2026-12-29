@@ -223,7 +223,7 @@ def test_auto_populate_uses_one_bundle(input_flag):
     args = SimpleNamespace(output_dir='/tmp/run', output_csv='', output_json_file='', **{input_flag: 'input'})
     populate_default_output_paths(args)
     assert args.output_csv == '/tmp/run/ranked_candidates.csv'
-    assert args.output_epitopes == '/tmp/run/candidate_predictions.tsv'
+    assert args.output_epitopes == '/tmp/run/candidate_predictions.parquet'
     assert args.output_json_file == ''
 
 

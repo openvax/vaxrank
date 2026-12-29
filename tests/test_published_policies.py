@@ -9,7 +9,6 @@ import pandas as pd
 import pytest
 from topiary import read_lens, read_pvacseq
 
-from vaxrank.cli.arg_parser import make_vaxrank_arg_parser
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.config.policies import list_policies, show_policy
 from vaxrank.config.loader import extract_epitope_config_kwargs
@@ -31,25 +30,22 @@ def config(name):
 
 
 def test_policy_catalog_and_inspection_without_inputs(capsys):
-    parser = make_vaxrank_arg_parser()
-    with pytest.raises(SystemExit) as result:
-        parser.parse_args(['--list-policies'])
-    assert result.value.code == 0
+    from vaxrank.cli.entry_point import main
+
+    assert main(['policies']) is None
     assert 'lens-v1\t' in capsys.readouterr().out
     for policy in list_policies():
         definition = show_policy(policy['name'])
         assert definition['name'] == policy['name']
         assert definition['epitopes']['selection_policy']['expanded']
-    with pytest.raises(SystemExit) as result:
-        parser.parse_args(['--show-policy', 'lens-v1'])
-    assert result.value.code == 0
+    assert main(['policies', 'show', 'lens-v1']) is None
     displayed = msgspec.yaml.decode(capsys.readouterr().out)
     assert displayed == show_policy('lens-v1')
     assert displayed['policy_metadata']['source_version'].startswith('LENS 1.9')
     with pytest.raises(SystemExit) as result:
-        parser.parse_args(['--show-policy', '../unknown'])
+        main(['policies', 'show', '../unknown'])
     assert result.value.code == 2
-    assert '--list-policies' in capsys.readouterr().err
+    assert 'vaxrank policies' in capsys.readouterr().err
 
 
 def test_lens_real_report_uses_actual_coding_support_and_optional_ccf():

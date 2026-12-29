@@ -299,7 +299,7 @@ def test_direct_input_passes_resolved_genome_and_preserves_cis_mnv_with_sv(monke
         protein_sequence_preference=None,
         min_protein_sequence_support_fraction=None,
         min_variant_sequence_coverage=None,
-        min_rna_alt_reads=None,
+        fallback_min_alt_reads=None,
         min_flank_aa=None,
         output_epitopes=None,
         output_antigens=None,

@@ -670,7 +670,7 @@ def test_automatic_pdf_unavailable_preserves_other_outputs(tmp_path, monkeypatch
         "--external-input", str(source), "--output-dir", str(out),
         "--no-processing-aware-annotation", "--log-path", str(tmp_path / "run.log")])
     assert "Skipping automatic PDF" in capsys.readouterr().err
-    assert (out / "candidate_predictions.tsv").is_file()
+    assert (out / "candidate_predictions.parquet").is_file()
     assert (out / "ranked_candidates.csv").is_file()
     assert not (out / "vaccine_report.pdf").exists()
     assert "vaccine_report.pdf" not in (out / "run_summary.txt").read_text()

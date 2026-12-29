@@ -15,9 +15,11 @@ from pyensembl.species import find_species_by_name
 from varcode import Variant
 
 from vaxrank import (
-    AntigenDataset, IsovarAdmission, IsovarSourceOptions, antigens_from_isovar,
-    load_isovar_input, reconstruct_isovar_antigens,
+    AntigenDataset, antigens_from_isovar,
+    load_isovar_input,
 )
+from vaxrank.isovar_input import reconstruct_isovar_antigens
+from vaxrank.isovar_options import IsovarAdmission, IsovarSourceOptions
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.config.loader import load_vaxrank_config
 from vaxrank.epitope_dataset import EpitopeDataset
@@ -962,7 +964,7 @@ def test_nc_orf_antigens_from_isovar_results_and_bundled_catalog_request(tmp_pat
     """Isovar 1.106+ nc_orf_result payloads adapt cleanly into AntigenDataset."""
     from types import SimpleNamespace
     import isovar
-    from vaxrank import nc_orf_antigens_from_isovar_results
+    from vaxrank.isovar_input import nc_orf_antigens_from_isovar_results
 
     variant_orfs_result = result('ncorf')
     assessed = SimpleNamespace(
@@ -1122,7 +1124,7 @@ def test_unified_rna_candidate_set_and_topiary_fragments_round_trip(tmp_path):
     import isovar
     from topiary import TopiaryPredictor, fragments_from_isovar
     from mhctools import RandomBindingPredictor
-    from vaxrank import antigens_from_fragments
+    from vaxrank.isovar_antigens import antigens_from_fragments
     from vaxrank.input_scope import InputScope
 
     ncorf_set = isovar.candidates_from_result(result('ncorf'))
@@ -1180,7 +1182,8 @@ def test_unified_rna_candidate_set_and_topiary_fragments_round_trip(tmp_path):
 def test_nc_orf_antigens_from_live_isovar_result_candidates():
     """Live IsovarResult.nc_orf_protein_candidates adapt via Topiary nc_orf_fragments_from_isovar_result."""
     from types import SimpleNamespace
-    from vaxrank import AminoAcidInterval, nc_orf_antigens_from_isovar_results
+    from vaxrank import AminoAcidInterval
+    from vaxrank.isovar_input import nc_orf_antigens_from_isovar_results
     from vaxrank.input_scope import InputScope
 
     live_result = SimpleNamespace(

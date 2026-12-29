@@ -126,7 +126,7 @@ def test_retired_balanced_design_cannot_be_reassembled(balanced_archive, tmp_pat
 def test_retired_balanced_candidates_can_be_explicitly_redesigned(balanced_archive, tmp_path):
     output = tmp_path / 'redesigned'
     replay(balanced_archive, output, '--config-text', 'vaccine_peptides.antigen_allocation.mode=ranked')
-    records = EpitopeDataset.load(output / 'candidate_predictions.tsv').selection['construct_assembly']
+    records = EpitopeDataset.load(output / 'candidate_predictions.parquet').selection['construct_assembly']
     for record in records.values():
         audit = from_native_json(record['source_graph'], dict)['assembly_decisions']['allocation']
         assert audit['policy']['mode'] == 'ranked'
@@ -156,7 +156,7 @@ def test_empty_native_result_replays_scope_settings_and_products(tmp_path, monke
 
     first, second = tmp_path / 'first', tmp_path / 'second'
     replay(native, first, '--peptide-max-constructs', '3', '--mrna-max-constructs', '2')
-    saved = EpitopeDataset.load(first / 'candidate_predictions.tsv')
+    saved = EpitopeDataset.load(first / 'candidate_predictions.parquet')
     assembly = saved.selection['construct_assembly']
     assert set(assembly) == {'peptide', 'mrna'}
     assert assembly['peptide']['configuration']['max_constructs'] == 3
@@ -173,8 +173,8 @@ def test_empty_native_result_replays_scope_settings_and_products(tmp_path, monke
                 'overlap': 'retain_distinct_sequences', 'antigens': []}}
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
-    replay(first / 'candidate_predictions.tsv', second)
-    restored = EpitopeDataset.load(second / 'candidate_predictions.tsv')
+    replay(first / 'candidate_predictions.parquet', second)
+    restored = EpitopeDataset.load(second / 'candidate_predictions.parquet')
     assert restored.provenance == original.provenance
     assert restored.config == original.config
     assert restored.selection['construct_assembly'] == assembly
@@ -197,7 +197,7 @@ def test_pre_species_design_restores_both_products_without_reassembly(tmp_path, 
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     output = tmp_path / 'replay'
     replay(native, output)
-    restored = EpitopeDataset.load(output / 'candidate_predictions.tsv').selection['construct_assembly']
+    restored = EpitopeDataset.load(output / 'candidate_predictions.parquet').selection['construct_assembly']
     for modality, original in saved.items():
         assert restored[modality]['identity'] == original['identity']
         assert restored[modality]['payload_sha256'] == original['payload_sha256']
@@ -216,7 +216,7 @@ def test_legacy_duplicate_slots_rebuild_once_then_replay_offline(tmp_path, monke
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     first, second = tmp_path / 'corrected', tmp_path / 'again'
     replay(native, first)
-    corrected = EpitopeDataset.load(first / 'candidate_predictions.tsv')
+    corrected = EpitopeDataset.load(first / 'candidate_predictions.parquet')
     assert corrected.provenance == before.provenance
     assert corrected.antigens == before.antigens
     assert len(corrected.epitopes) == len(before.epitopes) == 2
@@ -233,7 +233,7 @@ def test_legacy_duplicate_slots_rebuild_once_then_replay_offline(tmp_path, monke
                    for row in graph['inputs'] for c in row['candidates'])
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
-    replay(first / 'candidate_predictions.tsv', second)
+    replay(first / 'candidate_predictions.parquet', second)
     assert product_files(first) == product_files(second)
 
 
@@ -296,7 +296,7 @@ def test_actual_general_products_replay_offline(source, tmp_path, monkeypatch, o
     monkeypatch.setattr('vaxrank.mrna.reverse_translate', forbidden)
     replay(native, second)
     assert product_files(first) == product_files(second)
-    restored = EpitopeDataset.load(second / 'candidate_predictions.tsv').selection['construct_assembly']
+    restored = EpitopeDataset.load(second / 'candidate_predictions.parquet').selection['construct_assembly']
     assert {m: r['source_graph'] for m, r in restored.items()} == {
         m: r['source_graph'] for m, r in assembly.items()}
 
@@ -520,7 +520,7 @@ def test_full_report_replay_can_omit_redundant_native_export(tmp_path, monkeypat
     replay(native, reports, '--no-output-epitopes', '--output-html-report', str(reports / 'report.html'),
            '--pdf-backend', 'weasyprint')
     assert native.read_bytes() == saved_bytes
-    assert not (reports / 'candidate_predictions.tsv').exists()
+    assert not (reports / 'candidate_predictions.parquet').exists()
     assert product_files(first) == product_files(reports)
     assert saved.selection['construct_assembly']
     for filename in ('report.html', 'vaccine_report.txt'):

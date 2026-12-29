@@ -462,7 +462,7 @@ _ARG_GROUPS = (
         'vcf', 'bam', 'normal_bam', 'normal_cram_reference', 'sample_manifest', 'fusions', 'min_fusion_reads', 'fusion_padding',
         'external_input', 'input_manifest', 'input_isovar', 'input_antigens',
         'external_policy', 'external_prediction_prefix', 'external_peptide_only',
-        'gene_expression', 'cancer_type', 'reference_fallback', 'min_rna_alt_reads', 'min_proxy_expression_tpm', 'min_flank_aa',
+        'gene_expression', 'cancer_type', 'reference_fallback', 'fallback_min_alt_reads', 'min_proxy_expression_tpm', 'min_flank_aa',
         'ensembl_release', 'genome', 'tumor_sample_name',
         'input_json_file', 'selection_overrides',
     )),
@@ -1082,7 +1082,7 @@ def emit_outputs(args, ranked, source, *, state=None):
 
 _AUTO_OUTPUT_FILENAMES = {
     'output_csv': 'ranked_candidates.csv',
-    'output_epitopes': 'candidate_predictions.tsv',
+    'output_epitopes': 'candidate_predictions.parquet',
     'output_ascii_report': 'vaccine_report.txt',
     'output_pdf_report': 'vaccine_report.pdf',
 }
@@ -2469,6 +2469,7 @@ def _load_ranked_input_data(args, *, state=None):
         manufacturability_config=manufacturability_config,
         state=state,
         direct_runner=_invoke_entry_direct_runner,
+        build_report_frame=bool(getattr(args, 'output_neoepitope_report', None)),
     )
     if run is None:
         raise ValueError('No antigen input supplied; provide direct variants, an antigen input or a saved report')
@@ -3215,7 +3216,7 @@ def _run_parsed_cli(args, args_list):
     # Template-based reports (PDF / HTML / ASCII)
     ########################
     # Run on both pipeline and external (LENS / pVACseq) paths.
-    # ``external_input.load_external_ranked`` resolves transcript IDs
+    # ``external_input.load_ranked_run`` resolves transcript IDs
     # to pyensembl ``Transcript`` objects and synthesizes a
     # ``PatientInfo`` with proxy variant counts so the template
     # builder has the same shape inputs either way. Antigens whose

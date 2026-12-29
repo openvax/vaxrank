@@ -134,14 +134,41 @@ def detect_external_input_format(path):
     from .epitope_io import NATIVE_EPITOPE_COLUMN
     from .isovar_antigens import is_isovar_result_document
     from .isovar_input import ISOVAR_INPUT_SCHEMA
+    from .text_io import DATASET_METADATA, DATASET_METADATA_V2, PARQUET_MAGIC
 
     file_path = Path(path)
     if not file_path.is_file():
         raise ValueError(f"Input file not found: {path}")
 
     with file_path.open('rb') as raw_fh:
-        magic = raw_fh.read(2)
-    is_gz = magic == b'\x1f\x8b'
+        magic4 = raw_fh.read(4)
+    if magic4 == PARQUET_MAGIC:
+        import pyarrow.parquet as pq
+
+        schema_meta = pq.read_schema(file_path).metadata or {}
+        raw_meta: bytes | None = None
+        if b"topiary_metadata_zstd" in schema_meta:
+            import pyarrow as pa
+
+            with pa.CompressedInputStream(
+                pa.BufferReader(schema_meta[b"topiary_metadata_zstd"]), "zstd"
+            ) as comp:
+                raw_meta = comp.read()
+        elif b"topiary_metadata" in schema_meta:
+            raw_meta = schema_meta[b"topiary_metadata"]
+        if raw_meta is not None:
+            meta_obj = json.loads(raw_meta.decode("utf-8"))
+            extra = meta_obj.get("extra") if isinstance(meta_obj, dict) else None
+            if isinstance(extra, dict) and (
+                DATASET_METADATA_V2 in extra or DATASET_METADATA in extra
+            ):
+                return 'epitopes'
+            return 'topiary'
+        raise ValueError(
+            f"Could not detect Parquet input format for {path}: missing Topiary/Vaxrank schema metadata."
+        )
+
+    is_gz = magic4[:2] == b'\x1f\x8b'
     opener = gzip.open if is_gz else open
 
     header_line = ''
@@ -172,20 +199,22 @@ def detect_external_input_format(path):
             )
 
         line = first_line
+        v2_marker = f"#{DATASET_METADATA_V2}="
         while line:
             if line.startswith('#'):
-                if DATASET_SCHEMA in line:
+                if v2_marker in line or DATASET_SCHEMA in line:
                     return 'epitopes'
                 # Drain very long '#' metadata lines in bounded chunks rather than
                 # buffering multi-GB JSON headers just to inspect format (#1331).
                 if not line.endswith('\n'):
-                    overlap = len(DATASET_SCHEMA)
+                    overlap = max(len(DATASET_SCHEMA), len(v2_marker))
                     tail = line[-overlap:]
                     while True:
                         chunk = fh.readline(65536)
                         if not chunk:
                             break
-                        if DATASET_SCHEMA in (tail + chunk):
+                        window = tail + chunk
+                        if v2_marker in window or DATASET_SCHEMA in window:
                             return 'epitopes'
                         if chunk.endswith('\n'):
                             break
@@ -726,7 +755,7 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
                  antigen_predictor_factory=None, antigen_alleles=(), epitope_config=None,
                  prepared_reports=(), cta_admission_writer=None, host_reference=None,
                  isovar_sources=None, patient_backgrounds=None, validation_provenance=(),
-                 fusion_gene_expression=None):
+                 fusion_gene_expression=None, include_report_frame=True):
     """Validate every input before predicting new sequences or scoring evidence.
 
     Experimental ``antigens`` and admitted ``cta_expression`` inputs need an ``antigen_predictor_factory``
@@ -755,8 +784,14 @@ def read_reports(inputs, *, scopes=None, manifest_path=None, genome=None, allele
     native = {}
     for index, (fmt, path) in enumerate(inputs):
         if fmt == 'epitopes':
+            report = read_epitope_report(
+                path,
+                source_format='epitopes',
+                score_epitopes=False,
+                include_report_frame=include_report_frame,
+            )
             producer = report_declarations(path, fmt)
-            native[index] = (READERS[fmt](path, score_epitopes=False), producer)
+            native[index] = (report, producer)
     # Admission and prediction must use the same inherited policy, regardless
     # of where saved evidence appears in the input list.
     saved_reports = [*reports, *(r for r, _ in native.values())]
@@ -1120,7 +1155,7 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                     manifest_path=None, genome=None, model_factory=None,
                     prepared_reports=(), use_flanks=True, prediction_prefix=None,
                     antigen_predictor_factory=None, antigen_alleles=(), host_reference=None,
-                    hitlist_local_evidence=False):
+                    hitlist_local_evidence=False, build_report_frame=True):
     """Read once and score with fresh common models or source input values."""
     from topiary import is_stated
     mode = normalize_external_prediction_mode(mode)
@@ -1183,12 +1218,21 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
         saved_report = reports[0]
         saved_dataset = saved_report.dataset
         assert saved_dataset is not None
-        input_frames = saved_dataset.scoring_frames()
-        scoring = (
-            input_frames[0]
-            if len(input_frames) == 1
-            else (pd.concat(input_frames, ignore_index=True) if input_frames else pd.DataFrame())
-        )
+        if build_report_frame:
+            existing_scoring = saved_report.report_df.attrs.get('topiary_df')
+            if existing_scoring is not None and not saved_dataset.selection.get("score_groups"):
+                input_frames = [existing_scoring]
+                scoring = existing_scoring
+            else:
+                input_frames = saved_dataset.scoring_frames()
+                scoring = (
+                    input_frames[0]
+                    if len(input_frames) == 1
+                    else (pd.concat(input_frames, ignore_index=True) if input_frames else pd.DataFrame())
+                )
+        else:
+            input_frames = []
+            scoring = pd.DataFrame()
         scored = list(saved_report.epitopes)
     elif mode in ('input', 'additive'):
         if models and mode == 'input':
@@ -1240,18 +1284,32 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
                 for identity, queries in annotate_hitlist_sources(scoring, scoring.input_source, ms_config=epitope_config.ms_evidence).items()}
         scored = attach_per_allele_scores(epitopes, epitope_config, topiary_df=scoring,
                                           policy_evaluations=policy_evaluations)
-    by_id = {e.prediction_group_key: e for e in original if not e.predictions_flat()}
-    by_id.update((e.prediction_group_key, e) for e in scored)
-    scored = [by_id[e.prediction_group_key] for e in original]
+    if reusing_scored and len(reports) == 1:
+        by_id = None
+    else:
+        by_id = {e.prediction_group_key: e for e in original if not e.predictions}
+        by_id.update((e.prediction_group_key, e) for e in scored)
+        scored = [by_id[e.prediction_group_key] for e in original]
     updated = []
     for report in reports:
-        candidates = tuple(by_id[e.prediction_group_key] for e in report.epitopes)
-        frame = (_fresh_report_frame(report, candidates) if mode == 'fresh'
-                 else report.report_df.copy())
-        frame = _annotate_sequence_matches(frame, candidates)
-        frame['Prediction evidence'] = mode
-        frame = annotate_credited_alleles(frame, candidates)
-        frame.attrs = {}
+        candidates = (
+            tuple(scored)
+            if by_id is None
+            else tuple(by_id[e.prediction_group_key] for e in report.epitopes)
+        )
+        if build_report_frame:
+            if mode == 'fresh':
+                frame = _fresh_report_frame(report, candidates)
+            elif report.report_df.empty and report.dataset is not None and candidates:
+                frame = report.dataset.report_frame()
+            else:
+                frame = report.report_df.copy()
+            frame = _annotate_sequence_matches(frame, candidates)
+            frame['Prediction evidence'] = mode
+            frame = annotate_credited_alleles(frame, candidates)
+            frame.attrs = {}
+        else:
+            frame = pd.DataFrame()
         dataset = report.dataset
         if dataset is not None:
             if reusing_scored:
@@ -1397,11 +1455,13 @@ def prepare_reports(inputs, epitope_config=None, *, mode='input', models=(),
     return updated, frame, scored
 
 
-def load_unified_run(args, epitope_config, options, genome, *, state=None, direct_runner=None):
+def load_unified_run(
+    args, epitope_config, options, genome, *, state=None, direct_runner=None, build_report_frame=True
+):
     """Connect unified predictions to vaccine/report dispatch with explicit RunState."""
     from .epitope_dsl import epitopes_for_ranking
     from .external_input import (
-        ExternalInputSummary, lens_ranking_result, pvacseq_ranking_result,
+        lens_ranking_result, pvacseq_ranking_result,
         patient_info_from_external,
     )
     from .modalities import resolve_vaccine_types
@@ -1502,7 +1562,8 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
         patient_backgrounds=getattr(args, 'patient_background_pairs', None) if antigens else None,
         isovar_sources=load_vaxrank_config(args).get('isovar', {}).get('sources', {}),
         cta_admission_writer=lambda sources: write_cta_admissions(args, sources),
-        fusion_gene_expression=fusion_gene_expression)
+        fusion_gene_expression=fusion_gene_expression,
+        include_report_frame=build_report_frame)
     if getattr(args, 'index_native_references', False):
         native = [report.dataset for report in loaded_reports
                   if report.source_format == 'epitopes' and report.dataset is not None]
@@ -1574,7 +1635,8 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
         prediction_prefix=getattr(args, 'external_prediction_prefix', None),
         manifest_path=getattr(args, 'input_manifest', None), genome=genome,
         input_predictions_path=getattr(args, 'output_input_predictions', None),
-        hitlist_local_evidence=getattr(args, 'hitlist_local_evidence', False))
+        hitlist_local_evidence=getattr(args, 'hitlist_local_evidence', False),
+        build_report_frame=build_report_frame)
     if cta and len(loaded_reports) == 1:
         frame.attrs['cta_predictor'] = loaded_reports[0].report_df.attrs['cta_predictor']
     epitope_config = frame.attrs['epitope_dataset'].config
@@ -1775,15 +1837,17 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
                 'dna_vaf', 'rna_vaf', 'has_vaccine_peptide',
             ]
             pd.DataFrame(columns=empty_cols).to_csv(passing_path, index=False)
-    summary = ExternalInputSummary(
+    patient = patient_info_from_external(
+        ranked,
+        '',
+        getattr(args, 'output_patient_id', '') or '',
         num_somatic_variants=len(observations),
         num_coding_effect_variants=sum(any(e.resolved_protein_context for e in es)
                                        for es in observations.values()),
         num_variants_with_rna_support=sum(any(e.has_rna_support for e in es)
-                                         for es in observations.values()))
-    patient = patient_info_from_external(
-        ranked, '', getattr(args, 'output_patient_id', '') or '', summary,
-        predictions=predictions)
+                                          for es in observations.values()),
+        predictions=predictions,
+    )
     patient.inputs = [(('Direct variants/RNA' if r.source_format == 'vcf_bam' else r.source_format + ' report'),
                        r.path) for r in reports]
     patient.input_provenance = [r.input_provenance for r in reports]
@@ -1874,15 +1938,3 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
         manufacturability_config=options.manufacturability_config,
         state=state,
     )
-
-
-def load_unified_external(args, epitope_config, options, genome, *, state=None, direct_runner=None):
-    """Legacy 5-tuple wrapper over :func:`load_unified_run`."""
-    return load_unified_run(
-        args,
-        epitope_config,
-        options,
-        genome,
-        state=state,
-        direct_runner=direct_runner,
-    ).as_legacy_tuple()
