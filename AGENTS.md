@@ -48,7 +48,59 @@ Guide for coding agents working in `vaxrank`. Read this before touching code.
 - **Don't be a slop machine (docs, figures, CLIs)**: De-slop prose: cut promotional hype (*"one-line change"*) and em-dash filler, and link/explain sibling packages and domain jargon on first mention. Keep living Technical Reports and preprints in Markdown -> PDF with independent, readable single-panel figures (not squished multi-panel grids). Keep CLI `--help` complete, naming consistent, and colors/tab-completion subtle and uniform across libraries.
 ---
 
+## Planning and lesson history
+
+Keep a routine fix, its reproducer and verification in the issue or PR. Before changing
+a public contract, migrating data, coordinating dependent PRs or handing work off,
+add an issue-titled section to `tasks/todo.md`. Record the owner, goal, dependencies,
+approach, acceptance tests and next step. Update the last verified step as work proceeds.
+Link the final PR and evidence. Revise the plan if an assumption fails.
+
+Search `tasks/lessons.md` by component and symptom before starting. Create the file
+on the first durable correction or recurring failure. Append a dated entry headed
+`YYYY-MM-DD · component · symptom` with the cause, scope, new practice and a link
+to the test, issue or run that supports it. Keep one-off choices in their PR.
+Link a reversal both ways with “supersedes” and “superseded by” and preserve the
+old reasoning. Use `git log -p -- tasks/lessons.md` to trace changes. Promote an
+explicit standing preference or repeated lesson into this guide or a regression test.
+
+## Writing for scientists
+
+Write public names, help and examples for computational biologists and immunologists.
+Use established terms and spell out unfamiliar abbreviations on first use. Prefer
+`binding_affinity_nm` to `score` for an affinity in nanomolar units. Name the quantity,
+unit and denominator. Avoid terse local abbreviations and analogies borrowed from physics.
+Check scientific claims against the original paper, specification or curated record.
+Cite the exact table, accession or version and explain any conflicting evidence.
+
+## Local checks
+
+On a laptop, run one heavy suite at a time. Check available memory and existing
+workers first. Use `TEST_SH_MAX=1 ./test.sh` under load. Keep the wrapper's memory
+and load checks enabled and avoid unbounded `pytest -n auto`.
+
+## Experiments and benchmarks
+
+1. Search `experiments/experiment_log.md` by question and dataset. Read the linked
+   baseline and latest failed or negative run. Check whether inputs, split, metric
+   and compute budget match. Record what makes a repeat useful.
+2. For a new comparison, create `experiments/YYYY-MM-DD_HHMM_agent_slug/README.md`
+   before launch. State the question, baseline run ID, one change, primary metric,
+   success threshold, budget and stop condition. Keep routine test output in the PR.
+3. Save the command, commit, dependencies, hardware and seeds. Use a readable
+   `manifest.tsv` with one row per input, including source, release, checksum, split,
+   filters, counts and units. Smoke-test on a small subset, then run the control
+   and candidate with matched inputs and resources.
+4. Save artifact links, costs, failures and per-run results. Compare paired changes
+   and variation, flag confounders and say what would change the conclusion. Prepend
+   one entry per family to the log, creating it as needed. Include date, question,
+   baseline, result with units, decision, next test and a link to the README.
+
 ## Verification & Scripts
+
+Before merging, compare the proposed version with the latest base and published
+release, check downstream compatibility and run the release checks in a repository-local
+environment. Recheck the version and CI if the base changes.
 
 Before considering any task complete:
 
@@ -80,6 +132,6 @@ Before considering any task complete:
 - **Allele parsing**: use `mhcgnomes`. Never `startswith("HLA-")` or other string hacks — alleles aren't always human.
 - **CandidateEpitope prediction**: go through `mhctools` / `topiary`, not MHCflurry directly.
 - **Filtering + ranking**: use the topiary DSL (integrated in 2.1.0). Don't add ad-hoc filters inside vaxrank that duplicate topiary predicates.
-- **Variants → peptides**: `varcode` for annotation (>=11.1.0 — uses `transcript_model` as the registry default), `isovar` for RNA-backed variant peptides. Preserve native candidate outcomes and patient baselines; do not force the legacy `fast` annotator to bypass them. There's a DNA-only fallback (2.3.0) and a prediction cache — use them, don't bypass.
+- **Variants → peptides**: `varcode` for annotation (`transcript_model` is the registry default). Use the supported Varcode range in [requirements.txt](requirements.txt). Use `isovar` for RNA-backed variant peptides. Preserve native candidate outcomes and patient baselines; do not force the legacy `fast` annotator to bypass them. There's a DNA-only fallback (2.3.0) and a prediction cache — use them, don't bypass.
 - **Provenance**: carry gene name, gene ID, transcript, source species wherever peptides flow. Flanking context is not unique — a peptide can map to multiple source genes.
 - **Reports**: Jinja templates → WeasyPrint PDF / ASCII / Excel. Keep report logic in templates + small Python glue, not sprawling formatters.
