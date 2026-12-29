@@ -781,7 +781,10 @@ def resolve_mhc_for_linker_optimizer(args, config_kwargs=None, *, state=None):
     if prediction_args is None:
         return None, None
     try:
-        predictor = _lazy("mhc_binding_predictor_from_args")(prediction_args)
+        from ..prediction_policy import mhc_predictor_args
+        predictor = _lazy("mhc_binding_predictor_from_args")(
+            mhc_predictor_args(prediction_args)
+        )
     except (KeyError, ValueError) as error:
         raise ValueError('Could not configure junction prediction. Select one '
                          '--mrna-junction-predictor: %s' % error) from error

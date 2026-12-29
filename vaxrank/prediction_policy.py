@@ -49,6 +49,19 @@ def apply_default_class1_peptide_lengths(
     return models
 
 
+def mhc_predictor_args(args):
+    """Return a CLI namespace for ``mhctools.cli`` isolated from Isovar's ``num_workers`` (mhctools#947)."""
+    if hasattr(args, "mhc_num_workers") and (
+        getattr(args, "num_workers", None) != args.mhc_num_workers
+    ):
+        from copy import copy
+
+        mhc_args = copy(args)
+        mhc_args.num_workers = args.mhc_num_workers
+        return mhc_args
+    return args
+
+
 def configured_prediction_models(args, alleles, *, state=None):
     """Build the candidate models requested by one CLI prediction stage.
 
@@ -70,7 +83,7 @@ def configured_prediction_models(args, alleles, *, state=None):
         model as its version-checked fallback.
     """
     from mhctools.cli import predictors_from_args
-    models = predictors_from_args(args)
+    models = predictors_from_args(mhc_predictor_args(args))
     cache_path = getattr(args, 'prediction_cache', None)
     explicit_lengths = (
         getattr(args, 'mhc_peptide_lengths', None)
