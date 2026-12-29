@@ -883,7 +883,13 @@ def antigens_from_fragments(
             )
 
         raw_gene_names = annotations.get('gene_names') or ([fragment.gene] if fragment.gene else ())
-        names = tuple(sorted({str(s) for s in raw_gene_names if s}))
+        names = tuple(sorted({
+            part.strip()
+            for s in raw_gene_names
+            if s
+            for part in str(s).split(';')
+            if part.strip()
+        }))
         if raw_extra is not None and raw_extra.get('on_source_transcript') is False:
             genes: tuple[str, ...] = ()
         else:

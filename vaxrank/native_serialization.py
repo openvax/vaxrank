@@ -1168,6 +1168,23 @@ def from_native_json(payload, expected_type):
     return from_native_repr(_json_loads(payload), expected_type)
 
 
+_SELF_REFERENCE_MATCH_CLASS_META = {
+    "__module__": "vaxrank.vaccine_antigen",
+    "__name__": "SelfReferenceMatch",
+}
+_SELF_REFERENCE_SOURCE_CLASS_META = {
+    "__module__": "vaxrank.vaccine_antigen",
+    "__name__": "SelfReferenceSource",
+}
+
+
+@lru_cache(maxsize=1)
+def _prediction_valid_fields() -> frozenset[str]:
+    from mhctools.pred import Prediction
+
+    return frozenset(f.name for f in dataclasses.fields(Prediction))
+
+
 class EpitopeFieldArchive:
     """Share repeated heavy CandidateEpitope fields within one native dataset (#1331).
 
@@ -1201,6 +1218,7 @@ class EpitopeFieldArchive:
         self._by_mc_key: dict[tuple[tuple[str, Any], ...], dict[str, int]] = {}
         self._decoded: dict[int, Any] = {}
         self._decoded_mc: dict[int, Any] = {}
+        self._decoded_self_sources: dict[tuple[Any, ...], Any] = {}
         if payload is None:
             self.records: list[Any] = []
             return
@@ -1319,19 +1337,34 @@ class EpitopeFieldArchive:
         return mc_obj
 
     def _decode_prediction_dict(self, node: dict[str, Any]) -> Any:
-        from mhctools.pred import Prediction
+        from mhctools.pred import MeasurementContext, PeptideInput, Prediction
 
-        state = {}
+        valid_fields = _prediction_valid_fields()
+        state: dict[str, Any] = {}
         for k, v in node.items():
-            if k == _CLASS_FIELD:
+            if k == _CLASS_FIELD or k not in valid_fields:
                 continue
-            if k == "measurement_context" and isinstance(v, dict) and self.marker in v:
-                state[k] = self._resolve_mc_ref(v)
-            elif v is None or isinstance(v, (bool, float, int, str)):
+            if k == "measurement_context":
+                if isinstance(v, dict) and self.marker in v:
+                    state[k] = self._resolve_mc_ref(v)
+                elif isinstance(v, dict):
+                    state[k] = MeasurementContext.from_dict(
+                        _decode_native_repr(v, self._registry, self._graph_registry)
+                    )
+                else:
+                    state[k] = v
+            elif k == "peptide_input" and isinstance(v, dict):
+                decoded_pi = _decode_native_repr(v, self._registry, self._graph_registry)
+                state[k] = (
+                    PeptideInput.from_dict(decoded_pi)
+                    if isinstance(decoded_pi, dict)
+                    else decoded_pi
+                )
+            elif v is None or type(v) in _EXACT_PRIMITIVE_TYPES:
                 state[k] = v
             else:
                 state[k] = _decode_native_repr(v, self._registry, self._graph_registry)
-        return Prediction.from_dict(state)
+        return Prediction(**state)
 
     def _decode_prediction_tree(self, node: Any) -> Any:
         """Fast-path recursive decoder for predictions/comparators resolving interned MeasurementContext."""
@@ -1371,6 +1404,77 @@ class EpitopeFieldArchive:
             return Peptide.from_dict(p_state)
         return _decode_native_repr(node, self._registry, self._graph_registry)
 
+    def _encode_self_reference_match(self, value: Any) -> dict[str, Any]:
+        """Encode SelfReferenceMatch by interning its repeated ``sources`` tuple (#1390).
+
+        Every WT peptide from the same protein shares an identical
+        ``tuple[SelfReferenceSource, ...]`` while differing only in ``peptide``.
+        Interning ``sources`` collapses hundreds of thousands of duplicate
+        isoform dicts down to one entry per distinct protein isoform set.
+        """
+        val_type = type(value)
+        field_defaults = dict(_dataclass_field_specs(val_type))
+        state = value.to_dict()
+        encoded: dict[str, Any] = {}
+        for k, v in state.items():
+            if _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
+                continue
+            if k == "sources" and v:
+                encoded[k] = self._intern_value("self_reference_sources", tuple(v))
+            else:
+                encoded[k] = _serialize_native_value(
+                    v, self._registry, self._graph_registry, compact=True
+                )
+        encoded[_CLASS_FIELD] = _SELF_REFERENCE_MATCH_CLASS_META
+        return encoded
+
+    def _decode_self_reference_source(self, raw: Any) -> Any:
+        from .vaccine_antigen import SelfReferenceSource
+
+        if (
+            isinstance(raw, dict)
+            and raw.get(_CLASS_FIELD) == _SELF_REFERENCE_SOURCE_CLASS_META
+            and _SERIALIZED_KEYS_FIELD not in raw
+        ):
+            cache_key = tuple(
+                (k, v)
+                for k, v in raw.items()
+                if k != _CLASS_FIELD and (v is None or type(v) in _EXACT_PRIMITIVE_TYPES)
+            )
+            if len(cache_key) == len(raw) - 1:
+                cached = self._decoded_self_sources.get(cache_key)
+                if cached is not None:
+                    return cached
+                obj = SelfReferenceSource(**dict(cache_key))
+                self._decoded_self_sources[cache_key] = obj
+                return obj
+        return _decode_native_repr(raw, self._registry, self._graph_registry)
+
+    def _decode_self_reference_match(self, node: dict[str, Any]) -> Any:
+        from .vaccine_antigen import SelfReferenceMatch
+
+        state: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == _CLASS_FIELD:
+                continue
+            if k == "sources" and isinstance(v, dict) and self.marker in v:
+                state[k] = self._resolve_ref(v)
+            elif (
+                k == "sources"
+                and isinstance(v, dict)
+                and v.get(_CLASS_FIELD) == {"__module__": "builtins", "__name__": "tuple"}
+                and set(v) == {_CLASS_FIELD, _VALUE_FIELD}
+                and isinstance(v.get(_VALUE_FIELD), list)
+            ):
+                state[k] = tuple(
+                    self._decode_self_reference_source(item) for item in v[_VALUE_FIELD]
+                )
+            elif v is None or type(v) in _EXACT_PRIMITIVE_TYPES:
+                state[k] = v
+            else:
+                state[k] = _decode_native_repr(v, self._registry, self._graph_registry)
+        return SelfReferenceMatch(**state)
+
     def encode_epitope(self, epitope) -> dict[str, Any]:
         """Serialize one CandidateEpitope to a native dict with shared heavy fields interned."""
         val_type = type(epitope)
@@ -1380,7 +1484,9 @@ class EpitopeFieldArchive:
         for k, v in state.items():
             if _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
                 continue
-            if k in self.shared_fields:
+            if k in ("self_reference_match", "host_reference_match") and getattr(v, "sources", ()):
+                encoded[k] = self._encode_self_reference_match(v)
+            elif k in self.shared_fields:
                 encoded[k] = self._intern_value(k, v)
             else:
                 ser = _serialize_native_value(v, self._registry, self._graph_registry, compact=True)
@@ -1406,7 +1512,24 @@ class EpitopeFieldArchive:
         raw = self.records[idx]
         if isinstance(raw, dict) and self.marker in raw:
             raise ValueError("Nested native shared epitope field reference")
-        decoded = _decode_native_repr(raw, self._registry, self._graph_registry)
+        if (
+            isinstance(raw, dict)
+            and raw.get(_CLASS_FIELD) == _SELF_REFERENCE_MATCH_CLASS_META
+            and _SERIALIZED_KEYS_FIELD not in raw
+        ):
+            decoded = self._decode_self_reference_match(raw)
+        elif (
+            isinstance(raw, dict)
+            and raw.get(_CLASS_FIELD) == {"__module__": "builtins", "__name__": "tuple"}
+            and set(raw) == {_CLASS_FIELD, _VALUE_FIELD}
+            and isinstance(raw.get(_VALUE_FIELD), list)
+            and raw[_VALUE_FIELD]
+            and isinstance(raw[_VALUE_FIELD][0], dict)
+            and raw[_VALUE_FIELD][0].get(_CLASS_FIELD) == _SELF_REFERENCE_SOURCE_CLASS_META
+        ):
+            decoded = tuple(self._decode_self_reference_source(item) for item in raw[_VALUE_FIELD])
+        else:
+            decoded = _decode_native_repr(raw, self._registry, self._graph_registry)
         self._decoded[idx] = decoded
         return decoded
 
@@ -1448,6 +1571,13 @@ class EpitopeFieldArchive:
                 raise ValueError("Invalid native serialized dictionary key reference %r" % key)
             if isinstance(item, dict) and self.marker in item:
                 state[key] = self._resolve_ref(item)
+            elif (
+                key in ("self_reference_match", "host_reference_match")
+                and isinstance(item, dict)
+                and item.get(_CLASS_FIELD) == _SELF_REFERENCE_MATCH_CLASS_META
+                and _SERIALIZED_KEYS_FIELD not in item
+            ):
+                state[key] = self._decode_self_reference_match(item)
             elif key in ("predictions", "comparators"):
                 state[key] = self._decode_prediction_tree(item)
             elif item is None or isinstance(item, (bool, float, int, str)):

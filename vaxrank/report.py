@@ -2271,6 +2271,7 @@ _XLSX_NUMBER_FORMATS = {
 
 def _source_rank_fields(source, peptide, rank, biology):
     from .antigen_origin import variant_labels
+    from .identifiers import clean_gene_name
 
     antigen = peptide.antigen
     fragment = peptide.mutant_protein_fragment
@@ -2285,7 +2286,7 @@ def _source_rank_fields(source, peptide, rank, biology):
             antigen.source_identifier
             or (variant.short_description if variant is not None else antigen.display_identifier)
         ),
-        gene_name=antigen.gene_name,
+        gene_name=clean_gene_name(antigen.gene_name),
         amino_acids=peptide.amino_acids,
         chr=variant.contig if variant is not None else None,
         pos=variant.original_start if variant is not None else None,

@@ -413,8 +413,8 @@ def test_long_antigen_windowed_prediction_preserves_targetable_epitopes_and_offs
         tumor_specificity=_somatic_attestation(),
     )
 
-    assert prediction_window_for_antigen(sv_antigen) == (870, 1000)
-    assert prediction_window_for_antigen(fusion_antigen) == (519, 679)
+    assert prediction_window_for_antigen(sv_antigen) == (905, 1000)
+    assert prediction_window_for_antigen(fusion_antigen) == (554, 644)
     assert prediction_window_for_antigen(cta_antigen) is None
 
     seen_seq_lens: list[int] = []
@@ -436,7 +436,7 @@ def test_long_antigen_windowed_prediction_preserves_targetable_epitopes_and_offs
         ],
         epitope_config=cfg,
     )
-    assert seen_seq_lens == [130, 160]
+    assert seen_seq_lens == [95, 90]
     assert sv_eps and fusion_eps
     for ep in sv_eps:
         assert ep.source_sequence == sv_seq

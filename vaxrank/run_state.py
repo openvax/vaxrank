@@ -51,6 +51,7 @@ class RunState:
     inferred_mhc_alleles: list[str] = field(default_factory=list)
     masked_mhc_alleles: list[str] = field(default_factory=list)
     proxy_expression_summary: dict[str, Any] | None = None
+    dna_vaf_by_variant: dict[Any, Any] | None = None
     dna_allele_depths_by_variant: dict[Any, Any] = field(default_factory=dict)
     detected_dna_mhc_apm_bundle: Any = None
     dna_annotation: Any = None

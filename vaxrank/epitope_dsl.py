@@ -137,6 +137,73 @@ def parse_epitope_expression(expr):
     return parse(expr)
 
 
+_PREFILTER_SAFE_COLUMNS = frozenset({
+    "peptide",
+    "peptide_length",
+    "peptide_offset",
+    "allele",
+    "kind",
+    "value",
+    "affinity",
+    "score",
+    "percentile_rank",
+    "prediction_method_name",
+    "predictor_version",
+})
+
+
+def dsl_node_is_local_mhc_only(node) -> bool:
+    """Return True when *node* depends solely on per-row MHC prediction columns.
+
+    Rejects expressions referencing post-enrichment columns (such as
+    ``dna_vaf``, ``n_rna_alt``, ``proxy_expression_tpm``, or ``occurs_in_reference``)
+    and cross-row population transforms (``ZScore``, ``DenseRank``, ``OrdinalRank``,
+    ``PopulationMaximum``, ``PopulationQuantile``) that require the full pooled table.
+    """
+    from topiary.ranking.population import (
+        Column,
+        DenseRank,
+        OrdinalRank,
+        PopulationMaximum,
+        PopulationQuantile,
+        ZScore,
+    )
+
+    population_types = (
+        ZScore,
+        DenseRank,
+        OrdinalRank,
+        PopulationMaximum,
+        PopulationQuantile,
+    )
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, population_types):
+            return False
+        if isinstance(current, Column) and current.col_name not in _PREFILTER_SAFE_COLUMNS:
+            return False
+        stack.extend(current.child_nodes())
+    return True
+
+
+def can_prefilter_direct_predictions(epitope_config) -> bool:
+    """Return True when pooled direct prediction can apply *epitope_config* immediately (#1389).
+
+    Applying MHC-only filters and score thresholds inside ``predict_epitopes_batch``
+    eliminates non-binders before self-proteome provenance resolution, WT comparator
+    collection, ``CandidateEpitope`` assembly, and downstream table serialization.
+    """
+    if epitope_config is None:
+        return True
+    if epitope_config.ms_evidence is not None or epitope_config.selection_policy is not None:
+        return False
+    for expr in (epitope_config.filter_expr, epitope_config.score_expr):
+        if expr is not None and not dsl_node_is_local_mhc_only(parse_epitope_expression(expr)):
+            return False
+    return True
+
+
 def prediction_kind_for_method(method_name):
     """Topiary Kind string for a prediction_method_name.
 
