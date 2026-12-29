@@ -66,7 +66,7 @@ def test_length_exclusions_report_and_replay_offline(tmp_path, monkeypatch):
         '--output-html-report', str(out / 'review.html'),
         '--no-processing-aware-annotation', '--mrna-no-optimize-linkers',
         '--mrna-max-length-nt', '1', '--config-text', 'epitopes.score_expr=1 / affinity.value'])
-    native = out / 'candidate_predictions.tsv'
+    native = out / 'candidate_predictions.parquet'
     saved = EpitopeDataset.load(native)
     record = saved.selection['construct_assembly']['mrna']
     assert from_native_json(record['products'], list) == []
@@ -82,5 +82,5 @@ def test_length_exclusions_report_and_replay_offline(tmp_path, monkeypatch):
     run_cli(['--external-input', str(native), '--output-dir', str(replay),
         '--output-ascii-report', str(replay / 'review.txt'), '--no-processing-aware-annotation'])
     assert 'limit 1 nt' in (replay / 'review.txt').read_text()
-    replayed = EpitopeDataset.load(replay / 'candidate_predictions.tsv')
+    replayed = EpitopeDataset.load(replay / 'candidate_predictions.parquet')
     assert replayed.selection['construct_assembly']['mrna'] == record

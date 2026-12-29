@@ -279,7 +279,7 @@ def test_cdkn2a_dual_reading_frame_rna_recovers_p16ink4a_in_single_batched_and_d
     assert first_vps[0].antigen.source_identifier == f"{variant.short_description}:CDKN2A-201"
     assert p14_weak_10mer in second_vps[0].amino_acids
     assert second_vps[0].antigen.source_identifier == f"{variant.short_description}:CDKN2A-214"
-    assert ranking.input_summary.num_somatic_variants == 1
+    assert ranking.num_somatic_variants == 1
 
 
 def test_cdkn2a_dual_frame_min_flank_extension_uses_frame_matched_effect():

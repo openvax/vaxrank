@@ -6,7 +6,8 @@ import pysam
 import pytest
 from isovar import FusionReference, IsoformTarget
 
-from vaxrank import AntigenDataset, reconstruct_isovar_antigens
+from vaxrank import AntigenDataset
+from vaxrank.isovar_input import reconstruct_isovar_antigens
 
 
 @pytest.fixture

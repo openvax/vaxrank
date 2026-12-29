@@ -396,7 +396,7 @@ def test_mixed_cli_report_and_native_replay(tmp_path, monkeypatch):
         '--mrna-antigens-per-construct', '5', '--mrna-no-optimize-linkers',
         '--config-text', 'epitopes.score_expr=1 / affinity.value',
         '--min-mutation-antigens', '1'])
-    saved = EpitopeDataset.load(out / 'candidate_predictions.tsv')
+    saved = EpitopeDataset.load(out / 'candidate_predictions.parquet')
     for modality, record in saved.selection['construct_assembly'].items():
         graph = from_native_json(record['source_graph'], dict)
         assert graph['assembly_decisions']['allocation']['emitted_counts'] == {'CTA': 3, 'viral': 1, 'ERV': 1}
@@ -406,7 +406,7 @@ def test_mixed_cli_report_and_native_replay(tmp_path, monkeypatch):
     assert 'Unmet mutation goal' in (out / 'review.txt').read_text()
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_peptide_constructs', forbidden)
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
-    run_cli(['--external-input', str(out / 'candidate_predictions.tsv'), '--output-dir', str(tmp_path / 'replay'),
+    run_cli(['--external-input', str(out / 'candidate_predictions.parquet'), '--output-dir', str(tmp_path / 'replay'),
              '--no-processing-aware-annotation'])
     for first in out.rglob('*.fasta'):
         assert first.read_bytes() == (tmp_path / 'replay' / first.relative_to(out)).read_bytes()

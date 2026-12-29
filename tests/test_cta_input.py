@@ -74,7 +74,7 @@ def test_cta_snapshot_is_shared_by_candidates_and_actual_product_audits(
         expression, sep='\t', index=False)
     output = tmp_path / 'design'
     run_cli(argv(expression, output) + ['--host-reference', str(snapshot)])
-    dataset = EpitopeDataset.load(output / 'candidate_predictions.tsv')
+    dataset = EpitopeDataset.load(output / 'candidate_predictions.parquet')
     assert dataset.host_reference.identity == host.identity
     match = next(e.self_reference_match for e in dataset.epitopes if e.sequence == SEQUENCE[:9])
     assert match.reference_sha256 == host.identity

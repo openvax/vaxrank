@@ -119,7 +119,7 @@ def test_missing_evidence_keeps_predictions_and_reasons_outside_products(inputs,
     products = {p['sequence'] for p in json.loads((output / 'manifest.json').read_text())}
     assert products == {inputs.antigens[k].amino_acids for k in ANTIGEN_KINDS - {'ERV', 'splice'}}
     table = pd.read_csv(output / 'prediction-evidence.csv')
-    saved = EpitopeDataset.load(output / 'candidate_predictions.tsv')
+    saved = EpitopeDataset.load(output / 'candidate_predictions.parquet')
     for kind, reason in [('ERV', 'missing_tumor_specificity'), ('splice', 'missing_splice_cause')]:
         rows = table.loc[table.vaxrank_antigen_kind == kind]
         assert set(rows.vaxrank_admission_status) == {'held_out'}
@@ -136,7 +136,7 @@ def test_all_sources_use_shared_design_and_offline_replay(inputs, dependencies, 
     path = tmp_path / 'input.json'
     inputs.save(path)
     output = tmp_path / 'design'
-    native = output / 'candidate_predictions.tsv'
+    native = output / 'candidate_predictions.parquet'
     exported = tmp_path / 'export.json'
     options = ['--input-antigens', str(path), '--mhc-predictor', 'random',
         '--ensembl-release', '93', '--output-dir', str(output),

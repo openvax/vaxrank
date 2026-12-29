@@ -8,7 +8,7 @@ from varcode import Variant, VariantCollection
 from vaxrank.cli.arg_parser import parse_vaxrank_args
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_dataset import EpitopeDataset
-from vaxrank.external_input import load_external_ranked
+from vaxrank.external_input import load_ranked_run
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
 from vaxrank.vaccine_config import VaccineConfig
 from .input_scope_helpers import write_input_manifest
@@ -120,7 +120,7 @@ def test_mixed_cli_and_native_reload_keep_original_values_and_direct_context(dir
     assert len(direct[3]) == 1
     args = parse_vaxrank_args(['--external-input', str(reloaded)])
     vc = VaccineConfig(preferred_peptide_length=12, min_peptide_length=8)
-    ranked, _, _, _, _ = load_external_ranked(args, vaccine_config=vc)
+    ranked = load_ranked_run(args, vaccine_config=vc).ranked
     assert len(ranked) == 1
     assert ranked[0][1][0].mutant_protein_fragment.n_rna_alt == 8
     assert ranked[0][1][0].amino_acids == fragment.amino_acids
@@ -203,14 +203,14 @@ def test_report_constructs_survive_common_native_export(tmp_path, fmt):
     native = tmp_path / 'saved.tsv'
     frame.attrs['epitope_dataset'].save(native)
     options = VaccineConfig(combined_score_expr='target_epitope_score')
-    before = load_external_ranked(parse_vaxrank_args(['--external-input', f'{fmt}={source}']),
-                                  vaccine_config=options)
-    after = load_external_ranked(parse_vaxrank_args(['--external-input', str(native)]),
-                                 vaccine_config=options)
-    assert [(str(v), p[0].amino_acids, p[0].combined_score) for v, p in before[0]] == [
-        (str(v), p[0].amino_acids, p[0].combined_score) for v, p in after[0]]
-    assert before[0]
-    assert before[3].num_somatic_variants == after[3].num_somatic_variants
+    before = load_ranked_run(parse_vaxrank_args(['--external-input', f'{fmt}={source}']),
+                             vaccine_config=options)
+    after = load_ranked_run(parse_vaxrank_args(['--external-input', str(native)]),
+                            vaccine_config=options)
+    assert [(str(v), p[0].amino_acids, p[0].combined_score) for v, p in before.ranked] == [
+        (str(v), p[0].amino_acids, p[0].combined_score) for v, p in after.ranked]
+    assert before.ranked
+    assert before.patient_info.num_somatic_variants == after.patient_info.num_somatic_variants
 
 
 def test_shared_dsl_changes_duplicate_selection_and_constructs(direct, tmp_path):
@@ -237,15 +237,16 @@ def test_shared_dsl_changes_duplicate_selection_and_constructs(direct, tmp_path)
         args = parse_vaxrank_args(argv)
         # Real run_cli resolves the release before loading inputs.
         args.genome = EnsemblRelease(110)
-        ranked, frame, _, patient, _ = load_external_ranked(
+        run = load_ranked_run(
             args, epitope_config=EpitopeConfig(score_expr=expression, min_epitope_score=0),
             vaccine_config=options)
-        native = tmp_path / f'policy-{index}.tsv'
+        ranked, frame, patient = run.ranked, run.report_df, run.patient_info
+        native = tmp_path / f'policy-{index}.parquet'
         frame.attrs['epitope_dataset'].save(native)
-        reloaded = load_external_ranked(parse_vaxrank_args(['--external-input', str(native)]),
-                                       vaccine_config=options)
-        assert len(ranked) == len(reloaded[0]) == 2
-        assert patient.num_somatic_variants == reloaded[3].num_somatic_variants
+        reloaded = load_ranked_run(parse_vaxrank_args(['--external-input', str(native)]),
+                                   vaccine_config=options)
+        assert len(ranked) == len(reloaded.ranked) == 2
+        assert patient.num_somatic_variants == reloaded.patient_info.num_somatic_variants
         # Direct + normalized discovery of SIINFEKL yields one credited
         # occurrence, never two doses or summed RNA support.
         selected = frame.loc[frame['Selected observation']]
@@ -257,7 +258,7 @@ def test_shared_dsl_changes_duplicate_selection_and_constructs(direct, tmp_path)
                 antigen_content='minimal_epitope', optimize_linkers=False, codon_species='h_sapiens')),
         ):
             original = assembly(ranked, options=config)
-            again = assembly(reloaded[0], options=config)
+            again = assembly(reloaded.ranked, options=config)
             assert original and [c.sequence for c in original] == [c.sequence for c in again]
         selections.append([str(source) for source, _ in ranked])
     assert selections[0] != selections[1]
@@ -279,8 +280,8 @@ def test_direct_and_both_report_adapters_keep_scope_and_counts(direct, tmp_path)
     assert len(dataset.construction_reports) == 2
     assert len(dataset.direct_sources) == 1
     assert next(iter(dataset.mutation_fragments.values())).n_rna_alt == 8
-    _, audit, _, _, _ = load_external_ranked(
-        parse_vaxrank_args(['--external-input', str(native)]))
+    audit = load_ranked_run(
+        parse_vaxrank_args(['--external-input', str(native)])).report_df
     legacy = audit.loc[audit.input_format.isin(['lens', 'pvacseq'])]
     assert not legacy.empty
     assert legacy['Selected observation'].isna().all()
@@ -346,8 +347,9 @@ def test_b16_mixed_cli_assembly_and_reload(tmp_path, mouse_genome, monkeypatch):
                             max_peptide_length=15)
     sequences = []
     for path in (native, reloaded):
-        ranked, _, _, patient, _ = load_external_ranked(
+        run = load_ranked_run(
             parse_vaxrank_args(['--external-input', str(path)]), vaccine_config=options)
+        ranked, patient = run.ranked, run.patient_info
         assert patient.num_somatic_variants == 5
         peptide = assemble_peptide_constructs(ranked, options=PeptideConstructConfig())
         mrna = assemble_mrna_constructs(ranked, options=RNAConstructConfig(optimize_linkers=False))
@@ -372,13 +374,14 @@ def test_direct_configured_alternative_windows_survive_reload(direct, tmp_path, 
     options = VaccineConfig(preferred_peptide_length=12, min_peptide_length=12,
                             max_peptide_length=12, max_vaccine_peptides_per_variant=3,
                             max_windows_per_antigen_source=None)
-    ranked, frame, _, _, _ = load_external_ranked(args, vaccine_config=options)
+    run = load_ranked_run(args, vaccine_config=options)
+    ranked, frame = run.ranked, run.report_df
     assert len(ranked) == 1
     assert len(ranked[0][1]) == 3
-    native = tmp_path / 'alternatives.tsv'
+    native = tmp_path / 'alternatives.parquet'
     frame.attrs['epitope_dataset'].save(native)
-    again, _, _, _, _ = load_external_ranked(
-        parse_vaxrank_args(['--external-input', str(native)]), vaccine_config=options)
+    again = load_ranked_run(
+        parse_vaxrank_args(['--external-input', str(native)]), vaccine_config=options).ranked
     assert [p.amino_acids for p in ranked[0][1]] == [p.amino_acids for p in again[0][1]]
 
 
@@ -519,7 +522,7 @@ def test_all_direct_variant_flags_share_the_common_loader(direct, tmp_path, form
 def test_direct_without_predictions_retains_outcomes_for_replay(direct, tmp_path, monkeypatch):
     import vaxrank.cli.entry_point as entry
     from vaxrank.input_coverage import record_direct_coverage
-    from vaxrank.external_input import load_ranked_inputs
+    from vaxrank.external_input import load_ranked_run
     predict = entry.run_vaxrank_from_parsed_args
     def empty(args, **kwargs):
         results = predict(args, **kwargs)
@@ -533,7 +536,8 @@ def test_direct_without_predictions_retains_outcomes_for_replay(direct, tmp_path
     dataset = EpitopeDataset.load(saved)
     assert not dataset.epitopes and len(dataset.direct_sources) == 1
     assert dataset.selection['source_evidence']
-    ranked, _, _, patient, _ = load_ranked_inputs(parse_vaxrank_args(['--external-input', str(saved)]))
+    run = load_ranked_run(parse_vaxrank_args(['--external-input', str(saved)]))
+    ranked, patient = run.ranked, run.patient_info
     assert not ranked and patient.num_somatic_variants == 1
     assert patient.num_variants_with_vaccine_peptides == 0
     assert len(patient.input_coverage['sources']) == 1

@@ -436,25 +436,39 @@ def report_declarations(path, source_format, *, frame=None):
     Per-row HLA prediction columns are deliberately not genotype declarations.
     LENS ERV origin identifiers independently state an assembly, not a patient.
     """
-    # Reading the path preserves pandas' support for compressed TSVs.
+    # Reading the path preserves pandas' support for compressed TSVs and Parquet.
     if frame is None:
-        from .text_io import native_table_separator, open_text_auto, pandas_compression
+        from .text_io import is_parquet_file, native_table_separator, open_text_auto, pandas_compression
 
-        native = source_format == 'epitopes'
-        skiprows = 0
-        sep = '\t'
-        if native:
-            with open_text_auto(path) as stream:
-                for line in stream:
-                    if not line.startswith('#'):
-                        sep = native_table_separator(path, line)
-                        break
-                    skiprows += 1
-        frame = pd.read_csv(path, sep=sep,
-                           compression=pandas_compression(path),
-                           skiprows=skiprows, dtype=str,
-                           keep_default_na=False,
-                           usecols=lambda name: name in (*DECLARATION_FIELDS, "origin_descriptor"))
+        wanted_cols = set(DECLARATION_FIELDS) | {"origin_descriptor"}
+        if is_parquet_file(path):
+            import pyarrow.parquet as pq
+
+            schema_cols = [c for c in pq.read_schema(path).names if c in wanted_cols]
+            if schema_cols:
+                frame = pd.read_parquet(path, columns=schema_cols)
+                for col in schema_cols:
+                    frame[col] = frame[col].map(
+                        lambda v: "" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v)
+                    )
+            else:
+                frame = pd.DataFrame()
+        else:
+            native = source_format == 'epitopes'
+            skiprows = 0
+            sep = '\t'
+            if native:
+                with open_text_auto(path) as stream:
+                    for line in stream:
+                        if not line.startswith('#'):
+                            sep = native_table_separator(path, line)
+                            break
+                        skiprows += 1
+            frame = pd.read_csv(path, sep=sep,
+                               compression=pandas_compression(path),
+                               skiprows=skiprows, dtype=str,
+                               keep_default_na=False,
+                               usecols=lambda name: name in wanted_cols)
     normalize_scope_columns(frame, str(path))
     result = {}
     resolved = InputScope()

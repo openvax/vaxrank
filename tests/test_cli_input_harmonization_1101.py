@@ -12,8 +12,8 @@ from vaxrank import (
     antigens_from_fusions,
     detect_external_input_format,
     load_fusion_input,
-    self_proteome_from_bundle,
 )
+from vaxrank.cta_targeting import self_proteome_from_bundle
 from vaxrank.cli.arg_parser import infer_mode, parse_vaxrank_args
 from vaxrank.cli import entry_point
 from vaxrank.core_logic import build_protein_fragment_for_variant

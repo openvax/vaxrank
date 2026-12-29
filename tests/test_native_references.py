@@ -13,7 +13,7 @@ from pyensembl.download_cache import MissingLocalFile
 
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_config import EpitopeConfig
-from vaxrank.epitope_dataset import EpitopeDataset, DATASET_METADATA, read_table
+from vaxrank.epitope_dataset import EpitopeDataset, read_table
 from vaxrank.epitope_dsl import attach_per_allele_scores
 from vaxrank.native_references import NativeReferences, REFERENCE_FIELD
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
@@ -148,9 +148,12 @@ def test_missing_reference_identity_survives_cli_resave(tmp_path, reference, mon
 
 def test_legacy_archive_reuses_recorded_protein_ids_without_annotation(tmp_path, reference, monkeypatch):
     import pyensembl.download_cache
+    from vaxrank.dataset_codec import zstd_compress_msgpack, zstd_decompress_msgpack
+    from vaxrank.text_io import DATASET_METADATA_V2
+
     _, path = native_dataset(tmp_path, reference)
     table = read_table(path)
-    payload = table.extra[DATASET_METADATA]
+    payload = zstd_decompress_msgpack(table.extra[DATASET_METADATA_V2])
     def legacy(value):
         if isinstance(value, list):
             return [legacy(v) for v in value]
@@ -158,8 +161,10 @@ def test_legacy_archive_reuses_recorded_protein_ids_without_annotation(tmp_path,
             return {k: legacy(v) for k, v in value.items()
                     if k not in (REFERENCE_FIELD, 'supporting_reference_protein_ids')}
         return value
-    for key, value in payload['mutation_fragments'].items():
-        payload['mutation_fragments'][key] = json.dumps(legacy(json.loads(value)))
+    payload['fragment_pool'] = [
+        json.dumps(legacy(json.loads(value))) for value in payload['fragment_pool']
+    ]
+    table.extra[DATASET_METADATA_V2] = zstd_compress_msgpack(payload)
     # Write through the public table codec, preserving its typed evidence.
     table.to_tsv(path)
     delete_original_reference(tmp_path)
@@ -220,15 +225,27 @@ def test_ensembl_release_preserves_identity_and_bundles_attached_dna(tmp_path, m
     (lambda resource: resource.update(sha256="unknown"), "checksum"),
 ])
 def test_invalid_reference_manifest_rejected(tmp_path, reference, damage, match):
+    from vaxrank.dataset_codec import zstd_decompress_msgpack
+    from vaxrank.text_io import DATASET_METADATA_V2
+
     _, path = native_dataset(tmp_path, reference)
     table = read_table(path)
-    payload = table.extra[DATASET_METADATA]
-    fragment = json.loads(payload["mutation_fragments"]["occurrence"])
+    payload = zstd_decompress_msgpack(table.extra[DATASET_METADATA_V2])
+    frag_idx = payload["fragment_map"]["occurrence"]
+    fragment = json.loads(payload["fragment_pool"][frag_idx])
     genome = fragment["variant"]["ensembl"] if "ensembl" in fragment["variant"] else fragment["variant"]["genome"]
     damage(genome[REFERENCE_FIELD]["resources"][0])
-    payload["mutation_fragments"]["occurrence"] = json.dumps(fragment)
+    ref_container = {
+        "epitopes": [],
+        "provenance": payload.get("provenance", []),
+        "antigens": {str(i): raw for i, raw in enumerate(payload.get("antigen_pool", []))},
+        "mutation_fragments": {"occurrence": json.dumps(fragment)},
+        "selection": payload.get("selection", {}),
+        "construction_reports": payload.get("construction_reports", []),
+        "direct_sources": payload.get("direct_sources", []),
+    }
     with pytest.raises(ValueError, match=match):
-        NativeReferences(path).transform(payload, decode=True)
+        NativeReferences(path).transform(ref_container, decode=True)
 
 
 def test_native_cli_scores_and_constructs_replay_after_relocation(tmp_path, reference, monkeypatch):

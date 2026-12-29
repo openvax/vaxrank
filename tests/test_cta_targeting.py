@@ -560,9 +560,9 @@ def test_target_policy_config_validation_and_replay_consistency():
 
 def test_topiary_oncoref_bundle_bridges(bundle):
     import pandas as pd
-    import vaxrank
+    from vaxrank.cta_targeting import cta_fragments_from_bundle, self_proteome_from_bundle
 
-    self_proteome = vaxrank.self_proteome_from_bundle(
+    self_proteome = self_proteome_from_bundle(
         bundle,
         peptide_lengths=(8, 9),
         include='exclude',
@@ -575,7 +575,7 @@ def test_topiary_oncoref_bundle_bridges(bundle):
     assert by_peptide['SIINFEKL']['self_in_scope'] is True
     assert pd.isna(by_peptide['GILGFVFTL']['self_peptide'])
 
-    fragments = vaxrank.cta_fragments_from_bundle(
+    fragments = cta_fragments_from_bundle(
         bundle,
         target_policy='direct_cta',
         include_roles=('allow',),

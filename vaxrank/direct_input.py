@@ -1182,7 +1182,9 @@ def run_direct_variants(
     ref_fallback_arg = getattr(args, 'reference_fallback', None)
     legacy_fallback_arg = getattr(args, 'allow_dna_only_fallback', None)
     effective_fallback = resolve_reference_fallback(ref_fallback_arg, legacy_fallback_arg)
-    min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
+    min_rna_alt_arg = getattr(args, 'fallback_min_alt_reads', None)
+    if min_rna_alt_arg is None:
+        min_rna_alt_arg = getattr(args, 'min_rna_alt_reads', None)
     min_flank_aa_arg = getattr(args, 'min_flank_aa', None)
     raw_topiary_frames: list[Any] = []
     direct_window_scope = getattr(args, "vaxrank_window_scope", None) or (

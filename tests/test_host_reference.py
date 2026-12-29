@@ -345,7 +345,7 @@ def test_product_design_with_snapshot_replays_offline(
     original = tmp_path / 'original'
     run_cli(['--input-antigens', str(source), '--host-reference', str(snapshot),
              '--mhc-predictor', 'random'] + design_options(original, modality))
-    saved = original / 'candidate_predictions.tsv'
+    saved = original / 'candidate_predictions.parquet'
     assert EpitopeDataset.load(saved).host_reference is not None
     source.unlink()
     snapshot.unlink()

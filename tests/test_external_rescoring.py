@@ -11,7 +11,7 @@ from mhctools.pred import Prediction, PeptideResult
 from vaxrank.candidate_epitope import CandidateEpitope, Peptide
 from vaxrank.epitope_config import EpitopeConfig
 from vaxrank.epitope_io import load_predictions, read_lens_report, write_neoepitope_report
-from vaxrank.external_input import ExternalConstructOptions, load_external_ranked
+from vaxrank.external_input import ExternalConstructOptions, load_ranked_run
 from vaxrank.external_rescoring import (
     InputTablePredictor, external_inputs, prepare_reports, rescore_candidates,
 )
@@ -218,17 +218,17 @@ def test_direct_cli_requires_predictor_selection(capsys):
 def test_single_input_alias_has_the_same_scores_provenance_and_constructs(fmt, path):
     from vaxrank.cli.arg_parser import parse_vaxrank_args
 
-    alias = load_external_ranked(parse_vaxrank_args(['--external-input', path]))
-    repeated = load_external_ranked(parse_vaxrank_args(['--external-input', fmt + '=' + path]))
-    assert alias[0] and repeated[0]
+    alias = load_ranked_run(parse_vaxrank_args(['--external-input', path]))
+    repeated = load_ranked_run(parse_vaxrank_args(['--external-input', fmt + '=' + path]))
+    assert alias.ranked and repeated.ranked
     assert [(str(source), [(v.amino_acids, v.combined_score) for v in peptides])
-            for source, peptides in alias[0]] == [
+            for source, peptides in alias.ranked] == [
         (str(source), [(v.amino_acids, v.combined_score) for v in peptides])
-        for source, peptides in repeated[0]]
-    pd.testing.assert_frame_equal(alias[1], repeated[1])
-    assert [e.to_dict() for e in alias[2]] == [e.to_dict() for e in repeated[2]]
-    assert alias[3].inputs == repeated[3].inputs
-    assert alias[3].mhc_alleles == repeated[3].mhc_alleles
+        for source, peptides in repeated.ranked]
+    pd.testing.assert_frame_equal(alias.report_df, repeated.report_df)
+    assert [e.to_dict() for e in alias.predictions] == [e.to_dict() for e in repeated.predictions]
+    assert alias.patient_info.inputs == repeated.patient_info.inputs
+    assert alias.patient_info.mhc_alleles == repeated.patient_info.mhc_alleles
 
 
 @pytest.fixture
@@ -252,9 +252,10 @@ def test_keep_policy_uses_patient_typing_without_changing_raw_predictions(
         cli.extend(["--mhc-alleles-file", str(typing)])
     else:
         cli.extend(["--mhc-alleles", "A0201,B0702"])
-    _, _, [ep], patient, _ = load_external_ranked(
+    run = load_ranked_run(
         parse_vaxrank_args(cli),
         epitope_config=EpitopeConfig(score_expr="peptide_view(processing[mhcflurry].score)"))
+    [ep], patient = run.predictions, run.patient_info
     assert patient.mhc_alleles == ALLELES
     assert patient.input_provenance[0].observed_mhc_alleles == (ALLELES[0],)
     assert ep.per_allele_scores == dict.fromkeys(ALLELES, 0.8)
@@ -272,7 +273,8 @@ def test_native_replay_does_not_turn_a_broadcast_into_an_observed_allele(
           "--config-text", "epitopes.score_expr=" + expr, "--output-epitopes", str(native),
           "--no-processing-aware-annotation"])
     args = parse_vaxrank_args(["--external-input", "epitopes=" + str(native)])
-    _, _, [ep], patient, _ = load_external_ranked(args, epitope_config=EpitopeConfig(score_expr=expr))
+    run = load_ranked_run(args, epitope_config=EpitopeConfig(score_expr=expr))
+    [ep], patient = run.predictions, run.patient_info
     assert patient.mhc_alleles == ALLELES
     assert patient.input_provenance[0].observed_mhc_alleles == (ALLELES[0],)
     assert ep.input_provenance.observed_mhc_alleles == (ALLELES[0],)
@@ -288,7 +290,7 @@ def test_keep_policy_rejects_conflicting_typing_before_export(tmp_path):
     args = parse_vaxrank_args(["--external-input", INPUTS[0][1], "--mhc-alleles", "A0101",
                                "--output-input-predictions", str(output)])
     with pytest.raises(ValueError, match="reported alleles outside declared"):
-        load_external_ranked(args)
+        load_ranked_run(args)
     assert not output.exists()
 
 
@@ -306,7 +308,7 @@ def test_input_mode_rejects_unused_predictor_before_reading_or_exporting(
     export_args = ['--output-input-predictions', str(output)] if export_originals else []
     args = parse_vaxrank_args(source + ['--mhc-predictor', 'random'] + export_args)
     with pytest.raises(ValueError, match='--external-policy rescore'):
-        load_external_ranked(args)
+        load_ranked_run(args)
     assert not output.exists()
 
 
@@ -319,7 +321,8 @@ def test_unified_candidates_reach_both_vaccine_designs(monkeypatch, tmp_path):
     args = SimpleNamespace(
         input_manifest=write_input_manifest(tmp_path / 'inputs.json', INPUTS),
         external_predictions='fresh', mhc_predictor=['test'], genome=None)
-    ranked, _, _, patient, _ = load_external_ranked(args, epitope_config=config())
+    run = load_ranked_run(args, epitope_config=config())
+    ranked, patient = run.ranked, run.patient_info
     assert ranked
     assert patient.mhc_alleles == ALLELES
     assert len(patient.inputs) == 2
@@ -381,13 +384,14 @@ def test_same_variant_is_not_double_counted_for_construct_selection(tmp_path):
     df.to_csv(second, sep='\t', index=False)
     args = SimpleNamespace(input_manifest=write_input_manifest(
         tmp_path / 'inputs.json', [INPUTS[0], ('lens', str(second))]))
-    ranked, frame, _, patient, _ = load_external_ranked(args)
+    run = load_ranked_run(args)
+    ranked, frame, patient = run.ranked, run.report_df, run.patient_info
     assert frame['Input source'].nunique() == 2
     original = read_lens_report(INPUTS[0][1])
     from vaxrank.external_input import lens_ranking_result
     baseline = lens_ranking_result(original, original.epitopes, options=ExternalConstructOptions())
     assert len(ranked) == len(baseline.ranked)
-    assert patient.num_somatic_variants == baseline.input_summary.num_somatic_variants
+    assert patient.num_somatic_variants == baseline.num_somatic_variants
 
 
 def test_historical_scores_remain_source_scoped_through_report_export(tmp_path):
@@ -451,8 +455,8 @@ def test_input_mode_does_not_construct_a_live_predictor(monkeypatch, tmp_path):
     def forbidden(*args, **kwargs):
         raise AssertionError('Historical table replay must not initialize a model')
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
-    ranked, _, _, _, _ = load_external_ranked(SimpleNamespace(
-        input_manifest=write_input_manifest(tmp_path / 'inputs.json', INPUTS)))
+    ranked = load_ranked_run(SimpleNamespace(
+        input_manifest=write_input_manifest(tmp_path / 'inputs.json', INPUTS))).ranked
     assert ranked
 
 

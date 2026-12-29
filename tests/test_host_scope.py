@@ -114,7 +114,7 @@ def test_viral_source_keeps_human_host_through_design_and_offline_replay(
     output = tmp_path / 'design'
     run_cli(['--input-manifest', str(path), '--ensembl-release', '93',
              '--mhc-predictor', 'random'] + design_options(output, modality))
-    saved = EpitopeDataset.load(output / 'candidate_predictions.tsv')
+    saved = EpitopeDataset.load(output / 'candidate_predictions.parquet')
     assert saved.provenance[0].scope.host_taxon_id == taxon
     assert saved.provenance[0].scope.mhc_species == (('Homo sapiens',) if mhc_species else None)
     exported = AntigenDataset.from_epitope_dataset(saved)
@@ -134,12 +134,12 @@ def test_viral_source_keeps_human_host_through_design_and_offline_replay(
     monkeypatch.setattr('pyensembl.Genome.download', forbidden)
     monkeypatch.setattr('pyensembl.Genome.transcripts', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--external-input', str(output / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(output / 'candidate_predictions.parquet'),
              '--output-dir', str(replay), '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint'])
     for original in output.glob('*.fasta'):
         assert original.read_bytes() == (replay / original.name).read_bytes()
     assert (output / 'manifest.json').read_bytes() == (replay / 'manifest.json').read_bytes()
-    assert EpitopeDataset.load(replay / 'candidate_predictions.tsv').provenance[0].scope == saved.provenance[0].scope
+    assert EpitopeDataset.load(replay / 'candidate_predictions.parquet').provenance[0].scope == saved.provenance[0].scope
 
 
 def test_old_scope_and_source_identity_survive_updated_admission(inputs, tmp_path):

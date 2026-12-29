@@ -56,31 +56,60 @@ def test_window_alternatives_shared_across_assembly_and_cta_replay(tmp_path):
     audit = dict(selected_regions=regions, products=dict(peptide=products))
     dataset.selection.update(construct_assembly=dict(peptide=saved),
                              cta_product_audit=dict(payload=to_native_json(audit)))
-    path = tmp_path / 'windows.tsv'
+    path = tmp_path / 'windows.parquet'
     dataset.save(path)
     assert path.stat().st_size < len(json.dumps(dataset.selection)) // 4
     assert EpitopeDataset.load(path).selection == dataset.selection
-    table = read_tsv(path)
-    metadata = table.extra['vaxrank_epitope_dataset']
-    records = metadata['shared_window_evidence']
-    assert sum(isinstance(value, list) for value in records.values()) == 1
-    assert list(records.values()).count(sequence) == 1
-    key = next(key for key, value in records.items() if value == sequence)
-    records[key] = 'altered'
-    table.to_tsv(path)
+
+    tsv_path = tmp_path / 'windows.tsv'
+    dataset.save(tsv_path)
+    assert tsv_path.stat().st_size < len(json.dumps(dataset.selection)) // 4
+    assert EpitopeDataset.load(tsv_path).selection == dataset.selection
+    table = read_tsv(tsv_path)
+    from vaxrank.text_io import DATASET_METADATA_V2
+    assert DATASET_METADATA_V2 in table.extra
+    # Corrupting the v2 compressed payload must fail loudly.
+    table.extra[DATASET_METADATA_V2] = 'zstd-msgpack:not-valid-base64!!!'
+    table.to_tsv(tsv_path)
+    with pytest.raises(ValueError):
+        EpitopeDataset.load(tsv_path)
+
+    # Legacy v1 shared_window_evidence archives still verify checksums and load cleanly.
+    from vaxrank.native_serialization import WindowAuditArchive
+    v1_archive = WindowAuditArchive()
+    v1_selection = {
+        'construct_assembly': {
+            'peptide': {'products': v1_archive.transform_json(to_native_json(products))},
+        },
+    }
+    v1_path = tmp_path / 'legacy_v1_windows.tsv'
+    v1_table = TopiaryResult(dataset.result.df.copy())
+    v1_table.extra['vaxrank_epitope_dataset'] = {
+        'schema': 'vaxrank.epitope_dataset.v1',
+        'epitopes': [to_native_json(e) for e in dataset.epitopes],
+        'selection': v1_selection,
+        WindowAuditArchive.table: dict(v1_archive.records),
+    }
+    v1_table.to_tsv(v1_path)
+    assert EpitopeDataset.load(v1_path).selection == {
+        'construct_assembly': {'peptide': {'products': to_native_json(products)}},
+    }
+    key = next(k for k, v in v1_archive.records.items() if v == sequence)
+    v1_table.extra['vaxrank_epitope_dataset'][WindowAuditArchive.table][key] = 'altered'
+    v1_table.to_tsv(v1_path)
     with pytest.raises(ValueError, match='window evidence checksum'):
-        EpitopeDataset.load(path)
-    del records[key]
-    table.to_tsv(path)
+        EpitopeDataset.load(v1_path)
+    del v1_table.extra['vaxrank_epitope_dataset'][WindowAuditArchive.table][key]
+    v1_table.to_tsv(v1_path)
     with pytest.raises(ValueError, match='Missing or invalid native window evidence'):
-        EpitopeDataset.load(path)
-    del metadata['shared_window_evidence']
-    metadata['selection'] = dataset.selection
-    table.to_tsv(path)
-    assert EpitopeDataset.load(path).selection == dataset.selection
+        EpitopeDataset.load(v1_path)
+    del v1_table.extra['vaxrank_epitope_dataset'][WindowAuditArchive.table]
+    v1_table.extra['vaxrank_epitope_dataset']['selection'] = dataset.selection
+    v1_table.to_tsv(v1_path)
+    assert EpitopeDataset.load(v1_path).selection == dataset.selection
 
 
-@pytest.mark.parametrize('suffix', ['csv', 'tsv', 'tsv.gz', 'legacy.tsv.gz'])
+@pytest.mark.parametrize('suffix', ['parquet', 'csv', 'tsv', 'tsv.gz', 'legacy.tsv.gz'])
 def test_typed_evidence_and_config_roundtrip(suffix, tmp_path):
     dataset = EpitopeDataset.from_topiary(evidence(), sample_name='patient')
     dataset.config = EpitopeConfig(score_expr='new_feature / affinity.value', min_epitope_score=0)
@@ -322,7 +351,7 @@ def test_normalized_wildtype_predictions_keep_their_own_provenance(tmp_path):
 
 def test_repeated_discoveries_select_once_without_summing_support(tmp_path):
     from types import SimpleNamespace
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
     from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
     from vaxrank.mrna import RNAConstructConfig, assemble_mrna_constructs
     from .input_scope_helpers import write_input_manifest
@@ -344,7 +373,8 @@ def test_repeated_discoveries_select_once_without_summing_support(tmp_path):
         paths.append(('topiary', str(path)))
     args = SimpleNamespace(input_manifest=write_input_manifest(tmp_path / 'inputs.json', paths),
                            duplicate_candidates='best')
-    ranked, frame, candidates, _, _ = load_external_ranked(args)
+    run = load_ranked_run(args)
+    ranked, frame, candidates = run.ranked, run.report_df, run.predictions
     assert len(candidates) == 2
     assert len(ranked) == 1
     assert ranked[0][1][0].target_epitope_score == max(e.epitope_score for e in candidates)
@@ -355,11 +385,11 @@ def test_repeated_discoveries_select_once_without_summing_support(tmp_path):
     assert assemble_mrna_constructs(ranked, options=RNAConstructConfig(
         antigen_content='minimal_epitope', signal_peptide=None, include_mitd=False,
         optimize_linkers=False), host_taxon_id=9606)
-    native = tmp_path / 'native.tsv'
+    native = tmp_path / 'native.parquet'
     frame.attrs['epitope_dataset'].save(native)
-    again = load_external_ranked(SimpleNamespace(external_input=[str(native)]))
-    assert len(again[0]) == 1
-    assert again[0][0][1][0].target_epitope_score == ranked[0][1][0].target_epitope_score
+    again = load_ranked_run(SimpleNamespace(external_input=[str(native)]))
+    assert len(again.ranked) == 1
+    assert again.ranked[0][1][0].target_epitope_score == ranked[0][1][0].target_epitope_score
 
 
 def test_original_allele_spelling_is_preserved_with_canonical_consumer_identity():
@@ -565,39 +595,45 @@ def test_epitope_field_archive_deduplicates_verifies_checksum_and_reads_legacy(t
         )
 
     dataset = EpitopeDataset.from_predictions(epitopes)
-    path = tmp_path / 'compact.tsv.gz'
-    dataset.save(path)
+    for ext in ('parquet', 'tsv.gz'):
+        path = tmp_path / f'compact.{ext}'
+        dataset.save(path)
+        loaded = EpitopeDataset.load(path)
+        assert len(loaded.epitopes) == len(epitopes)
+        assert list(loaded.epitopes) == epitopes
+        assert loaded.epitopes[0].input_provenance is loaded.epitopes[-1].input_provenance
+        assert loaded.epitopes[0].allele_attributions is loaded.epitopes[-1].allele_attributions
 
-    table = read_tsv(path)
-    metadata = table.extra['vaxrank_epitope_dataset']
-    assert isinstance(metadata['epitopes'][0], dict)
-    assert 'shared_epitope_fields' in metadata
-    assert 'shared_epitope_fields_sha256' in metadata
-    # Shared fields (provenance, self_match, attrs, patient_alleles, source_seq,
-    # and the two distinct MeasurementContext dicts) stored once.
-    assert len(metadata['shared_epitope_fields']) == 7
+    from vaxrank.dataset_codec import dataset_v2_summary_payload
+    from vaxrank.text_io import DATASET_METADATA_V2
 
-    loaded = EpitopeDataset.load(path)
-    assert len(loaded.epitopes) == len(epitopes)
-    assert list(loaded.epitopes) == epitopes
-    assert loaded.epitopes[0].input_provenance is loaded.epitopes[-1].input_provenance
-    assert loaded.epitopes[0].allele_attributions is loaded.epitopes[-1].allele_attributions
+    table = read_tsv(tmp_path / 'compact.tsv.gz')
+    payload = dataset_v2_summary_payload(table.extra[DATASET_METADATA_V2])
+    block = payload['epitopes_v2']
+    # Shared provenance, allele_attributions, patient_alleles, and 2 model signatures stored once.
+    assert len(block['p']) == 1
+    assert len(block['aa']) == 1
+    assert len(block['a']) == 1
+    assert len(block['m']) == 2
 
-    # Tampering with shared_epitope_fields must fail loudly on checksum mismatch.
-    metadata['shared_epitope_fields'][0] = 'tampered'
-    tampered_path = tmp_path / 'tampered.tsv.gz'
-    table.to_tsv(tampered_path)
+    # Legacy v1 archives (with shared_epitope_fields checksum check AND double-encoded JSON lists)
+    # still validate and load cleanly via legacy_epitope_tsv.py.
+    v1_table = TopiaryResult(dataset.result.df.copy())
+    v1_table.extra['vaxrank_epitope_dataset'] = {
+        'schema': 'vaxrank.epitope_dataset.v1',
+        'epitopes': [to_native_json(e) for e in epitopes[:3]],
+        'shared_epitope_fields': ['tampered'],
+        'shared_epitope_fields_sha256': '0' * 64,
+    }
+    tampered_path = tmp_path / 'tampered_v1.tsv.gz'
+    v1_table.to_tsv(tampered_path)
     with pytest.raises(ValueError, match='shared epitope fields checksum'):
         EpitopeDataset.load(tampered_path)
 
-    # Legacy double-encoded JSON string epitope lists still load cleanly.
-    table = read_tsv(path)
-    legacy_meta = table.extra['vaxrank_epitope_dataset']
-    legacy_meta.pop('shared_epitope_fields')
-    legacy_meta.pop('shared_epitope_fields_sha256')
-    legacy_meta['epitopes'] = [to_native_json(e) for e in epitopes[:3]]
-    legacy_path = tmp_path / 'legacy.tsv.gz'
-    table.to_tsv(legacy_path)
+    v1_table.extra['vaxrank_epitope_dataset'].pop('shared_epitope_fields')
+    v1_table.extra['vaxrank_epitope_dataset'].pop('shared_epitope_fields_sha256')
+    legacy_path = tmp_path / 'legacy_v1.tsv.gz'
+    v1_table.to_tsv(legacy_path)
     legacy_loaded = EpitopeDataset.load(legacy_path)
     assert list(legacy_loaded.epitopes) == epitopes[:3]
 

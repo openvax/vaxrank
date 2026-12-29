@@ -97,13 +97,13 @@ def test_policy_changes_actual_products_and_replays(tmp_path):
     assert manifests(baseline) == manifests(discovery) == {m: sequences[:2] for m in ("peptide", "mrna")}
     assert manifests(latest) == {m: sequences[2:] for m in ("peptide", "mrna")}
     assert manifests(persistence) == {m: [sequences[2]] for m in ("peptide", "mrna")}
-    native = latest / "candidate_predictions.tsv"
+    native = latest / "candidate_predictions.parquet"
     saved = EpitopeDataset.load(native).selection
     audit = saved["longitudinal_selection"]
     assert [d["selected_rank"] for d in audit["decisions"]] == [None, None, 1, 2]
     assert audit["decisions"][1]["windows"][0]["assessments"][0]["last_positive"] == "T1"
     run_cli(["--external-input", str(native), "--output-dir", str(replay), "--no-processing-aware-annotation"])
-    again = EpitopeDataset.load(replay / "candidate_predictions.tsv").selection
+    again = EpitopeDataset.load(replay / "candidate_predictions.parquet").selection
     assert again["longitudinal_selection"] == audit
     assert manifests(replay) == manifests(latest)
     restored = tmp_path / "rediscovered"

@@ -17,7 +17,7 @@ def list_policies():
             if definition.get('name'):
                 records.append(dict(name=definition['name'], description=(
                     definition.get('policy_metadata', {}).get('description',
-                        'OpenVax selection bundle; see --show-policy'))))
+                        'OpenVax selection bundle; see `vaxrank policies show NAME`'))))
     return sorted(records, key=lambda record: record['name'])
 
 
@@ -29,7 +29,7 @@ def show_policy(name):
     This inspection does not evaluate evidence or execute predictors.
     """
     if name not in {record['name'] for record in list_policies()}:
-        raise ValueError('Unknown policy %r; use --list-policies' % name)
+        raise ValueError("Unknown policy %r; use 'vaxrank policies'" % name)
     configuration = load_vaxrank_config(
         config_path=['builtin:openvax-v1', 'builtin:' + name])
     epitope_config = msgspec.convert(extract_epitope_config_kwargs(configuration), EpitopeConfig)

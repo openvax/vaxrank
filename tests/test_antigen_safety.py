@@ -4,8 +4,11 @@ import pytest
 
 from vaxrank import (
     AminoAcidInterval,
-    AntigenSafetyAssessment,
-    EmittedSafetyLigand,
+    TargetableMask,
+    TumorSpecificityAttestation,
+    VaccineAntigen,
+)
+from vaxrank.risk_ligand import (
     PatientHLARiskLigandIndex,
     ProteinResolutionCoverage,
     RiskLigand,
@@ -14,16 +17,17 @@ from vaxrank import (
     RiskLigandPrediction,
     RiskLigandSelectionPolicy,
     RiskLigandSource,
+)
+from vaxrank.safety_assessment import (
+    AntigenSafetyAssessment,
+    EmittedSafetyLigand,
     SafetyPrediction,
     SafetyPredictionCoverage,
-    TargetableMask,
-    TissueRiskEvidence,
-    TumorSpecificityAttestation,
-    VaccineAntigen,
     WindowSafetyAssessment,
     assess_antigen_safety,
     near_self_queries_for_window,
 )
+from vaxrank.tissue_risk import TissueRiskEvidence
 from vaxrank.near_self import NEAR_SELF_REASON_QUERY_OUTSIDE_INDEX
 from vaxrank.vaccine_antigen import (
     ANTIGEN_KIND_MUTATION,

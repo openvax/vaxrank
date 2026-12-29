@@ -13,15 +13,12 @@
 
 
 import math
-import sys
 import os
 from functools import partial
-from argparse import SUPPRESS, Action, BooleanOptionalAction, ArgumentParser, ArgumentTypeError
-from importlib.resources import files
+from argparse import Action, BooleanOptionalAction, ArgumentTypeError
 
 import argcomplete
 from isovar.cli import add_nc_orf_catalog_arg, make_isovar_arg_parser
-from topiary.cli import add_reference_fallback_args
 from isovar.cli.rna_args import (
     add_normal_rna_args, enable_multi_bam_args, normal_rna_kwargs_from_args, sample_manifest_from_args,
 )
@@ -71,46 +68,71 @@ class _ConciseErrorParser(HelpArgumentParser):
         _concise_error(self, message)
 
 
-class _PrintDefaultConfigAction(Action):
-    """Dump the bundled default YAML config and exit.
+_VARIANT_GROUP_OPTIONS = frozenset({
+    "--vcf",
+    "--maf",
+    "--variant",
+    "--json-variants",
+    "--genome",
+    "--genome-fasta",
+    "--extra-orfs",
+    "--output-effects-json",
+    "--include-sv-exploratory-orfs",
+    "--sv-max-scanned-records",
+})
 
-    Useful as a starting point: ``vaxrank --print-default-config > my-config.yaml``
-    produces a fully-commented config file the user can edit and then pass
-    via ``--config my-config.yaml``.
-    """
-    def __init__(self, option_strings, dest=SUPPRESS, default=SUPPRESS,
-                 help=None):
-        super().__init__(
-            option_strings=option_strings, dest=dest, default=default,
-            nargs=0, help=help)
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        text = files("vaxrank.config").joinpath("default.yaml").read_text()
-        sys.stdout.write(text)
-        parser.exit()
+_GLOBAL_OPTIONS = frozenset({"-h", "--help", "--version", "-v", "--verbose"})
 
 
-class _ListPoliciesAction(Action):
-    def __init__(self, option_strings, dest=SUPPRESS, default=SUPPRESS, **kwargs):
-        super().__init__(option_strings, dest=dest, default=default, nargs=0, **kwargs)
+def register_topic_groups(parser, topic, groups):
+    """Attach argparse argument groups to a named help topic by object identity."""
+    registry = getattr(parser, "_vaxrank_topic_groups", None)
+    if registry is None:
+        registry = {}
+        parser._vaxrank_topic_groups = registry
+    bucket = registry.setdefault(topic, [])
+    seen = {id(g) for g in bucket}
+    for group in groups:
+        if group is not None and id(group) not in seen:
+            bucket.append(group)
+            seen.add(id(group))
 
-    def __call__(self, parser, namespace, values, option_string=None):
-        from ..config.policies import list_policies
-        for policy in list_policies():
-            sys.stdout.write('%s\t%s\n' % (policy['name'], policy['description']))
-        parser.exit()
+
+def capture_topic_groups(parser, topic, builder, *args, **kwargs):
+    """Invoke *builder(parser, ...)* and register every newly created argument group."""
+    before = {id(g) for g in parser._action_groups}
+    result = builder(parser, *args, **kwargs)
+    added = [g for g in parser._action_groups if id(g) not in before]
+    register_topic_groups(parser, topic, added)
+    return result
 
 
-class _ShowPolicyAction(Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        import msgspec
-        from ..config.policies import show_policy
-        try:
-            configuration = show_policy(values)
-        except ValueError as error:
-            parser.error(str(error))
-        sys.stdout.write(msgspec.yaml.encode(configuration).decode('utf-8'))
-        parser.exit()
+def _move_ungrouped_actions(parser, target_group, *, exclude_options=_GLOBAL_OPTIONS):
+    """Move non-global actions out of argparse's default 'options' group into *target_group*."""
+    default_group = next(
+        (g for g in parser._action_groups if g.title in ("options", "optional arguments")),
+        None,
+    )
+    if default_group is None:
+        return
+    kept = []
+    for action in default_group._group_actions:
+        if set(action.option_strings) & exclude_options:
+            kept.append(action)
+        else:
+            action.container = target_group
+            target_group._group_actions.append(action)
+    default_group._group_actions[:] = kept
+
+
+def _classify_isovar_groups(parser):
+    """Assign groups created by make_isovar_arg_parser to 'variants' vs 'isovar' by option membership."""
+    for group in parser._action_groups:
+        if group.title in ("positional arguments", "options", "optional arguments"):
+            continue
+        group_opts = {opt for action in group._group_actions for opt in action.option_strings}
+        topic = "variants" if (group_opts & _VARIANT_GROUP_OPTIONS) else "isovar"
+        register_topic_groups(parser, topic, [group])
 
 
 class _MhcArgGroupAdapter:
@@ -167,19 +189,6 @@ def add_vaxrank_mhc_args(arg_parser, *, predictor_required=True):
 
 
 def make_vaxrank_arg_parser():
-    parent_parser = ArgumentParser('parent', add_help=False)
-    parent_parser.add_argument(
-        '--print-default-config',
-        action=_PrintDefaultConfigAction,
-        help="Print the bundled default YAML config to stdout and exit. "
-             "Pipe to a file (`> my-config.yaml`) to start from a fully "
-             "documented config you can edit, then run with --config.")
-
-    parent_parser.add_argument('--list-policies', action=_ListPoliciesAction,
-                               help='List bundled selection policies and exit.')
-    parent_parser.add_argument('--show-policy', action=_ShowPolicyAction, metavar='NAME',
-                               help='Print the composed bundled policy, formulas and evidence requirements; exit.')
-
     # inherit commandline options from Isovar (varcode>=12.0.1 omits --version by default)
     arg_parser = make_isovar_arg_parser(
         defer_defaults=ISOVAR_CONFIG_FIELDS,
@@ -188,11 +197,18 @@ def make_vaxrank_arg_parser():
             "Rank personalized cancer neoantigens from somatic variants, "
             "tumor RNA, and patient HLA type, and emit them as analysis "
             "reports, peptide constructs, or mRNA constructs."),
-        parents=[parent_parser],
     )
+    _classify_isovar_groups(arg_parser)
     arg_parser.add_argument('--version', action='version', version='Vaxrank %s' % (__version__,))
-    rna_group = enable_multi_bam_args(arg_parser)
-    add_normal_rna_args(arg_parser)
+    arg_parser.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        default=False,
+        help="Print debug-level log messages to the console (by default only "
+             "INFO and above are printed; DEBUG is always written to the log file).")
+
+    rna_group = capture_topic_groups(arg_parser, "isovar", enable_multi_bam_args)
+    capture_topic_groups(arg_parser, "isovar", add_normal_rna_args)
     rna_group.description = (
         "Separate samples get independent rankings under --output-dir/SAMPLE_ID. "
         "Use {sample_id} in explicit output paths and sample-specific --mhc-allele-status files."
@@ -210,7 +226,12 @@ def make_vaxrank_arg_parser():
                 "--reference-fallback always, --cancer-type, or --gene-expression is set."
             )
 
-    arg_parser.add_argument(
+    config_group = arg_parser.add_argument_group("Configuration & host reference")
+    register_topic_groups(arg_parser, "config", [config_group])
+    # Move any ungrouped upstream options (such as Isovar's --nc-orf-catalog)
+    # out of the generic 'options' bucket into the config & reference section.
+    _move_ungrouped_actions(arg_parser, config_group)
+    config_group.add_argument(
         "--config",
         action="append",
         default=None,
@@ -218,9 +239,8 @@ def make_vaxrank_arg_parser():
              "over earlier ones. Each file may contain any of the top-level "
              "sections 'isovar', 'epitopes', 'vaccine_peptides', 'peptide', and 'mrna'; "
              "split them across files or keep them together.")
-    add_config_override_args(arg_parser)
-
-    arg_parser.add_argument(
+    add_config_override_args(config_group)
+    config_group.add_argument(
         "--ensembl-release",
         default=None,
         type=int,
@@ -229,21 +249,15 @@ def make_vaxrank_arg_parser():
              "for the reference assembly specified by --genome. An explicit --genome "
              "release pin (e.g. GRCh38:93) must match --ensembl-release.")
 
-    arg_parser.add_argument(
-        "--verbose", "-v",
-        action="store_true",
-        default=False,
-        help="Print debug-level log messages to the console (by default only "
-             "INFO and above are printed; DEBUG is always written to the log file).")
-
-    add_external_rescoring_args(arg_parser)
-    add_vaxrank_mhc_args(arg_parser)
-    add_vaccine_peptide_args(arg_parser)
-    add_epitope_prediction_args(arg_parser)
+    add_external_rescoring_args(arg_parser, config_group=config_group)
+    capture_topic_groups(arg_parser, "predict", add_vaxrank_mhc_args)
+    capture_topic_groups(arg_parser, "design", add_vaccine_peptide_args)
+    capture_topic_groups(arg_parser, "predict", add_epitope_prediction_args)
     add_advanced_args(arg_parser)
-    add_output_args(arg_parser)
-    add_hitlist_args(arg_parser)
-    add_optional_output_args(arg_parser)
+    output_group, annotation_group = add_output_args(arg_parser)
+    add_external_output_args(output_group)
+    add_hitlist_args(annotation_group)
+    add_optional_output_args(arg_parser, output_group)
     add_supplemental_report_args(arg_parser)
     # isovar built this parser, so it does not inherit _ConciseErrorParser.
     arg_parser.error = partial(_concise_error, arg_parser)
@@ -256,9 +270,8 @@ def cached_run_arg_parser():
     arg_parser = _ConciseErrorParser(
         prog="vaxrank",
         description=(
-            "Rank personalized cancer neoantigens from somatic variants, "
-            "tumor RNA, and patient HLA type, and emit them as analysis "
-            "reports, peptide constructs, or mRNA constructs."),
+            "Re-emit reports or constructs from a cached legacy JSON run "
+            "(for native Parquet/TSV datasets, use --external-input or `vaxrank replay FILE`)."),
         epilog=EXAMPLES,
         formatter_class=ExamplesHelpFormatter,
     )
@@ -266,29 +279,32 @@ def cached_run_arg_parser():
         '--version',
         action='version',
         version='Vaxrank %s' % (__version__,))
-    arg_parser.add_argument(
+    replay_group = arg_parser.add_argument_group("Replay input")
+    register_topic_groups(arg_parser, "replay", [replay_group])
+    replay_group.add_argument(
         "--input-json-file",
         default="",
         help="Path to JSON file containing the cached vaxrank results "
              "(same shape as --output-json-file). Used to re-render "
              "reports without re-running the full pipeline.")
-    add_output_args(arg_parser)
-    add_hitlist_args(arg_parser)
-    add_optional_output_args(arg_parser)
+    output_group, annotation_group = add_output_args(arg_parser)
+    add_hitlist_args(annotation_group)
+    add_optional_output_args(arg_parser, output_group)
     add_supplemental_report_args(arg_parser)
     return arg_parser
 
 
 
 # Lets the user specify whether they want to see particular sections in the report.
-def add_optional_output_args(arg_parser):
+def add_optional_output_args(arg_parser, output_group=None):
     # Manufacturability defaults to None so we can resolve it later
     # against ``--vaccine-type``: peptide-mode runs include the
     # GRAVY / Cys-content / N-terminal-Q manufacturability section
     # by default (it's relevant to peptide synthesis); mRNA-mode
     # runs exclude it (those features don't apply to mRNA
     # constructs). Users can still force either way explicitly.
-    manufacturability_args = arg_parser.add_mutually_exclusive_group(required=False)
+    container = output_group if output_group is not None else arg_parser
+    manufacturability_args = container.add_mutually_exclusive_group(required=False)
     manufacturability_args.add_argument(
         "--include-manufacturability-in-report",
         dest="manufacturability",
@@ -307,7 +323,7 @@ def add_optional_output_args(arg_parser):
              "--include-manufacturability-in-report for the default.")
     arg_parser.set_defaults(manufacturability=None)
 
-    wt_epitope_args = arg_parser.add_mutually_exclusive_group(required=False)
+    wt_epitope_args = container.add_mutually_exclusive_group(required=False)
     wt_epitope_args.add_argument(
         "--include-non-overlapping-epitopes-in-report",
         dest="wt_epitopes",
@@ -337,7 +353,26 @@ def add_prediction_cache_arg(arg_parser):
 
 def add_advanced_args(arg_parser):
     advanced_group = arg_parser.add_argument_group("Advanced options")
-    add_reference_fallback_args(advanced_group, allow_dna_only=True)
+    register_topic_groups(arg_parser, "advanced", [advanced_group])
+    advanced_group.add_argument(
+        "--reference-fallback",
+        choices=("never", "rna_alt", "always"),
+        default=None,
+        help="When to fall back from Isovar RNA assembly to reference-transcript DNA "
+             "translation: 'never' (require assembled RNA), 'rna_alt' (fall back when "
+             "at least --fallback-min-alt-reads tumor RNA ALT reads are present), or "
+             "'always' (allow DNA-only translation even with zero RNA reads).",
+    )
+    advanced_group.add_argument(
+        "--fallback-min-alt-reads",
+        dest="fallback_min_alt_reads",
+        default=None,
+        type=int,
+        metavar="N",
+        help="Minimum tumor RNA ALT read count required to permit "
+             "--reference-fallback rna_alt (default: 1). Distinct from Isovar's "
+             "--min-alt-rna-reads (default: 3), which filters assembled RNA protein sequences.",
+    )
     advanced_group.add_argument(
         "--min-proxy-expression-tpm",
         default=None,
@@ -377,6 +412,11 @@ def add_output_args(arg_parser):
     peptide_group = arg_parser.add_argument_group("Peptide construct options")
     annotation_group = arg_parser.add_argument_group("Processing-aware annotation options")
     output_args_group = arg_parser.add_argument_group("Output options")
+    register_topic_groups(arg_parser, "design", [design_group])
+    register_topic_groups(arg_parser, "mrna", [mrna_group])
+    register_topic_groups(arg_parser, "peptide", [peptide_group])
+    register_topic_groups(arg_parser, "annotation", [annotation_group])
+    register_topic_groups(arg_parser, "output", [output_args_group])
 
     modalities = list(known_modalities())
     design_group.add_argument(
@@ -416,7 +456,7 @@ def add_output_args(arg_parser):
         help="Directory for assembled products and reports. Construct files "
              "go directly into DIR for one --vaccine-type, or into "
              "per-modality subdirs for multiple types. Default analysis files "
-             "in DIR are ranked_candidates.csv, candidate_predictions.tsv, "
+             "in DIR are ranked_candidates.csv, candidate_predictions.parquet, "
              "vaccine_report.txt and vaccine_report.pdf. Omit for "
              "ranking-only / report-only runs with explicit output paths.")
     output_args_group.add_argument(
@@ -584,11 +624,11 @@ def add_output_args(arg_parser):
     native_output_group.add_argument(
         "--output-epitopes",
         default="",
-        help="Path to save native prediction evidence and design state as TSV/CSV "
-             "(.tsv, .csv, .tsv.gz, .csv.gz). Replay with --external-input.")
+        help="Path to save native prediction evidence and design state as Parquet "
+             "(.parquet) or TSV/CSV (.tsv, .csv, .tsv.gz, .csv.gz). Replay with --external-input.")
     native_output_group.add_argument(
         '--no-output-epitopes', action='store_true',
-        help='Do not write the default candidate_predictions.tsv under --output-dir. '
+        help='Do not write the default candidate_predictions.parquet under --output-dir. '
              'Reports and product files still use the loaded native evidence and saved design.')
 
     output_args_group.add_argument(
@@ -790,6 +830,7 @@ def add_output_args(arg_parser):
         default=None,
         help="Override clonality.mode from YAML policy: annotate (default, "
              "preserves rankings), weight, gate, or tier.")
+    return output_args_group, annotation_group
 
 
 
@@ -1173,6 +1214,7 @@ def add_peptide_output_args(group):
 
 def add_supplemental_report_args(arg_parser):
     report_args_group = arg_parser.add_argument_group("Supplemental report options")
+    register_topic_groups(arg_parser, "output", [report_args_group])
     report_args_group.add_argument(
         '--report-candidate-details', action='store_true',
         help='Lead with detailed candidate windows and epitope tables; put products in an appendix. '
@@ -1304,11 +1346,13 @@ def check_args(args):
     is_cta_expr = bool(cta_gene_expression_path(args))
     gene_expr_table = None if is_cta_expr else getattr(args, 'gene_expression', None)
     ref_fallback = getattr(args, 'reference_fallback', None)
-    min_rna_alt_reads = getattr(args, 'min_rna_alt_reads', None)
+    fallback_min_alt_reads = getattr(args, 'fallback_min_alt_reads', None)
     min_proxy_expression_tpm = getattr(args, 'min_proxy_expression_tpm', None)
     min_flank_aa = getattr(args, 'min_flank_aa', None)
-    if min_rna_alt_reads is not None and min_rna_alt_reads < 1:
-        raise ValueError(f"--min-rna-alt-reads must be a positive integer; got {min_rna_alt_reads!r}.")
+    if fallback_min_alt_reads is not None and fallback_min_alt_reads < 1:
+        raise ValueError(
+            f"--fallback-min-alt-reads must be a positive integer; got {fallback_min_alt_reads!r}."
+        )
     if min_proxy_expression_tpm is not None and (
         not math.isfinite(min_proxy_expression_tpm) or min_proxy_expression_tpm < 0
     ):
@@ -1512,50 +1556,65 @@ def require_annotations_for_template_reports(args, ranked):
             len(mutations), ', '.join(v.short_description for v in mutations[:3]), hint))
 
 
-def add_external_rescoring_args(arg_parser):
-    arg_parser.add_argument('--cta-sequence-bundle', metavar='PATH',
+def add_external_output_args(output_group):
+    output_group.add_argument(
+        '--output-antigens', metavar='JSON',
+        help='Experimental: export resolved source antigens and admission evidence, without predictions.')
+    output_group.add_argument(
+        "--output-input-predictions", default=None,
+        help="Also save original candidate predictions in Vaxrank's native Parquet/TSV/CSV "
+             "format, including unknown versions and comparator provenance.")
+
+
+def add_external_rescoring_args(arg_parser, *, config_group=None):
+    imports_group = arg_parser.add_argument_group("Imported reports, fusions & expression")
+    register_topic_groups(arg_parser, "imports", [imports_group])
+    host_group = config_group
+    if host_group is None:
+        host_group = arg_parser.add_argument_group("Configuration & host reference")
+        register_topic_groups(arg_parser, "config", [host_group])
+
+    imports_group.add_argument('--cta-sequence-bundle', metavar='PATH',
         help='Verified OncoRef sequence bundle for CTA peptide targeting. Use current for the installed '
              'bundle. Unsafe matches are excluded; unresolved matches require review. Saved decisions replay offline.')
-    arg_parser.add_argument('--cta-target-policy',
+    imports_group.add_argument('--cta-target-policy',
         choices=('sequence_bundle', 'target_selection', 'target_selection_cancer_antigens'),
         default=None,
         help='OncoRef CTA target policy layered over --cta-sequence-bundle: sequence_bundle (default), '
              'target_selection (confirmed CTA only), or target_selection_cancer_antigens (CTA + Cancer Antigen only).')
-    arg_parser.add_argument('--host-reference', metavar='SNAPSHOT',
+    host_group.add_argument('--host-reference', metavar='SNAPSHOT',
                             help='Experimental: ORFdata host proteome snapshot, including selected extra ORFs.')
-    arg_parser.add_argument('--reference-context', metavar='JSON',
+    host_group.add_argument('--reference-context', metavar='JSON',
                             help='Experimental: ORFdata ReferenceContext JSON for direct variants with a custom genome.')
-    arg_parser.add_argument('--host-species', metavar='SPECIES',
+    host_group.add_argument('--host-species', metavar='SPECIES',
                             help='Host species name or NCBI taxonomy ID, e.g. mouse. Derived from the reference '
                                  'when available; an explicit declaration must agree.')
-    arg_parser.add_argument('--host-taxon-id', type=int,
+    host_group.add_argument('--host-taxon-id', type=int,
                             help='Experimental: numeric alias for --host-species.')
-    arg_parser.add_argument('--mhc-species', nargs='+', metavar='SPECIES',
+    host_group.add_argument('--mhc-species', nargs='+', metavar='SPECIES',
                             help='Experimental: intended MHC species names or taxonomy IDs, e.g. human for an HLA mouse. '
                                  'Defaults to the known host species; does not change its reference.')
-    arg_parser.add_argument('--input-antigens', metavar='JSON',
+    imports_group.add_argument('--input-antigens', metavar='JSON',
                             help='Experimental: predict and design from a unified antigen dataset with explicit admission evidence.')
-    arg_parser.add_argument('--input-isovar', action='append', default=None, metavar='JSON',
+    imports_group.add_argument('--input-isovar', action='append', default=None, metavar='JSON',
                             help='Predict from an Isovar result or vaxrank.isovar_input.v1 request (repeatable). '
                                  'Controls: --set isovar.sources.FAMILY.admission.allow_partial=true, '
                                  'or source-specific reconstruction controls in the input file.')
-    arg_parser.add_argument('--fusions', action='append', default=None, metavar='PATH',
+    imports_group.add_argument('--fusions', action='append', default=None, metavar='PATH',
                             help='RNA fusion caller table (Arriba, STAR-Fusion, generic/pVACfuse/INTEGRATE TSV) '
                                  'or Isovar fusion JSON (format auto-detected; repeatable; no --bam required).')
-    arg_parser.add_argument('--min-fusion-reads', type=int, default=None, metavar='N',
+    imports_group.add_argument('--min-fusion-reads', type=int, default=None, metavar='N',
                             help='Minimum supporting junction/spanning read count required to retain a fusion from --fusions.')
-    arg_parser.add_argument('--fusion-padding', type=int, default=None, metavar='AA',
+    imports_group.add_argument('--fusion-padding', type=int, default=None, metavar='AA',
                             help='Optional amino-acid flank padding around the fusion junction for --fusions.')
-    arg_parser.add_argument('--output-antigens', metavar='JSON',
-                            help='Experimental: export resolved source antigens and admission evidence, without predictions.')
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--cancer-type',
         metavar='CANCER_TYPE',
         help="OncoRef code or name (e.g. SKCM or melanoma). With --gene-expression, "
              "record cancer type and lineage as context only. For DNA-only variants "
              "without a patient table, use OncoRef whole-gene cohort median TPM "
              "as a proxy and enable --reference-fallback always.")
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--gene-expression',
         default=None,
         metavar='PATH',
@@ -1565,13 +1624,13 @@ def add_external_rescoring_args(arg_parser):
              'With --fusions, attaches whole-gene '
              'expression; standalone with --cta-* options, runs patient CTA expression targeting.',
     )
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--gene-expression-id-column',
         default=None,
         metavar='COL',
         help='Optional gene ID or symbol column name in --gene-expression (auto-detected by default).',
     )
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--gene-expression-value-column',
         default=None,
         metavar='COL',
@@ -1580,6 +1639,7 @@ def add_external_rescoring_args(arg_parser):
              'or log-TPM are rejected).',
     )
     cta = arg_parser.add_argument_group('Patient CTA expression input')
+    register_topic_groups(arg_parser, "cta", [cta])
     cta.add_argument('--cta-expression-level', choices=('gene', 'transcript'))
     for name, help_text in (
         ('id-column', 'Identifier column: human Ensembl IDs, or NCBI Gene/versioned RefSeq IDs for a mapped species reference.'),
@@ -1603,11 +1663,11 @@ def add_external_rescoring_args(arg_parser):
                      help='Verified portable Hitlist CTA-expression evidence bundle; overrides automatic local MS evidence.')
     cta.add_argument('--output-cta-admission', metavar='JSON',
                      help='Save admission decisions for one CTA input. With multiple CTA inputs, --output-dir writes separate files.')
-    arg_parser.add_argument(
+    host_group.add_argument(
         "--index-native-references", action="store_true", default=False,
         help="Prepare verified bundled annotation indexes for native input reports. "
              "Uses local resources only; unnecessary for scoring or construct replay.")
-    arg_parser.add_argument(
+    imports_group.add_argument(
         "--input-manifest", default=None, metavar="PATH",
         help="YAML/JSON manifest listing inputs and their shared patient, "
              "reference_assembly and mhc_alleles, with sample/library details per input. "
@@ -1617,35 +1677,31 @@ def add_external_rescoring_args(arg_parser):
              "Required with direct variants plus other sources; shared declarations also apply to "
              "direct inputs, with optional direct sample/library scope. "
              "Not needed for VCF + BAM alone or a single report.")
-    arg_parser.add_argument(
+    imports_group.add_argument(
         "--external-input", action="append", default=None, metavar="PATH",
         help="External epitope report or saved native evidence file (LENS, pVACseq, Exacto, "
-             "Topiary TSV/CSV, Vaxrank native epitopes, or fusion table; format auto-detected "
+             "Topiary TSV/CSV/Parquet, Vaxrank native epitopes, or fusion table; format auto-detected "
              "from headers, or explicit FORMAT=PATH). Repeat to rank inputs together; use "
              "--input-manifest when their patient, reference assembly or genotype is not declared.")
-    arg_parser.add_argument(
+    imports_group.add_argument(
         "--external-policy",
         choices=("keep", "augment", "rescore"),
         default="keep",
         help="Scoring policy for --external-input: 'keep' original prediction values (default), "
              "'augment' with additional predictor features while retaining original measurements, "
              "or 'rescore' legacy report predictions with fresh exact-window predictions.")
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--external-prediction-prefix', default=None,
         help='Required unique feature namespace for --external-policy augment. '
              'Select added features through the existing epitope DSL configuration.')
-    arg_parser.add_argument(
+    imports_group.add_argument(
         '--external-peptide-only', action='store_true', default=False,
         help='Explicitly predict selected external peptides without flank context. '
              'Required for flank-dependent models when either flank is unknown.')
-    arg_parser.add_argument(
+    imports_group.add_argument(
         "--duplicate-candidates", choices=("error", "best", "worst"), default=None,
         help="Topiary observation selection when the same candidate has differing scores: "
              "require agreement (default), or explicitly choose the best/worst observation.")
-    arg_parser.add_argument(
-        "--output-input-predictions", default=None,
-        help="Also save original candidate predictions in Vaxrank's native CSV/TSV "
-             "format, including unknown versions and comparator provenance.")
 
 
 def external_input_arg_parser():
@@ -1662,20 +1718,23 @@ def external_input_arg_parser():
         '--version',
         action='version',
         version='Vaxrank %s' % (__version__,))
-    add_external_rescoring_args(arg_parser)
-    add_nc_orf_catalog_arg(arg_parser)
-    add_vaxrank_mhc_args(arg_parser, predictor_required=False)
-    add_prediction_cache_arg(arg_parser)
     arg_parser.add_argument(
-        "--verbose", "-v", action="store_true", default=False)
-    arg_parser.add_argument(
+        "--verbose", "-v", action="store_true", default=False,
+        help="Print debug-level log messages to the console.")
+    config_group = arg_parser.add_argument_group("Configuration & host reference")
+    register_topic_groups(arg_parser, "config", [config_group])
+    config_group.add_argument(
+        "--config", action="append", default=None,
+        help="YAML path or builtin:NAME; repeat to overlay configurations.")
+    add_config_override_args(config_group)
+    config_group.add_argument(
         "--genome",
         default=None,
         help="Reference assembly (e.g. GRCh38 or GRCm38) or human Ensembl release (e.g. 115). "
              "With --ensembl-release, requires a matching assembly and any explicit "
              "release pin (e.g. GRCh38:93).")
     # Mutation reports need annotation; native inputs may retain it already.
-    arg_parser.add_argument(
+    config_group.add_argument(
         "--ensembl-release",
         default=None,
         type=int,
@@ -1684,24 +1743,27 @@ def external_input_arg_parser():
              "transcript annotation; match the input annotation release. "
              "Must agree with any explicit --genome release pin. "
              "Native nonmutation antigen reports use their source provenance.")
-    add_output_args(arg_parser)
+    add_nc_orf_catalog_arg(config_group)
+    add_external_rescoring_args(arg_parser, config_group=config_group)
+    capture_topic_groups(arg_parser, "predict", add_vaxrank_mhc_args, predictor_required=False)
+    advanced_group = arg_parser.add_argument_group("Advanced options")
+    register_topic_groups(arg_parser, "advanced", [advanced_group])
+    add_prediction_cache_arg(advanced_group)
+    output_group, annotation_group = add_output_args(arg_parser)
+    add_external_output_args(output_group)
     # Vaccine-peptide options apply to external inputs exactly as they do to
     # the VCF pipeline: the construct window, how many target epitopes it
     # keeps, and how it is scored are all vaccine-design decisions, not
     # properties of where the predictions came from.
-    add_vaccine_peptide_args(arg_parser)
+    capture_topic_groups(arg_parser, "design", add_vaccine_peptide_args)
     # Template reports (ASCII / HTML / PDF) work on this path too once
     # transcripts are resolved (#268). The supplemental + optional groups
     # contribute the namespace shape ``TemplateDataCreator`` expects
     # (manufacturability / wt_epitopes).
-    add_hitlist_args(arg_parser)
-    add_optional_output_args(arg_parser)
+    add_hitlist_args(annotation_group)
+    add_optional_output_args(arg_parser, output_group)
     add_supplemental_report_args(arg_parser)
-    add_epitope_prediction_args(arg_parser)
-    # config arg needed for epitope_config_from_args
-    arg_parser.add_argument("--config", action="append", default=None,
-                           help="YAML path or builtin:NAME; repeat to overlay configurations.")
-    add_config_override_args(arg_parser)
+    capture_topic_groups(arg_parser, "predict", add_epitope_prediction_args)
     return arg_parser
 
 

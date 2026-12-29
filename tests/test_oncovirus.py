@@ -5,12 +5,12 @@ import re
 
 import pytest
 
-from vaxrank import (
+from vaxrank import VaccineAntigen
+from vaxrank.oncovirus import (
     LigandSourceClassification,
     OncovirusCatalog,
     OncovirusMatch,
     OncovirusProtein,
-    VaccineAntigen,
     bundled_oncovirus_fasta_path,
     bundled_oncovirus_metadata,
     ligand_source,
@@ -430,8 +430,8 @@ def test_viral_antigens_fasta_changes_reported_source_in_both_clis(tmp_path):
         "--log-path", str(tmp_path / "run_custom.log"),
     ])
 
-    ds_default = EpitopeDataset.load(out_default / "candidate_predictions.tsv")
-    ds_custom = EpitopeDataset.load(out_custom / "candidate_predictions.tsv")
+    ds_default = EpitopeDataset.load(out_default / "candidate_predictions.parquet")
+    ds_custom = EpitopeDataset.load(out_custom / "candidate_predictions.parquet")
     cls_default = ds_default.selection["oncovirus_classification"]
     cls_custom = ds_custom.selection["oncovirus_classification"]
     assert cls_default["viral_ligand_count"] == 0

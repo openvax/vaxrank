@@ -663,7 +663,7 @@ def test_external_ranking_applies_default_minimum_epitope_score(tmp_path):
 
     from vaxrank.external_input import (
         LENS_PROVENANCE_MARKER,
-        load_external_ranked,
+        load_ranked_run,
     )
 
     lens_path = tmp_path / "processing-only.tsv"
@@ -680,7 +680,8 @@ def test_external_ranking_applies_default_minimum_epitope_score(tmp_path):
         genome=None,
     )
 
-    ranked, report, loaded, patient_info, _vafs = load_external_ranked(args)
+    run = load_ranked_run(args)
+    ranked, report, loaded, patient_info = run.ranked, run.report_df, run.predictions, run.patient_info
 
     assert ranked == []
     assert len(report) == 1
@@ -697,7 +698,7 @@ def test_external_filter_prunes_ranked_groups_but_preserves_patient_genotype(
     from vaxrank.epitope_config import EpitopeConfig
     from vaxrank.external_input import (
         LENS_PROVENANCE_MARKER,
-        load_external_ranked,
+        load_ranked_run,
     )
 
     lens_path = tmp_path / "partially-filtered.tsv"
@@ -717,10 +718,11 @@ def test_external_filter_prunes_ranked_groups_but_preserves_patient_genotype(
         genome=None,
     )
 
-    ranked, _report, loaded, patient_info, _vafs = load_external_ranked(
+    run = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 100"),
     )
+    ranked, loaded, patient_info = run.ranked, run.predictions, run.patient_info
 
     # Genotype comes from the complete input membership, before filtering.
     assert loaded[0].patient_alleles == (
@@ -747,7 +749,7 @@ def test_external_minimum_score_prunes_all_ranking_state_for_rejected_allele(
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     lens_path = tmp_path / "mixed-presentation.tsv"
     lens_path.write_text(
@@ -769,8 +771,8 @@ def test_external_minimum_score_prunes_all_ranking_state_for_rejected_allele(
         min_epitope_score=0.5,
     )
 
-    ranked, _report, loaded, _patient_info, _vafs = load_external_ranked(
-        args, epitope_config=config)
+    run = load_ranked_run(args, epitope_config=config)
+    ranked, loaded = run.ranked, run.predictions
 
     assert loaded[0].per_allele_scores == {
         "HLA-A*02:01": pytest.approx(0.8),
@@ -792,7 +794,7 @@ def test_external_filter_excluding_every_group_produces_no_ranked_vaccine(
     from vaxrank import external_input
     from vaxrank.external_input import (
         LENS_PROVENANCE_MARKER,
-        load_external_ranked,
+        load_ranked_run,
     )
 
     monkeypatch.setattr(
@@ -819,10 +821,11 @@ def test_external_filter_excluding_every_group_produces_no_ranked_vaccine(
         genome=None,
     )
 
-    ranked, _report, loaded, patient_info, _vafs = load_external_ranked(
+    run = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 0"),
     )
+    ranked, loaded, patient_info = run.ranked, run.predictions, run.patient_info
 
     assert ranked == []
     assert loaded[0].per_allele_scores == {}
@@ -839,7 +842,7 @@ def test_external_filter_does_not_cross_lens_source_contexts(tmp_path):
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     lens_path = tmp_path / "shared-peptide.tsv"
     lens_path.write_text(
@@ -857,10 +860,11 @@ def test_external_filter_does_not_cross_lens_source_contexts(tmp_path):
         genome=None,
     )
 
-    ranked, report, loaded, _patient_info, _vafs = load_external_ranked(
+    run = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 100"),
     )
+    ranked, report, loaded = run.ranked, run.report_df, run.predictions
 
     assert len(report) == 2
     assert len(loaded) == 2
@@ -876,7 +880,7 @@ def test_external_filter_does_not_cross_identical_lens_contexts(tmp_path):
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     lens_path = tmp_path / "identical-context.tsv"
     lens_path.write_text(
@@ -894,10 +898,11 @@ def test_external_filter_does_not_cross_identical_lens_contexts(tmp_path):
         genome=None,
     )
 
-    ranked, report, loaded, _patient_info, _vafs = load_external_ranked(
+    run = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 100"),
     )
+    ranked, report, loaded = run.ranked, run.report_df, run.predictions
 
     assert len(report) == 2
     assert len(loaded) == 2
@@ -911,7 +916,7 @@ def test_lens_representative_uses_configured_dsl_score(tmp_path):
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     lens_path = tmp_path / "presentation-ranked.tsv"
     lens_path.write_text(
@@ -929,11 +934,11 @@ def test_lens_representative_uses_configured_dsl_score(tmp_path):
         genome=None,
     )
 
-    ranked, _report, _loaded, _patient_info, _vafs = load_external_ranked(
+    ranked = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(
             score_expr="presentation[mhcflurry].score"),
-    )
+    ).ranked
 
     vaccine_peptide = ranked[0][1][0]
     assert vaccine_peptide.amino_acids == "GGLATEKSRWSTT"
@@ -949,7 +954,7 @@ def test_lens_input_summary_reduces_all_rows_before_construct_checks(
 
     from vaxrank import external_input
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     monkeypatch.setattr(
         external_input,
@@ -976,10 +981,10 @@ def test_lens_input_summary_reduces_all_rows_before_construct_checks(
         genome=None,
     )
 
-    _ranked, _report, _loaded, patient_info, _vafs = load_external_ranked(
+    patient_info = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 0"),
-    )
+    ).patient_info
 
     assert patient_info.num_somatic_variants == 1
     assert patient_info.num_coding_effect_variants == 1
@@ -992,7 +997,7 @@ def test_pvacseq_filter_excluding_every_group_produces_no_ranked_vaccine():
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     path = os.path.join(DATA_DIR, "pvacseq_example.tsv")
     args = SimpleNamespace(
@@ -1002,10 +1007,11 @@ def test_pvacseq_filter_excluding_every_group_produces_no_ranked_vaccine():
         genome=None,
     )
 
-    ranked, _report, loaded, patient_info, _vafs = load_external_ranked(
+    run = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 0"),
     )
+    ranked, loaded, patient_info = run.ranked, run.predictions, run.patient_info
 
     assert ranked == []
     assert loaded
@@ -1044,7 +1050,7 @@ def test_pvacseq_representative_uses_configured_dsl_score(tmp_path):
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     path = write_multi_peptide_pvacseq_fixture(
         tmp_path / "multi-peptide-pvacseq.tsv")
@@ -1055,10 +1061,10 @@ def test_pvacseq_representative_uses_configured_dsl_score(tmp_path):
         genome=None,
     )
 
-    ranked, _report, _loaded, _patient_info, _vafs = load_external_ranked(
+    ranked = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(score_expr="affinity.value"),
-    )
+    ).ranked
 
     vaccine_peptide = ranked[0][1][0]
     assert vaccine_peptide.amino_acids == "LATEKSRWS"
@@ -1074,7 +1080,7 @@ def test_pvacseq_input_summary_reduces_all_rows_before_selection(
 
     from vaxrank import external_input
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
 
     monkeypatch.setattr(
         external_input,
@@ -1092,10 +1098,10 @@ def test_pvacseq_input_summary_reduces_all_rows_before_selection(
         genome=None,
     )
 
-    _ranked, _report, _loaded, patient_info, _vafs = load_external_ranked(
+    patient_info = load_ranked_run(
         args,
         epitope_config=EpitopeConfig(filter_expr="affinity <= 0"),
-    )
+    ).patient_info
 
     assert patient_info.num_somatic_variants == 1
     assert patient_info.num_coding_effect_variants == 1
@@ -1221,8 +1227,14 @@ def test_patient_info_from_external_proxy_counts():
     _ranking = lens_ranking_result(_loaded, predictions)
     ranked, _dna_vaf = _ranking.ranked, _ranking.dna_vaf_by_variant
     info = patient_info_from_external(
-        ranked, path, 'Pt-X', _ranking.input_summary,
-        input_label='LENS report')
+        ranked,
+        path,
+        'Pt-X',
+        num_somatic_variants=_ranking.num_somatic_variants,
+        num_coding_effect_variants=_ranking.num_coding_effect_variants,
+        num_variants_with_rna_support=_ranking.num_variants_with_rna_support,
+        input_label='LENS report',
+    )
     assert info.patient_id == 'Pt-X'
     # PatientInfo on the external path no longer overloads
     # ``vcf_paths`` (LENS files aren't VCFs); the explicit
@@ -1232,8 +1244,7 @@ def test_patient_info_from_external_proxy_counts():
     assert info.bam_path is None
     # Input composition comes from the parse, not from the ranked output:
     # every variant the file produced antigens for, before filtering.
-    assert info.num_somatic_variants == (
-        _ranking.input_summary.num_somatic_variants)
+    assert info.num_somatic_variants == _ranking.num_somatic_variants
     # Without --ensembl-release the test fixture won't resolve
     # transcripts; coding-effect count drops to 0.
     assert info.num_coding_effect_variants == 0
@@ -1246,9 +1257,7 @@ def test_patient_info_from_external_proxy_counts():
 def test_patient_info_from_external_empty_ranked():
     """No ranked variants → all counts zero, no crash."""
     from vaxrank.external_input import patient_info_from_external
-    from vaxrank.external_input import ExternalInputSummary
-    info = patient_info_from_external(
-        [], '/tmp/empty.tsv', '', ExternalInputSummary())
+    info = patient_info_from_external([], '/tmp/empty.tsv', '')
     assert info.num_somatic_variants == 0
     assert info.num_coding_effect_variants == 0
     assert info.num_variants_with_rna_support == 0
@@ -1998,7 +2007,7 @@ def test_vaccine_config_reaches_external_construct_assembly(tmp_path):
     from types import SimpleNamespace
 
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.external_input import load_external_ranked
+    from vaxrank.external_input import load_ranked_run
     from vaxrank.vaccine_config import VaccineConfig
 
     context = (
@@ -2016,14 +2025,14 @@ def test_vaccine_config_reaches_external_construct_assembly(tmp_path):
         args = SimpleNamespace(
             external_input=[str(path)],
             output_patient_id="", genome=None)
-        ranked, *_ = load_external_ranked(
+        ranked = load_ranked_run(
             args,
             epitope_config=EpitopeConfig(),
             vaccine_config=VaccineConfig(
                 preferred_peptide_length=length,
                 min_peptide_length=length,
                 max_peptide_length=length,
-                num_target_epitopes_to_keep=keep))
+                num_target_epitopes_to_keep=keep)).ranked
         return ranked[0][1][0]
 
     assert len(run(25, 0).amino_acids) == 25
@@ -2418,7 +2427,7 @@ def test_pvacseq_rejects_explicit_num_target_epitopes_to_keep(tmp_path):
     from vaxrank.epitope_io import read_pvacseq_report
     from vaxrank.external_input import (
         ExternalConstructOptions,
-        load_external_ranked,
+        load_ranked_run,
         pvacseq_ranking_result,
     )
     from vaxrank.vaccine_config import VaccineConfig
@@ -2459,4 +2468,4 @@ def test_pvacseq_rejects_explicit_num_target_epitopes_to_keep(tmp_path):
             "--num-epitopes-per-vaccine-peptide", value,
         ])
         with pytest.raises(ValueError, match="--num-epitopes-per-vaccine-peptide"):
-            load_external_ranked(cli_args)
+            load_ranked_run(cli_args)

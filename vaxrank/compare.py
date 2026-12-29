@@ -166,8 +166,19 @@ def _logical_table_suffix(path: Path) -> str:
 
 def _is_native_prediction_table(path: Path) -> bool:
     """Return True when *path* carries Topiary/Vaxrank native prediction metadata."""
-    from .text_io import open_text_auto
+    from .text_io import DATASET_METADATA_V2, is_parquet_file, open_text_auto
 
+    if is_parquet_file(path):
+        try:
+            import pyarrow.parquet as pq
+
+            schema_meta = pq.read_schema(path).metadata or {}
+            return bool(
+                b"topiary_metadata" in schema_meta
+                or b"topiary_metadata_zstd" in schema_meta
+            )
+        except Exception:
+            return False
     try:
         with open_text_auto(path) as handle:
             first = handle.readline()
@@ -179,6 +190,8 @@ def _is_native_prediction_table(path: Path) -> bool:
                         break
                     comment = line.lstrip("#").strip()
                     key, _, value = comment.partition("=")
+                    if key == DATASET_METADATA_V2:
+                        return True
                     if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
                         return True
     except OSError:
@@ -188,44 +201,59 @@ def _is_native_prediction_table(path: Path) -> bool:
 
 def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None, str]:
     """Load target rankings and optional embedded policy metadata from a native
-    prediction table (``.tsv``, ``.csv``, ``.tsv.gz``, or ``.csv.gz``)."""
-    from .text_io import open_text_auto
+    prediction table (``.parquet``, ``.tsv``, ``.csv``, ``.tsv.gz``, or ``.csv.gz``)."""
+    from .dataset_codec import dataset_v2_summary_payload, is_dataset_v2_extra
+    from .text_io import DATASET_METADATA_V2, is_parquet_file, open_text_auto
 
-    with open_text_auto(tsv_path) as handle:
-        first_line = handle.readline()
-        if first_line.startswith("#topiary_version="):
-            # The producer owns cell escaping, observation IDs, and wide/long
-            # conversion. Read its table without replaying effect annotations.
-            from .epitope_dataset import read_table
+    if is_parquet_file(tsv_path):
+        from .epitope_dataset import read_table
 
-            result = read_table(tsv_path)
-            payload = result.extra.get(DATASET_METADATA, result.extra.get("vaxrank_dataset", {}))
-            frame = result.df if result.form == "unknown" else result.long_df
-            reader = frame.astype("string").fillna("").to_dict("records")
+        result = read_table(tsv_path)
+        if is_dataset_v2_extra(result.extra):
+            payload = dataset_v2_summary_payload(result.extra[DATASET_METADATA_V2])
         else:
-            # Historical and standalone prediction tables have plain delimited cells.
-            payload = {}
-            lines = []
-            for line in (first_line, *handle):
-                if not line.startswith("#"):
-                    if line.strip():
-                        lines.append(line)
-                    continue
-                comment = line.lstrip("#").strip()
-                key, _, value = comment.partition("=")
-                if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
-                    comment = value.removeprefix("json:")
-                elif not (comment.startswith("{") and
-                          ("selection_policy" in comment or "run_configuration" in comment)):
-                    continue
-                try:
-                    meta = json.loads(comment)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(meta, dict):
-                    payload = meta
-            delimiter = "," if _logical_table_suffix(tsv_path) == ".csv" else "\t"
-            reader = csv.DictReader(lines, delimiter=delimiter)
+            payload = result.extra.get(DATASET_METADATA, result.extra.get("vaxrank_dataset", {}))
+        frame = result.df if result.form == "unknown" else result.long_df
+        reader = frame.astype("string").fillna("").to_dict("records")
+    else:
+        with open_text_auto(tsv_path) as handle:
+            first_line = handle.readline()
+            if first_line.startswith("#topiary_version="):
+                # The producer owns cell escaping, observation IDs, and wide/long
+                # conversion. Read its table without replaying effect annotations.
+                from .epitope_dataset import read_table
+
+                result = read_table(tsv_path)
+                if is_dataset_v2_extra(result.extra):
+                    payload = dataset_v2_summary_payload(result.extra[DATASET_METADATA_V2])
+                else:
+                    payload = result.extra.get(DATASET_METADATA, result.extra.get("vaxrank_dataset", {}))
+                frame = result.df if result.form == "unknown" else result.long_df
+                reader = frame.astype("string").fillna("").to_dict("records")
+            else:
+                # Historical and standalone prediction tables have plain delimited cells.
+                payload = {}
+                lines = []
+                for line in (first_line, *handle):
+                    if not line.startswith("#"):
+                        if line.strip():
+                            lines.append(line)
+                        continue
+                    comment = line.lstrip("#").strip()
+                    key, _, value = comment.partition("=")
+                    if key in (DATASET_METADATA, "vaxrank_dataset") and value.startswith("json:"):
+                        comment = value.removeprefix("json:")
+                    elif not (comment.startswith("{") and
+                              ("selection_policy" in comment or "run_configuration" in comment)):
+                        continue
+                    try:
+                        meta = json.loads(comment)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(meta, dict):
+                        payload = meta
+                delimiter = "," if _logical_table_suffix(tsv_path) == ".csv" else "\t"
+                reader = csv.DictReader(lines, delimiter=delimiter)
 
     policy_meta = (payload.get("selection") or {}).get("run_configuration")
     if policy_meta is None:
@@ -235,7 +263,7 @@ def _load_predictions_tsv(tsv_path: Path) -> tuple[list[dict[str, Any]], dict[st
         return _source_records(selection["source_ranking"]), policy_meta, SOURCE_ORDER
 
     native_fields = {}
-    if "antigens" in payload or "mutation_fragments" in payload:
+    if any(k in payload for k in ("antigens", "mutation_fragments", "antigen_pool", "fragment_pool")):
         from .epitope_dataset import native_target_fields
         native_fields = native_target_fields(payload, tsv_path)
     by_key: dict[str, dict[str, Any]] = {}
@@ -410,8 +438,9 @@ def _find_ranked_csv(root: Path) -> Path | None:
 
 
 def _find_predictions_table(root: Path) -> Path | None:
-    """Find a native prediction dataset table (plain or gzipped TSV/CSV) inside *root*."""
+    """Find a native prediction dataset table (Parquet, TSV, or CSV) inside *root*."""
     for name in (
+        "candidate_predictions.parquet",
         "candidate_predictions.tsv",
         "candidate_predictions.tsv.gz",
         "candidate_predictions.csv",
@@ -420,7 +449,7 @@ def _find_predictions_table(root: Path) -> Path | None:
         cand = root / name
         if cand.is_file():
             return cand
-    for pattern in ("*.tsv", "*.tsv.gz", "*.csv", "*.csv.gz"):
+    for pattern in ("*.parquet", "*.tsv", "*.tsv.gz", "*.csv", "*.csv.gz"):
         for cand in sorted(root.glob(pattern)):
             if _is_native_prediction_table(cand):
                 return cand
@@ -541,7 +570,7 @@ def load_run_bundle(path: str | Path, label: str | None = None) -> dict[str, Any
                     warning = (
                         f"Ignoring conflicting sidecar policy file {side_path} for run "
                         f"{resolved_label!r}; embedded policy metadata from "
-                        f"{files_loaded.get('predictions_tsv', 'candidate_predictions.tsv')} "
+                        f"{files_loaded.get('predictions_tsv', 'candidate_predictions.parquet')} "
                         f"takes precedence."
                     )
                     policy_warnings.append(warning)

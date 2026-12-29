@@ -201,74 +201,77 @@ def _candidate_epitope(
 
 
 def test_public_exports_and_four_quantity_vocabulary():
-    assert vaxrank.PEPTIDE_TPM_COLUMN == PEPTIDE_TPM_COLUMN == "peptide_tpm"
-    assert vaxrank.ALT_TPM_COLUMN == ALT_TPM_COLUMN == "alt_tpm"
-    assert vaxrank.TRANSLATION_RATE_COLUMN == TRANSLATION_RATE_COLUMN == "translation_rate"
+    from vaxrank import protein_synthesis as ps
+
+    assert ps.PEPTIDE_TPM_COLUMN == PEPTIDE_TPM_COLUMN == "peptide_tpm"
+    assert ps.ALT_TPM_COLUMN == ALT_TPM_COLUMN == "alt_tpm"
+    assert ps.TRANSLATION_RATE_COLUMN == TRANSLATION_RATE_COLUMN == "translation_rate"
     assert (
-        vaxrank.LOG2_TRANSLATION_EFFICIENCY_COLUMN
+        ps.LOG2_TRANSLATION_EFFICIENCY_COLUMN
         == LOG2_TRANSLATION_EFFICIENCY_COLUMN
         == "log2_translation_efficiency"
     )
     assert (
-        vaxrank.LN_TRANSLATION_EFFICIENCY_COLUMN
+        ps.LN_TRANSLATION_EFFICIENCY_COLUMN
         == LN_TRANSLATION_EFFICIENCY_COLUMN
         == "ln_translation_efficiency"
     )
     assert (
-        vaxrank.LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN
+        ps.LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN
         == LN_TRANSLATION_EFFICIENCY_RESIDUAL_COLUMN
         == "ln_translation_efficiency_residual"
     )
     assert (
-        vaxrank.RELATIVE_TRANSLATION_WEIGHT_COLUMN
+        ps.RELATIVE_TRANSLATION_WEIGHT_COLUMN
         == RELATIVE_TRANSLATION_WEIGHT_COLUMN
         == "relative_translation_weight"
     )
     assert (
-        vaxrank.PROTEIN_SYNTHESIS_RATE_COLUMN
+        ps.PROTEIN_SYNTHESIS_RATE_COLUMN
         == PROTEIN_SYNTHESIS_RATE_COLUMN
         == "protein_synthesis_rate"
     )
     assert (
-        vaxrank.ALT_PROTEIN_SYNTHESIS_RATE_COLUMN
+        ps.ALT_PROTEIN_SYNTHESIS_RATE_COLUMN
         == ALT_PROTEIN_SYNTHESIS_RATE_COLUMN
         == "alt_protein_synthesis_rate"
     )
     assert (
-        vaxrank.RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN
+        ps.RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN
         == RELATIVE_PROTEIN_SYNTHESIS_RATE_COLUMN
         == "relative_protein_synthesis_rate"
     )
-    assert vaxrank.PROTEIN_ABUNDANCE_COLUMN == PROTEIN_ABUNDANCE_COLUMN == "protein_abundance"
+    assert ps.PROTEIN_ABUNDANCE_COLUMN == PROTEIN_ABUNDANCE_COLUMN == "protein_abundance"
     assert (
-        vaxrank.LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
+        ps.LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
         == LN_COMPOSITIONAL_REGRESSION_RESIDUAL_UNITS
         == "ln_compositional_regression_residual"
     )
     assert (
-        vaxrank.LN_TRANSLATION_EFFICIENCY_UNITS
+        ps.LN_TRANSLATION_EFFICIENCY_UNITS
         == LN_TRANSLATION_EFFICIENCY_UNITS
         == "ln_translation_efficiency"
     )
     assert (
-        vaxrank.LOG2_TRANSLATION_EFFICIENCY_UNITS
+        ps.LOG2_TRANSLATION_EFFICIENCY_UNITS
         == LOG2_TRANSLATION_EFFICIENCY_UNITS
         == "log2_translation_efficiency"
     )
     assert (
-        vaxrank.LINEAR_TRANSLATION_RATE_UNITS
+        ps.LINEAR_TRANSLATION_RATE_UNITS
         == LINEAR_TRANSLATION_RATE_UNITS
         == "linear_translation_rate"
     )
     assert (
-        vaxrank.LINEAR_MEAN_RIBOSOME_LOAD_UNITS
+        ps.LINEAR_MEAN_RIBOSOME_LOAD_UNITS
         == LINEAR_MEAN_RIBOSOME_LOAD_UNITS
         == "linear_mean_ribosome_load"
     )
-    assert vaxrank.DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == 1.0
-    assert vaxrank.predict_protein_synthesis_rate is predict_protein_synthesis_rate
-    assert vaxrank.attach_protein_synthesis_rate is attach_protein_synthesis_rate
-    assert vaxrank.load_orfdata_translation_table is load_orfdata_translation_table
+    assert ps.DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == DEFAULT_TRANSLATION_EFFICIENCY_ALPHA == 1.0
+    assert ps.predict_protein_synthesis_rate is predict_protein_synthesis_rate
+    assert ps.attach_protein_synthesis_rate is attach_protein_synthesis_rate
+    assert ps.load_orfdata_translation_table is load_orfdata_translation_table
+    assert "PEPTIDE_TPM_COLUMN" not in vaxrank.__all__
     for col in CANONICAL_PEPTIDE_ABUNDANCE_COLUMNS:
         assert col in ABUNDANCE_VOCABULARY_COLUMNS
 

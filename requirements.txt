@@ -28,8 +28,8 @@ mhctools>=4.52.0,<5
 # relative_protein_synthesis_rate with explicit ln_/log2_/linear_ translation
 # efficiency scales), orfdata RiboNN / CPU translation tables, mhc_gene/where,
 # uncompressed odds/inv_rank/inv_rank_geomean DSL, RNA-conditioned class I
-# processing composites, and fast streaming I/O.
-topiary>=6.49.0,<7.0.0
+# processing composites, and native Parquet + streaming I/O.
+topiary>=6.54.0,<7.0.0
 # 1.67.18+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.18,<2.0.0
 # Transcript-level RiboNN / CPU translation tables (load_translation_table),

@@ -135,7 +135,7 @@ def test_common_rna_cli_prediction_report_and_offline_replay(tmp_path, monkeypat
         '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint', '--report-candidate-details',
         '--vaccine-peptide-length', '10', '--config-text', 'epitopes.score_expr=1.0',
         '--config-text', 'vaccine_peptides.combined_score_expr=' + expression])
-    native = output / 'candidate_predictions.tsv'
+    native = output / 'candidate_predictions.parquet'
     saved = EpitopeDataset.load(native)
     assert all(a.rna_support for a in saved.antigens.values())
     report = (output / 'vaccine_report.txt').read_text()
@@ -164,7 +164,9 @@ def test_native_export_deduplicates_profiles_measurements_and_shared_records(tmp
     import json
     import vaxrank.rna_support as rna_mod
     from vaxrank.epitope_config import EpitopeConfig
-    from vaxrank.epitope_dataset import ANTIGEN_COLUMN, DATASET_METADATA, EpitopeDataset, read_table
+    from vaxrank.dataset_codec import dataset_v2_summary_payload
+    from vaxrank.epitope_dataset import ANTIGEN_COLUMN, EpitopeDataset, read_table
+    from vaxrank.text_io import DATASET_METADATA_V2
     from .test_core_logic_config import _make_epitope
 
     rna_mod._validate_canonical_measurement.cache_clear()
@@ -236,11 +238,9 @@ def test_native_export_deduplicates_profiles_measurements_and_shared_records(tmp
     large_ds, measurement_a, measurement_b = build_dataset(120, profile)
     large_ds.save(large_path)
 
-    raw_payload = read_table(large_path).extra[DATASET_METADATA]
-    assert len(raw_payload['rna_sampling_profiles']) == 1
-    assert len(raw_payload['rna_measurements']) == 2
-    assert len(raw_payload['shared_antigens']) == 1
-    assert len(raw_payload['shared_fragments']) == 1
+    raw_payload = dataset_v2_summary_payload(read_table(large_path).extra[DATASET_METADATA_V2])
+    assert len(raw_payload['antigen_pool']) == 2
+    assert len(raw_payload['fragment_pool']) == 1
     assert ANTIGEN_COLUMN not in read_table(large_path).df.columns
 
     profile_delta = len(json.dumps(measurement_a['sampling_profile'])) - len(
@@ -249,12 +249,9 @@ def test_native_export_deduplicates_profiles_measurements_and_shared_records(tmp
             [], evidence_scope=('sample-1', 'lib-1'), profile=tiny_profile)['sampling_profile'])
     )
     assert profile_delta > 20_000
-    # Marginal cost of 118 additional epitopes is identical regardless of profile size.
-    assert (large_path.stat().st_size - two_big.stat().st_size) == (
-        large_tiny.stat().st_size - two_tiny.stat().st_size
-    )
-    # Increasing the library profile across 241 occurrences adds the profile only once.
-    assert (large_path.stat().st_size - large_tiny.stat().st_size) < 2 * profile_delta
+    # Increasing the library profile across 241 occurrences adds the compressed profile only once.
+    assert (large_path.stat().st_size - large_tiny.stat().st_size) < profile_delta
+    assert (large_path.stat().st_size - two_big.stat().st_size) < 100_000
 
     # Validation runs once per unique measurement during a cold load.
     rna_mod._validate_canonical_measurement.cache_clear()
@@ -309,6 +306,42 @@ def test_post_load_dict_mutation_cannot_corrupt_siblings_or_bypass_validation(tm
         loaded.save(tmp_path / 'tampered-save.tsv')
 
 
+def _write_legacy_v1_rna_archive(path, ds):
+    """Build a legacy v1 TSV archive with RNASupportArchive + shared_antigens for tamper tests."""
+    import hashlib
+    import json
+    from topiary import TopiaryResult
+    from vaxrank.native_references import SHARED_RECORD_FIELD
+    from vaxrank.native_serialization import to_native_json
+    from vaxrank.rna_support import RNASupportArchive
+    from vaxrank.text_io import DATASET_METADATA
+
+    archive = RNASupportArchive()
+    shared_antigens = {}
+    antigens_map = {}
+    for key, ag in ds.antigens.items():
+        encoded = archive.encode_json(to_native_json(ag))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        shared_antigens[digest] = encoded
+        antigens_map[key] = json.dumps({SHARED_RECORD_FIELD: digest}, separators=(',', ':'))
+    table = TopiaryResult(ds.result.df.copy())
+    payload = {
+        'schema': 'vaxrank.epitope_dataset.v1',
+        'epitopes': [archive.encode_json(to_native_json(e)) for e in ds.epitopes],
+        'provenance': [],
+        'config': None,
+        'antigens': antigens_map,
+        'shared_antigens': shared_antigens,
+        'mutation_fragments': {},
+        'selection': {},
+        'construction_reports': [],
+        'direct_sources': [],
+    }
+    archive.write_to_payload(payload)
+    table.extra[DATASET_METADATA] = payload
+    table.to_tsv(path)
+
+
 @pytest.mark.parametrize('tamper,match', [
     (lambda p: next(iter(p['rna_sampling_profiles'].values())).update(library_reads=999), 'sampling profile checksum'),
     (lambda p: next(iter(p['rna_measurements'].values()))['values'].update(fragments=999), 'measurement checksum'),
@@ -330,7 +363,7 @@ def test_tampered_deduplicated_native_payloads_rejected(tmp_path, tamper, match)
     ds = EpitopeDataset.from_predictions([e1, e2])
     ds.antigens = {'p1': antigen, 'p2': antigen}
     path = tmp_path / 'native.tsv'
-    ds.save(path)
+    _write_legacy_v1_rna_archive(path, ds)
 
     table = read_table(path)
     tamper(table.extra[DATASET_METADATA])
@@ -339,7 +372,7 @@ def test_tampered_deduplicated_native_payloads_rejected(tmp_path, tamper, match)
         EpitopeDataset.load(path)
 
     # Even if an attacker recomputes the outer rna_measurements SHA-256 key, Isovar validation rejects it.
-    ds.save(path)
+    _write_legacy_v1_rna_archive(path, ds)
     table = read_table(path)
     payload = table.extra[DATASET_METADATA]
     old_digest, meas = next(iter(payload['rna_measurements'].items()))

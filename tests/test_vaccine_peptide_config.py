@@ -640,12 +640,10 @@ def test_default_yaml_default_methods_block_uncomments_cleanly():
 
 
 def test_print_default_config_cli_dumps_yaml(capsys):
-    """`vaxrank --print-default-config` should write the bundled YAML and
-    exit with code 0 before doing any real work."""
+    """`vaxrank config` should write the bundled YAML before doing any real work."""
     from vaxrank.cli.entry_point import main
-    with pytest.raises(SystemExit) as excinfo:
-        main(["--print-default-config"])
-    assert excinfo.value.code == 0
+
+    assert main(["config"]) is None
     captured = capsys.readouterr()
     assert captured.out.startswith("# Vaxrank default configuration")
     assert "epitopes:" in captured.out

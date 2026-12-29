@@ -74,7 +74,7 @@ def test_manifest_mixes_new_sequences_and_saved_evidence(inputs, dependencies, t
     run_cli(['--input-manifest', str(manifest), '--mhc-predictor', 'random',
              '--ensembl-release', '93'] + design_options(output, modality))
     assert calls == [','.join(inputs.scope.mhc_alleles)]
-    combined = EpitopeDataset.load(output / 'candidate_predictions.tsv')
+    combined = EpitopeDataset.load(output / 'candidate_predictions.parquet')
     assert {a.kind for a in combined.antigens.values()} == test_antigen_input.ANTIGEN_KINDS
     assert len(AntigenDataset.from_epitope_dataset(combined).antigens) == len(inputs.antigens)
     originals = {e.prediction_id: e.predictions_flat() for e in saved.epitopes}
@@ -97,7 +97,7 @@ def test_manifest_mixes_new_sequences_and_saved_evidence(inputs, dependencies, t
     monkeypatch.setattr('mhctools.cli.predictors_from_args', forbidden)
     monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches', forbidden)
     replay = tmp_path / 'replay'
-    run_cli(['--external-input', str(output / 'candidate_predictions.tsv'),
+    run_cli(['--external-input', str(output / 'candidate_predictions.parquet'),
              '--output-dir', str(replay), '--no-processing-aware-annotation', '--pdf-backend', 'weasyprint'])
     for path in output.glob('*.fasta'):
         assert path.read_bytes() == (replay / path.name).read_bytes()

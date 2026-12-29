@@ -11,7 +11,7 @@ from varcode import Variant
 
 from vaxrank.candidate_epitope import CandidateEpitope, Peptide
 from vaxrank.core_logic import ranked_vaccine_peptides, vaccine_peptides_from_epitopes
-from vaxrank.external_input import load_external_ranked
+from vaxrank.external_input import load_ranked_run
 from vaxrank.mrna import RNAConstructConfig, assemble_mrna_constructs
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
 from vaxrank.patient_info import PatientInfo
@@ -34,9 +34,9 @@ def _load(inputs, expression, **config):
         args = (SimpleNamespace(input_manifest=write_input_manifest(
             Path(directory) / 'inputs.json', [value.split('=', 1) for value in inputs]))
             if len(inputs) > 1 else SimpleNamespace(external_input=inputs))
-        return load_external_ranked(
+        return load_ranked_run(
             args, vaccine_config=VaccineConfig(combined_score_expr=expression, **config),
-        )[0]
+        ).ranked
 
 
 def _assert_outputs_choose_lowest_epitope_score(ranked, tmp_path):
@@ -156,11 +156,11 @@ def test_source_agnostic_antigens_rank_without_mutation_rna(tmp_path):
 
 def test_default_source_agnostic_scores_and_missing_rna_remain_explicit(tmp_path):
     path = DATA / "real_lens_subsets" / "lens_v1.9_real_subset.tsv"
-    ranked, *_ = load_external_ranked(
+    ranked = load_ranked_run(
         SimpleNamespace(input_manifest=write_input_manifest(
             tmp_path / 'inputs.json', [LENS.split('=', 1), ('lens', str(path))],
             mhc_alleles=['HLA-A*02:01', 'HLA-B*07:02', 'HLA-A*01:01',
-                         'HLA-C*03:04', 'HLA-B*44:02', 'HLA-B*40:01', 'HLA-C*05:01'])))
+                         'HLA-C*03:04', 'HLA-B*44:02', 'HLA-B*40:01', 'HLA-C*05:01']))).ranked
     antigens = [p[0] for _, p in ranked if p[0].mutant_protein_fragment is None]
     assert antigens
     assert all(p.combined_score_expr == "target_epitope_score" for p in antigens)
@@ -210,7 +210,15 @@ def test_external_target_admission_preserves_audit_and_honors_opt_out(source_for
     assert not filtered.ranked
     assert len(filtered.entries) == len(admitted.entries) == 3
     assert all(entry.vaccine_peptide is None for entry in filtered.entries)
-    assert filtered.input_summary == admitted.input_summary
+    assert (
+        filtered.num_somatic_variants,
+        filtered.num_coding_effect_variants,
+        filtered.num_variants_with_rna_support,
+    ) == (
+        admitted.num_somatic_variants,
+        admitted.num_coding_effect_variants,
+        admitted.num_variants_with_rna_support,
+    )
 
 
 def test_unified_admission_excludes_self_only_without_losing_input_evidence(tmp_path):
@@ -221,10 +229,11 @@ def test_unified_admission_excludes_self_only_without_losing_input_evidence(tmp_
     path = tmp_path / "self-only.tsv"
     frame.to_csv(path, sep="\t", index=False)
     inputs = ["pvacseq=" + str(path), PVACSEQ]
-    ranked, report, predictions, patient, _ = load_external_ranked(
+    run = load_ranked_run(
         SimpleNamespace(input_manifest=write_input_manifest(
             tmp_path / 'inputs.json', [value.split('=', 1) for value in inputs])),
         vaccine_config=VaccineConfig(combined_score_expr=INVERSE_SCORE))
+    ranked, report, predictions, patient = run.ranked, run.report_df, run.predictions, run.patient_info
     assert len(ranked) == 2
     assert {p[0].antigen.gene_name for _, p in ranked} == {"TP53", "BRAF"}
     assert all(p[0].contains_target_epitopes() for _, p in ranked)

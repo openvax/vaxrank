@@ -10,14 +10,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Help a user find the right command (openvax/vaxrank#772).
+"""Help a user find the right command (openvax/vaxrank#772, #1394).
 
 Worked examples for ``--help``, a short screen for a bare ``vaxrank``, a
-"did you mean" for mistyped flags, and the closing list of what a run wrote.
+"did you mean" for mistyped flags, topic-scoped option listings driven by
+parser group registration (never hardcoded English upstream titles), and the
+closing list of what a run wrote.
 """
 
 import argparse
 import difflib
+from importlib.resources import files
 import os
 import sys
 
@@ -39,7 +42,8 @@ Examples:
         --mhc-predictor netmhcpan --mhc-alleles HLA-A*02:01 \\
         --output-dir vaccine_out/
 
-  Replay a run saved earlier with --output-json-file:
+  Replay a saved native dataset (Parquet/TSV) or legacy ranked JSON:
+    vaxrank replay candidate_predictions.parquet --output-dir replay_out/
     vaxrank replay ranked.json --output-dir replay_out/
 
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
@@ -50,7 +54,7 @@ Other activities start with a word:
     vaxrank mhc-status -o FILE ... build cross-species MHC/APM status & scRNA tumor nTPM
     vaxrank policies [show NAME]   list the bundled selection policies, or show one
     vaxrank config                 print the default YAML configuration
-    vaxrank replay FILE            re-emit a saved run (ranked .json or native evidence)
+    vaxrank replay FILE            re-emit a saved run (native .parquet/.tsv or legacy .json)
     vaxrank help [TOPIC]           options for one topic (below)
 
 Help topics: @TOPICS@, all (every option)."""
@@ -62,34 +66,37 @@ and patient HLA type, and writes peptide or mRNA vaccine constructs plus reports
 """
 
 
-# topic -> (what it covers, help-group titles it prints)
+# topic -> human summary. Group membership is registered directly on each parser
+# via register_topic_groups() / capture_topic_groups() in arg_parser.py so
+# upstream English group title renames (isovar#1078, mhctools#961) never drop
+# options from topic help (#1394).
 HELP_TOPICS = {
-    "variants": ("variant input: VCF, MAF, structural variants, genome",
-                 ("Variants", "Structural variants", "DNA annotation")),
-    "isovar": ("RNA reads, assembly, translation and filtering (Isovar)", (
-        "RNA", "Multiple BAM/CRAM inputs", "Matched-normal RNA", "Determine coding sequence from RNA",
-        "Translation from cDNA to protein sequence",
-        "Protein sequences (grouping equivalent translations)", "Filtering",
-        "Matched germline", "Read phasing", "Parallel execution")),
-    "cta": ("patient cancer-testis antigen expression input",
-            ("Patient CTA expression input",)),
-    "predict": ("MHC / T-cell epitope prediction and scoring", (
-        "Prediction Options", "T-cell epitope prediction options",
-        "Attribution of peptide-level evidence to alleles",
-        "Default predictor methods (for unqualified DSL references)")),
-    "design": ("what goes in the vaccine: limits, antigen types, LENS labels", (
-        "Vaccine design options", "Vaccine peptide options",
-        "Antigen type selection", "LENS source labels")),
-    "peptide": ("peptide construct options", ("Peptide construct options",)),
-    "mrna": ("mRNA construct options", ("mRNA construct options",)),
-    "annotation": ("processing-aware annotation",
-                   ("Processing-aware annotation options",)),
-    "output": ("output files and reports",
-               ("Output options", "Supplemental report options")),
-    "advanced": ("advanced options", ("Advanced options",)),
+    "variants": "variant input: VCF, MAF, structural variants, genome",
+    "isovar": "RNA reads, assembly, translation and filtering (Isovar)",
+    "imports": "imported reports, manifests, fusions, antigens and expression",
+    "cta": "patient cancer-testis antigen expression input",
+    "predict": "MHC / T-cell epitope prediction and scoring",
+    "design": "what goes in the vaccine: limits, antigen types, LENS labels",
+    "peptide": "peptide construct options",
+    "mrna": "mRNA construct options",
+    "annotation": "processing-aware and MS evidence annotation",
+    "output": "output files and reports",
+    "config": "configuration files, overrides, host reference and species",
+    "advanced": "advanced options (DNA fallback, caches, phasing)",
+    "replay": "re-emitting saved native datasets or legacy ranked JSON runs",
 }
 
 ACTIVITIES = ("run", "data", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
+
+_RETIRED_FLAG_HINTS = {
+    "--min-rna-alt-reads": (
+        "renamed to --fallback-min-alt-reads in vaxrank 4.0 "
+        "(distinct from Isovar's --min-alt-rna-reads)"
+    ),
+    "--print-default-config": "replaced by 'vaxrank config' in vaxrank 4.0",
+    "--list-policies": "replaced by 'vaxrank policies' in vaxrank 4.0",
+    "--show-policy": "replaced by 'vaxrank policies show NAME' in vaxrank 4.0",
+}
 
 # Built once, after HELP_TOPICS: no literal "%" in the text can break import.
 EXAMPLES = _EXAMPLES_TEMPLATE.replace("@TOPICS@", ", ".join(HELP_TOPICS))
@@ -129,6 +136,9 @@ def check_unknown_flags(parser, args_list):
         flag = token.split("=", 1)[0]
         if flag in known:
             continue
+        retired = _RETIRED_FLAG_HINTS.get(flag)
+        if retired is not None:
+            parser.error("unrecognized argument: %s (%s)" % (flag, retired))
         if parser.allow_abbrev and any(name.startswith(flag) for name in longs):
             continue
         suggestion = suggest_flag(flag, longs)
@@ -143,7 +153,7 @@ def print_bare_summary(stream=None):
 SHORT_USAGE = (
     "usage: vaxrank [run] FLAGS   run a design from variants and RNA, "
     "or an imported report\n"
-    "       vaxrank data COMMAND | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
+    "       vaxrank data COMMAND | audit FILE -o OUT.json | compare A B | mhc-status ... | policies [show NAME] | config | replay FILE | help [TOPIC]\n\n")
 
 
 def print_short_help(stream=None):
@@ -158,38 +168,121 @@ def _command_error(message):
     raise SystemExit(2)
 
 
+def _visible_group_actions(group):
+    return [
+        action for action in group._group_actions
+        if action.help is not argparse.SUPPRESS
+    ]
+
+
+def _render_groups(formatter, groups):
+    seen = set()
+    for group in groups:
+        if id(group) in seen:
+            continue
+        seen.add(id(group))
+        actions = _visible_group_actions(group)
+        if not actions:
+            continue
+        formatter.start_section(group.title)
+        formatter.add_text(group.description)
+        formatter.add_arguments(actions)
+        formatter.end_section()
+
+
 def topic_help(topic):
-    """Help text for one topic, from the full parser's own argument groups."""
-    from .arg_parser import make_vaxrank_arg_parser
+    """Help text for one topic, from the parser's registered argument groups."""
+    from .arg_parser import cached_run_arg_parser, make_vaxrank_arg_parser
+
     if topic not in HELP_TOPICS and topic != "all":
         _command_error("unknown help topic %r; choose from %s, all"
                        % (topic, ", ".join(HELP_TOPICS)))
+
+    if topic == "replay":
+        parser = cached_run_arg_parser()
+        formatter = parser._get_formatter()
+        formatter.add_text(
+            "usage: vaxrank replay FILE [flags]\n"
+            "       vaxrank --input-json-file FILE [flags]"
+        )
+        formatter.add_text(
+            "vaxrank help replay: %s\n\n"
+            "Native datasets (.parquet, .tsv, .tsv.gz, .csv) route to --external-input "
+            "and accept all import/design/output flags. Legacy ranked JSON files (.json, "
+            ".json.gz) route to --input-json-file and support the options below."
+            % HELP_TOPICS["replay"]
+        )
+        replay_groups = list(getattr(parser, "_vaxrank_topic_groups", {}).get("replay", ()))
+        other_groups = [
+            group for group in parser._action_groups
+            if group.title not in ("positional arguments", "options")
+            and group not in replay_groups
+        ]
+        _render_groups(formatter, replay_groups + other_groups)
+        return formatter.format_help()
+
     parser = make_vaxrank_arg_parser()
     if topic == "all":
-        return parser.format_help()
-    description, titles = HELP_TOPICS[topic]
-    groups = {group.title: group for group in parser._action_groups}
+        base_help = parser.format_help()
+        replay_parser = cached_run_arg_parser()
+        replay_groups = list(
+            getattr(replay_parser, "_vaxrank_topic_groups", {}).get("replay", ())
+        )
+        if not replay_groups:
+            return base_help
+        formatter = replay_parser._get_formatter()
+        for group in replay_groups:
+            actions = _visible_group_actions(group)
+            if not actions:
+                continue
+            formatter.start_section("%s [replay mode only]" % group.title)
+            formatter.add_text(group.description)
+            formatter.add_arguments(actions)
+            formatter.end_section()
+        replay_section = formatter.format_help()
+        if not replay_section.strip():
+            return base_help
+        return base_help.rstrip("\n") + "\n\n" + replay_section
+
+    description = HELP_TOPICS[topic]
+    topic_groups = list(getattr(parser, "_vaxrank_topic_groups", {}).get(topic, ()))
     formatter = parser._get_formatter()
     formatter.add_text("vaxrank help %s: %s" % (topic, description))
-    for title in titles:
-        group = groups.get(title)
-        if group is None:
-            continue
-        formatter.start_section(title)
-        formatter.add_text(group.description)
-        formatter.add_arguments(group._group_actions)
-        formatter.end_section()
+    _render_groups(formatter, topic_groups)
     return formatter.format_help()
+
+
+def _print_default_config(stream=None):
+    text = files("vaxrank.config").joinpath("default.yaml").read_text()
+    (stream or sys.stdout).write(text)
+
+
+def _run_policies_command(rest):
+    if not rest:
+        from ..config.policies import list_policies
+        for policy in list_policies():
+            sys.stdout.write("%s\t%s\n" % (policy["name"], policy["description"]))
+        return
+    if rest[0] == "show" and len(rest) == 2:
+        import msgspec
+        from ..config.policies import show_policy
+        try:
+            configuration = show_policy(rest[1])
+        except ValueError as error:
+            _command_error(str(error))
+        sys.stdout.write(msgspec.yaml.encode(configuration).decode("utf-8"))
+        return
+    _command_error("policies takes nothing, or `show NAME`")
 
 
 def resolve_command_line(args_list):
     """Interpret a bare first word and the help flags.
 
     Returns ``(handled, args_list)``. Running a design takes flags only. A
-    first word that is not a flag names another activity: it is rewritten to
-    the equivalent flags so one code path serves both spellings, or answered
-    here (``help``). ``run`` is an optional spelling of the default. Help
-    flags print the short screen; ``vaxrank help all`` lists every option.
+    first word that is not a flag names another activity: it is answered here
+    (``help``, ``config``, ``policies``, ``data``, ``audit``, ``compare``,
+    ``mhc-status``) or rewritten to the equivalent flags (``replay``, ``run``).
+    Help flags print the short screen; ``vaxrank help all`` lists every option.
     """
     tokens = list(args_list)
     if tokens and tokens[0] == "run":
@@ -220,6 +313,9 @@ def resolve_command_line(args_list):
             from .mhc_status_cli import run as run_mhc_status_cli
             run_mhc_status_cli(rest)
             return True, tokens
+        if word == "replay" and ("-h" in rest or "--help" in rest):
+            sys.stdout.write(style_help(topic_help("replay"), sys.stdout))
+            raise SystemExit(0)
         if word != "help" and ("-h" in rest or "--help" in rest):
             print_short_help()
             raise SystemExit(0)
@@ -235,16 +331,14 @@ def resolve_command_line(args_list):
                                % ", ".join(HELP_TOPICS))
             return True, tokens
         if word == "policies":
-            if not rest:
-                return False, ["--list-policies"]
-            if rest[0] == "show" and len(rest) == 2:
-                return False, ["--show-policy", rest[1]]
-            _command_error("policies takes nothing, or `show NAME`")
+            _run_policies_command(rest)
+            return True, tokens
         if word == "config":
             if rest:
                 _command_error("vaxrank config takes no arguments; use "
                                  "--config FILE on a run to apply one")
-            return False, ["--print-default-config"]
+            _print_default_config()
+            return True, tokens
         if word == "replay":
             if not rest or rest[0].startswith("-"):
                 _command_error("replay needs the saved run first: vaxrank replay FILE [flags]")

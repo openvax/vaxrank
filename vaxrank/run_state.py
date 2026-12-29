@@ -93,16 +93,6 @@ class RankedRun:
     manufacturability_config: Any = None
     state: RunState = field(default_factory=RunState)
 
-    def as_legacy_tuple(self) -> tuple[Any, Any, Any, Any, dict[Any, Any]]:
-        """Return the historical 5-tuple ``(ranked, report_df, predictions, patient_info, dna_vaf)``."""
-        return (
-            self.ranked,
-            self.report_df,
-            self.predictions,
-            self.patient_info,
-            self.dna_vaf_by_variant,
-        )
-
     def restore_products(
         self,
         modality: str,
@@ -168,8 +158,9 @@ def rank_inputs(
     Parameters
     ----------
     inputs : str, Path, or sequence of path or (format, path)
-        External prediction tables, saved native ``candidate_predictions.tsv``
-        datasets, LENS/pVACseq/Topiary/Exacto reports, or auto-detected files.
+        External prediction tables, saved native ``candidate_predictions.parquet``
+        or legacy ``candidate_predictions.tsv`` datasets, LENS/pVACseq/Topiary/Exacto
+        reports, or auto-detected files.
     manifest : str or Path, optional
         Optional input manifest path.
     fusions : sequence of str or Path, optional
@@ -329,12 +320,12 @@ def replay_saved_design(
     max_sources: int | None = None,
     config: str | Path | list[str] | None = None,
 ) -> RankedRun:
-    """Reload and replay a saved native ``EpitopeDataset`` TSV without ``argparse``.
+    """Reload and replay a saved native ``EpitopeDataset`` without ``argparse``.
 
     Parameters
     ----------
     path : str or pathlib.Path
-        Path to a saved native ``candidate_predictions.tsv`` export.
+        Path to a saved native ``candidate_predictions.parquet`` (or legacy ``.tsv``) export.
     vaccine_types : sequence of str or str, optional
         Optional modality override; defaults to the saved run's modalities.
     max_sources : int, optional
