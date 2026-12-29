@@ -144,6 +144,26 @@ def _build_parser(prog: str = "vaxrank audit") -> argparse.ArgumentParser:
         help="Optional FASTA of trial-specific viral antigen proteins overriding "
              "the bundled canonical oncovirus catalog (HPV16/18, EBV, HBV, MCPyV).",
     )
+    parser.add_argument(
+        "--intended-ligand", action="append", default=[], metavar="PEPTIDE",
+        help="Optional intended target ligand sequence (repeatable) to overlay "
+             "exact internal vs boundary cleavage sites and separate from "
+             "strong non-target non-CTA self-ligand findings.",
+    )
+    parser.add_argument(
+        "--cta-catalog-ids", default=None, metavar="PATH",
+        help="Optional JSON or newline-delimited list of pinned CTA gene IDs "
+             "for separating CTA vs non-CTA self-reference sources (shared "
+             "CTA/non-CTA ligands remain flagged).",
+    )
+    parser.add_argument(
+        "--comparison-json", default=None, metavar="PATH",
+        help="Optional destination path for a lossless native ConstructComparisonReport JSON.",
+    )
+    parser.add_argument(
+        "--comparison-html", default=None, metavar="PATH",
+        help="Optional destination path for the escaped HTML construct comparison report.",
+    )
     return parser
 
 
@@ -407,6 +427,10 @@ def run(args_list: Sequence[str] | None = None) -> int:
         planned_outputs.append(("--output-html", Path(args.output_html)))
     if args.save_risk_ligand_index:
         planned_outputs.append(("--save-risk-ligand-index", Path(args.save_risk_ligand_index)))
+    if args.comparison_json:
+        planned_outputs.append(("--comparison-json", Path(args.comparison_json)))
+    if args.comparison_html:
+        planned_outputs.append(("--comparison-html", Path(args.comparison_html)))
     audit_inputs: list[tuple[str, Path]] = [("input_json", input_path)]
     for in_flag, raw_vals in (
         ("--half-life-cache", args.half_life_cache),
@@ -415,6 +439,7 @@ def run(args_list: Sequence[str] | None = None) -> int:
         ("--risk-ligand-index", [args.risk_ligand_index] if args.risk_ligand_index else ()),
         ("--tissue-risk-predictions", [args.tissue_risk_predictions] if args.tissue_risk_predictions else ()),
         ("--viral-antigens-fasta", [args.viral_antigens_fasta] if args.viral_antigens_fasta else ()),
+        ("--cta-catalog-ids", [args.cta_catalog_ids] if args.cta_catalog_ids else ()),
     ):
         for raw_val in raw_vals:
             if raw_val:
@@ -502,7 +527,18 @@ def run(args_list: Sequence[str] | None = None) -> int:
                 for idx, profile in enumerate(model_profiles):
                     profiles_by_index[idx].append(profile)
 
-    from ..construct_audit import audit_construct_sequence, write_construct_audits
+    from ..construct_audit import (
+        audit_construct_sequence,
+        build_construct_comparison_report,
+        load_cta_gene_ids,
+        render_construct_comparison_html,
+        write_construct_audits,
+    )
+
+    intended_ligands = tuple(
+        item.strip() for item in (args.intended_ligand or ()) if str(item).strip()
+    )
+    cta_gene_ids = load_cta_gene_ids(args.cta_catalog_ids) if args.cta_catalog_ids else None
 
     audits = [
         audit_construct_sequence(
@@ -527,12 +563,29 @@ def run(args_list: Sequence[str] | None = None) -> int:
         from ..native_serialization import to_native_json
 
         extra_outputs.append((Path(args.save_risk_ligand_index), to_native_json(risk_ligand_index)))
+    if args.comparison_json or args.comparison_html:
+        from ..native_serialization import to_native_json
+
+        comparison = build_construct_comparison_report(
+            audits,
+            intended_ligands=intended_ligands,
+            cta_gene_ids=cta_gene_ids,
+            alleles=alleles,
+        )
+        if args.comparison_json:
+            extra_outputs.append((Path(args.comparison_json), to_native_json(comparison)))
+        if args.comparison_html:
+            extra_outputs.append(
+                (Path(args.comparison_html), render_construct_comparison_html(comparison))
+            )
 
     write_construct_audits(
         audits,
         json_path=output_json,
         html_path=output_html,
         extra_outputs=extra_outputs,
+        intended_ligands=intended_ligands,
+        cta_gene_ids=cta_gene_ids,
     )
     summary = f"Wrote {len(audits)} construct audit(s) to {output_json}"
     if mhc_predictor is not None:

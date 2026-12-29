@@ -14,7 +14,7 @@ section { border-top: 2px solid #555; margin-top: 2rem; }
 historical vaccine selection. Native means the unmodified antigen, including
 any tumor variant. Native coordinate correspondence alone does not establish
 RNA coverage. Missing assessments are not negative results.</p>
-{% for audit in audits %}{% set c = audit.construct %}
+{% for audit in audits %}{% set c = audit.construct %}{% set audit_idx = loop.index0 %}
 <section><h2>{{ c.name }}</h2>
 <p>Product: {{ c.modality }}. Mapping: {{ c.mapping_status }} {{ c.mapping_reason }}</p>
 {% if c.native_antigen %}<p>Antigen kind: {{ c.native_antigen.kind }};
@@ -81,6 +81,26 @@ observations and remain distinct from allele-specific <code>pMHC_stability</code
 <td>{{ profile.status }}</td>
 <td>{{ profile.sites|length }}</td>
 <td>{% if profile.sites %}{% for site in profile.sites[:10] %}bond {{ site.bond }} ({{ site.status }}{% if site.score is not none %}: {{ "%.3f"|format(site.score) }}{% endif %})<br>{% endfor %}{% else %}{{ profile.reason_codes|join(', ') }} {{ profile.error_message }}{% endif %}</td>
+</tr>{% endfor %}</tbody></table>{% endif %}
+{% if target_overlays_by_idx is defined and target_overlays_by_idx[audit_idx] %}
+<h3>Target-ligand cleavage overlays (internal cuts vs boundary processing)</h3>
+{% for overlay in target_overlays_by_idx[audit_idx] %}{% set iv = overlay.interval %}
+<p><strong>Target <code>{{ overlay.ligand }}</code> [{{ overlay.start }}, {{ overlay.end }})</strong> &mdash;
+{{ overlay.model_name }} {{ overlay.model_version }} ({{ overlay.compartments|join(', ') }}; status: {{ overlay.profile_status }})</p>
+<table><thead><tr><th>Role</th><th>Bond / residues</th><th>Score</th><th>Status</th><th>Missing-context padded</th></tr></thead><tbody>
+<tr><td>N boundary</td><td>{% if iv.n_boundary %}bond {{ iv.n_boundary.bond }} <code>{{ c.sequence[iv.n_boundary.bond-1] }}|{{ c.sequence[iv.n_boundary.bond] }}</code>{% else %}{{ iv.n_boundary_status }}{% endif %}</td><td>{% if iv.n_boundary and iv.n_boundary.score is not none %}{{ "%.3f"|format(iv.n_boundary.score) }}{% else %}&mdash;{% endif %}</td><td>{% if iv.n_boundary %}{{ iv.n_boundary.status }}{% else %}{{ iv.n_boundary_status }}{% endif %}</td><td>{{ overlay.n_boundary_padded }}</td></tr>
+{% for site in iv.internal_sites %}<tr><td>Internal to intended target</td><td>bond {{ site.bond }} <code>{{ c.sequence[site.bond-1] }}|{{ c.sequence[site.bond] }}</code></td><td>{% if site.score is not none %}{{ "%.3f"|format(site.score) }}{% else %}&mdash;{% endif %}</td><td>{{ site.status }}</td><td>{{ site.bond in overlay.padded_internal_bonds }}</td></tr>{% endfor %}
+{% for bond in iv.unassessed_internal_bonds %}<tr><td>Internal to intended target</td><td>bond {{ bond }} <code>{{ c.sequence[bond-1] }}|{{ c.sequence[bond] }}</code></td><td>&mdash;</td><td>unassessed</td><td>Not assessed</td></tr>{% endfor %}
+<tr><td>C boundary</td><td>{% if iv.c_boundary %}bond {{ iv.c_boundary.bond }} <code>{{ c.sequence[iv.c_boundary.bond-1] }}|{{ c.sequence[iv.c_boundary.bond] }}</code>{% else %}{{ iv.c_boundary_status }}{% endif %}</td><td>{% if iv.c_boundary and iv.c_boundary.score is not none %}{{ "%.3f"|format(iv.c_boundary.score) }}{% else %}&mdash;{% endif %}</td><td>{% if iv.c_boundary %}{{ iv.c_boundary.status }}{% else %}{{ iv.c_boundary_status }}{% endif %}</td><td>{{ overlay.c_boundary_padded }}</td></tr>
+</tbody></table>{% endfor %}{% endif %}
+{% if self_findings_by_idx is defined and self_findings_by_idx[audit_idx] %}
+<h3>Strong non-target self ligands (non-CTA and CTA/non-CTA shared sources)</h3>
+<table><thead><tr><th>Ligand / interval</th><th>Overlap / edit boundary</th><th>Flagged predictions</th><th>Reference sources</th></tr></thead><tbody>
+{% for finding in self_findings_by_idx[audit_idx] %}<tr>
+<td><code>{{ finding.peptide }}</code> [{{ finding.start }}, {{ finding.end }}){% if finding.shared_with_cta %} [CTA/non-CTA shared]{% endif %}{% if not finding.source_provenance_complete %} [Incomplete self provenance]{% endif %}</td>
+<td>Overlaps intended: {{ finding.overlaps_intended_ligand }}; crosses edit boundary: {{ finding.crosses_construct_boundary }}</td>
+<td>{% for p in finding.predictions %}{{ p.kind }} / {{ p.allele }} / {{ p.predictor_name }} {{ p.predictor_version }}: rank={{ p.percentile_rank }}, score={{ p.score }}, value={{ p.value }}<br>{% endfor %}</td>
+<td>{% for src in finding.non_cta_sources %}{{ src.gene_name }} {{ src.gene_id }} / {{ src.transcript_id }} / {{ src.protein_id }} / {{ src.species }} / biotype: {{ src.transcript_biotype or 'unknown' }} [non-CTA]<br>{% endfor %}{% for src in finding.cta_sources %}{{ src.gene_name }} {{ src.gene_id }} / {{ src.transcript_id }} / {{ src.protein_id }} / {{ src.species }} / biotype: {{ src.transcript_biotype or 'unknown' }} [CTA catalog]<br>{% endfor %}</td>
 </tr>{% endfor %}</tbody></table>{% endif %}
 {% if audit.mhc_assessment %}
 <p>Every returned ligand occurrence is retained below. Returned predictions do
