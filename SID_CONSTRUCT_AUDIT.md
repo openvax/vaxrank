@@ -1,11 +1,14 @@
 # Sid construct audit
 
-Vaxrank 3.139.3 · December 19, 2026
+Vaxrank 3.166.0 · December 29, 2026
 
-This regression covers one documented [DYNC1H1 p.Val314Ile case](https://osteosarc.com/variant/DYNC1H1-chr14-101980529/).
-It checks whether selected RNA evidence supports each **native** sequence and
-whether Vaxrank can replay the archived observations at the correct positions.
-It cannot establish how a vaccine was ranked, manufactured or tolerated.
+This audit covers the independently documented [DYNC1H1 p.Val314Ile pilot](https://osteosarc.com/variant/DYNC1H1-chr14-101980529/)
+([openvax/vaxrank#423](https://github.com/openvax/vaxrank/issues/423)).
+It separates four distinct questions: native-sequence reconstruction from
+original RNA reads, documented construct edits and chemistry, processing-model
+evidence (target-disrupting internal cuts vs boundary processing), and
+non-target non-CTA self-ligand screening. It cannot establish how a vaccine was
+historically ranked, manufactured, presented, or tolerated.
 
 ## Run the audit
 
@@ -15,7 +18,20 @@ From the Vaxrank checkout with development dependencies installed, run
 ./test.sh -k 'osteosarc_construct or test_testdata_sid'
 ```
 
-The first run retrieves the checksummed [openvax-v3 release](https://github.com/iskandr/osteosarc/releases/tag/openvax-v3)
+The same comparison logic is exposed for arbitrary constructs via the library
+API (`target_ligand_cleavage_overlays`, `non_target_self_findings`,
+`build_construct_comparison_report`, `write_construct_comparison_report`) and
+the CLI:
+
+```bash
+vaxrank audit constructs.json \
+  --output-json audit.json --output-html audit.html \
+  --comparison-json comparison.json --comparison-html comparison.html \
+  --intended-ligand KRFHATISF --cta-catalog-ids cta_gene_ids.json \
+  --mhc-cache predictions.tsv --genome 114 --pepsickle --serum-peptidases
+```
+
+The first test run retrieves the checksummed [openvax-v3 release](https://github.com/iskandr/osteosarc/releases/tag/openvax-v3)
 through Osteosarc. Subsequent runs can use the shared cache offline. The tests
 disable network access during reconstruction and prediction replay. They need
 neither a licensed NetMHCpan installation nor a Pepsickle worker.
@@ -29,17 +45,25 @@ records their source, the intended ligand, the mutation and the additions
 independently of the RNA reconstruction. Coordinates are zero-based and
 half-open.
 
-| Record | Scope checked |
-| --- | --- |
-| CeGaT | Documented peptide sequence |
-| JLF V2/V3 | Native sequence with two additional C-terminal lysines |
-| mRNA minimal | Intended ligand only |
-| mRNA long | Documented antigen segment |
+| Record | Scope checked | Intended target `KRFHATISF` span | Key Pepsickle 0.1.3 & conditional CPN observations | Strong non-target non-CTA self flags (`<0.5%` NetMHCpan 4.2c rank) |
+| --- | --- | --- | --- | --- |
+| `dync1h1-cegat` | Documented 18-aa peptide (`KHGKRFHATISFDTDTGL`) | `[3, 12)` | C-boundary `F\|D` 0.911 (padded); unpadded internal `I\|S` 0.515; CPN `G\|L` (bond 17) `not_matched` (conditional) | None in requested 5-allele Class I scope (not a safety clearance) |
+| `dync1h1-jlf-v2-v3` | Documented 24-aa peptide with C-terminal `KK` (`GKRFHATISFDTDTGLKQALETKK`) | `[1, 10)` | C-boundary `F\|D` 0.911 (unpadded); N-side internal bonds context-padded; CPN `K\|K` (bond 23) `matched` (conditional on bare C-terminus) | **`DTGLKQAL`** `@12`: `HLA-B*08:01` EL rank `0.47`, 30 Ensembl 114 `DYNC1H1` transcripts (8 `protein_coding`, 22 `nonsense_mediated_decay`) |
+| `dync1h1-mrna-minimal` | Documented 9-aa intended ligand segment (`KRFHATISF`) | `[0, 9)` | N/C boundaries `sequence_endpoint`; all 8 internal bonds context-padded; terminal output sentinel `0`; CPN `unassessed` | None in requested 5-allele Class I scope |
+| `dync1h1-mrna-long` | Documented 30-aa mRNA antigen segment (`VLLTLDILKHGKRFHATISFDTDTGLKQAL`) | `[11, 20)` | Unpadded C-boundary `F\|D` 0.911, N-boundary `G\|K` 0.308, internal `K\|R` 0.805 / `F\|H` 0.550 / `I\|S` 0.515; CPN `unassessed` | **`DTGLKQAL`** `@22`: `HLA-B*08:01` EL rank `0.47`, 30 Ensembl 114 `DYNC1H1` transcripts (8 `protein_coding`, 22 `nonsense_mediated_decay`) |
 
 The added lysines have no RNA coordinates. Their reported rationale is
-separate from the observed sequence. The assay comparators do not define
-additional constructs. JLF V1, the complete mRNA products and the final
-chemical modifications remain unresolved.
+separate from the observed sequence. The assay comparators (`ISFDTDTGL`,
+`RFHATISF`) do not define additional constructs. Padded-context Pepsickle
+differences are missing-context model artifacts rather than experimentally
+established cleavage resistance.
+
+## Explicitly unassessed coverage
+
+- **Remaining Sid cohort:** Only 1 of 44 vaccine variants (`DYNC1H1-chr14-101980529`) is audited here; the remaining 43 variants remain unassessed.
+- **Unresolved DYNC1H1 construct details:** JLF V1 exact sequence, complete historical mRNA products (UTRs, signal peptide, MITD, linkers), and final peptide chemical modifications remain unresolved.
+- **Models and compartments:** Class II HLA, the clinical `HLA-A*01:11N` null allele (kept separate from the DRAGEN homozygosity discrepancy and never substituted), endolysosomal processing, quantitative extracellular/serum kinetics and half-life, near-self/TCR cross-reactivity, and normal-tissue presentation remain unassessed.
+- **RNA corpus outcomes:** All 164 Isovar 1.8.1 RNA products across 44 loci are retained in the inventory (141 audited upstream, 10 `acquisition_failed`, 5 `missing_index`, 8 `no_genomic_coordinates`); missing RNA support is not proof of absent expression.
 
 ## Two distinct sources of evidence
 

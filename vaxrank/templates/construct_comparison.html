@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{{ report.title }}</title>
+<style>
+body { font: 15px sans-serif; margin: 2rem; line-height: 1.5; max-width: 1200px; }
+code { overflow-wrap: anywhere; }
+table { border-collapse: collapse; margin: 1rem 0; width: 100%; }
+td, th { border: 1px solid #bbb; padding: .35rem .6rem; text-align: left; vertical-align: top; }
+section { border-top: 2px solid #555; margin-top: 2rem; padding-top: 1rem; }
+.notice { background: #fff4d6; padding: .8rem; border-left: 4px solid #d4a017; }
+.badge { display: inline-block; padding: .1rem .4rem; font-size: 12px; border: 1px solid #888; border-radius: 3px; }
+</style></head>
+<body>
+<h1>{{ report.title }}</h1>
+<p class="notice"><strong>Scope and scientific distinctions:</strong> This comparison report
+separates native-sequence reconstruction, historical final-selection agreement, construct
+modifications/chemistry, processing-model evidence, non-CTA self-ligand screening, and
+tissue-risk hypotheses. Predictions do not establish presentation, TCR cross-reactivity,
+or clinical safety. Missing RNA support is not proof of absent expression, and missing
+assessments are not negative results.</p>
+
+<section>
+<h2>Audit scope and policy</h2>
+<ul>
+{% if report.variant_id %}<li><strong>Variant:</strong> <code>{{ report.variant_id }}</code></li>{% endif %}
+{% if report.intended_ligands %}<li><strong>Intended target ligand(s):</strong> {% for lig in report.intended_ligands %}<code>{{ lig }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</li>{% endif %}
+{% if report.strong_ligand_policy %}<li><strong>Strong non-target self-ligand policy:</strong> {{ report.strong_ligand_policy }}{% if report.policy_source %} ({{ report.policy_source }}){% endif %}</li>{% endif %}
+{% if report.alleles %}<li><strong>Assessed MHC alleles:</strong> {{ report.alleles|join(', ') }}</li>{% endif %}
+{% if report.excluded_alleles %}<li><strong>Excluded / unpredicted alleles:</strong> {{ report.excluded_alleles|join(', ') }}</li>{% endif %}
+{% if report.typing_notes %}<li><strong>HLA typing notes:</strong> {{ report.typing_notes }}</li>{% endif %}
+</ul>
+
+<h2>Side-by-side summary ({{ report.entries|length }} entries)</h2>
+<table>
+<thead><tr>
+<th>Entry</th><th>Kind</th><th>Provider / Version</th><th>Modality</th>
+<th>Length</th><th>MHC status</th><th>Target cleavage overlays</th>
+<th>Strong non-target self flags</th><th>Unassessed compartments</th>
+</tr></thead>
+<tbody>
+{% for entry in report.entries %}<tr>
+<td><a href="#entry-{{ loop.index }}"><code>{{ entry.name }}</code></a></td>
+<td>{{ entry.entry_kind }}</td>
+<td>{{ entry.provider }}{% if entry.vaccine_version %} {{ entry.vaccine_version }}{% endif %}</td>
+<td>{{ entry.modality }}</td>
+<td>{{ entry.sequence|length }} aa</td>
+<td>{{ entry.mhc_status }}</td>
+<td>{{ entry.target_cleavage_overlays|length }}</td>
+<td>{{ entry.non_target_self_findings|length }}</td>
+<td>{{ entry.unassessed_processing_compartments|join(', ') if entry.unassessed_processing_compartments else 'None' }}</td>
+</tr>{% endfor %}
+</tbody></table>
+</section>
+
+{% for entry in report.entries %}
+<section id="entry-{{ loop.index }}">
+<h2>{{ entry.name }} <span class="badge">{{ entry.entry_kind }}</span></h2>
+<p><strong>Modality:</strong> {{ entry.modality }}{% if entry.provider %} &middot; <strong>Provider:</strong> {{ entry.provider }}{% if entry.vaccine_version %} {{ entry.vaccine_version }}{% endif %}{% endif %}</p>
+{% if entry.sequence_scope %}<p><strong>Sequence scope:</strong> {{ entry.sequence_scope }}</p>{% endif %}
+{% if entry.chemistry_basis %}<p><strong>Chemistry basis:</strong> {{ entry.chemistry_basis }}</p>{% endif %}
+<p><strong>Complete sequence ({{ entry.sequence|length }} aa):</strong> <code>{{ entry.sequence }}</code></p>
+{% if entry.construct %}
+<p><strong>Native window [{{ entry.construct.native_start }}, {{ entry.construct.native_end }}):</strong>
+<code>{{ entry.construct.native_sequence if entry.construct.native_sequence is not none else 'Unresolved' }}</code>
+&middot; <strong>Mapping:</strong> {{ entry.construct.mapping_status }}</p>
+{% if entry.construct.sequence_edits or entry.construct.chemical_modifications %}
+<table><thead><tr><th>Change</th><th>Coordinates</th><th>Content</th><th>Evidence</th><th>Rationale</th></tr></thead><tbody>
+{% for edit in entry.construct.sequence_edits %}<tr><td>{{ edit.kind }}</td><td>Native [{{ edit.start }}, {{ edit.end }})</td><td><code>{{ edit.replacement }}</code></td><td>{{ edit.evidence.source }} ({{ edit.evidence.evidence_level }})</td><td>{% if edit.rationale %}{{ edit.rationale.description }} ({{ edit.rationale.source }}, {{ edit.rationale.evidence_level }}){% else %}Unknown{% endif %}</td></tr>{% endfor %}
+{% for mod in entry.construct.chemical_modifications %}<tr><td>Chemical</td><td>Final [{{ mod.start }}, {{ mod.end }})</td><td>{{ mod.name }}</td><td>{{ mod.evidence.source }} ({{ mod.evidence.evidence_level }})</td><td>{% if mod.rationale %}{{ mod.rationale.description }} ({{ mod.rationale.source }}, {{ mod.rationale.evidence_level }}){% else %}Unknown{% endif %}</td></tr>{% endfor %}
+</tbody></table>{% endif %}
+{% endif %}
+{% if entry.rna_evidence %}
+<p><strong>RNA evidence provenance:</strong>
+{% for k, v in entry.rna_evidence.items() %}<code>{{ k }}</code>={{ v }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
+{% endif %}
+
+<h3>Target-ligand cleavage overlays (internal cuts vs boundary processing)</h3>
+{% if entry.target_cleavage_overlays %}
+{% for overlay in entry.target_cleavage_overlays %}{% set iv = overlay.interval %}
+<p><strong>Target <code>{{ overlay.ligand }}</code> [{{ overlay.start }}, {{ overlay.end }})</strong> &mdash;
+Model: <code>{{ overlay.model_name }} {{ overlay.model_version }}</code>
+({{ overlay.compartments|join(', ') }}; status: {{ overlay.profile_status }}{% if overlay.reason_codes %}; reasons: {{ overlay.reason_codes|join(', ') }}{% endif %}).
+{% if overlay.limitations %}{{ overlay.limitations }}{% endif %}</p>
+<table><thead><tr><th>Role</th><th>Exact bond / residues</th><th>Score</th><th>Status</th><th>Missing-context padded</th></tr></thead><tbody>
+<tr><td>N boundary</td><td>{% if iv.n_boundary %}bond {{ iv.n_boundary.bond }} <code>{{ entry.sequence[iv.n_boundary.bond-1] }}|{{ entry.sequence[iv.n_boundary.bond] }}</code>{% else %}{{ iv.n_boundary_status }}{% endif %}</td><td>{% if iv.n_boundary and iv.n_boundary.score is not none %}{{ "%.3f"|format(iv.n_boundary.score) }}{% else %}&mdash;{% endif %}</td><td>{% if iv.n_boundary %}{{ iv.n_boundary.status }}{% else %}{{ iv.n_boundary_status }}{% endif %}</td><td>{{ overlay.n_boundary_padded }}</td></tr>
+{% for site in iv.internal_sites %}<tr><td>Internal to intended target</td><td>bond {{ site.bond }} <code>{{ entry.sequence[site.bond-1] }}|{{ entry.sequence[site.bond] }}</code></td><td>{% if site.score is not none %}{{ "%.3f"|format(site.score) }}{% else %}&mdash;{% endif %}</td><td>{{ site.status }}</td><td>{{ site.bond in overlay.padded_internal_bonds }}</td></tr>{% endfor %}
+{% for bond in iv.unassessed_internal_bonds %}<tr><td>Internal to intended target</td><td>bond {{ bond }} <code>{{ entry.sequence[bond-1] }}|{{ entry.sequence[bond] }}</code></td><td>&mdash;</td><td>unassessed</td><td>Not assessed</td></tr>{% endfor %}
+<tr><td>C boundary</td><td>{% if iv.c_boundary %}bond {{ iv.c_boundary.bond }} <code>{{ entry.sequence[iv.c_boundary.bond-1] }}|{{ entry.sequence[iv.c_boundary.bond] }}</code>{% else %}{{ iv.c_boundary_status }}{% endif %}</td><td>{% if iv.c_boundary and iv.c_boundary.score is not none %}{{ "%.3f"|format(iv.c_boundary.score) }}{% else %}&mdash;{% endif %}</td><td>{% if iv.c_boundary %}{{ iv.c_boundary.status }}{% else %}{{ iv.c_boundary_status }}{% endif %}</td><td>{{ overlay.c_boundary_padded }}</td></tr>
+</tbody></table>
+{% if overlay.terminal_output is not none %}<p>Terminal endpoint sentinel output: {{ overlay.terminal_output }} (not a cleavage probability). Padded-context differences are missing-context model artifacts, not experimentally established resistance.</p>{% endif %}
+{% endfor %}
+{% else %}
+<p>No intended-ligand cleavage overlays recorded for this entry.</p>
+{% endif %}
+
+<h3>Strong non-target self ligands (non-CTA and CTA/non-CTA shared sources)</h3>
+<table><thead><tr><th>Ligand / interval</th><th>Overlap / edit boundary</th><th>Flagged model observations</th><th>Reference sources</th></tr></thead><tbody>
+{% for finding in entry.non_target_self_findings %}<tr>
+<td><code>{{ finding.peptide }}</code> [{{ finding.start }}, {{ finding.end }})
+{% if finding.shared_with_cta %}<br><span class="badge">CTA / non-CTA shared</span>{% endif %}
+{% if not finding.source_provenance_complete %}<br><span class="badge">Incomplete self provenance</span>{% endif %}</td>
+<td>Overlaps intended: {{ finding.overlaps_intended_ligand }}<br>Crosses edit boundary: {{ finding.crosses_construct_boundary }}</td>
+<td>{% for p in finding.predictions %}{{ p.kind }} / {{ p.allele }} / {{ p.predictor_name }} {{ p.predictor_version }}<br>rank={{ p.percentile_rank }}, score={{ p.score }}, value={{ p.value }} {{ value_unit(p.kind) or '(no linear unit)' }}<br>{% endfor %}</td>
+<td>{% for src in finding.non_cta_sources %}{{ src.gene_name }} / {{ src.gene_id }} / {{ src.transcript_id }} / {{ src.protein_id }} / {{ src.species }} / biotype: {{ src.transcript_biotype or 'unknown' }} [non-CTA]<br>{% endfor %}
+{% for src in finding.cta_sources %}{{ src.gene_name }} / {{ src.gene_id }} / {{ src.transcript_id }} / {{ src.protein_id }} / {{ src.species }} / biotype: {{ src.transcript_biotype or 'unknown' }} [CTA catalog]<br>{% endfor %}</td>
+</tr>
+{% else %}<tr><td colspan="4">No strong non-target non-CTA self ligand flagged in the requested model/HLA/length scope. This is not a safety clearance or an assessment of near-self/TCR cross-reactivity.</td></tr>{% endfor %}
+</tbody></table>
+
+<p><strong>Unassessed processing compartments:</strong> {{ entry.unassessed_processing_compartments|join(', ') if entry.unassessed_processing_compartments else 'None' }}</p>
+</section>
+{% endfor %}
+
+{% if report.unassessed_coverage or report.provenance %}
+<section>
+<h2>Unassessed constructs, models, and sources</h2>
+{% if report.unassessed_coverage %}
+<ul>
+{% for key, value in report.unassessed_coverage.items() %}
+<li><strong>{{ key }}:</strong> {{ value }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if report.provenance %}
+<h3>Provenance</h3>
+<ul>
+{% for key, value in report.provenance.items() %}
+<li><strong>{{ key }}:</strong> <code>{{ value }}</code></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+{% endif %}
+</body></html>

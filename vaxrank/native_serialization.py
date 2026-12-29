@@ -137,7 +137,13 @@ def _native_serializable_classes():
         ConstructSequence,
         ConstructSequenceEdit,
     )
-    from .construct_audit import ConstructAudit
+    from .construct_audit import (
+        ConstructAudit,
+        ConstructComparisonEntry,
+        ConstructComparisonReport,
+        NonTargetSelfFinding,
+        TargetLigandCleavageOverlay,
+    )
     from .construct_half_life import (
         ConstructHalfLifeAssessment,
         WholePeptideHalfLifeObservation,
@@ -250,6 +256,10 @@ def _native_serializable_classes():
         ("vaxrank.construct_sequence", "ConstructChemicalModification"): ConstructChemicalModification,
         ("vaxrank.construct_sequence", "ConstructSequence"): ConstructSequence,
         ("vaxrank.construct_audit", "ConstructAudit"): ConstructAudit,
+        ("vaxrank.construct_audit", "TargetLigandCleavageOverlay"): TargetLigandCleavageOverlay,
+        ("vaxrank.construct_audit", "NonTargetSelfFinding"): NonTargetSelfFinding,
+        ("vaxrank.construct_audit", "ConstructComparisonEntry"): ConstructComparisonEntry,
+        ("vaxrank.construct_audit", "ConstructComparisonReport"): ConstructComparisonReport,
         ("vaxrank.construct_half_life", "WholePeptideHalfLifeObservation"): WholePeptideHalfLifeObservation,
         ("vaxrank.construct_half_life", "ConstructHalfLifeAssessment"): ConstructHalfLifeAssessment,
         ("vaxrank.safety_assessment", "AntigenSafetyAssessment"): AntigenSafetyAssessment,

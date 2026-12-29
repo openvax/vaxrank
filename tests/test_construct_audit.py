@@ -826,3 +826,314 @@ def test_audit_cli_requires_reference_for_mhc_and_surfaces_failed_counts(tmp_pat
     assert "WARNING:" in err
     (restored_failed,) = from_native_json(failed_json.read_text(encoding="utf8"), list)
     assert restored_failed.mhc_status == "failed"
+
+
+def test_target_cleavage_overlays_and_non_target_self_findings_cta_shared(tmp_path):
+    """Target cleavage overlays separate internal/boundary cuts; CTA/non-CTA shared ligands stay flagged (#423)."""
+    from mhctools import PeptideInput
+    from mhctools.cleavage import CleavageModel
+    import pandas as pd
+
+    from vaxrank.cleavage_profile import profile_from_residue_scores
+    from vaxrank.construct_audit import (
+        ConstructComparisonReport,
+        build_construct_comparison_report,
+        non_target_self_findings,
+        target_ligand_cleavage_overlays,
+        write_construct_comparison_report,
+    )
+    from vaxrank.construct_sequence import ConstructEvidence, ConstructSequence
+    from vaxrank.safety_assessment import safety_assessment_from_prediction_frame
+    from vaxrank.vaccine_antigen import (
+        AminoAcidInterval,
+        SelfReferenceMatch,
+        SelfReferenceSource,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+
+    # Sequence layout (all 20 standard amino acids):
+    #   [0..2)  "AA"
+    #   [2..11) "KRFHATISF"  (intended target ligand)
+    #   [11..20) "SHAREDPEP" (matches BOTH a CTA gene and a non-CTA gene -> must remain flagged!)
+    #   [20..29) "CTAGLYPEP" (matches ONLY a CTA gene -> excluded from non-CTA self flags)
+    #   [29..38) "MINPRVPEP" (occurs in self reference with incomplete provenance -> must remain flagged!)
+    seq = "AAKRFHATISFSHAREDPEPCTAGLYPEPMINPRVPEP"
+    assert len(seq) == 38
+
+    model = CleavageModel(
+        "pepsickle-epitope-mammal",
+        "0.1.3",
+        "proteasome",
+        "",
+        "Homo sapiens",
+        ("proteasomal",),
+        "quantitative_model",
+        ("https://doi.org/10.1093/bioinformatics/btab628",),
+        "synthetic",
+        "Synthetic unit-test fixture",
+        "cleavage_probability",
+        "dimensionless",
+        scored_endpoint="site_cleavage",
+    )
+    scores = [0.05] * len(seq)
+    scores[1] = 0.30   # bond 2 (A|K): N-boundary of KRFHATISF
+    scores[2] = 0.85   # bond 3 (K|R): strong internal target-disrupting cut
+    scores[10] = 0.92  # bond 11 (F|S): C-boundary of KRFHATISF
+    scores[-1] = 0.0   # terminal sentinel
+    profile = profile_from_residue_scores(
+        PeptideInput(seq, n_term="free", c_term="free"),
+        model,
+        scores,
+        upstream_context=2,
+    )
+
+    overlays = target_ligand_cleavage_overlays(seq, (profile,), intended_ligands=("KRFHATISF",))
+    assert len(overlays) == 1
+    ov = overlays[0]
+    assert (ov.ligand, ov.start, ov.end) == ("KRFHATISF", 2, 11)
+    assert ov.n_boundary_padded is True
+    assert ov.c_boundary_padded is False
+    assert ov.interval.n_boundary.bond == 2 and ov.interval.n_boundary.score == pytest.approx(0.30)
+    assert ov.interval.c_boundary.bond == 11 and ov.interval.c_boundary.score == pytest.approx(0.92)
+    internal_by_bond = {s.bond: s.score for s in ov.interval.internal_sites}
+    assert internal_by_bond[3] == pytest.approx(0.85)
+    assert len(internal_by_bond) == 8
+
+    # Missing or ambiguous bare ligands fail loudly rather than guessing offsets
+    with pytest.raises(ValueError, match="must occur uniquely"):
+        target_ligand_cleavage_overlays(seq, (profile,), intended_ligands=("ZZZZZZZZZ",))
+    with pytest.raises(ValueError, match="must occur uniquely"):
+        target_ligand_cleavage_overlays("KRFHATISFKRFHATISF", (), intended_ligands=("KRFHATISF",))
+    # Explicit coordinates work cleanly even when a ligand repeats
+    repeated = "KRFHATISFKRFHATISF"
+    rep_profile = profile_from_residue_scores(
+        PeptideInput(repeated, n_term="free", c_term="free"),
+        model,
+        [0.1] * (len(repeated) - 1) + [0.0],
+    )
+    rep_overlays = target_ligand_cleavage_overlays(
+        repeated, (rep_profile,), intended_ligands=(("KRFHATISF", 9, 18),)
+    )
+    assert (rep_overlays[0].start, rep_overlays[0].end) == (9, 18)
+
+    antigen = VaccineAntigen(
+        kind="mutation",
+        amino_acids=seq,
+        targetable_mask=TargetableMask((AminoAcidInterval(8, 9),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status="admitted",
+            evidence_kind="synthetic_fixture",
+            evidence_source="test",
+            patient_specific=True,
+        ),
+        gene_name="DYNC1H1",
+        gene_id="ENSG00000197102",
+        transcript_ids=("ENST00000360184",),
+        protein_ids=("ENSP00000348965",),
+        species="Homo sapiens",
+        source_identifier="test-construct",
+    )
+    pred_rows = [
+        # Intended target ligand (excluded from non-target findings)
+        dict(peptide="KRFHATISF", peptide_offset=2, peptide_length=9, kind="pMHC_presentation",
+             allele="HLA-B*27:05", prediction_method_name="netmhcpan", predictor_version="4.2",
+             score=0.99, value=0.99, percentile_rank=0.01),
+        # Shared CTA + non-CTA strong ligand -> MUST be flagged with shared_with_cta=True
+        dict(peptide="SHAREDPEP", peptide_offset=11, peptide_length=9, kind="pMHC_presentation",
+             allele="HLA-B*08:01", prediction_method_name="netmhcpan", predictor_version="4.2",
+             score=0.65, value=0.65, percentile_rank=0.25),
+        # CTA-only strong ligand -> NOT flagged as non-CTA self
+        dict(peptide="CTAGLYPEP", peptide_offset=20, peptide_length=9, kind="pMHC_presentation",
+             allele="HLA-B*08:01", prediction_method_name="netmhcpan", predictor_version="4.2",
+             score=0.70, value=0.70, percentile_rank=0.20),
+        # Exact-self ligand with incomplete source provenance -> MUST be flagged
+        dict(peptide="MINPRVPEP", peptide_offset=29, peptide_length=9, kind="pMHC_affinity",
+             allele="HLA-A*01:01", prediction_method_name="netmhcpan", predictor_version="4.2",
+             score=0.80, value=45.0, percentile_rank=0.30),
+        # Non-CTA self ligand at exact boundary (0.5, not < 0.5) -> NOT flagged
+        dict(peptide="SHAREDPEP", peptide_offset=11, peptide_length=9, kind="pMHC_affinity",
+             allele="HLA-A*01:01", prediction_method_name="netmhcpan", predictor_version="4.2",
+             score=0.50, value=200.0, percentile_rank=0.50),
+    ]
+    self_matches = {
+        "KRFHATISF": SelfReferenceMatch(peptide="KRFHATISF", occurs=False, antigen_kind="mutation", source_provenance_complete=True),
+        "SHAREDPEP": SelfReferenceMatch(
+            peptide="SHAREDPEP",
+            occurs=True,
+            antigen_kind="mutation",
+            source_provenance_complete=True,
+            sources=(
+                SelfReferenceSource(
+                    gene_name="PRAME",
+                    gene_id="ENSG_CTA_1",
+                    transcript_id="ENST_CTA_1",
+                    protein_id="ENSP_CTA_1",
+                    species="homo_sapiens",
+                    transcript_biotype="protein_coding",
+                ),
+                SelfReferenceSource(
+                    gene_name="ACTB",
+                    gene_id="ENSG_NON_CTA_1",
+                    transcript_id="ENST_NON_CTA_1",
+                    protein_id="ENSP_NON_CTA_1",
+                    species="homo_sapiens",
+                    transcript_biotype="protein_coding",
+                ),
+            ),
+        ),
+        "CTAGLYPEP": SelfReferenceMatch(
+            peptide="CTAGLYPEP",
+            occurs=True,
+            antigen_kind="mutation",
+            source_provenance_complete=True,
+            sources=(
+                SelfReferenceSource(
+                    gene_name="PRAME",
+                    gene_id="ENSG_CTA_1",
+                    transcript_id="ENST_CTA_1",
+                    protein_id="ENSP_CTA_1",
+                    species="homo_sapiens",
+                    transcript_biotype="protein_coding",
+                ),
+            ),
+        ),
+        "MINPRVPEP": SelfReferenceMatch(
+            peptide="MINPRVPEP",
+            occurs=True,
+            antigen_kind="mutation",
+            source_provenance_complete=False,
+            sources=(),
+        ),
+    }
+    construct = ConstructSequence(
+        name="cta-shared-construct",
+        sequence=seq,
+        modality="peptide",
+        evidence=ConstructEvidence("test", "documented", "test construct", provider="Test"),
+        native_antigen=antigen,
+        native_start=0,
+        native_end=len(seq),
+    )
+    window = safety_assessment_from_prediction_frame(
+        pd.DataFrame(pred_rows),
+        antigen=construct.assessment_antigen(),
+        self_reference_results=self_matches,
+    )
+    findings = non_target_self_findings(
+        window,
+        intended_ligands=("KRFHATISF",),
+        cta_gene_ids={"ENSG_CTA_1"},
+    )
+    assert [f.peptide for f in findings] == ["SHAREDPEP", "MINPRVPEP"]
+
+    shared_finding, incomplete_finding = findings
+    assert shared_finding.shared_with_cta is True
+    assert [s.gene_id for s in shared_finding.non_cta_sources] == ["ENSG_NON_CTA_1"]
+    assert [s.gene_id for s in shared_finding.cta_sources] == ["ENSG_CTA_1"]
+    # Boundary rank 0.50 was strictly excluded; only rank 0.25 survived
+    assert [(p.kind, p.percentile_rank) for p in shared_finding.predictions] == [
+        ("pMHC_presentation", 0.25)
+    ]
+
+    assert incomplete_finding.source_provenance_complete is False
+    assert incomplete_finding.non_cta_sources == ()
+    assert incomplete_finding.shared_with_cta is False
+
+    # Build + write comparison report and verify lossless round-trip and HTML rendering
+    audit = audit_construct_sequence(construct, cleavage_profiles=(profile,))
+    audit = replace(audit, mhc_status="predictions_returned", mhc_assessment=window, reason_codes=window.reason_codes)
+    comp = build_construct_comparison_report(
+        [audit],
+        intended_ligands=("KRFHATISF",),
+        cta_gene_ids={"ENSG_CTA_1"},
+    )
+    comp_json = tmp_path / "comp.json"
+    comp_html = tmp_path / "comp.html"
+    write_construct_comparison_report(comp, json_path=comp_json, html_path=comp_html)
+    assert from_native_json(comp_json.read_text(encoding="utf8"), ConstructComparisonReport) == comp
+    html = comp_html.read_text(encoding="utf8")
+    assert "CTA / non-CTA shared" in html
+    assert "Incomplete self provenance" in html
+    assert "ENSG_NON_CTA_1" in html
+    assert "ENSG_CTA_1" in html
+
+
+def test_audit_cli_intended_ligand_cta_catalog_and_comparison_outputs(tmp_path, monkeypatch):
+    """vaxrank audit emits comparison JSON/HTML with intended-ligand overlays and CTA/non-CTA flags (#423)."""
+    import json
+    from vaxrank.cli import audit_cli
+    from vaxrank.construct_audit import ConstructComparisonReport
+
+    record = jlf_construct()
+    constructs_path = tmp_path / "constructs.json"
+    save_construct_sequences([record], constructs_path)
+
+    cta_path = tmp_path / "cta_ids.json"
+    cta_path.write_text(json.dumps({"gene_ids": ["ENSG_CTA_ONLY"]}), encoding="utf8")
+
+    # Complete 8-mer/9-mer cache over the construct sequence with strong KRFHATISF and DTGLKQAL
+    cache_lines = [
+        "source_sequence_name\tpeptide\tpeptide_offset\tpeptide_length\tallele\tkind\t"
+        "value\tscore\tpercentile_rank\tprediction_method_name\tpredictor_version"
+    ]
+    for length in (8, 9):
+        for off in range(len(record.sequence) - length + 1):
+            pep = record.sequence[off:off + length]
+            for allele in ("HLA-B*08:01", "HLA-B*27:05"):
+                if pep == "KRFHATISF" and allele == "HLA-B*27:05":
+                    val, score, rank = 0.99, 0.99, 0.01
+                elif pep == "DTGLKQAL" and allele == "HLA-B*08:01":
+                    val, score, rank = 0.30, 0.30, 0.47
+                else:
+                    val, score, rank = 0.01, 0.01, 50.0
+                cache_lines.append(
+                    f"{record.cache_identity}\t{pep}\t{off}\t{length}\t{allele}\t"
+                    f"pMHC_presentation\t{val}\t{score}\t{rank}\tnetmhcpan\t4.2"
+                )
+    cache_path = tmp_path / "mhc_cache.tsv"
+    cache_path.write_text("\n".join(cache_lines) + "\n", encoding="utf8")
+
+    genome = create_mock_genome(
+        [create_mock_transcript("ENST_DYNC1H1", "MDTGLKQALAA", gene_id="ENSG00000197102")],
+        species_name="Homo sapiens",
+        release=114,
+    )
+    monkeypatch.setattr(audit_cli, "resolve_audit_genome", lambda spec: genome)
+
+    out_json = tmp_path / "audit.json"
+    out_html = tmp_path / "audit.html"
+    comp_json = tmp_path / "comparison.json"
+    comp_html = tmp_path / "comparison.html"
+
+    rc = audit_cli.run([
+        str(constructs_path),
+        "--output-json", str(out_json),
+        "--output-html", str(out_html),
+        "--comparison-json", str(comp_json),
+        "--comparison-html", str(comp_html),
+        "--mhc-cache", str(cache_path),
+        "--genome", "114",
+        "--serum-peptidases",
+        "--intended-ligand", "KRFHATISF",
+        "--cta-catalog-ids", str(cta_path),
+    ])
+    assert rc == 0
+    comp = from_native_json(comp_json.read_text(encoding="utf8"), ConstructComparisonReport)
+    assert len(comp.entries) == 1
+    entry = comp.entries[0]
+    assert entry.name == record.name
+    assert entry.target_cleavage_overlays
+    assert [(f.peptide, f.start) for f in entry.non_target_self_findings] == [("DTGLKQAL", 12)]
+    assert "DTGLKQAL" in comp_html.read_text(encoding="utf8")
+    assert "DTGLKQAL" in out_html.read_text(encoding="utf8")
+    assert "Target-ligand cleavage overlays" in out_html.read_text(encoding="utf8")
+
+    # Output collision with --comparison-html is rejected before writing
+    with pytest.raises(ValueError, match="different output files"):
+        audit_cli.run([
+            str(constructs_path),
+            "--output-json", str(out_json),
+            "--comparison-html", str(out_json),
+        ])
