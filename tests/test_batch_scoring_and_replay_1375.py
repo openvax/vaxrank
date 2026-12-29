@@ -537,3 +537,132 @@ def test_replace_policy_evaluations_overrides_lazy_payload_before_and_after_read
     cloned = lazy.copy_with(selection={"tag": "kept"})
     assert cloned.has_policy_evaluations() is True
     assert len(cloned.encoded_policy_evaluations()) == 1
+
+
+def test_constant_source_column_survives_save_load_and_resave_tsv_and_csv(tmp_path):
+    """Constant source labels are not replaced with the output filename on TSV/CSV round-trips (#1385)."""
+    from topiary import read_csv, read_tsv
+    from vaxrank.epitope_dataset import (
+        CONSTANT_COLUMN_ORDER_FIELD,
+        CONSTANT_COLUMNS_FIELD,
+        _restore_constant_table_columns,
+    )
+    from vaxrank.text_io import DATASET_METADATA
+
+    for ext, raw_reader in ((".tsv", read_tsv), (".csv", read_csv)):
+        path = tmp_path / f"combined{ext}"
+        resaved = tmp_path / f"renamed{ext}"
+        for labels in (
+            ["origin.tsv"],
+            ["origin.tsv", "origin.tsv"],
+            ["a", "b"],
+            ["", ""],
+        ):
+            df = pd.DataFrame({"row": range(len(labels)), "source": labels})
+            EpitopeDataset(result=TopiaryResult(df)).save(path)
+
+            loaded = EpitopeDataset.load(path)
+            assert loaded.result.df["source"].tolist() == labels
+            assert list(loaded.result.df.columns) == ["row", "source"]
+            # Direct Topiary reader also preserves the physical source column.
+            assert raw_reader(path).df["source"].tolist() == labels
+
+            loaded.save(resaved)
+            reloaded = EpitopeDataset.load(resaved)
+            assert reloaded.result.df["source"].tolist() == labels
+            assert list(reloaded.result.df.columns) == ["row", "source"]
+
+    # Backwards compatibility: previously saved archives that lifted ``source``
+    # into ``constant_table_columns`` still override Topiary's auto-injected filename.
+    legacy_path = tmp_path / "legacy_combined.tsv"
+    EpitopeDataset(result=TopiaryResult(pd.DataFrame({"row": [0, 1]}))).save(legacy_path)
+    legacy_result = read_tsv(legacy_path)
+    legacy_result.df = legacy_result.df.drop(columns=["source"])
+    legacy_result.extra[DATASET_METADATA][CONSTANT_COLUMNS_FIELD] = {"source": "origin.tsv"}
+    legacy_result.extra[DATASET_METADATA][CONSTANT_COLUMN_ORDER_FIELD] = ["source", "row"]
+    legacy_result.to_tsv(legacy_path)
+    # Confirm Topiary injects the filename when reading without restoration.
+    raw = read_tsv(legacy_path)
+    assert raw.df["source"].tolist() == ["legacy_combined.tsv", "legacy_combined.tsv"]
+    _restore_constant_table_columns(raw)
+    assert raw.df["source"].tolist() == ["origin.tsv", "origin.tsv"]
+    assert list(raw.df.columns) == ["source", "row"]
+
+    loaded_legacy = EpitopeDataset.load(legacy_path)
+    assert loaded_legacy.result.df["source"].tolist() == ["origin.tsv", "origin.tsv"]
+    assert list(loaded_legacy.result.df.columns) == ["source", "row"]
+
+
+def test_shared_column_codes_reject_fractional_negative_and_invalid_values(tmp_path):
+    """Shared-column dictionary decoding requires exact integer indices (#1386)."""
+    import pytest
+    from vaxrank.epitope_dataset import (
+        SHARED_TABLE_COLUMNS_FIELD,
+        _restore_constant_table_columns,
+    )
+    from vaxrank.text_io import DATASET_METADATA
+
+    ids = ["sample-with-long-identifier-A", "sample-with-long-identifier-B"]
+    for ext, sep in ((".tsv", "\t"), (".csv", ",")):
+        intact_path = tmp_path / f"intact{ext}"
+        df = pd.DataFrame({"input_sample_id": ids, "row": [1, 2]})
+        EpitopeDataset(result=TopiaryResult(df)).save(intact_path)
+        text = intact_path.read_text(encoding="utf-8")
+        needle = f"\n0{sep}1\n"
+        assert needle in text
+
+        # Intact archive loads cleanly.
+        assert EpitopeDataset.load(intact_path).result.df["input_sample_id"].tolist() == ids
+
+        # Corrupted fractional, negative-fractional, negative, out-of-range,
+        # non-finite, boolean, and non-integer codes must fail loudly.
+        for code_idx, bad_code in enumerate((
+            "0.9",
+            "-0.9",
+            "-0.1",
+            "1.5",
+            "-0.0",
+            "-1",
+            "2",
+            "99",
+            "nan",
+            "inf",
+            "-inf",
+            "True",
+            "False",
+            "1_0",
+            "abc",
+            "",
+        )):
+            bad_path = tmp_path / f"bad_{code_idx}{ext}"
+            bad_path.write_text(
+                text.replace(needle, f"\n{bad_code}{sep}1\n", 1),
+                encoding="utf-8",
+            )
+            with pytest.raises(ValueError, match="shared column index"):
+                EpitopeDataset.load(bad_path)
+
+    # Also verify direct in-memory boolean / float / string edge cases.
+    for bad_values in (
+        [True, False],
+        [0.9, 1.0],
+        [-0.9, 1.0],
+        [float("nan"), 1.0],
+        [float("inf"), 1.0],
+        ["0.9", "1"],
+        ["-0.1", "1"],
+        ["1_0", "1"],
+        ["+0", "1"],
+        ["²", "1"],
+        [None, 1],
+        [-1, 1],
+        [2, 1],
+    ):
+        res = TopiaryResult(pd.DataFrame({"input_sample_id": bad_values, "row": [1, 2]}))
+        res.extra = {
+            DATASET_METADATA: {
+                SHARED_TABLE_COLUMNS_FIELD: {"input_sample_id": ids},
+            }
+        }
+        with pytest.raises(ValueError, match="shared column index"):
+            _restore_constant_table_columns(res)
