@@ -37,6 +37,7 @@ def pip_process(tmp_path):
     env = dict(os.environ, PYTHON=str(python), INSTALL_LOG=str(log),
                SLEEP_LOG=str(tmp_path / "sleeps"), FAIL_COUNT="0", FAIL_STATUS="17",
                PIP_INSTALL_ATTEMPTS="3", PIP_INSTALL_RETRY_DELAY="20",
+               PIP_INSTALL_USE_UV="0",
                PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
     return env, log
 

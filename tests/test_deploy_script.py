@@ -23,7 +23,8 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolate_pytest_options(monkeypatch):
     """Each nested test.sh invocation controls its own worker settings."""
-    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for name in ("PYTEST_ADDOPTS", "TEST_SH_AUTO_WORKERS", "PER_WORKER_GB", "TEST_SH_MAX", "TEST_SH_MIN"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _write_fake_python(path):
@@ -455,23 +456,25 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
     head_tree = git("rev-parse", "HEAD^{tree}")
     required = mod.required_test_check_names(repo)
     assert required == (
-        "build (3.12, 1/2)",
-        "build (3.12, 2/2)",
+        "build (3.12, 1/3)",
+        "build (3.12, 2/3)",
+        "build (3.12, 3/3)",
         "python-matrix (3.11)",
         "python-matrix (3.13)",
         "python-matrix (3.14)",
     )
     pr_required = mod.required_test_check_names(repo, pull_request=True)
-    assert pr_required == ("build (3.12, 1/2)", "build (3.12, 2/2)")
+    assert pr_required == ("build (3.12, 1/3)", "build (3.12, 2/3)", "build (3.12, 3/3)")
 
     # 1. Direct HEAD green (including newer rerun superseding an earlier failure).
     direct_runs = [
-        {"id": 1, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "failure"},
-        {"id": 2, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "success"},
-        {"id": 3, "name": "build (3.12, 2/2)", "status": "completed", "conclusion": "success"},
-        {"id": 4, "name": "python-matrix (3.11)", "status": "completed", "conclusion": "success"},
-        {"id": 5, "name": "python-matrix (3.13)", "status": "completed", "conclusion": "success"},
-        {"id": 6, "name": "python-matrix (3.14)", "status": "completed", "conclusion": "success"},
+        {"id": 1, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "failure"},
+        {"id": 2, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "success"},
+        {"id": 3, "name": "build (3.12, 2/3)", "status": "completed", "conclusion": "success"},
+        {"id": 4, "name": "build (3.12, 3/3)", "status": "completed", "conclusion": "success"},
+        {"id": 5, "name": "python-matrix (3.11)", "status": "completed", "conclusion": "success"},
+        {"id": 6, "name": "python-matrix (3.13)", "status": "completed", "conclusion": "success"},
+        {"id": 7, "name": "python-matrix (3.14)", "status": "completed", "conclusion": "success"},
     ]
     summary = mod.verify_head_ci_green(repo, api_get=lambda ep, **_kw: direct_runs)
     assert f"HEAD {head_sha[:12]}" in summary
@@ -480,13 +483,14 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
     pr_sha = "a" * 40
     pr_runs = [
         {"id": 10, "name": "Release version", "status": "completed", "conclusion": "success"},
-        {"id": 11, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "success"},
-        {"id": 12, "name": "build (3.12, 2/2)", "status": "completed", "conclusion": "success"},
+        {"id": 11, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "success"},
+        {"id": 12, "name": "build (3.12, 2/3)", "status": "completed", "conclusion": "success"},
+        {"id": 13, "name": "build (3.12, 3/3)", "status": "completed", "conclusion": "success"},
     ]
 
     def api_pr_match(ep, **_kw):
         if f"/commits/{head_sha}/check-runs" in ep:
-            return [{"id": 1, "name": "build (3.12, 1/2)", "status": "in_progress", "conclusion": None}]
+            return [{"id": 1, "name": "build (3.12, 1/3)", "status": "in_progress", "conclusion": None}]
         if f"/commits/{head_sha}/pulls" in ep:
             return [{"number": 1367, "merged_at": "2026-12-28T03:00:00Z", "head": {"sha": pr_sha}}]
         if f"/git/commits/{pr_sha}" in ep:
@@ -511,10 +515,10 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
     # 4. Missing or failed check on both HEAD and PR must fail loudly.
     def api_missing_shard(ep, **_kw):
         if f"/commits/{pr_sha}/check-runs" in ep:
-            return [r for r in pr_runs if r["name"] != "build (3.12, 2/2)"]
+            return [r for r in pr_runs if r["name"] != "build (3.12, 3/3)"]
         return api_pr_match(ep, **_kw)
 
-    with pytest.raises(mod.CIGateError, match=r"build \(3\.12, 2/2\): missing"):
+    with pytest.raises(mod.CIGateError, match=r"build \(3\.12, 3/3\): missing"):
         mod.verify_head_ci_green(repo, api_get=api_missing_shard)
 
 
@@ -570,41 +574,30 @@ def test_publish_workflow_uses_oidc_trusted_publishing_and_ci_verification():
     )
 
 
-def test_conftest_test_shard_partitions_completely_and_pins_pdfkit(monkeypatch):
-    """VAXRANK_TEST_SHARD splits collected items disjointly and pins pdfkit tests to shard 1."""
-    from types import SimpleNamespace
-    from tests import conftest as tests_conftest
+def test_select_test_shard_partitions_all_test_files_and_pins_shell_script(tmp_path):
+    """select_test_shard.py partitions every test_*.py file disjointly and pins test_shell_script.py to shard 1."""
+    import importlib.util
 
-    class _FakeConfig:
-        def __init__(self):
-            self.deselected = []
-            self.hook = SimpleNamespace(pytest_deselected=lambda items: self.deselected.extend(items))
+    repo_root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "select_test_shard", repo_root / "scripts" / "select_test_shard.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
 
-    raw_items = [
-        SimpleNamespace(nodeid="tests/test_a.py::test_0"),
-        SimpleNamespace(nodeid="tests/test_shell_script.py::test_pdf[pdfkit]"),
-        SimpleNamespace(nodeid="tests/test_a.py::test_2"),
-        SimpleNamespace(nodeid="tests/test_b.py::test_3"),
-        SimpleNamespace(nodeid="tests/test_b.py::test_4"),
-        SimpleNamespace(nodeid="tests/test_c.py::test_pdfkit_helper"),
-    ]
-    shard_1 = list(raw_items)
-    shard_2 = list(raw_items)
-    monkeypatch.setenv("VAXRANK_TEST_SHARD", "1/2")
-    tests_conftest.pytest_collection_modifyitems(_FakeConfig(), shard_1)
-    monkeypatch.setenv("VAXRANK_TEST_SHARD", "2/2")
-    tests_conftest.pytest_collection_modifyitems(_FakeConfig(), shard_2)
+    shards = [set(mod.select_shard_files(repo_root / "tests", idx, 3)) for idx in (1, 2, 3)]
+    all_files = {str(p) for p in (repo_root / "tests").rglob("test_*.py")}
+    assert shards[0].isdisjoint(shards[1])
+    assert shards[0].isdisjoint(shards[2])
+    assert shards[1].isdisjoint(shards[2])
+    assert shards[0] | shards[1] | shards[2] == all_files
+    assert all(len(s) > 0 for s in shards)
+    assert str(repo_root / "tests" / "test_shell_script.py") in shards[0]
 
-    ids_1 = [item.nodeid for item in shard_1]
-    ids_2 = [item.nodeid for item in shard_2]
-    assert set(ids_1).isdisjoint(ids_2)
-    assert set(ids_1) | set(ids_2) == {item.nodeid for item in raw_items}
-    assert "tests/test_shell_script.py::test_pdf[pdfkit]" in ids_1
-    assert "tests/test_c.py::test_pdfkit_helper" in ids_1
+    with pytest.raises(ValueError, match="Invalid shard spec"):
+        mod.parse_shard_spec("4/3")
 
-    monkeypatch.setenv("VAXRANK_TEST_SHARD", "3/2")
-    with pytest.raises(pytest.UsageError, match="VAXRANK_TEST_SHARD"):
-        tests_conftest.pytest_collection_modifyitems(_FakeConfig(), list(raw_items))
 
 
 

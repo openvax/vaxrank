@@ -366,8 +366,25 @@ if [[ -z "${PYTEST_DEBUG_TEMPROOT:-}" ]]; then
   trap 'cleanup_interrupted_temproot; exit 143' TERM
 fi
 
+has_explicit_target=0
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *)
+      if [[ -e "$arg" || "$arg" == *"::"* ]]; then
+        has_explicit_target=1
+        break
+      fi
+      ;;
+  esac
+done
+
 status=0
-"${PYTHON}" -m pytest tests "${EXTRA_FLAGS[@]}" "$@" || status=$?
+if (( has_explicit_target )); then
+  "${PYTHON}" -m pytest "${EXTRA_FLAGS[@]}" "$@" || status=$?
+else
+  "${PYTHON}" -m pytest tests "${EXTRA_FLAGS[@]}" "$@" || status=$?
+fi
 if (( own_temproot )); then
   trap - INT TERM
   if (( status == 0 )); then

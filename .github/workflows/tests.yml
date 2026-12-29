@@ -1,10 +1,10 @@
 # CI workflow for vaxrank.
 #
-# Pull requests run two parallel Python 3.12 shards covering 100% of the test
-# suite, lint/ty, strict docs build, NetMHCpan, and both PDF backends in ~5 min.
-# Pushes to main, weekly scheduled runs, and manual workflow_dispatch runs also
-# run the full Python 3.11 (minimum Hitlist/msgspec floors), 3.13, and 3.14
-# (PEP 669 coverage + Coveralls) compatibility matrix.
+# Pull requests run three parallel Python 3.12 file shards covering 100% of the
+# test suite, lint/ty, strict docs build, NetMHCpan, and both PDF backends in
+# ~6 min. Pushes to main, weekly scheduled runs, and manual workflow_dispatch
+# runs also run the full Python 3.11 (minimum Hitlist/msgspec floors), 3.13,
+# and 3.14 (PEP 669 coverage + Coveralls) compatibility matrix.
 
 name: Tests
 on:
@@ -24,7 +24,6 @@ env:
   # Disable pip/uv disk caches so multi-GB wheels never evict the expensive
   # Ensembl/OncoRef/reference-proteome caches under GitHub's 10 GB repo limit.
   PIP_NO_CACHE_DIR: "1"
-  PIP_INSTALL_USE_UV: "1"
   UV_NO_CACHE: "1"
 
 jobs:
@@ -42,7 +41,7 @@ jobs:
       fail-fast: true
       matrix:
         python-version: ["3.12"]
-        shard: ["1/2", "2/2"]
+        shard: ["1/3", "2/3", "3/3"]
     steps:
       - uses: actions/checkout@v6
       - name: Set up Python ${{ matrix.python-version }}
@@ -75,6 +74,8 @@ jobs:
           echo `which netMHCpan` && netMHCpan -h
           echo `which netMHCcons` && netMHCcons -h
       - name: Install dependencies
+        env:
+          PIP_INSTALL_USE_UV: "1"
         run: |
           bash scripts/pip_install.sh 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
           # CPU-only Ubuntu runner: resolve torch from PyTorch's official CPU
@@ -87,7 +88,9 @@ jobs:
           python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
           python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"
       - name: Build documentation
-        if: matrix.python-version == '3.12' && matrix.shard == '1/2'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3'
+        env:
+          PIP_INSTALL_USE_UV: "1"
         run: |
           bash scripts/pip_install.sh mkdocs mkdocs-material
           python scripts/prepare_docs.py
@@ -119,7 +122,7 @@ jobs:
       - name: Prefetch and verify OncoRef data bundle
         run: python scripts/prefetch_oncoref_data.py
       - name: Install wkhtmltopdf
-        if: matrix.shard == '1/2'
+        if: matrix.shard == '1/3'
         timeout-minutes: 5
         run: bash scripts/install_wkhtmltopdf.sh
       - name: Install weasyprint system dependencies
@@ -128,7 +131,7 @@ jobs:
           packages: libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf2.0-0
           version: 1.0
       - name: Lint with Ruff and ty
-        if: matrix.shard == '1/2'
+        if: matrix.shard == '1/3'
         run: |
           ./lint.sh
       - name: Restore Ensembl genome data
@@ -250,10 +253,10 @@ jobs:
           )
           PY
           du -sh .ci-cache/vaxrank
-      # Save verified reference-proteome caches before pytest on shard 1/2
+      # Save verified reference-proteome caches before pytest on shard 1/3
       # so parallel jobs do not collide and test-time files cannot pollute the cache.
       - name: Save vaxrank reference proteome index
-        if: matrix.python-version == '3.12' && matrix.shard == '1/2' && steps.refproteome-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.refproteome-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/vaxrank
@@ -269,27 +272,26 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Use up to all 4 vCPUs on GitHub's 16 GB runner via test.sh's
-          # memory-aware worker auto-sizing with worksteal across each shard.
-          export VAXRANK_TEST_SHARD="${{ matrix.shard }}"
-          export PER_WORKER_GB=3.0
-          export TEST_SH_AUTO_WORKERS=1
-          ./test.sh --dist worksteal --durations=30
+          # Run 1/3 of test files per shard with 2 dedicated physical-core workers
+          # and --dist loadscope to keep per-module caches warm and collection fast.
+          mapfile -t SHARD_FILES < <(python scripts/select_test_shard.py "${{ matrix.shard }}")
+          echo "Shard ${{ matrix.shard }}: ${#SHARD_FILES[@]} test files"
+          PER_WORKER_GB=4.5 ./test.sh -n 2 --dist loadscope --durations=30 "${SHARD_FILES[@]}"
       # One shard owns each cache save to avoid cross-job key collisions.
       - name: Save openvax-v3 test reads
-        if: matrix.python-version == '3.12' && matrix.shard == '1/2' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
           key: ${{ steps.openvax-v3-cache.outputs.cache-primary-key }}
       - name: Save OncoRef data bundle
-        if: matrix.python-version == '3.12' && matrix.shard == '1/2' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/oncoref
           key: ${{ steps.oncoref-data-cache.outputs.cache-primary-key }}
       - name: Save Ensembl genome data
-        if: matrix.python-version == '3.12' && matrix.shard == '1/2' && steps.pyensembl-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.pyensembl-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/pyensembl
@@ -316,6 +318,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
       - name: Install dependencies
+        env:
+          PIP_INSTALL_USE_UV: "1"
         run: |
           bash scripts/pip_install.sh 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
           bash scripts/pip_install.sh --extra-index-url https://download.pytorch.org/whl/cpu 'torch>=2.0.0'
@@ -427,12 +431,10 @@ jobs:
           PY
       - name: Test with pytest
         run: |
-          export PER_WORKER_GB=3.0
-          export TEST_SH_AUTO_WORKERS=1
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon ./test.sh --dist worksteal --durations=30 --cov=vaxrank/ --cov-report=term-missing
+            PER_WORKER_GB=4.5 COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --durations=30 --cov=vaxrank/ --cov-report=term-missing
           else
-            ./test.sh --dist worksteal --durations=30
+            PER_WORKER_GB=4.5 ./test.sh -n 3 --dist loadscope --durations=30
           fi
       - name: Publish coverage to Coveralls
         if: matrix.python-version == '3.14'
