@@ -1,10 +1,12 @@
 """End-to-end tests for the common Topiary prediction path and pre-ranking export (#1193)."""
 
 import hashlib
+from importlib.metadata import version as pkg_version
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from packaging.version import Version
 import pandas as pd
 import pytest
 import topiary
@@ -39,6 +41,9 @@ from .test_direct_ncorf_1190 import (
 B16_DIR = Path(__file__).parent / "data/b16.f10"
 B16_VCF = B16_DIR / "b16.vcf"
 B16_BAM = B16_DIR / "b16.combined.bam"
+# Isovar 2.39.3 (#1070) rescued the 57-read Klf6 frameshift insertion (chr13:5864876 C>CG),
+# adding 31 8-mer peptides per allele (+62 rows for 2 alleles, +31 for 1 allele).
+ISOVAR_2_39_3_PLUS = Version(pkg_version("isovar")) >= Version("2.39.3")
 
 
 class _DeterministicVersionedPredictor(RandomBindingPredictor):
@@ -174,7 +179,7 @@ def test_b16_direct_embedded_and_reloaded_topiary_parity_and_invariance(
     # Read native pre-ranking Topiary TSV directly with topiary.read_tsv.
     direct_res = topiary.read_tsv(direct_topiary_tsv)
     direct_df = direct_res.df
-    assert len(direct_df) == 168
+    assert len(direct_df) == (230 if ISOVAR_2_39_3_PLUS else 168)
     assert direct_res.metadata.extra["prediction_stage"] == "pre_ranking_topiary"
     assert direct_res.metadata.extra["vaxrank_window_scope"] == "isovar_default"
     assert direct_res.metadata.extra["vaxrank_context_source"] == "isovar_default"
@@ -198,7 +203,7 @@ def test_b16_direct_embedded_and_reloaded_topiary_parity_and_invariance(
     embedded_df = TopiaryPredictor(models=[embedded_pred]).predict_from_fragments(
         embedded_frags
     )
-    assert len(embedded_df) == 168
+    assert len(embedded_df) == (230 if ISOVAR_2_39_3_PLUS else 168)
     assert _keyed_prediction_map(direct_df, key_col="gene") == _keyed_prediction_map(
         embedded_df, key_col="gene"
     )
@@ -235,7 +240,7 @@ def test_b16_direct_embedded_and_reloaded_topiary_parity_and_invariance(
     )
     reloaded_res = topiary.read_tsv(reloaded_topiary_tsv)
     reloaded_df = reloaded_res.df
-    assert len(reloaded_df) == 168
+    assert len(reloaded_df) == (230 if ISOVAR_2_39_3_PLUS else 168)
     assert set(reloaded_df["sample_name"]) == {"B16_F10"}
     assert set(reloaded_df["vaxrank_window_scope"]) == {"saved_input"}
     assert _keyed_prediction_map(direct_df, key_col="gene") == _keyed_prediction_map(
@@ -308,7 +313,7 @@ def test_b16_unlimited_hypotheses_reloaded_matches_standalone_topiary(
         standalone_frags
     )
 
-    assert len(reloaded_df) == len(standalone_df) == 7528
+    assert len(reloaded_df) == len(standalone_df) == (10548 if ISOVAR_2_39_3_PLUS else 7528)
     assert _keyed_prediction_map(
         reloaded_df, key_col="isovar_fragment_id"
     ) == _keyed_prediction_map(standalone_df, key_col="fragment_id")
@@ -741,5 +746,5 @@ def test_output_topiary_tsv_validation_and_multi_sample_manifest(tmp_path, monke
     )
     for sid in ("S_A", "S_B"):
         res = topiary.read_tsv(tmp_path / f"topiary_{sid}.tsv")
-        assert len(res.df) == 84
+        assert len(res.df) == (115 if ISOVAR_2_39_3_PLUS else 84)
         assert set(res.df["sample_name"]) == {sid}

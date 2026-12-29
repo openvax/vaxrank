@@ -183,7 +183,7 @@ def test_prediction_windows_for_antigen_splits_distant_intervals_and_rebases_off
     assert len(seq) == 600
     antigen = _make_antigen(seq, ((10, 19), (550, 559)), "sv-two-ends")
     windows = prediction_windows_for_antigen(antigen)
-    assert windows == ((0, 99), (470, 600))
+    assert windows == ((0, 64), (505, 600))
 
     model = _TargetedAffinityPredictor(
         alleles=["HLA-A*02:01"],
@@ -666,3 +666,149 @@ def test_shared_column_codes_reject_fractional_negative_and_invalid_values(tmp_p
         }
         with pytest.raises(ValueError, match="shared column index"):
             _restore_constant_table_columns(res)
+
+
+def test_clean_gene_name_strips_blank_semicolon_entries():
+    """Unnamed transcripts joined with named genes never emit leading/trailing semicolons (#1391)."""
+    from vaxrank.identifiers import clean_gene_name
+    from vaxrank.mutant_protein_fragment import MutantProteinFragment
+    from vaxrank.vaccine_antigen import VaccineAntigen
+
+    assert clean_gene_name(";NUSAP1") == "NUSAP1"
+    assert clean_gene_name("OC90;") == "OC90"
+    assert clean_gene_name(";NUSAP1;;OC90; NUSAP1 ;") == "NUSAP1;OC90"
+    assert clean_gene_name(["", "  ", "NUSAP1", None, "OC90;"]) == "NUSAP1;OC90"
+    assert clean_gene_name(";") == ""
+
+    frag = MutantProteinFragment(
+        variant=None,
+        gene_name=";NUSAP1",
+        amino_acids="ACDEFGHIKLMNPQRSTVWY",
+        mutant_amino_acid_start_offset=5,
+        mutant_amino_acid_end_offset=6,
+        supporting_reference_transcripts=(),
+        n_overlapping_reads=10,
+        n_alt_reads=5,
+        n_ref_reads=5,
+        n_alt_reads_supporting_protein_sequence=5,
+    )
+    assert frag.gene_name == "NUSAP1"
+    ag = VaccineAntigen.from_mutant_protein_fragment(frag)
+    assert ag.gene_name == "NUSAP1"
+    ag2 = _make_antigen("ACDEFGHIKLMNPQRSTVWY", ((5, 6),), "test-oc90")
+    from dataclasses import replace as dc_replace
+    ag2 = dc_replace(ag2, gene_name="OC90;")
+    assert ag2.gene_name == "OC90"
+
+
+def test_novel_prediction_windows_skips_100pct_reference_sv_and_narrows_sparse_sv(monkeypatch):
+    """Long SV antigens skip 100%-reference-self proteins and narrow around sparse novel k-mers (#1389)."""
+    from vaxrank.compact_kmer_index import CompactKmerIndex
+    from vaxrank.epitope_logic import novel_prediction_windows_for_antigen
+    from vaxrank import reference_proteome as ref_mod
+
+    # 300-aa wild-type reference protein (all 8-11mers present in reference).
+    wt_seq = "".join("ACDEFGHIKLMNPQRSTVWY"[((i * 7 + (i // 13) * 3) % 20)] for i in range(300))
+    index = CompactKmerIndex(wt_seq.encode("utf-8"), min_len=1, max_len=1 << 30)
+    fake_snapshot = ((wt_seq, ()),)
+    fake_genome = object()
+    monkeypatch.setattr(ref_mod, "_protein_source_snapshot", lambda g: fake_snapshot)
+    monkeypatch.setattr(ref_mod, "_protein_source_index", lambda g, s: index)
+
+    # 100% reference-self 300-aa SV (e.g. interior tandem duplication): returns () -> skip prediction!
+    ref_only_ag = _make_antigen(wt_seq, ((0, 300),), "sv-dup-all-ref")
+    assert novel_prediction_windows_for_antigen(
+        ref_only_ag, fake_genome, peptide_lengths=(8, 9, 10, 11)
+    ) == ()
+
+    # Sparse single-breakpoint 300-aa SV (one novel substitution at residue 150):
+    # narrows prediction window strictly around residue 150 + flank_aa.
+    mut_aa = "W" if wt_seq[150] != "W" else "M"
+    sparse_seq = wt_seq[:150] + mut_aa + wt_seq[151:]
+    sparse_ag = _make_antigen(sparse_seq, ((0, 300),), "sv-sparse-breakpoint")
+    windows = novel_prediction_windows_for_antigen(
+        sparse_ag, fake_genome, peptide_lengths=(8, 9, 10, 11), flank_aa=30
+    )
+    assert windows is not None and len(windows) == 1
+    w_start, w_end = windows[0]
+    assert w_start > 50 and w_end < 250
+    assert w_start <= 150 < w_end
+
+
+def test_self_reference_match_sources_interned_across_distinct_peptides(tmp_path):
+    """Distinct WT peptides sharing identical isoform sources store those sources once (#1390)."""
+    from mhctools.pred import Kind, Prediction
+    from topiary import read_tsv
+    from vaxrank.candidate_epitope import CandidateEpitope
+    from vaxrank.vaccine_antigen import SelfReferenceMatch, SelfReferenceSource
+
+    shared_sources = tuple(
+        SelfReferenceSource(
+            gene_id=f"ENSG0000013780{j}",
+            transcript_id=f"ENST0000038901{j}",
+            protein_id=f"ENSP0000037366{j}",
+            gene_name="NUSAP1",
+            species="homo_sapiens",
+            transcript_biotype="protein_coding",
+            reference_entry="ensembl",
+        )
+        for j in range(6)
+    )
+    peps = ("SIINFEKLA", "GILGFVFTL", "ELAGIGILT", "NLVPMVATV")
+    epitopes = [
+        CandidateEpitope(
+            sequence=pep,
+            source_sequence="A" * 50,
+            offset=i,
+            predictions=(
+                Prediction(
+                    source_sequence_name="sv1",
+                    offset=i,
+                    peptide=pep,
+                    allele="HLA-A*02:01",
+                    kind=Kind.pMHC_affinity,
+                    score=0.8,
+                    percentile_rank=0.5,
+                    predictor_name="mhcflurry",
+                    predictor_version="2.5.45",
+                ),
+            ),
+            patient_alleles=("HLA-A*02:01",),
+            prediction_id=f"obs:{i}:{pep}",
+            source_name="sv1",
+            occurs_in_reference=True,
+            occurs_in_non_CTA_reference=True,
+            self_reference_match=SelfReferenceMatch(
+                peptide=pep,
+                occurs=True,
+                sources=shared_sources,
+                antigen_kind="mutation",
+                genome_release="110",
+                source_provenance_complete=True,
+            ),
+        )
+        for i, pep in enumerate(peps)
+    ]
+    path = tmp_path / "interned_sources.tsv.gz"
+    EpitopeDataset.from_predictions(epitopes).save(path)
+
+    meta = read_tsv(path).extra["vaxrank_epitope_dataset"]
+    # The 6-isoform sources tuple is stored ONCE in shared_epitope_fields,
+    # not duplicated 4 times across the 4 distinct SelfReferenceMatch dicts.
+    source_tables = [
+        rec for rec in meta["shared_epitope_fields"]
+        if isinstance(rec, dict)
+        and rec.get("__class__") == {"__module__": "builtins", "__name__": "tuple"}
+        and rec.get("__value__")
+        and isinstance(rec["__value__"][0], dict)
+        and rec["__value__"][0].get("__class__", {}).get("__name__") == "SelfReferenceSource"
+    ]
+    assert len(source_tables) == 1
+
+    loaded = EpitopeDataset.load(path)
+    assert list(loaded.epitopes) == epitopes
+    # Decoded sources tuples share object identity across all 4 epitopes.
+    assert (
+        loaded.epitopes[0].self_reference_match.sources
+        is loaded.epitopes[-1].self_reference_match.sources
+    )

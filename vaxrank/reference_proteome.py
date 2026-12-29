@@ -2325,57 +2325,91 @@ def self_reference_matches(
         }
 
     excluded_gene_ids = frozenset(antigen.self_reference_excluded_gene_ids)
-    sources_by_peptide: dict[str, set[SelfReferenceSource]] = {
-        peptide: set() for peptide in unique_peptides
-    }
     snapshot = _protein_source_snapshot(genome)
+    germline_overlay = GermlineProteomeOverlay.from_variants(
+        germline_variants,
+        max_kmer_length=max(len(p) for p in unique_peptides),
+    )
+    germline_matches = (
+        germline_overlay.matching_sources(unique_peptides, excluded_gene_ids)
+        if germline_overlay is not None
+        else {}
+    )
+
+    def _source_sort_key(source: SelfReferenceSource):
+        return (
+            source.gene_id,
+            source.transcript_id,
+            source.protein_id,
+            source.gene_name,
+            source.species,
+            source.transcript_biotype,
+            source.reference_entry,
+        )
+
+    # Memoize sorted reference-source tuples by matched entry-index tuple so
+    # adjacent k-mers from the same protein isoform set share one tuple without
+    # re-decoding, re-merging, and re-sorting thousands of identical sets (#1389).
+    ordered_ref_by_entries: dict[int | frozenset[int], tuple[SelfReferenceSource, ...]] = {}
+    ref_sources_by_peptide: dict[str, tuple[SelfReferenceSource, ...]] = {}
     if snapshot:
         source_index = _protein_source_index(genome, snapshot)
         use_fast_sources = isinstance(snapshot, DiskProteinSourceSnapshot)
         for peptide in unique_peptides:
             if not peptide:
+                ref_sources_by_peptide[peptide] = ()
                 continue
             entry_indices = source_index.matching_entry_indices(peptide)
             if not entry_indices:
+                ref_sources_by_peptide[peptide] = ()
                 continue
-            target_sources = sources_by_peptide[peptide]
-            for entry_idx in entry_indices:
-                sequence_sources = (
-                    snapshot.sources_at(entry_idx)
-                    if use_fast_sources
-                    else snapshot[entry_idx][1]
-                )
-                if excluded_gene_ids:
-                    for source in sequence_sources:
-                        if source.gene_id not in excluded_gene_ids:
-                            target_sources.add(source)
+            if len(entry_indices) == 1:
+                only_idx = next(iter(entry_indices))
+                cache_key: int | frozenset[int] = only_idx
+            else:
+                only_idx = -1
+                cache_key = frozenset(entry_indices)
+            cached_sources = ordered_ref_by_entries.get(cache_key)
+            if cached_sources is None:
+                if only_idx >= 0:
+                    seq_sources = (
+                        snapshot.sources_at(only_idx)
+                        if use_fast_sources
+                        else snapshot[only_idx][1]
+                    )
+                    if excluded_gene_ids:
+                        cached_sources = tuple(
+                            s for s in seq_sources if s.gene_id not in excluded_gene_ids
+                        )
+                    else:
+                        # Disk and in-memory snapshots store per-entry sources pre-sorted.
+                        cached_sources = tuple(seq_sources)
                 else:
-                    target_sources.update(sequence_sources)
-
-    germline_overlay = GermlineProteomeOverlay.from_variants(
-        germline_variants,
-        max_kmer_length=max(len(p) for p in unique_peptides),
-    )
-    if germline_overlay is not None:
-        for peptide, germ_sources in germline_overlay.matching_sources(
-            unique_peptides, excluded_gene_ids
-        ).items():
-            sources_by_peptide[peptide].update(germ_sources)
+                    merged: set[SelfReferenceSource] = set()
+                    for entry_idx in entry_indices:
+                        seq_sources = (
+                            snapshot.sources_at(entry_idx)
+                            if use_fast_sources
+                            else snapshot[entry_idx][1]
+                        )
+                        if excluded_gene_ids:
+                            for source in seq_sources:
+                                if source.gene_id not in excluded_gene_ids:
+                                    merged.add(source)
+                        else:
+                            merged.update(seq_sources)
+                    cached_sources = tuple(sorted(merged, key=_source_sort_key))
+                ordered_ref_by_entries[cache_key] = cached_sources
+            ref_sources_by_peptide[peptide] = cached_sources
 
     result = {}
-    for peptide, sources in sources_by_peptide.items():
-        ordered_sources = tuple(sorted(
-            sources,
-            key=lambda source: (
-                source.gene_id,
-                source.transcript_id,
-                source.protein_id,
-                source.gene_name,
-                source.species,
-                source.transcript_biotype,
-                source.reference_entry,
-            ),
-        ))
+    for peptide in unique_peptides:
+        ref_sources = ref_sources_by_peptide.get(peptide, ())
+        germ_sources = germline_matches.get(peptide)
+        if germ_sources:
+            ordered_sources = tuple(sorted(set(ref_sources) | germ_sources, key=_source_sort_key))
+        else:
+            ordered_sources = ref_sources
         result[peptide] = SelfReferenceMatch(
             peptide=peptide,
             occurs=bool(ordered_sources),

@@ -115,11 +115,37 @@ def _depths_from_sample(sample, alt_allele_index):
             return ao, ref_reads, total_depth, vaf, "FORMAT:AO/DP"
         return ao, None, None, None, "FORMAT:AO"
 
-    vaf = _parse_af(sample.get("AF"), alt_allele_index)
+    # SV callers (Severus, Sniffles2, Delly, Savana) emit FORMAT/DV (variant
+    # supporting reads) and FORMAT/DR (reference supporting reads), often
+    # paired with FORMAT/VAF (#1391).
+    dv = _parse_int_field(sample.get("DV"), index=alt_allele_index)
+    dr = _parse_int_field(sample.get("DR"))
+    sample_vaf = _parse_af(sample.get("AF"), alt_allele_index)
+    vaf_source = "FORMAT:AF_only"
+    if sample_vaf is None:
+        sample_vaf = _parse_af(sample.get("VAF"), alt_allele_index)
+        if sample_vaf is not None:
+            vaf_source = "FORMAT:VAF_only"
+    if dv is not None:
+        if dr is not None:
+            total_depth = max(dv + dr, dp) if dp is not None else (dv + dr)
+            vaf = sample_vaf if sample_vaf is not None else (
+                (dv / total_depth) if total_depth > 0 else None
+            )
+            return dv, dr, total_depth, vaf, "FORMAT:DV/DR"
+        if dp is not None:
+            ref_reads = max(0, dp - dv) if dp >= dv else None
+            total_depth = max(dp, dv)
+            vaf = sample_vaf if sample_vaf is not None else (
+                (dv / total_depth) if total_depth > 0 else None
+            )
+            return dv, ref_reads, total_depth, vaf, "FORMAT:DV/DP"
+        return dv, None, None, sample_vaf, "FORMAT:DV"
+
     if dp is not None:
-        return None, None, dp, vaf, "FORMAT:DP_only"
-    if vaf is not None:
-        return None, None, None, vaf, "FORMAT:AF_only"
+        return None, None, dp, sample_vaf, "FORMAT:DP_only"
+    if sample_vaf is not None:
+        return None, None, None, sample_vaf, vaf_source
     return None, None, None, None, ""
 
 
@@ -204,12 +230,32 @@ def _pick_tumor_sample(sample_info, tumor_sample_name):
     return None
 
 
+def _vaf_from_dv_dr(sample, alt_allele_index):
+    """Compute VAF from SV caller FORMAT ``DV`` (alt) and ``DR`` (ref) counts (#1391)."""
+    dv = _parse_int_field(sample.get("DV"), index=alt_allele_index)
+    dr = _parse_int_field(sample.get("DR"))
+    if dv is None or dr is None or (dv + dr) == 0:
+        return None
+    return dv / (dv + dr)
+
+
+def _vaf_from_info(info_dict, alt_allele_index):
+    """Fall back to VCF INFO ``AF`` or ``VAF`` when sample FORMAT fields lack VAF (#1391)."""
+    if not isinstance(info_dict, dict) or not info_dict:
+        return None
+    vaf = _parse_af(info_dict.get("AF"), alt_allele_index)
+    if vaf is None:
+        vaf = _parse_af(info_dict.get("VAF"), alt_allele_index)
+    return vaf
+
+
 def extract_dna_vaf_by_variant(variant_collection, tumor_sample_name=None):
     """
     Build a ``{Variant: dna_vaf}`` mapping by reading per-sample FORMAT
     data attached to ``variant_collection.source_to_metadata_dict``.
 
-    Prefers the FORMAT/AF field; falls back to AD when AF is absent.
+    Prefers FORMAT ``AF`` / ``VAF``; falls back to ``AD``, SV ``DV``/``DR``,
+    ``AO``/``RO``, and VCF ``INFO/AF`` / ``INFO/VAF`` when absent (#1391).
     Variants without usable depth/frequency data are omitted.
 
     Parameters
@@ -240,14 +286,30 @@ def extract_dna_vaf_by_variant(variant_collection, tumor_sample_name=None):
             if sample is _SAMPLE_NAME_NOT_FOUND:
                 skipped_unmatched_name += 1
                 continue
+            alt_idx = info.get('alt_allele_index', 0)
             if sample is None:
                 if sample_info and len(sample_info) > 1:
                     skipped_ambiguous += 1
+                    continue
+                vaf = _vaf_from_info(info.get('info'), alt_idx)
+                if vaf is None:
+                    continue
+                dna_vaf[variant] = vaf
                 continue
-            alt_idx = info.get('alt_allele_index', 0)
             vaf = _parse_af(sample.get('AF'), alt_idx)
             if vaf is None:
+                vaf = _parse_af(sample.get('VAF'), alt_idx)
+            if vaf is None:
                 vaf = _vaf_from_ad(sample.get('AD'), alt_idx)
+            if vaf is None:
+                vaf = _vaf_from_dv_dr(sample, alt_idx)
+            if vaf is None:
+                ao = _parse_int_field(sample.get('AO'), index=alt_idx)
+                ro = _parse_int_field(sample.get('RO'))
+                if ao is not None and ro is not None and (ao + ro) > 0:
+                    vaf = ao / (ao + ro)
+            if vaf is None:
+                vaf = _vaf_from_info(info.get('info'), alt_idx)
             if vaf is None:
                 skipped_missing += 1
                 continue
@@ -269,7 +331,7 @@ def extract_dna_vaf_by_variant(variant_collection, tumor_sample_name=None):
         )
     if skipped_missing:
         logger.info(
-            "DNA VAF: %d variant(s) lacked a usable AF/AD field.",
+            "DNA VAF: %d variant(s) lacked a usable AF/VAF/AD/DV+DR field.",
             skipped_missing,
         )
     return dna_vaf

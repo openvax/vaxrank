@@ -1520,12 +1520,31 @@ def vaccine_peptides_from_epitopes(
         if vaccine_config.window_selection is not None
         else None
     )
+    require_target_windows = bool(
+        vaccine_config.require_target_epitopes_in_variant
+        and vaccine_config.max_windows_per_antigen_source is not None
+    )
+    target_spans = sorted(
+        (e.offset, e.offset + len(e.sequence))
+        for e in epitopes
+        if e.is_targetable and not e.occurs_in_self_reference
+    )
+    if epitopes and vaccine_config.require_target_epitopes_in_variant and not target_spans:
+        logger.info("No targetable non-self epitopes for variant %s", variant.short_description)
+        return []
+
     indexed_epitopes = index_epitopes_by_offset(epitopes)
     windows = (pair for length in lengths for pair in
                long_protein_fragment.sorted_subsequences(subsequence_length=length))
     for offset, candidate_fragment in windows:
+        win_end = offset + len(candidate_fragment)
         if base_antigen is not None and not (
-                base_antigen.interval_is_targetable(offset, offset + len(candidate_fragment))):
+                base_antigen.interval_is_targetable(offset, win_end)):
+            continue
+        if require_target_windows and not any(
+            offset <= span_start and span_end <= win_end
+            for span_start, span_end in target_spans
+        ):
             continue
         # Isovar can legitimately return a shorter protein when no full
         # context meets its support/coverage requirements. Window generation
@@ -1541,7 +1560,7 @@ def vaccine_peptides_from_epitopes(
         subsequence_epitopes = slice_indexed_epitopes(
             indexed_epitopes,
             start_offset=offset,
-            end_offset=offset + len(candidate_fragment),
+            end_offset=win_end,
         )
         # filter out peptides that have no epitopes
         if not subsequence_epitopes:

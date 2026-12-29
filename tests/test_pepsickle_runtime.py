@@ -18,28 +18,122 @@ from vaxrank.processing import pepsickle_installed
 
 def install_worker(tmp_path, monkeypatch):
     """An isolated Python with distinct package metadata, weights and deterministic scores."""
+    import numpy as _host_numpy
+
     root = tmp_path / "worker"
     venv.EnvBuilder(symlinks=True).create(root)
     python = root / "bin" / "python"
     monkeypatch.delenv("PYTHONPATH", raising=False)
     site = Path(subprocess.check_output(
         [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip())
+    # Expose only host numpy (and any companion numpy.libs on manylinux) inside
+    # the isolated worker venv without exposing host pepsickle or other packages.
+    host_site = Path(_host_numpy.__file__).resolve().parent.parent
+    for entry in host_site.glob("numpy*"):
+        dest = site / entry.name
+        if not dest.exists():
+            dest.symlink_to(entry)
+    # Lightweight pure-Python torch stub matching mhctools>=4.52.30's
+    # predict_pepsickle_neural_batch protocol without importing full PyTorch.
+    (site / "torch.py").write_text("""
+from contextlib import nullcontext
+import numpy as np
+
+float32 = np.float32
+float16 = np.float16
+bfloat16 = np.float32
+
+class _Device:
+    def __init__(self, spec):
+        self.type = str(spec).split(':', 1)[0].lower()
+    def __eq__(self, other):
+        return isinstance(other, _Device) and self.type == other.type
+
+def device(spec):
+    return spec if isinstance(spec, _Device) else _Device(spec)
+
+def no_grad():
+    return nullcontext()
+
+def inference_mode():
+    return nullcontext()
+
+class _Tensor:
+    def __init__(self, arr):
+        self._arr = np.asarray(arr)
+    def to(self, _dev, **_kw):
+        return self
+    def long(self):
+        return _Tensor(self._arr.astype(np.int64))
+    def float(self):
+        return _Tensor(self._arr.astype(np.float32))
+    def cpu(self):
+        return self
+    def numpy(self):
+        return self._arr
+    def numel(self):
+        return int(self._arr.size)
+    def pin_memory(self):
+        return self
+    def __getitem__(self, key):
+        if isinstance(key, _Tensor):
+            return _Tensor(self._arr[key._arr])
+        return _Tensor(self._arr[key])
+    def __add__(self, other):
+        return _Tensor(self._arr + (other._arr if isinstance(other, _Tensor) else other))
+    def __mul__(self, other):
+        return _Tensor(self._arr * (other._arr if isinstance(other, _Tensor) else other))
+
+def from_numpy(arr):
+    return _Tensor(arr)
+
+def full(shape, fill_value, **_kw):
+    return _Tensor(np.full(shape, fill_value, dtype=np.float32))
+
+def exp(t):
+    return _Tensor(np.exp(t._arr))
+""")
     package = site / "pepsickle"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "sequence_featurization_tools.py").touch()
+    (package / "sequence_featurization_tools.py").write_text("""
+_features = {ch: [0.0] * 40 for ch in "ABCDEFGHIJKLMNPQRSTUVWXYZ*"}
+""")
     (package / "model_functions.py").write_text("""
+import math
 from pathlib import Path
+import numpy as np
+import torch
+
+class _Param:
+    def __init__(self):
+        self.device = torch.device('cpu')
+
+class _StubModel:
+    def __init__(self, prob):
+        self.prob = float(prob)
+    def parameters(self):
+        return iter([_Param()])
+    def to(self, _device):
+        return self
+    def eval(self):
+        return self
+    def __call__(self, seq_in, *_extra):
+        bsz = seq_in._arr.shape[0]
+        log_p = math.log(max(self.prob, 1e-12))
+        return torch._Tensor(np.full((bsz, 2), log_p, dtype=np.float32))
 
 def initialize_epitope_model(human_only):
     if human_only and Path(__file__).with_name('missing-human').exists():
         raise RuntimeError('missing human weights')
-    return 0.7 if human_only else 0.2
+    prob = 0.7 if human_only else 0.2
+    return [_StubModel(prob), _StubModel(prob)]
 
 initialize_digestion_gb_model = initialize_digestion_model = initialize_epitope_model
 
 def predict_protein_cleavage_locations(sequence, model, **options):
-    return [(i, aa, model if i+1 < len(sequence) else 0.0) for i, aa in enumerate(sequence)]
+    prob = model[0].prob if isinstance(model, (list, tuple)) else float(model)
+    return [(i, aa, prob if i+1 < len(sequence) else 0.0) for i, aa in enumerate(sequence)]
 """)
     weights = b"worker weights"
     (package / "trained_model_dict.pickle").write_bytes(weights)

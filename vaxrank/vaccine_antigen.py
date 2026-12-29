@@ -22,7 +22,7 @@ from serializable import DataclassSerializable
 from .amino_acids import validate_amino_acid_sequence
 from .antigen_origin import AntigenOrigin, CodingReference, VariantOrigin
 from .file_digest import is_sha256_digest
-from .identifiers import normalize_ensembl_gene_id
+from .identifiers import clean_gene_name, normalize_ensembl_gene_id
 from .normal_observations import MatchedNormalObservation, validate_normal_observations
 from .rna_support import RNAFeatureEvidence, validate_rna_support, slice_rna_support
 
@@ -346,6 +346,10 @@ class VaccineAntigen(DataclassSerializable):
     def __post_init__(self):
         normalized = next((kind for kind in ANTIGEN_KINDS if kind.lower() == self.kind.lower()), self.kind)
         object.__setattr__(self, 'kind', normalized)
+        if isinstance(self.gene_name, str) and (
+            ";" in self.gene_name or self.gene_name != self.gene_name.strip()
+        ):
+            object.__setattr__(self, "gene_name", clean_gene_name(self.gene_name))
         object.__setattr__(
             self, "normal_observations", validate_normal_observations(self.normal_observations)
         )

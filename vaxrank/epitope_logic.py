@@ -247,8 +247,146 @@ def predictor_uses_fragment_path(predictor: Any) -> bool:
     return True
 
 
-DEFAULT_PREDICTION_WINDOW_FLANK_AA = 80
+DEFAULT_PREDICTION_WINDOW_FLANK_AA = 45
 DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING = 160
+
+
+def predictor_peptide_lengths(topiary_predictor) -> Optional[tuple[int, ...]]:
+    """Return the sorted union of explicit peptide lengths across *topiary_predictor* models.
+
+    Returns ``None`` when any model does not declare ``default_peptide_lengths``,
+    signaling callers not to assume a fixed k-mer length set.
+    """
+    models = getattr(topiary_predictor, "models", None) or ()
+    if not models:
+        return None
+    lengths: set[int] = set()
+    for model in models:
+        raw_lengths = getattr(model, "default_peptide_lengths", None)
+        if not raw_lengths:
+            return None
+        for k in raw_lengths:
+            if isinstance(k, bool) or not isinstance(k, int) or k <= 0:
+                return None
+            lengths.add(k)
+    return tuple(sorted(lengths)) if lengths else None
+
+
+def novel_prediction_windows_for_antigen(
+    antigen: VaccineAntigen,
+    genome,
+    *,
+    peptide_lengths: Sequence[int],
+    flank_aa: int = DEFAULT_PREDICTION_WINDOW_FLANK_AA,
+    min_length: int = DEFAULT_MIN_ANTIGEN_LENGTH_FOR_WINDOWING,
+) -> Optional[tuple[tuple[int, int], ...]]:
+    """Narrow wide somatic/SV/fusion targetable regions to windows around novel k-mers (#1389).
+
+    On long structural variants such as tandem duplications, ``targetable_mask``
+    can span thousands of amino acids whose interior k-mers are 100% identical to
+    the wild-type reference proteome. When a fast exact-self index is available
+    for ``genome``, scan only the targetable k-mers of ``peptide_lengths`` and
+    expand just the novel (non-reference) k-mers by ``flank_aa``.
+
+    Returns:
+    - ``None`` when the fast pre-filter does not apply (short antigens, CTA
+      antigens, custom gene exclusions, missing genome, or full-sequence span).
+    - ``()`` when every targetable k-mer occurs verbatim in the reference proteome
+      (so no novel target epitope can exist anywhere on the antigen).
+    - A non-empty tuple of merged ``(start, end)`` slices covering all novel
+      k-mers plus ``flank_aa`` flanking residues.
+    """
+    from . import reference_proteome as _ref_mod
+    from .vaccine_antigen import ANTIGEN_KIND_CTA
+
+    seq = antigen.amino_acids
+    seq_len = len(seq)
+    if (
+        genome is None
+        or seq_len <= min_length
+        or antigen.kind == ANTIGEN_KIND_CTA
+        or antigen.self_reference_excluded_gene_ids
+        or not antigen.targetable_mask.intervals
+        or not peptide_lengths
+        or ReferenceProteome is not _DEFAULT_REFERENCE_PROTEOME
+        or _ref_mod.load_kmer_set_index is not _ref_mod._DEFAULT_LOAD_KMER_SET_INDEX
+        or _ref_mod.extract_kmers is not _ref_mod._DEFAULT_EXTRACT_KMERS
+    ):
+        return None
+
+    targetable_width = sum(
+        max(1, iv.end - iv.start) for iv in antigen.targetable_mask.intervals
+    )
+    if targetable_width <= min_length:
+        return None
+
+    snapshot = _ref_mod._protein_source_snapshot(genome)
+    if not snapshot:
+        return None
+    source_index = _ref_mod._protein_source_index(genome, snapshot)
+
+    novel_spans: list[tuple[int, int]] = []
+    for iv in antigen.targetable_mask.intervals:
+        iv_start = iv.start
+        iv_end = iv.end
+        is_junction = iv_start == iv_end
+        for k in peptide_lengths:
+            if k > seq_len:
+                continue
+            if is_junction:
+                off_lo = max(0, iv_start - k + 1)
+                off_hi = min(seq_len - k, iv_start - 1)
+            else:
+                off_lo = max(0, iv_start - k + 1)
+                off_hi = min(seq_len - k, iv_end - 1)
+            for off in range(off_lo, off_hi + 1):
+                if seq[off : off + k] not in source_index:
+                    novel_spans.append((off, off + k))
+
+    if not novel_spans:
+        return ()
+
+    expanded = sorted(
+        (max(0, s - flank_aa), min(seq_len, e + flank_aa))
+        for s, e in novel_spans
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in expanded:
+        if merged and start <= merged[-1][1]:
+            prev_start, prev_end = merged[-1]
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    if len(merged) == 1 and merged[0] == (0, seq_len):
+        return None
+    valid = tuple(
+        (start, end)
+        for start, end in merged
+        if antigen.targetable_mask.sliced(start, end).intervals
+    )
+    return valid or ()
+
+
+def resolve_prediction_windows(
+    antigen: VaccineAntigen,
+    *,
+    genome,
+    topiary_predictor,
+    epitope_config: EpitopeConfig,
+) -> Optional[tuple[tuple[int, int], ...]]:
+    """Compute prediction slices for *antigen*, applying novel-k-mer pruning when safe (#1389)."""
+    if epitope_config.ms_evidence is not None:
+        return None
+    lengths = predictor_peptide_lengths(topiary_predictor)
+    if lengths is not None:
+        novel_windows = novel_prediction_windows_for_antigen(
+            antigen,
+            genome,
+            peptide_lengths=lengths,
+        )
+        if novel_windows is not None:
+            return novel_windows
+    return prediction_windows_for_antigen(antigen)
 
 
 def prediction_windows_for_antigen(
@@ -1592,11 +1730,19 @@ def predict_epitopes(
     host_taxon_id = _resolve_host_taxon_id(genome)
     validate_candidate_models(topiary_predictor, host_taxon_id=host_taxon_id)
     use_fragments = predictor_uses_fragment_path(topiary_predictor)
-    pred_windows = (
-        prediction_windows_for_antigen(antigen)
-        if epitope_config.ms_evidence is None
-        else None
+    pred_windows = resolve_prediction_windows(
+        antigen,
+        genome=genome,
+        topiary_predictor=topiary_predictor,
+        epitope_config=epitope_config,
     )
+    if pred_windows == ():
+        logger.info(
+            "Skipping MHC prediction for %s (%d aa): all targetable k-mers occur in reference proteome",
+            source_name,
+            len(antigen.amino_acids),
+        )
+        return []
     windows_to_run: tuple[tuple[int, int], ...] = (
         pred_windows if pred_windows is not None else ((0, len(antigen.amino_acids)),)
     )
@@ -1789,7 +1935,7 @@ def predict_epitopes_batch(
     use_fragments = predictor_uses_fragment_path(topiary_predictor)
 
     resolved_items: list[tuple[EpitopePredictionRequest, VaccineAntigen, str]] = []
-    request_batch_keys: list[str] = []
+    request_batch_keys: list[Optional[str]] = []
     unique_fragments: list[Any] = []
     seen_fragment_keys: set[tuple[Any, str]] = set()
     seq_to_batch_key: dict[tuple[str, tuple[tuple[int, int], ...]], str] = {}
@@ -1800,17 +1946,28 @@ def predict_epitopes_batch(
 
     import json as _json
 
+    skipped_reference_only = 0
     for req in requests:
         antigen, source_name = resolve_antigen_and_source_name(
             protein_fragment=req.protein_fragment,
             antigen=req.antigen,
         )
         resolved_items.append((req, antigen, source_name))
-        pred_windows = (
-            prediction_windows_for_antigen(antigen)
-            if epitope_config.ms_evidence is None
-            else None
+        pred_windows = resolve_prediction_windows(
+            antigen,
+            genome=req.genome,
+            topiary_predictor=topiary_predictor,
+            epitope_config=epitope_config,
         )
+        if pred_windows == ():
+            skipped_reference_only += 1
+            request_batch_keys.append(None)
+            logger.info(
+                "Skipping MHC prediction for %s (%d aa): all targetable k-mers occur in reference proteome",
+                source_name,
+                len(antigen.amino_acids),
+            )
+            continue
         windows_to_run: tuple[tuple[int, int], ...] = (
             pred_windows if pred_windows is not None else ((0, len(antigen.amino_acids)),)
         )
@@ -1896,7 +2053,14 @@ def predict_epitopes_batch(
                         parent_by_slice_key[slice_key] = batch_key
             request_batch_keys.append(batch_key)
 
-    unique_seq_count = len({antigen.amino_acids for _req, antigen, _src in resolved_items})
+    if skipped_reference_only == len(resolved_items):
+        return [[] for _ in resolved_items]
+
+    unique_seq_count = len({
+        antigen.amino_acids
+        for (_req, antigen, _src), bk in zip(resolved_items, request_batch_keys)
+        if bk is not None
+    })
     logger.info(
         "Predicting MHC epitopes in batch for %d antigens (%d unique sequences); "
         "this is the slow step of a run",
@@ -2072,7 +2236,20 @@ def predict_epitopes_batch(
             if has_selection_policy:
                 from .selection_policy import evaluate_frame
 
-                layers = partition_unique_source_requests(resolved_items, request_batch_keys)
+                active_items = [
+                    (idx, item, bk)
+                    for idx, (item, bk) in enumerate(zip(resolved_items, request_batch_keys))
+                    if bk is not None
+                ]
+                layers = partition_unique_source_requests(
+                    [item for _, item, _ in active_items],
+                    [bk for _, _, bk in active_items],
+                )
+                # Remap layer indices back to original request indices.
+                layers = [
+                    [(active_items[local_idx][0], src_name, bk) for local_idx, src_name, bk in layer]
+                    for layer in layers
+                ]
                 grouped_raw: Optional[dict[str, Any]] = None
                 for layer in layers:
                     layer_bkeys = [bk for _, _, bk in layer]
@@ -2155,6 +2332,8 @@ def predict_epitopes_batch(
                         grouped_surviving[str(bk)] = grp
                 batch_score_map = batch_score_series.to_dict()
                 for req_idx, bk in enumerate(request_batch_keys):
+                    if bk is None:
+                        continue
                     grp = grouped_surviving.get(bk)
                     if grp is not None and not grp.empty:
                         surviving_by_request[req_idx] = (grp, batch_score_map)
@@ -2198,6 +2377,9 @@ def predict_epitopes_batch(
             for req_idx, ((req, antigen, source_name), batch_key) in enumerate(
                 zip(resolved_items, request_batch_keys)
             ):
+                if batch_key is None:
+                    scored_items.append(None)
+                    continue
                 surv_entry = surviving_by_request.get(req_idx)
                 total_rows_for_key = key_total_rows.get(batch_key, 0)
                 if surv_entry is None:
@@ -2305,6 +2487,9 @@ def predict_epitopes_batch(
                 grouped_frames[str(batch_key)] = grp
 
         for (req, antigen, source_name), batch_key in zip(resolved_items, request_batch_keys):
+            if batch_key is None:
+                scored_items.append(None)
+                continue
             grp = grouped_frames.get(batch_key)
             if grp is None:
                 if epitope_config.ms_evidence is None:
