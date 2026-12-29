@@ -13,15 +13,19 @@ from vaxrank.core_logic import (
     create_vaccine_peptides_dict,
     run_vaxrank,
     select_vaccine_peptides_across_fragments,
+    select_vaccine_peptides_by_reading_frame,
     vaccine_peptides_for_variant,
 )
 from vaxrank.epitope_config import EpitopeConfig
 from vaxrank.epitope_dataset import EpitopeDataset, dataset_ranking_result
 from vaxrank.external_input import ExternalConstructOptions
 from vaxrank.external_report import ExternalReport
+from vaxrank.input_coverage import report_source_key
 from vaxrank.input_scope import InputProvenance, InputScope
 from vaxrank.mutant_protein_fragment import (
     MutantProteinFragment,
+    reading_frame_key,
+    reading_frame_label,
     resolve_effect_for_protein_sequence,
 )
 from vaxrank.vaccine_config import VaccineConfig
@@ -180,7 +184,9 @@ def test_cdkn2a_dual_reading_frame_rna_recovers_p16ink4a_in_single_batched_and_d
     ep_cfg = EpitopeConfig(binding_affinity_cutoff=500.0, min_epitope_score=0.05)
     vc = VaccineConfig(preferred_peptide_length=25, min_peptide_length=15)
 
-    # 3. Single-variant path: p16INK4a wins over #1 p14ARF, both fragments retained
+    # 3. Single-variant path: BOTH distinct reading frames survive (#1377),
+    #    ordered with stronger p16INK4a first and p14ARF second, disambiguated
+    #    by Ensembl transcript name (:CDKN2A-201 / :CDKN2A-214).
     retained_single: list[MutantProteinFragment] = []
     vps_single = vaccine_peptides_for_variant(
         isovar_result=cdkn2a_result,
@@ -189,8 +195,11 @@ def test_cdkn2a_dual_reading_frame_rna_recovers_p16ink4a_in_single_batched_and_d
         vaccine_config=vc,
         retained_protein_fragments=retained_single,
     )
-    assert vps_single
+    assert len(vps_single) == 2
     assert "AELLLLHGGAQL" in vps_single[0].amino_acids
+    assert vps_single[0].antigen.source_identifier == f"{variant.short_description}:CDKN2A-201"
+    assert p14_weak_10mer in vps_single[1].amino_acids
+    assert vps_single[1].antigen.source_identifier == f"{variant.short_description}:CDKN2A-214"
     assert len(retained_single) == 2
 
     # 4. Batched multi-variant path matches single-variant path
@@ -216,11 +225,13 @@ def test_cdkn2a_dual_reading_frame_rna_recovers_p16ink4a_in_single_batched_and_d
         retained_protein_fragments=retained_batched,
     )
     assert variant in vp_dict
+    assert len(vp_dict[variant]) == 2
     assert "AELLLLHGGAQL" in vp_dict[variant][0].amino_acids
+    assert p14_weak_10mer in vp_dict[variant][1].amino_acids
     assert len(retained_batched) == 2
 
     # 5. Deferred EpitopeDataset + dataset_ranking_result path records BOTH frames
-    #    and merges them into a single ranked CDKN2A entry selecting p16INK4a.
+    #    and emits two independent ranked entries while counting 1 somatic variant (#1377).
     prov = InputProvenance(
         input_id="direct:test",
         source_format="vcf_bam",
@@ -259,10 +270,15 @@ def test_cdkn2a_dual_reading_frame_rna_recovers_p16ink4a_in_single_batched_and_d
             require_target_epitopes_in_variant=True,
         ),
     )
-    assert len(ranking.ranked) == 1
-    ranked_source, ranked_vps = ranking.ranked[0]
-    assert ranked_source == variant
-    assert "AELLLLHGGAQL" in ranked_vps[0].amino_acids
+    assert len(ranking.ranked) == 2
+    first_source, first_vps = ranking.ranked[0]
+    second_source, second_vps = ranking.ranked[1]
+    assert first_source == variant
+    assert second_source == variant
+    assert "AELLLLHGGAQL" in first_vps[0].amino_acids
+    assert first_vps[0].antigen.source_identifier == f"{variant.short_description}:CDKN2A-201"
+    assert p14_weak_10mer in second_vps[0].amino_acids
+    assert second_vps[0].antigen.source_identifier == f"{variant.short_description}:CDKN2A-214"
     assert ranking.input_summary.num_somatic_variants == 1
 
 
@@ -729,3 +745,358 @@ def test_transparent_method_wrappers_preserve_ordered_results(tmp_path, monkeypa
         (v.short_description, [p.amino_acids for p in ps])
         for v, ps in baseline_run.ranked_vaccine_peptides
     ]
+
+
+def test_reading_frame_key_and_label_distinguish_cdkn2a_frames_and_collapse_same_frame_adar(
+    tmp_path,
+):
+    """Genomic CDS frame separates CDKN2A p16INK4a/p14ARF while collapsing same-frame ADAR isoforms (#1377)."""
+    grch38 = EnsemblRelease(93)
+    cdkn2a_var = Variant("9", 21971155, "CG", "", genome=grch38)
+
+    tx_p16 = grch38.transcript_by_id("ENST00000304494")
+    tx_p14 = grch38.transcript_by_id("ENST00000579755")
+    dna_frags = MutantProteinFragment.from_variant_dna_all(cdkn2a_var, 35)
+    frame_keys = {reading_frame_key(f) for f in dna_frags}
+    assert frame_keys == {("9", "-", 0), ("9", "-", 1)}
+
+    p16_frag = next(
+        f for f in dna_frags
+        if any(t.id == tx_p16.id for t in f.supporting_reference_transcripts)
+    )
+    p14_frag = next(
+        f for f in dna_frags
+        if any(t.id == tx_p14.id for t in f.supporting_reference_transcripts)
+    )
+    assert reading_frame_key(p16_frag) == ("9", "-", 0)
+    assert reading_frame_key(p14_frag) == ("9", "-", 1)
+    assert reading_frame_label(p16_frag) == "CDKN2A-201"
+    assert reading_frame_label(p14_frag) == "CDKN2A-214"
+
+    # Every coding transcript overlapping CDKN2A chr9:21971155 maps to one of the two frames.
+    all_tx_frames = {
+        reading_frame_key(
+            SimpleNamespace(
+                variant=cdkn2a_var,
+                annotated_effect=SimpleNamespace(transcript=tx),
+                supporting_reference_transcripts=[tx],
+            )
+        )
+        for tx in cdkn2a_var.transcripts
+        if tx.is_protein_coding and tx.complete
+    }
+    assert all_tx_frames == {("9", "-", 0), ("9", "-", 1)}
+
+    # Same-frame ADAR splice isoforms share one reading_frame_key and keep single-winner selection.
+    adar_genome = _build_multi_isoform_adar_like_genome(tmp_path)
+    adar_var = Variant("1", 1056, "A", "T", genome=adar_genome)
+    adar_frags = MutantProteinFragment.from_variant_dna_all(adar_var, 35)
+    assert len(adar_frags) == 2
+    assert len({reading_frame_key(f) for f in adar_frags}) == 1
+
+    # Even when BOTH same-frame ADAR isoforms carry passing epitopes, only one winner survives
+    # and its source_identifier remains the unmodified variant short_description.
+    empty_adar = SimpleNamespace(
+        variant=adar_var,
+        passes_all_filters=False,
+        predicted_effect=adar_var.effects().top_priority_effect(),
+        read_evidence=None,
+        num_total_reads=0,
+        num_alt_reads=0,
+        num_ref_reads=0,
+    )
+    pred_both_adar = _TargetedClassIPredictor(
+        alleles=["HLA-B*45:01"],
+        strong_peptides={"AERMGFTVVT"},
+        weak_peptides={"AERMGFTVLP"},
+        default_peptide_lengths=(10,),
+    )
+    res_adar = run_vaxrank(
+        isovar_results=[empty_adar],
+        mhc_predictor=pred_both_adar,
+        vaccine_peptide_length=25,
+        epitope_config=EpitopeConfig(binding_affinity_cutoff=500.0, min_epitope_score=0.05),
+        vaccine_config=VaccineConfig(
+            preferred_peptide_length=25,
+            min_peptide_length=15,
+            max_vaccine_peptides_per_variant=1,
+            max_windows_per_antigen_source=None,
+        ),
+        reference_fallback="always",
+    )
+    assert len(res_adar.ranked_vaccine_peptides) == 1
+    adar_vp = res_adar.ranked_vaccine_peptides[0][1][0]
+    assert "AERMGFTVVT" in adar_vp.amino_acids
+    assert adar_vp.antigen.source_identifier == adar_var.short_description
+    assert report_source_key(adar_var, adar_vp.antigen) == report_source_key(adar_var)
+
+
+def test_cdkn2a_dual_frame_retains_p16ink4a_when_p14arf_outscores_end_to_end(tmp_path):
+    """p14ARF outscoring p16INK4a retains BOTH reading frames through ranking, reports, constructs, and replay (#1377)."""
+    import csv
+
+    from vaxrank.assembly_antigens import antigens_for_assembly
+    from vaxrank.cli.entry_point import main as cli_main
+    from vaxrank.mrna import RNAConstructConfig, assemble_mrna_constructs
+    from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
+    from vaxrank.report import TemplateDataCreator, make_csv_report
+    from vaxrank.report_grouping import group_report_evidence
+    from vaxrank.report_selection import attach_selection_decisions
+    from vaxrank.tumor_board import build_tumor_board_dossier
+    from vaxrank.vaccine_library import gene_names_from_antigen_names
+
+    grch38, variant, cdkn2a_result, p14_seq, _p16_seq, _eff_p14, _eff_p16 = _cdkn2a_dual_frame_setup()
+
+    # Reproduce the exact COLO829 r16 asymmetry: p14ARF (500 reads) carries MULTIPLE strong
+    # binders so it outscores p16INK4a (320 reads, single strong binder AELLLLHGGAQL).
+    p14_strong_1 = p14_seq.amino_acids[p14_seq.mutation_start_idx:p14_seq.mutation_start_idx + 10]
+    p14_strong_2 = p14_seq.amino_acids[p14_seq.mutation_start_idx + 1:p14_seq.mutation_start_idx + 11]
+    assert p14_strong_1 != p14_strong_2
+
+    class _AlleleSpecificPredictor(RandomBindingPredictor):
+        mhc_class = "I"
+
+        def __init__(self):
+            super().__init__(
+                alleles=["HLA-C*03:04", "HLA-B*40:02"],
+                default_peptide_lengths=[10, 12],
+            )
+            self.min_peptide_length = 8
+            self.max_peptide_length = 15
+
+        def predict_peptides(self, peptides):
+            preds = []
+            for p in peptides:
+                for allele in self.alleles:
+                    if allele == "HLA-C*03:04" and p in {p14_strong_1, p14_strong_2}:
+                        score, affinity, rank = 0.96, 12.0, 0.1
+                    elif allele == "HLA-B*40:02" and p == "AELLLLHGGAQL":
+                        score, affinity, rank = 0.90, 22.0, 0.2
+                    else:
+                        score, affinity, rank = 0.001, 15000.0, 60.0
+                    preds.append(
+                        BindingPrediction(
+                            allele=allele,
+                            peptide=p,
+                            score=score,
+                            affinity=affinity,
+                            percentile_rank=rank,
+                            prediction_method_name="targeted_stub",
+                        )
+                    )
+            return BindingPredictionCollection(preds)
+
+    predictor = _AlleleSpecificPredictor()
+    ep_cfg = EpitopeConfig(binding_affinity_cutoff=500.0, min_epitope_score=0.05)
+
+    # Check BOTH openvax-v1 mode (max_windows_per_antigen_source=None, limit=1)
+    # and default source-window mode (max_windows_per_antigen_source=3, limit=1).
+    for source_window_limit in (None, 3):
+        vc = VaccineConfig(
+            preferred_peptide_length=25,
+            min_peptide_length=15,
+            max_vaccine_peptides_per_variant=1,
+            max_windows_per_antigen_source=source_window_limit,
+        )
+        res = run_vaxrank(
+            isovar_results=[cdkn2a_result],
+            mhc_predictor=predictor,
+            vaccine_peptide_length=25,
+            epitope_config=ep_cfg,
+            vaccine_config=vc,
+        )
+        ranked = res.ranked_vaccine_peptides
+        assert len(ranked) == 2
+        p14_entry, p16_entry = ranked[0], ranked[1]
+        assert p14_entry[0] == variant
+        assert p16_entry[0] == variant
+        p14_vp = p14_entry[1][0]
+        p16_vp = p16_entry[1][0]
+        assert p14_vp.combined_score > p16_vp.combined_score
+        assert p14_strong_1 in p14_vp.amino_acids
+        assert "AELLLLHGGAQL" in p16_vp.amino_acids
+        assert p14_vp.antigen.source_identifier == f"{variant.short_description}:CDKN2A-214"
+        assert p16_vp.antigen.source_identifier == f"{variant.short_description}:CDKN2A-201"
+        assert report_source_key(variant, p14_vp.antigen) != report_source_key(variant, p16_vp.antigen)
+
+        # Assembly emits BOTH reading frames into SLP and mRNA under candidates_per_slot=1
+        pep_opts = PeptideConstructConfig(candidates_per_slot=1, max_constructs=10)
+        assembled_antigens = antigens_for_assembly(ranked, pep_opts, "peptide")
+        assert len(assembled_antigens) == 2
+        names = [a.name for a in assembled_antigens]
+        assert len(set(names)) == 2
+        assert any("_CDKN2A-214" in name for name in names)
+        assert any("_CDKN2A-201" in name for name in names)
+        assert all(" " not in name and "(" not in name for name in names)
+        assert gene_names_from_antigen_names(names) == ["CDKN2A"]
+
+        slps = assemble_peptide_constructs(ranked, options=pep_opts)
+        assert len(slps) == 2
+        assert any("AELLLLHGGAQL" in c.sequence for c in slps)
+
+        mrna_constructs = assemble_mrna_constructs(
+            ranked,
+            options=RNAConstructConfig(
+                candidates_per_slot=1,
+                antigens_per_construct=5,
+                optimize_linkers=False,
+            ),
+        )
+        assert mrna_constructs
+        assert any("AELLLLHGGAQL" in c.cds_aa for c in mrna_constructs)
+
+    # Verify ranked.csv, report grouping/selection, tumor board dossier, and native replay
+    vc_v1 = VaccineConfig(
+        preferred_peptide_length=25,
+        min_peptide_length=15,
+        max_vaccine_peptides_per_variant=1,
+        max_windows_per_antigen_source=None,
+    )
+    res_v1 = run_vaxrank(
+        isovar_results=[cdkn2a_result],
+        mhc_predictor=predictor,
+        vaccine_peptide_length=25,
+        epitope_config=ep_cfg,
+        vaccine_config=vc_v1,
+    )
+    ranked_v1 = res_v1.ranked_vaccine_peptides
+
+    csv_path = tmp_path / "ranked.csv"
+    make_csv_report(ranked_v1, csv_report_path=str(csv_path))
+    with open(csv_path, newline="") as fh:
+        csv_rows = list(csv.DictReader(fh))
+    assert len(csv_rows) == 2
+    assert [r["source_identifier"] for r in csv_rows] == [
+        f"{variant.short_description}:CDKN2A-214",
+        f"{variant.short_description}:CDKN2A-201",
+    ]
+    assert any("AELLLLHGGAQL" in r["amino_acids"] for r in csv_rows)
+
+    slps_v1 = assemble_peptide_constructs(
+        ranked_v1, options=PeptideConstructConfig(candidates_per_slot=1, max_constructs=10)
+    )
+    from vaxrank.patient_info import PatientInfo
+
+    creator = TemplateDataCreator(
+        ranked_variants_with_vaccine_peptides=ranked_v1,
+        patient_info=PatientInfo(
+            patient_id="COLO829",
+            vcf_paths=[],
+            bam_path="",
+            mhc_alleles=["HLA-C*03:04", "HLA-B*40:02"],
+            num_somatic_variants=1,
+            num_coding_effect_variants=1,
+            num_variants_with_rna_support=1,
+            num_variants_with_vaccine_peptides=1,
+        ),
+        final_review="",
+        reviewers="",
+        args_for_report={"manufacturability": False, "wt_epitopes": False},
+        input_json_file="",
+        products={"peptide": slps_v1},
+    )
+    data = creator.compute_template_data()
+    assert len(data["ranked_candidates"]) == 2
+    assert len({r["source_key"] for r in data["ranked_candidates"]}) == 2
+    assert [r["identifier"] for r in data["ranked_candidates"]] == [
+        f"{variant.short_description}:CDKN2A-214",
+        f"{variant.short_description}:CDKN2A-201",
+    ]
+    group_report_evidence(data)
+    attach_selection_decisions(data, {}, ranked_v1, {"peptide": slps_v1})
+    assert [r["source_id"] for r in data["ranked_candidates"]] == ["S1", "S2"]
+
+    dossier = build_tumor_board_dossier(
+        ranked_v1,
+        patient_id="COLO829",
+        mhc_alleles=["HLA-C*03:04", "HLA-B*40:02"],
+        products={"peptide": slps_v1},
+    )
+    assert [c["candidate_id"] for c in dossier["candidates"]] == [
+        f"{variant.short_description}:CDKN2A-214",
+        f"{variant.short_description}:CDKN2A-201",
+    ]
+
+    # Native EpitopeDataset save -> CLI --external-input replay preserves BOTH frames
+    prov = InputProvenance(
+        input_id="direct:colo829",
+        source_format="vcf_bam",
+        path="colo829.vcf",
+        scope=InputScope(mhc_alleles=("HLA-C*03:04", "HLA-B*40:02")),
+        content_sha256="1" * 64,
+    )
+    dataset = EpitopeDataset.from_predictions((), config=ep_cfg)
+    dataset.provenance = (prov,)
+    create_vaccine_peptides_dict(
+        isovar_results=[cdkn2a_result],
+        mhc_predictor=predictor,
+        epitope_config=ep_cfg,
+        vaccine_config=vc_v1,
+        epitope_dataset=dataset,
+        defer_window_selection=True,
+    )
+    saved_dataset = EpitopeDataset.from_predictions(
+        dataset.epitopes,
+        config=ep_cfg,
+        antigens=dataset.antigens,
+        mutation_fragments=dataset.mutation_fragments,
+    )
+    native_path = tmp_path / "neoepitopes.csv.gz"
+    saved_dataset.save(str(native_path))
+
+    replay_dir = tmp_path / "replay"
+    cli_main([
+        "--external-input", str(native_path),
+        "--max-vaccine-peptides-per-variant", "1",
+        "--vaccine-peptide-length", "25",
+        "--vaccine-type", "peptide", "mrna",
+        "--mrna-no-optimize-linkers",
+        "--output-dir", str(replay_dir),
+        "--no-output-epitopes",
+        "--no-processing-aware-annotation",
+        "--ensembl-release", "93",
+        "--genome", "GRCh38",
+    ])
+    replay_csv = replay_dir / "ranked_candidates.csv"
+    with open(replay_csv, newline="") as fh:
+        replay_rows = list(csv.DictReader(fh))
+    assert len(replay_rows) == 2
+    assert [r["source_identifier"] for r in replay_rows] == [
+        f"{variant.short_description}:CDKN2A-214",
+        f"{variant.short_description}:CDKN2A-201",
+    ]
+    assert any("AELLLLHGGAQL" in r["amino_acids"] for r in replay_rows)
+    slp_text = (replay_dir / "peptide" / "vaccine.fasta").read_text()
+    assert "CDKN2A-214" in slp_text
+    assert "CDKN2A-201" in slp_text
+    assert "AELLLLHGGAQL" in slp_text
+    mrna_manifest = (replay_dir / "mrna" / "manifest.json").read_text()
+    assert "CDKN2A-214" in mrna_manifest
+    assert "CDKN2A-201" in mrna_manifest
+    assert "AELLLLHGGAQL" in mrna_manifest
+
+
+def test_select_vaccine_peptides_by_reading_frame_preserves_single_frame_identifiers():
+    """Single-frame variants keep untouched source_identifier with no transcript suffix (#1377)."""
+    grch38 = EnsemblRelease(93)
+    variant = Variant("9", 21971155, "CG", "", genome=grch38)
+    _grch38, _var, cdkn2a_result, _p14_seq, p16_seq, _eff_p14, _eff_p16 = _cdkn2a_dual_frame_setup()
+
+    # Only p16INK4a has a passing epitope; p14ARF produces none -> single surviving frame.
+    predictor = _TargetedClassIPredictor(
+        alleles=["HLA-B*40:02"],
+        strong_peptides={"AELLLLHGGAQL"},
+        default_peptide_lengths=(10, 12),
+    )
+    ep_cfg = EpitopeConfig(binding_affinity_cutoff=500.0, min_epitope_score=0.05)
+    vc = VaccineConfig(preferred_peptide_length=25, min_peptide_length=15)
+    vps = vaccine_peptides_for_variant(
+        isovar_result=cdkn2a_result,
+        mhc_predictor=predictor,
+        epitope_config=ep_cfg,
+        vaccine_config=vc,
+    )
+    assert len(vps) == 1
+    assert "AELLLLHGGAQL" in vps[0].amino_acids
+    assert vps[0].antigen.source_identifier == variant.short_description
+    assert select_vaccine_peptides_by_reading_frame([vps]) == [vps]

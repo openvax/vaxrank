@@ -561,7 +561,11 @@ def _resolve_linker(name, *, repeat_budget=_MAX_REPEAT):
 def antigen_description(source, antigen):
     """Stable source-aware description for construct selection reports."""
     if isinstance(source, Variant):
-        source_description = getattr(source, "short_description", None) or str(source)
+        short_desc = getattr(source, "short_description", None) or str(source)
+        source_id = getattr(antigen, "source_identifier", "") or ""
+        source_description = (
+            source_id if source_id.startswith(f"{short_desc}:") else short_desc
+        )
     else:
         source_description = antigen.display_identifier
     return "%s_%s" % (antigen.display_gene_name, source_description)
@@ -606,6 +610,13 @@ def antigen_construct_name(
                 _sanitize_antigen_token(source.ref or '-'),
                 _sanitize_antigen_token(source.alt or '-'),
             )
+            prefix = source.short_description + ":"
+            if antigen.source_identifier.startswith(prefix):
+                frame_suffix = _sanitize_antigen_token(
+                    antigen.source_identifier[len(prefix):]
+                )
+                if frame_suffix:
+                    source_detail = f"{source_detail}_{frame_suffix}"
         else:
             source_detail = _sanitize_antigen_token(antigen.display_identifier)
         if source_detail:
@@ -685,12 +696,14 @@ def iter_named_antigens(ranked_vaccine_peptides, candidates_per_slot=1):
         antigen = peptides[0].antigen
         gene = antigen.display_gene_name
         identity = (
-            (antigen.kind, source.short_description) if isinstance(source, StructuralVariant) else (
+            (antigen.kind, source.short_description, antigen.source_identifier)
+            if isinstance(source, StructuralVariant) else (
                 antigen.kind,
                 source.contig,
                 source.start,
                 source.ref,
                 source.alt,
+                antigen.source_identifier,
             )
             if isinstance(source, Variant)
             else (antigen.kind, antigen.source_identifier, antigen.gene_id,

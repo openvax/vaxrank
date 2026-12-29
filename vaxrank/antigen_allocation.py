@@ -78,7 +78,12 @@ def select_ranked_sources(ranked, policy=None, limit=None, *, source_evidence=No
             selected.append((source, eligible))
         if audit is not None:
             from .input_coverage import report_source_key
-            decisions.append(dict(source_key=report_source_key(source), reason=reason))
+            rep_antigen = (
+                eligible[0].antigen if eligible else (peptides[0].antigen if peptides else None)
+            )
+            decisions.append(
+                dict(source_key=report_source_key(source, rep_antigen), reason=reason)
+            )
     if audit is not None:
         audit['ranked_source_selection'] = decisions
     return selected

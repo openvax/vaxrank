@@ -578,7 +578,13 @@ def native_target_fields(payload, path):
         for occurrence, raw in payload.get(name, {}).items():
             digest = _shared_ref_digest(raw)
             record = shared[digest] if digest is not None else project(_json_loads(raw))
-            fields.setdefault(occurrence, {}).update({k: v for k, v in record.items() if v is not None})
+            target = fields.setdefault(occurrence, {})
+            for k, v in record.items():
+                if v is None:
+                    continue
+                if name == "mutation_fragments" and k == "source_identifier" and target.get(k):
+                    continue
+                target[k] = v
     return fields
 
 
@@ -1552,7 +1558,7 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
 
     dataset = report.dataset
     from .core_logic import (
-        select_vaccine_peptides_across_fragments,
+        select_vaccine_peptides_by_reading_frame,
         vaccine_peptides_from_epitopes,
     )
     from .external_report import ExternalReport, ExternalRecord
@@ -1674,7 +1680,7 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             if bucket["dna_vaf"] is None and fragment.dna_vaf is not None:
                 bucket["dna_vaf"] = fragment.dna_vaf
     for bucket in mutation_entries_by_key.values():
-        merged = select_vaccine_peptides_across_fragments(
+        frame_lists = select_vaccine_peptides_by_reading_frame(
             bucket["peptide_lists"],
             vaccine_config=options.vaccine_config,
             max_vaccine_peptides_per_variant=(
@@ -1684,11 +1690,19 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             ),
             require_target_epitopes=options.require_target_epitopes_in_variant,
         )
-        pending_entries.append(ExternalVariantEntry(
-            variant=bucket["variant"], vaccine_peptide=merged[0] if merged else None,
-            vaccine_peptides=tuple(merged),
-            resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
-            dna_vaf=bucket["dna_vaf"]))
+        if not frame_lists:
+            pending_entries.append(ExternalVariantEntry(
+                variant=bucket["variant"], vaccine_peptide=None,
+                vaccine_peptides=(),
+                resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
+                dna_vaf=bucket["dna_vaf"]))
+            continue
+        for merged in frame_lists:
+            pending_entries.append(ExternalVariantEntry(
+                variant=bucket["variant"], vaccine_peptide=merged[0] if merged else None,
+                vaccine_peptides=tuple(merged),
+                resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
+                dna_vaf=bucket["dna_vaf"]))
     options = source_options
     raw_antigen_groups = [
         (

@@ -237,7 +237,7 @@ def attach_selection_decisions(data, selection, ranked, products):
     from .input_coverage import report_source_key
     from .native_serialization import WindowAuditArchive, from_native_repr, to_native_repr
     source_ids = {row['source_key']: row['source_id'] for row in data['ranked_candidates']}
-    candidates = [(source_ids[report_source_key(source)], peptide)
+    candidates = [(source_ids[report_source_key(source, peptide.antigen)], peptide)
                   for source, peptides in ranked if peptides for peptide in peptides]
     assembly_records = selection.get('construct_assembly', {})
     graphs = {

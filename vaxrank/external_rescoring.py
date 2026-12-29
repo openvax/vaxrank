@@ -1734,7 +1734,12 @@ def load_unified_run(args, epitope_config, options, genome, *, state=None, direc
                                   'utility' in p.window_selection_audit for p in candidate[1]) else
                 optimize_antigen_windows([candidate], options.vaccine_config))]
         if candidates:
-            ranked.append(rank_constructs(candidates)[0])
+            by_frame_id = defaultdict(list)
+            for candidate in candidates:
+                sid = candidate[1][0].antigen.source_identifier if candidate[1] else ""
+                by_frame_id[sid].append(candidate)
+            for frame_candidates in by_frame_id.values():
+                ranked.append(rank_constructs(frame_candidates)[0])
         values = {e.dna_vaf for e in entries if e.dna_vaf is not None}
         if len(values) == 1 and entries[0].variant is not None:
             dna_vaf[entries[0].variant] = next(iter(values))

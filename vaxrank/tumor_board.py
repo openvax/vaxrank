@@ -268,10 +268,13 @@ def _flatten_evidence_keys(layers: dict[str, Any]) -> list[str]:
 
 
 def _candidate_identifier(source: Any, vp: Any, rank: int) -> str:
+    antigen = getattr(vp, "antigen", None)
     desc = getattr(source, "short_description", None)
     if desc:
+        source_id = getattr(antigen, "source_identifier", None) if antigen is not None else None
+        if isinstance(source_id, str) and source_id.startswith(f"{desc}:"):
+            return source_id
         return str(desc)
-    antigen = getattr(vp, "antigen", None)
     if antigen is not None and getattr(antigen, "display_identifier", None):
         return str(antigen.display_identifier)
     gene = getattr(antigen, "gene_name", None) if antigen is not None else None
@@ -626,7 +629,11 @@ def build_tumor_board_dossier(
         except TypeError:
             vaf_info = None
         if vaf_info is None:
-            vaf_info = dna_vaf_by_variant.get(base_id) or {}
+            vaf_info = (
+                dna_vaf_by_variant.get(base_id)
+                or dna_vaf_by_variant.get(getattr(source, "short_description", None))
+                or {}
+            )
         if not isinstance(vaf_info, dict):
             vaf_info = {"tumor_vaf": _finite_or_none(vaf_info)}
         raw_normal_vaf = vaf_info.get("normal_alt_vaf")

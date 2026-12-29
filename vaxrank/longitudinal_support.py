@@ -796,7 +796,7 @@ def build_longitudinal_support_view(
         )
         from .input_coverage import report_source_key
         source_keys = list(dict.fromkeys(
-            report_source_key(src) for src, _ in entry["peptides"]
+            report_source_key(src, vp.antigen) for src, vp in entry["peptides"]
         ))
         rows.append(dict(
             gene=entry["gene"],
