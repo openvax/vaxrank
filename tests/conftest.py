@@ -14,6 +14,7 @@
 Pytest configuration for vaxrank tests.
 """
 
+import os
 from pathlib import Path
 import socket
 
@@ -113,6 +114,39 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "shared_read_cache: use the caller's configured openvax-v3 cache"
     )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Optionally split collected tests across CI shards via VAXRANK_TEST_SHARD=i/n."""
+    shard_spec = os.environ.get("VAXRANK_TEST_SHARD", "").strip()
+    if not shard_spec:
+        return
+    parts = shard_spec.split("/")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise pytest.UsageError(
+            f"Invalid VAXRANK_TEST_SHARD={shard_spec!r}; expected '<index>/<total>' (1-based)"
+        )
+    shard_index, shard_total = int(parts[0]), int(parts[1])
+    if shard_total < 1 or not 1 <= shard_index <= shard_total:
+        raise pytest.UsageError(
+            f"Invalid VAXRANK_TEST_SHARD={shard_spec!r}; expected 1 <= index <= total"
+        )
+    if shard_total == 1:
+        return
+    # Keep pdfkit backend smoke tests on shard 1 so only shard 1 installs
+    # wkhtmltopdf; distribute all other tests round-robin so parameterized slow
+    # tests split evenly across shards.
+    selected = []
+    deselected = []
+    for idx, item in enumerate(items):
+        target = 1 if "pdfkit" in item.nodeid else (idx % shard_total) + 1
+        if target == shard_index:
+            selected.append(item)
+        else:
+            deselected.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
 
 
 def netmhcpan_available():

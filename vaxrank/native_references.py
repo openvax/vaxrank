@@ -150,9 +150,13 @@ class NativeReferences:
             value[REFERENCE_FIELD] = dict(schema=REFERENCE_SCHEMA, resources=resources)
         return value
 
-    def source_identity_repr(self, parsed):
+    def source_identity_repr(self, parsed, memo=None):
         """Identify already-parsed native object graphs by verified content."""
-        return self._walk(parsed, lambda value: self._encode_genome(value, identity=True), memo={})
+        return self._walk(
+            parsed,
+            lambda value: self._encode_genome(value, identity=True),
+            memo={} if memo is None else memo,
+        )
 
     def source_identity(self, payload):
         """Identify native sources by verified content, including absent bundles.
@@ -252,6 +256,8 @@ class NativeReferences:
                 value = operation(value)
         out_dict = None
         for key, item in value.items():
+            if key == "__class__":
+                continue
             if isinstance(item, (dict, list)):
                 new_item = self._walk(item, operation, memo)
                 if new_item is not item:

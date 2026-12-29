@@ -258,6 +258,9 @@ def parse_combined_score_expr(expr):
     return tree
 
 
+_COMBINED_SCORE_BINDINGS_CACHE: dict[ast.AST, frozenset[str]] = {}
+
+
 def combined_score_binding_names(expr_or_tree):
     """Return data-binding identifiers referenced by a score expression."""
     tree = (
@@ -265,10 +268,16 @@ def combined_score_binding_names(expr_or_tree):
         if isinstance(expr_or_tree, str)
         else expr_or_tree
     )
-    return frozenset(
+    cached = _COMBINED_SCORE_BINDINGS_CACHE.get(tree)
+    if cached is not None:
+        return cached
+    names = frozenset(
         node.id for node in ast.walk(tree)
         if isinstance(node, ast.Name) and node.id not in _FUNCTIONS
     )
+    if len(_COMBINED_SCORE_BINDINGS_CACHE) < 256:
+        _COMBINED_SCORE_BINDINGS_CACHE[tree] = names
+    return names
 
 
 def _count(fragment, name):

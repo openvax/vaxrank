@@ -99,5 +99,10 @@ def test_install_wkhtmltopdf_propagates_nonzero_error(tmp_path):
 
 def test_ci_workflow_bounds_wkhtmltopdf_step_deadline():
     """Workflow declares an explicit step timeout and delegates to install_wkhtmltopdf.sh."""
-    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
-    assert "- name: Install wkhtmltopdf\n        timeout-minutes: 5\n        run: bash scripts/install_wkhtmltopdf.sh" in workflow
+    import yaml
+
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Install wkhtmltopdf")
+    assert step["timeout-minutes"] == 5
+    assert step["run"].strip() == "bash scripts/install_wkhtmltopdf.sh"

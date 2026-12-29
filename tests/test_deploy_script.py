@@ -454,29 +454,39 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
     head_sha = git("rev-parse", "HEAD")
     head_tree = git("rev-parse", "HEAD^{tree}")
     required = mod.required_test_check_names(repo)
-    assert required == ("build (3.11)", "build (3.12)", "build (3.13)", "build (3.14)")
+    assert required == (
+        "build (3.12, 1/2)",
+        "build (3.12, 2/2)",
+        "python-matrix (3.11)",
+        "python-matrix (3.13)",
+        "python-matrix (3.14)",
+    )
+    pr_required = mod.required_test_check_names(repo, pull_request=True)
+    assert pr_required == ("build (3.12, 1/2)", "build (3.12, 2/2)")
 
     # 1. Direct HEAD green (including newer rerun superseding an earlier failure).
     direct_runs = [
-        {"id": 1, "name": "build (3.11)", "status": "completed", "conclusion": "failure"},
-        {"id": 2, "name": "build (3.11)", "status": "completed", "conclusion": "success"},
-        {"id": 3, "name": "build (3.12)", "status": "completed", "conclusion": "success"},
-        {"id": 4, "name": "build (3.13)", "status": "completed", "conclusion": "success"},
-        {"id": 5, "name": "build (3.14)", "status": "completed", "conclusion": "success"},
+        {"id": 1, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "failure"},
+        {"id": 2, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "success"},
+        {"id": 3, "name": "build (3.12, 2/2)", "status": "completed", "conclusion": "success"},
+        {"id": 4, "name": "python-matrix (3.11)", "status": "completed", "conclusion": "success"},
+        {"id": 5, "name": "python-matrix (3.13)", "status": "completed", "conclusion": "success"},
+        {"id": 6, "name": "python-matrix (3.14)", "status": "completed", "conclusion": "success"},
     ]
     summary = mod.verify_head_ci_green(repo, api_get=lambda ep, **_kw: direct_runs)
     assert f"HEAD {head_sha[:12]}" in summary
 
-    # 2. HEAD push still pending, but squash-merged PR has bit-for-bit identical tree & all green.
+    # 2. HEAD push still pending, but squash-merged PR has bit-for-bit identical tree & PR shards green.
     pr_sha = "a" * 40
     pr_runs = [
         {"id": 10, "name": "Release version", "status": "completed", "conclusion": "success"},
-        *direct_runs,
+        {"id": 11, "name": "build (3.12, 1/2)", "status": "completed", "conclusion": "success"},
+        {"id": 12, "name": "build (3.12, 2/2)", "status": "completed", "conclusion": "success"},
     ]
 
     def api_pr_match(ep, **_kw):
         if f"/commits/{head_sha}/check-runs" in ep:
-            return [{"id": 1, "name": "build (3.11)", "status": "in_progress", "conclusion": None}]
+            return [{"id": 1, "name": "build (3.12, 1/2)", "status": "in_progress", "conclusion": None}]
         if f"/commits/{head_sha}/pulls" in ep:
             return [{"number": 1367, "merged_at": "2026-12-28T03:00:00Z", "head": {"sha": pr_sha}}]
         if f"/git/commits/{pr_sha}" in ep:
@@ -499,13 +509,13 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
         mod.verify_head_ci_green(repo, api_get=api_tree_mismatch)
 
     # 4. Missing or failed check on both HEAD and PR must fail loudly.
-    def api_missing_314(ep, **_kw):
+    def api_missing_shard(ep, **_kw):
         if f"/commits/{pr_sha}/check-runs" in ep:
-            return [r for r in pr_runs if r["name"] != "build (3.14)"]
+            return [r for r in pr_runs if r["name"] != "build (3.12, 2/2)"]
         return api_pr_match(ep, **_kw)
 
-    with pytest.raises(mod.CIGateError, match=r"build \(3\.14\): missing"):
-        mod.verify_head_ci_green(repo, api_get=api_missing_314)
+    with pytest.raises(mod.CIGateError, match=r"build \(3\.12, 2/2\): missing"):
+        mod.verify_head_ci_green(repo, api_get=api_missing_shard)
 
 
 @pytest.mark.parametrize("max_workers,expect_xdist", [(1, False), (2, True)])
@@ -558,5 +568,43 @@ def test_publish_workflow_uses_oidc_trusted_publishing_and_ci_verification():
         str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@")
         for step in steps
     )
+
+
+def test_conftest_test_shard_partitions_completely_and_pins_pdfkit(monkeypatch):
+    """VAXRANK_TEST_SHARD splits collected items disjointly and pins pdfkit tests to shard 1."""
+    from types import SimpleNamespace
+    from tests import conftest as tests_conftest
+
+    class _FakeConfig:
+        def __init__(self):
+            self.deselected = []
+            self.hook = SimpleNamespace(pytest_deselected=lambda items: self.deselected.extend(items))
+
+    raw_items = [
+        SimpleNamespace(nodeid="tests/test_a.py::test_0"),
+        SimpleNamespace(nodeid="tests/test_shell_script.py::test_pdf[pdfkit]"),
+        SimpleNamespace(nodeid="tests/test_a.py::test_2"),
+        SimpleNamespace(nodeid="tests/test_b.py::test_3"),
+        SimpleNamespace(nodeid="tests/test_b.py::test_4"),
+        SimpleNamespace(nodeid="tests/test_c.py::test_pdfkit_helper"),
+    ]
+    shard_1 = list(raw_items)
+    shard_2 = list(raw_items)
+    monkeypatch.setenv("VAXRANK_TEST_SHARD", "1/2")
+    tests_conftest.pytest_collection_modifyitems(_FakeConfig(), shard_1)
+    monkeypatch.setenv("VAXRANK_TEST_SHARD", "2/2")
+    tests_conftest.pytest_collection_modifyitems(_FakeConfig(), shard_2)
+
+    ids_1 = [item.nodeid for item in shard_1]
+    ids_2 = [item.nodeid for item in shard_2]
+    assert set(ids_1).isdisjoint(ids_2)
+    assert set(ids_1) | set(ids_2) == {item.nodeid for item in raw_items}
+    assert "tests/test_shell_script.py::test_pdf[pdfkit]" in ids_1
+    assert "tests/test_c.py::test_pdfkit_helper" in ids_1
+
+    monkeypatch.setenv("VAXRANK_TEST_SHARD", "3/2")
+    with pytest.raises(pytest.UsageError, match="VAXRANK_TEST_SHARD"):
+        tests_conftest.pytest_collection_modifyitems(_FakeConfig(), list(raw_items))
+
 
 

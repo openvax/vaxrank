@@ -127,22 +127,36 @@ def ranking_coverage(
     rows: dict[str, dict[str, Any]] = {}
     retained = Counter()
     target_overlap = Counter()
+    source_key_cache: dict[tuple[int, int], tuple[Any, Any, str]] = {}
+
+    def cached_source_key(source, antigen=None):
+        cache_id = (id(source), id(antigen))
+        cached = source_key_cache.get(cache_id)
+        if cached is not None and cached[0] is source and cached[1] is antigen:
+            return cached[2]
+        key = report_source_key(source, antigen)
+        source_key_cache[cache_id] = (source, antigen, key)
+        return key
+
     ranked_keys = {}
     for i, (source, peptides) in enumerate(ranked, 1):
-        ranked_keys.setdefault(report_source_key(source), i)
+        ranked_keys.setdefault(cached_source_key(source), i)
         if peptides:
-            ranked_keys[report_source_key(source, peptides[0].antigen)] = i
+            ranked_keys[cached_source_key(source, peptides[0].antigen)] = i
     selection_reasons = {d['source_key']: d['reason']
                          for d in dataset.selection.get('ranked_source_selection', ())}
 
     def add(source, input_ids=()):
-        key = report_source_key(source)
-        row = rows.setdefault(key, dict(_source_row(source), inputs=set(), has_window=False))
-        if not isinstance(source, Variant):
-            contexts = coding_contexts(source, dataset.selection.get('source_evidence'))
-            if contexts or ('isovar_family', 'variant_orfs') in source.source_metadata:
-                row['context'] = ' / '.join((coding_context_label(contexts),
-                    *source.protein_ids, *source.transcript_ids))
+        key = cached_source_key(source)
+        row: dict[str, Any] | None = rows.get(key)
+        if row is None:
+            row = dict(_source_row(source), inputs=set(), has_window=False)
+            if not isinstance(source, Variant):
+                contexts = coding_contexts(source, dataset.selection.get('source_evidence'))
+                if contexts or ('isovar_family', 'variant_orfs') in source.source_metadata:
+                    row['context'] = ' / '.join((coding_context_label(contexts),
+                        *source.protein_ids, *source.transcript_ids))
+            rows[key] = row
         row['inputs'].update(input_ids)
         return row
 
@@ -180,17 +194,19 @@ def ranking_coverage(
                 antigen_json = to_native_json(antigen)
                 if antigen_json not in fragment_antigens:
                     add(antigen, origins.get(antigen_json, ()))
-                    retained.setdefault(report_source_key(antigen), 0)
+                    retained.setdefault(cached_source_key(antigen), 0)
+            checked_fragments: set[str] = set()
             for epitope in native.epitopes:
                 group = epitope.prediction_group_source
                 source = (native.mutation_fragments[group].variant if group in native.mutation_fragments
                           else native.antigens.get(group))
                 if source is not None:
-                    key = report_source_key(source)
+                    key = cached_source_key(source)
                     row = add(source, [epitope.input_provenance.input_id] if epitope.input_provenance else ())
                     if group in native.antigens:
                         row['admitted'] = native.antigens[group].tumor_specificity.admits_construct
-                    if group in native.mutation_fragments:
+                    if group in native.mutation_fragments and group not in checked_fragments:
+                        checked_fragments.add(group)
                         fragment = native.mutation_fragments[group]
                         row['gene'] = fragment.gene_name
                         if not getattr(fragment, 'is_dna_only_fallback', False):

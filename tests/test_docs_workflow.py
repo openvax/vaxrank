@@ -28,9 +28,10 @@ def test_docs_workflow_deploys_only_on_main_pushes():
 
 
 def test_tests_workflow_validates_strict_docs_build_on_prs():
-    """PRs still validate strict mkdocs builds inside the 4-job Python test matrix."""
+    """PRs validate strict mkdocs builds on build shard 1/2 while full matrix runs on main."""
     workflow, _ = _load_workflow(TESTS_WORKFLOW)
-    assert set(workflow["jobs"]) == {"build"}
+    assert set(workflow["jobs"]) == {"build", "python-matrix"}
+    assert "pull_request" in workflow["jobs"]["python-matrix"]["if"]
     build_steps = workflow["jobs"]["build"]["steps"]
     docs_step = next(step for step in build_steps if step.get("name") == "Build documentation")
     assert "mkdocs build --strict" in docs_step["run"]

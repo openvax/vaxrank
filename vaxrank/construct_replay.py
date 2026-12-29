@@ -340,6 +340,8 @@ def _canonical_native(value, _memo=None):
             return value
     out_dict = None
     for key, item in value.items():
+        if key == '__class__':
+            continue
         if isinstance(item, (dict, list)):
             new_item = _canonical_native(item, _memo)
             if new_item is not item:
@@ -564,17 +566,23 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
 def _payload_digest(args, products, window_audit, graph, *, state=None):
     from .selection_policy import canonical_digest
     references = _state_assembly_references(_state_dataset(args, state))
+    walk_memo: dict = {}
     products_id = (
         references.source_identity(products)
         if isinstance(products, str)
-        else references.source_identity_repr(products)
+        else references.source_identity_repr(products, memo=walk_memo)
     )
     graph_id = (
         references.source_identity(graph)
         if isinstance(graph, str)
-        else references.source_identity_repr(graph)
+        else references.source_identity_repr(graph, memo=walk_memo)
     )
-    return canonical_digest((_canonical_native(products_id), window_audit, _canonical_native(graph_id)))
+    canon_memo: dict = {}
+    return canonical_digest((
+        _canonical_native(products_id, canon_memo),
+        window_audit,
+        _canonical_native(graph_id, canon_memo),
+    ))
 
 
 def restore_products(args, ranked, modality, options, context=None, *, state=None):
@@ -592,10 +600,25 @@ def restore_products(args, ranked, modality, options, context=None, *, state=Non
     if saved['contract'] != 1:
         raise ValueError('Unsupported saved construct replay contract')
     products_repr = _json_loads(saved['products'])
+    graph_repr = WindowAuditArchive.restore(_json_loads(saved['source_graph']))
     if isinstance(products_repr, list):
         # Share identical window-selection alternatives lists decoded from inline
-        # JSON across constructs so downstream digests hash each unique list once.
+        # JSON across constructs and with graph_repr so downstream digests walk
+        # and hash each unique list once.
         seen_alts: list = []
+        if isinstance(graph_repr, dict):
+            for source_entry in graph_repr.get('inputs') or ():
+                if not isinstance(source_entry, dict):
+                    continue
+                for candidate_entry in source_entry.get('candidates') or ():
+                    if not isinstance(candidate_entry, dict):
+                        continue
+                    c_ws = candidate_entry.get('window_selection')
+                    if isinstance(c_ws, dict):
+                        c_alts = c_ws.get('alternatives')
+                        if isinstance(c_alts, list) and len(c_alts) >= 32:
+                            if not any(prev is c_alts for prev in seen_alts):
+                                seen_alts.append(c_alts)
         for item in products_repr:
             if not isinstance(item, dict):
                 continue
@@ -612,7 +635,6 @@ def restore_products(args, ranked, modality, options, context=None, *, state=Non
                     ws['alternatives'] = matched
                 else:
                     seen_alts.append(alts)
-    graph_repr = WindowAuditArchive.restore(_json_loads(saved['source_graph']))
     if saved['payload_sha256'] != _payload_digest(
             args, products_repr, saved.get('window_audit'), graph_repr, state=state):
         raise ValueError('Saved construct products do not match their checksum')
@@ -653,7 +675,8 @@ def record_products(args, ranked, modality, options, products, context=None, win
     from .selection_policy import modality_configuration
     configuration = modality_configuration(modality, asdict(options))
     configuration.update(context or {})
-    payload_repr = to_native_repr(products)
+    serialize_memo: dict = {}
+    payload_repr = to_native_repr(products, _memo=serialize_memo)
     payload = json.dumps(payload_repr, allow_nan=False)
     window_audit = json.loads(json.dumps(window_audit, allow_nan=False))
     inputs = _source_graph(ranked, options)
@@ -695,7 +718,7 @@ def record_products(args, ranked, modality, options, products, context=None, win
         products={p.name: list(p.antigen_names) for p in products})
     if selection_audit is not None:
         graph_obj['assembly_decisions'] = selection_audit
-    graph_repr = to_native_repr(graph_obj)
+    graph_repr = to_native_repr(graph_obj, _memo=serialize_memo)
     payload_sha256 = _payload_digest(
         args, payload_repr, window_audit, graph_repr, state=state
     )

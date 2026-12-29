@@ -601,16 +601,23 @@ def _decode_varcode_genome(class_object, state):
     return class_object.from_dict(state)
 
 
-def _decode_native_repr(value, registry, graph_registry=None):
+def _decode_native_repr(value, registry, graph_registry=None, memo=None):
     """Decode one representation without importing input-selected objects."""
     if value is None or type(value) in _EXACT_PRIMITIVE_TYPES:
         return value
     if isinstance(value, list):
-        return [
+        if memo is not None and len(value) >= 8:
+            cached = memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return cached[1]
+        decoded_list = [
             item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-            else _decode_native_repr(item, registry, graph_registry)
+            else _decode_native_repr(item, registry, graph_registry, memo)
             for item in value
         ]
+        if memo is not None and len(value) >= 8:
+            memo[id(value)] = (value, decoded_list)
+        return decoded_list
     if not isinstance(value, dict):
         if isinstance(value, (bool, float, int, str)):
             return value
@@ -630,6 +637,17 @@ def _decode_native_repr(value, registry, graph_registry=None):
     )
 
     if _SERIALIZED_KEYS_FIELD not in value:
+        memoizable = (
+            memo is not None
+            and class_object is None
+            and len(value) >= 4
+            and "window_selection" not in value
+            and "alternatives" not in value
+        )
+        if memoizable:
+            cached = memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return cached[1]
         state = {}
         for key, item in value.items():
             if key == _CLASS_FIELD:
@@ -638,8 +656,11 @@ def _decode_native_repr(value, registry, graph_registry=None):
                 raise ValueError("Invalid native serialized dictionary key reference %r" % key)
             state[key] = (
                 item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-                else _decode_native_repr(item, registry, graph_registry)
+                else _decode_native_repr(item, registry, graph_registry, memo)
             )
+        if memoizable:
+            memo[id(value)] = (value, state)
+            return state
     else:
         serialized_keys = value.get(_SERIALIZED_KEYS_FIELD, [])
         if not isinstance(serialized_keys, list):
@@ -649,7 +670,7 @@ def _decode_native_repr(value, registry, graph_registry=None):
             if not isinstance(serialized_key, str):
                 raise ValueError("A native serialized dictionary key must be JSON")
             decoded_keys.append(_decode_native_repr(
-                _json_loads(serialized_key), registry, graph_registry))
+                _json_loads(serialized_key), registry, graph_registry, memo))
 
         state = {}
         used_key_indexes = set()
@@ -673,7 +694,7 @@ def _decode_native_repr(value, registry, graph_registry=None):
                 used_key_indexes.add(index)
             decoded_item = (
                 item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-                else _decode_native_repr(item, registry, graph_registry)
+                else _decode_native_repr(item, registry, graph_registry, memo)
             )
             if key in state:
                 raise ValueError("Duplicate decoded native dictionary key %r" % (key,))
@@ -729,7 +750,7 @@ def _decode_native_repr(value, registry, graph_registry=None):
     return class_object(**state)
 
 
-def validate_native_repr(value, registry, graph_registry=None):
+def validate_native_repr(value, registry, graph_registry=None, memo=None):
     """Validate one parsed native JSON graph and return its resolved root type.
 
     Enforces the exact same class allowlist, standalone graph-node registry,
@@ -740,14 +761,24 @@ def validate_native_repr(value, registry, graph_registry=None):
     if value is None or type(value) in _EXACT_PRIMITIVE_TYPES:
         return type(value)
     if isinstance(value, list):
+        if memo is not None and len(value) >= 8:
+            cached = memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return list
         for item in value:
             if item is not None and type(item) not in _EXACT_PRIMITIVE_TYPES:
-                validate_native_repr(item, registry, graph_registry)
+                validate_native_repr(item, registry, graph_registry, memo)
+        if memo is not None and len(value) >= 8:
+            memo[id(value)] = (value, list)
         return list
     if not isinstance(value, dict):
         if isinstance(value, (bool, float, int, str)):
             return type(value)
         raise TypeError("Invalid native serialized value %r" % (value,))
+    if memo is not None and len(value) >= 4:
+        cached = memo.get(id(value))
+        if cached is not None and cached[0] is value:
+            return cached[1]
 
     if "__module__" in value or "__name__" in value:
         if graph_registry is None:
@@ -800,8 +831,11 @@ def validate_native_repr(value, registry, graph_registry=None):
             if key.startswith(_SERIALIZED_KEY_PREFIX):
                 raise ValueError("Invalid native serialized dictionary key reference %r" % key)
             if item is not None and type(item) not in _EXACT_PRIMITIVE_TYPES:
-                validate_native_repr(item, registry, graph_registry)
-        return dict if class_object is None else class_object
+                validate_native_repr(item, registry, graph_registry, memo)
+        resolved = dict if class_object is None else class_object
+        if memo is not None and len(value) >= 4:
+            memo[id(value)] = (value, resolved)
+        return resolved
 
     serialized_keys = value.get(_SERIALIZED_KEYS_FIELD, [])
     if not isinstance(serialized_keys, list):
@@ -1114,11 +1148,13 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
     return repr_obj
 
 
-def to_native_repr(value):
+def to_native_repr(value, *, _memo=None):
     """Encode one native object into a validated serializable dict/list tree."""
     registry = _native_serializable_classes()
     graph_registry = native_graph_node_classes()
-    repr_obj = _serialize_native_value(value, registry, graph_registry, memo={})
+    repr_obj = _serialize_native_value(
+        value, registry, graph_registry, memo={} if _memo is None else _memo
+    )
     # Enforce exact root type semantics (e.g. NamedTuple/OrderedDict subclasses).
     val_type = type(value)
     if val_type not in (
@@ -1153,7 +1189,8 @@ def from_native_repr(node, expected_type):
         archive = WindowAuditArchive(payload=node)
         archive.transform(node)
     value = _decode_native_repr(
-        node, _native_serializable_classes(), native_graph_node_classes())
+        node, _native_serializable_classes(), native_graph_node_classes(), memo={}
+    )
     expected_types = expected_type if isinstance(expected_type, tuple) else (expected_type,)
     if type(value) not in expected_types:
         raise ValueError(

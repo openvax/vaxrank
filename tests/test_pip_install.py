@@ -77,15 +77,50 @@ def test_invalid_retry_configuration_fails_before_install(pip_process, name, val
     assert result.returncode == 2 and not log.exists()
 
 
-@pytest.mark.parametrize("python_version", ["3.11", "3.12"])
-def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_process, python_version):
+def test_install_retries_via_uv_when_enabled(tmp_path, pip_process):
+    """PIP_INSTALL_USE_UV=1 routes retries through uv pip install with --no-cache on retry."""
+    env, log = pip_process
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "p = Path(os.environ['INSTALL_LOG'])\n"
+        "calls = [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []\n"
+        "attempt = len(calls)\n"
+        "with p.open('a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(int(os.environ['FAIL_STATUS']) if attempt < int(os.environ['FAIL_COUNT']) else 0)\n"
+    )
+    fake_uv.chmod(0o755)
+    env.update(PIP_INSTALL_USE_UV="1", UV_BIN=str(fake_uv), FAIL_COUNT="1")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/pip_install.sh"), ".", "topiary>=6.54.0,<7"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [
+        ["pip", "install", "--system", "--python", env["PYTHON"], ".", "topiary>=6.54.0,<7"],
+        ["pip", "install", "--system", "--python", env["PYTHON"], "--no-cache", ".", "topiary>=6.54.0,<7"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("job_name", "python_version"),
+    [("build", "3.12"), ("python-matrix", "3.11"), ("python-matrix", "3.13")],
+)
+def test_workflow_routes_dependency_installs_through_retry_script(
+    tmp_path, pip_process, job_name, python_version
+):
     env, log = pip_process
     workflow = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
-    steps = workflow["jobs"]["build"]["steps"]
+    steps = workflow["jobs"][job_name]["steps"]
     command = next(step["run"] for step in steps if step.get("name") == "Install dependencies")
     command = command.replace("${{ matrix.python-version }}", python_version)
     env["FAIL_REQUIREMENT"] = "."
-    # Tooling-only installs also call this interpreter, but must remain ordinary installs.
+    env["PIP_INSTALL_USE_UV"] = "0"
     (tmp_path / "python").symlink_to(env["PYTHON"])
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", command],
                             cwd=ROOT, env=env, capture_output=True, text=True)
@@ -94,17 +129,15 @@ def test_workflow_routes_dependency_installs_through_retry_script(tmp_path, pip_
     installs = [call for call in calls if call[:3] == ["-m", "pip", "install"]]
     cpu_torch = [
         "-m", "pip", "install",
-        "--index-url", "https://download.pytorch.org/whl/cpu",
-        "--extra-index-url", "https://pypi.org/simple",
+        "--extra-index-url", "https://download.pytorch.org/whl/cpu",
         "torch>=2.0.0",
     ]
     pkg_reqs = (
-        [".", "topiary>=6.9.0,<7", "hitlist==2.151.0", "msgspec==0.18.6"]
+        [".", "topiary>=6.54.0,<7", "hitlist==2.151.0", "msgspec==0.18.6"]
         if python_version == "3.11"
-        else [".", "topiary>=6.9.0,<7"]
+        else [".", "topiary>=6.54.0,<7"]
     )
     expected = [
-        ["-m", "pip", "install", "--upgrade", "pip"],
         ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov",
          "pytest-xdist", "ruff", "ty>=1.1,<2", "pandas-stubs>=3,<4"],
         cpu_torch,
