@@ -54,6 +54,8 @@ from .mutant_protein_fragment import (
     MutantProteinFragment,
     RNA_EVIDENCE_METHOD_ALIGNMENT,
     effect_needs_germline_reannotation,
+    reading_frame_key,
+    reading_frame_label,
     resolve_germline_context,
 )
 from .reference_proteome import GermlineProteomeOverlay
@@ -576,50 +578,15 @@ def create_vaccine_peptides_dict(
     return vaccine_peptides_dict
 
 
-def select_vaccine_peptides_across_fragments(
-    vaccine_peptides_per_fragment,
+def _select_within_single_frame(
+    eligible_lists,
     *,
-    vaccine_config=None,
-    max_vaccine_peptides_per_variant=1,
-    require_target_epitopes=True,
+    score_fraction: float,
+    limit: int,
 ):
-    """Select the highest-scoring reading frame / isoform ``VaccinePeptide`` list for one variant.
-
-    Window selection runs separately inside each translated fragment so
-    ``parent_window`` and ``source_window`` coordinates stay consistent per
-    source sequence. When a variant yields multiple fragments (e.g. ``CDKN2A``
-    p16INK4a / p14ARF on RNA, or canonical vs alternate isoforms in DNA-only
-    fallback), this helper selects the winning reading frame / isoform by
-    comparing ``combined_score`` (with ``score_fraction_of_best`` and
-    ``VaccinePeptide.lexicographic_sort_key`` tie-breaking).
-    """
-    non_empty = [list(vps) for vps in vaccine_peptides_per_fragment if vps]
-    if not non_empty:
-        return []
-    if require_target_epitopes:
-        eligible_lists = [
-            [vp for vp in vps if vp.contains_target_epitopes()]
-            for vps in non_empty
-        ]
-        eligible_lists = [vps for vps in eligible_lists if vps]
-        if not eligible_lists:
-            return non_empty[0]
-    else:
-        eligible_lists = non_empty
-
     if len(eligible_lists) == 1:
-        return eligible_lists[0]
+        return list(eligible_lists[0])
 
-    score_fraction = (
-        vaccine_config.score_fraction_of_best
-        if vaccine_config is not None
-        else 0.99
-    )
-    limit = (
-        vaccine_config.max_vaccine_peptides_per_variant
-        if vaccine_config is not None
-        else max_vaccine_peptides_per_variant
-    )
     has_source_windows = any(
         "source_window" in vp.window_selection_audit
         for vps in eligible_lists
@@ -633,7 +600,7 @@ def select_vaccine_peptides_across_fragments(
             score_fraction,
         )
         near_best.sort(key=lambda vps: VaccinePeptide.lexicographic_sort_key(vps[0]))
-        return near_best[0]
+        return list(near_best[0])
 
     pooled = [vp for vps in eligible_lists for vp in vps]
     filtered = select_near_best(
@@ -652,6 +619,159 @@ def select_vaccine_peptides_across_fragments(
         if len(deduped) >= limit:
             break
     return deduped
+
+
+def disambiguate_multi_frame_peptides(frame_peptide_lists):
+    """Stamp distinct frame-suffixed ``source_identifier``s when >1 reading frame survives."""
+    if len(frame_peptide_lists) <= 1:
+        return frame_peptide_lists
+
+    raw_labels = [
+        reading_frame_label(vps[0].mutant_protein_fragment) for vps in frame_peptide_lists
+    ]
+    used: set[str] = set()
+    tagged_lists = []
+    for idx, (vps, label) in enumerate(zip(frame_peptide_lists, raw_labels, strict=True)):
+        chosen = label
+        if chosen in used:
+            frag = vps[0].mutant_protein_fragment
+            tx = getattr(getattr(frag, "annotated_effect", None), "transcript", None)
+            tid = getattr(tx, "id", None) or getattr(tx, "transcript_id", None)
+            if isinstance(tid, str) and tid.strip() and tid.strip() not in used:
+                chosen = tid.strip()
+            else:
+                chosen = f"{label}_frame{idx + 1}"
+        used.add(chosen)
+        updated = []
+        for vp in vps:
+            frag = vp.mutant_protein_fragment
+            variant = getattr(frag, "variant", None)
+            base_id = (
+                getattr(variant, "short_description", "")
+                or vp.antigen.source_identifier
+                or str(variant or "")
+            )
+            prefix = f"{base_id}:"
+            new_id = (
+                vp.antigen.source_identifier
+                if vp.antigen.source_identifier.startswith(prefix)
+                else f"{base_id}:{chosen}"
+            )
+            if vp.antigen.source_identifier != new_id:
+                vp.antigen = replace(vp.antigen, source_identifier=new_id)
+                audit = getattr(vp, "window_selection_audit", None)
+                if isinstance(audit, dict) and isinstance(audit.get("source"), dict):
+                    vp.window_selection_audit = {
+                        **audit,
+                        "source": {**audit["source"], "source_identifier": new_id},
+                    }
+            updated.append(vp)
+        tagged_lists.append(updated)
+    return tagged_lists
+
+
+def select_vaccine_peptides_by_reading_frame(
+    vaccine_peptides_per_fragment,
+    *,
+    vaccine_config=None,
+    max_vaccine_peptides_per_variant=1,
+    require_target_epitopes=True,
+):
+    """Select winning ``VaccinePeptide`` lists per distinct reading frame for one variant.
+
+    Same-frame splice isoforms (for example canonical vs alternate DNA-only
+    isoforms of ``ADAR``) compete within their shared reading frame so minor
+    isoforms do not flood the vaccine. Distinct overlapping reading frames (for
+    example ``CDKN2A`` ``p14ARF`` vs ``p16INK4a``) are selected independently
+    and disambiguated by Ensembl transcript name so one reading frame never
+    eliminates another under ``max_vaccine_peptides_per_variant=1`` (#1377).
+
+    Returns
+    -------
+    list[list[VaccinePeptide]]
+        Selected peptide list per surviving reading frame, ordered by best
+        frame score descending.
+    """
+    non_empty = [list(vps) for vps in vaccine_peptides_per_fragment if vps]
+    if not non_empty:
+        return []
+    if require_target_epitopes:
+        eligible_lists = [
+            [vp for vp in vps if vp.contains_target_epitopes()]
+            for vps in non_empty
+        ]
+        eligible_lists = [vps for vps in eligible_lists if vps]
+        if not eligible_lists:
+            return [non_empty[0]]
+    else:
+        eligible_lists = non_empty
+
+    score_fraction = (
+        vaccine_config.score_fraction_of_best
+        if vaccine_config is not None
+        else 0.99
+    )
+    limit = (
+        vaccine_config.max_vaccine_peptides_per_variant
+        if vaccine_config is not None
+        else max_vaccine_peptides_per_variant
+    )
+
+    frame_buckets: dict[tuple[str, str, int] | None, list[list[VaccinePeptide]]] = {}
+    for vps in eligible_lists:
+        fkey = reading_frame_key(vps[0].mutant_protein_fragment)
+        frame_buckets.setdefault(fkey, []).append(vps)
+
+    # Only treat fragments as distinct reading frames when at least two concrete
+    # genomic CDS reading frames are resolved (unknown/None frames stay pooled).
+    concrete_frames = [k for k in frame_buckets if k is not None]
+    if len(concrete_frames) <= 1:
+        selected = _select_within_single_frame(
+            eligible_lists,
+            score_fraction=score_fraction,
+            limit=limit,
+        )
+        return [selected] if selected else []
+
+    per_frame_selected = []
+    for bucket_lists in frame_buckets.values():
+        chosen = _select_within_single_frame(
+            bucket_lists,
+            score_fraction=score_fraction,
+            limit=limit,
+        )
+        if chosen:
+            per_frame_selected.append(chosen)
+
+    per_frame_selected.sort(
+        key=lambda vps: (
+            0 if not math.isnan(vps[0].combined_score) else 1,
+            -vps[0].combined_score if not math.isnan(vps[0].combined_score) else 0.0,
+            VaccinePeptide.lexicographic_sort_key(vps[0]),
+        )
+    )
+    return disambiguate_multi_frame_peptides(per_frame_selected)
+
+
+def select_vaccine_peptides_across_fragments(
+    vaccine_peptides_per_fragment,
+    *,
+    vaccine_config=None,
+    max_vaccine_peptides_per_variant=1,
+    require_target_epitopes=True,
+):
+    """Select ``VaccinePeptide`` candidates across reading frames / isoforms for one variant.
+
+    Delegates per-frame selection to :func:`select_vaccine_peptides_by_reading_frame`
+    and returns the flattened peptide list ordered by reading frame score.
+    """
+    frame_lists = select_vaccine_peptides_by_reading_frame(
+        vaccine_peptides_per_fragment,
+        vaccine_config=vaccine_config,
+        max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
+        require_target_epitopes=require_target_epitopes,
+    )
+    return [vp for frame_vps in frame_lists for vp in frame_vps]
 
 
 def _log_protein_fragment(variant, long_protein_fragment):
@@ -1546,7 +1666,9 @@ def ranked_vaccine_peptides(variant_to_vaccine_peptides_dict):
     Delegate final ordering to the same policy as external inputs:
     combined score, comparable RNA support, then target-epitope score.
     See :func:`vaxrank.ranking.rank_constructs` for tie and missing-evidence
-    semantics. Window selection within each variant remains separate.
+    semantics. Window selection within each reading frame remains separate,
+    while distinct reading frames of a single variant (e.g. ``CDKN2A``
+    ``p14ARF`` / ``p16INK4a``) compete as independent ranked entries (#1377).
 
     Parameters
     ----------
@@ -1555,7 +1677,21 @@ def ranked_vaccine_peptides(variant_to_vaccine_peptides_dict):
 
     Returns list of (varcode.Variant, VaccinePeptide list) tuples
     """
-    return rank_constructs(variant_to_vaccine_peptides_dict.items())
+    entries = []
+    for variant, peptides in variant_to_vaccine_peptides_dict.items():
+        if not peptides:
+            entries.append((variant, peptides))
+            continue
+        by_source_id: dict[str, list] = {}
+        for vp in peptides:
+            sid = getattr(getattr(vp, "antigen", None), "source_identifier", "") or ""
+            by_source_id.setdefault(sid, []).append(vp)
+        if len(by_source_id) <= 1:
+            entries.append((variant, peptides))
+        else:
+            for frame_vps in by_source_id.values():
+                entries.append((variant, frame_vps))
+    return rank_constructs(entries)
 
 
 _DEFAULT_VACCINE_PEPTIDES_FOR_VARIANT = vaccine_peptides_for_variant

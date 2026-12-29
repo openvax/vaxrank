@@ -201,16 +201,31 @@ def test_siha_hpv16_e7_end_to_end_cli_report_and_native_replay(tmp_path, monkeyp
         "--output-ascii-report", str(txt_report),
     ])
 
+    expected_admitted = [
+        a for a in antigens_from_isovar(
+            result,
+            tumor_specificity=attestation,
+            options={"admission": {"allow_partial": False, "min_fragments": 2}},
+        ).antigens.values()
+        if a.kind == "viral" and a.tumor_specificity.admits_construct
+    ]
+    assert len(expected_admitted) == 1
+    expected_e7_id = expected_admitted[0].source_identifier
+    assert expected_e7_id.startswith("isovar_viral_orf_")
+
     assert native_tsv.is_file()
     reloaded = EpitopeDataset.load(native_tsv)
     admitted_antigens = [
         a for a in reloaded.antigens.values()
         if a.kind == "viral" and a.tumor_specificity.admits_construct
     ]
-    assert {a.source_identifier for a in admitted_antigens} == {"isovar_viral_orf_c4774a503db520d6f0abe197"}
+    assert {a.source_identifier for a in admitted_antigens} == {expected_e7_id}
+    assert {a.gene_name for a in admitted_antigens} == {"E7"}
+    assert {a.protein_ids for a in admitted_antigens} == {("NP_041326.1",)}
     unique_seqs = {a.amino_acids for a in admitted_antigens}
     assert len(unique_seqs) == 1
     e7_seq = next(iter(unique_seqs))
+    assert sha256(e7_seq.encode()).hexdigest() == _manifest["expected"]["target_protein_sha256"]
     assert len(e7_seq) == 98 and e7_seq[27] == "F"
 
     for text in (html_report.read_text(encoding="utf-8"), txt_report.read_text(encoding="utf-8")):

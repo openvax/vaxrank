@@ -226,6 +226,19 @@ def test_cli_forwards_num_workers_to_run_isovar(monkeypatch):
     args_parallel = make_vaxrank_arg_parser().parse_args([*base, "--num-workers", "8"])
     run_vaxrank_from_parsed_args(args_parallel)
     assert captured["num_workers"] == 8
+
+    # Isovar's --num-workers must stay isolated from mhctools's predictor worker option (mhctools#947).
+    from vaxrank.prediction_policy import mhc_predictor_args
+
+    mhc_ns = mhc_predictor_args(args_parallel)
+    assert getattr(mhc_ns, "num_workers", None) is None
+    if hasattr(args_parallel, "mhc_num_workers"):
+        args_mhc_workers = make_vaxrank_arg_parser().parse_args(
+            [*base, "--num-workers", "8", "--mhc-num-workers", "4"]
+        )
+        assert args_mhc_workers.num_workers == 8
+        assert args_mhc_workers.mhc_num_workers == 4
+        assert mhc_predictor_args(args_mhc_workers).num_workers == 4
     _ = ReferenceProteome(None)
 
 

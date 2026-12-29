@@ -81,7 +81,12 @@ if TYPE_CHECKING:
     )
     from .core_logic import (
         run_vaxrank as run_vaxrank,
+        select_vaccine_peptides_by_reading_frame as select_vaccine_peptides_by_reading_frame,
         vaccine_peptides_for_antigen as vaccine_peptides_for_antigen,
+    )
+    from .mutant_protein_fragment import (
+        reading_frame_key as reading_frame_key,
+        reading_frame_label as reading_frame_label,
     )
     from .cta_admission import (
         CTAAdmissionAssessment as CTAAdmissionAssessment,
@@ -311,7 +316,13 @@ _LAZY_EXPORTS = {
     "DEFAULT_PREFERRED_PEPTIDE_LENGTH": (".config.defaults", "DEFAULT_PREFERRED_PEPTIDE_LENGTH"),
     "DEFAULT_CLASS1_PEPTIDE_LENGTHS": (".config.defaults", "DEFAULT_CLASS1_PEPTIDE_LENGTHS"),
     "run_vaxrank": (".core_logic", "run_vaxrank"),
+    "select_vaccine_peptides_by_reading_frame": (
+        ".core_logic",
+        "select_vaccine_peptides_by_reading_frame",
+    ),
     "vaccine_peptides_for_antigen": (".core_logic", "vaccine_peptides_for_antigen"),
+    "reading_frame_key": (".mutant_protein_fragment", "reading_frame_key"),
+    "reading_frame_label": (".mutant_protein_fragment", "reading_frame_label"),
     "STANDARD_AMINO_ACIDS": (".amino_acids", "STANDARD_AMINO_ACIDS"),
     "has_only_standard_amino_acids": (".amino_acids", "has_only_standard_amino_acids"),
     "validate_amino_acid_sequence": (".amino_acids", "validate_amino_acid_sequence"),

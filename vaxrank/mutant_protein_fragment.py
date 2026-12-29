@@ -37,6 +37,152 @@ from .varcode_effects import (
 logger = logging.getLogger(__name__)
 
 
+def reading_frame_key(fragment) -> tuple[str, str, int] | None:
+    """Return the exon-local genomic CDS reading frame ``(contig, strand, frame)`` for *fragment*.
+
+    Transcripts overlapping a variant in the same coding reading frame (for
+    example alternative splice isoforms of ``ADAR``) share one key, whereas
+    overlapping alternate reading frames (such as ``CDKN2A`` ``p14ARF`` vs
+    ``p16INK4a``, or sense/antisense coding genes) produce distinct keys.
+    Returns ``None`` when transcript CDS geometry is unavailable.
+
+    Parameters
+    ----------
+    fragment : MutantProteinFragment or None
+        Protein fragment carrying ``variant`` and transcript annotations.
+
+    Returns
+    -------
+    tuple[str, str, int] or None
+        ``(contig, strand, genomic_frame)`` where ``genomic_frame`` is invariant
+        across an exon on that strand, or ``None`` if unavailable.
+    """
+    if fragment is None:
+        return None
+    variant = getattr(fragment, "variant", None)
+    start = getattr(variant, "start", None)
+    if not isinstance(start, int):
+        return None
+    end = getattr(variant, "end", None)
+    probe_positions = (
+        (start,) if not isinstance(end, int) or end == start else (start, end)
+    )
+
+    candidate_txs = []
+    effect = getattr(fragment, "annotated_effect", None)
+    eff_tx = getattr(effect, "transcript", None)
+    if eff_tx is not None:
+        candidate_txs.append(eff_tx)
+    for tx in getattr(fragment, "supporting_reference_transcripts", ()) or ():
+        if tx is not None and tx is not eff_tx:
+            candidate_txs.append(tx)
+    dna_sel = getattr(fragment, "dna_effect_selection", None)
+    if isinstance(dna_sel, dict):
+        sel_tid = dna_sel.get("transcript_id")
+        if isinstance(sel_tid, str) and sel_tid:
+            candidate_txs.append(sel_tid)
+
+    genome = getattr(variant, "genome", None)
+    for tx in candidate_txs:
+        if isinstance(tx, str):
+            tid = tx
+            if genome is not None and callable(getattr(genome, "transcript_by_id", None)):
+                try:
+                    tx = genome.transcript_by_id(tid)
+                except Exception:
+                    continue
+            else:
+                continue
+        elif not callable(getattr(tx, "spliced_offset", None)):
+            tid = getattr(tx, "id", None) or getattr(tx, "transcript_id", None)
+            if (
+                tid
+                and genome is not None
+                and callable(getattr(genome, "transcript_by_id", None))
+            ):
+                try:
+                    tx = genome.transcript_by_id(tid)
+                except Exception:
+                    continue
+            else:
+                continue
+        strand = getattr(tx, "strand", None)
+        contig = getattr(tx, "contig", None)
+        if strand not in ("+", "-") or contig is None:
+            continue
+        try:
+            start_codon_off = tx.first_start_codon_spliced_offset
+        except Exception:
+            continue
+        if not isinstance(start_codon_off, int):
+            continue
+        for pos in probe_positions:
+            try:
+                spliced_off = tx.spliced_offset(pos)
+            except Exception:
+                continue
+            if not isinstance(spliced_off, int):
+                continue
+            cds_off = spliced_off - start_codon_off
+            if cds_off < 0:
+                continue
+            frame = (pos - cds_off) % 3 if strand == "+" else (pos + cds_off) % 3
+            return (str(contig), str(strand), int(frame))
+    return None
+
+
+def reading_frame_label(fragment) -> str:
+    """Return a short, machine-safe isoform/transcript label for a reading frame.
+
+    Prefers the Ensembl transcript name (for example ``CDKN2A-201`` vs
+    ``CDKN2A-214``), falling back to transcript ID, protein ID, genomic frame
+    index, or a short amino-acid sequence digest.
+
+    Parameters
+    ----------
+    fragment : MutantProteinFragment or None
+        Protein fragment whose primary reading-frame transcript supplies the label.
+
+    Returns
+    -------
+    str
+        Space- and delimiter-free label identifying this reading frame.
+    """
+    effect = getattr(fragment, "annotated_effect", None)
+    eff_tx = getattr(effect, "transcript", None)
+    txs = [eff_tx] if eff_tx is not None else []
+    txs.extend(
+        tx
+        for tx in (getattr(fragment, "supporting_reference_transcripts", ()) or ())
+        if tx is not None and tx is not eff_tx
+    )
+    dna_sel = getattr(fragment, "dna_effect_selection", None)
+    if not txs and isinstance(dna_sel, dict):
+        sel_tid = dna_sel.get("transcript_id")
+        genome = getattr(getattr(fragment, "variant", None), "genome", None)
+        if isinstance(sel_tid, str) and sel_tid:
+            if genome is not None and callable(getattr(genome, "transcript_by_id", None)):
+                try:
+                    txs.append(genome.transcript_by_id(sel_tid))
+                except Exception:
+                    pass
+    for attr in ("name", "transcript_name", "id", "transcript_id", "protein_id"):
+        for tx in txs:
+            raw = getattr(tx, attr, None)
+            if isinstance(raw, str) and raw.strip():
+                cleaned = "".join(
+                    ch if (ch.isalnum() or ch in "-._") else "_"
+                    for ch in raw.strip()
+                ).strip("_")
+                if cleaned:
+                    return cleaned
+    frame = reading_frame_key(fragment)
+    if frame is not None:
+        return f"frame{frame[2]}"
+    seq = getattr(fragment, "amino_acids", "") or ""
+    return hashlib.sha256(str(seq).encode("ascii", errors="ignore")).hexdigest()[:8]
+
+
 def resolve_effect_for_protein_sequence(isovar_result, protein_sequence, *, germline=None):
     """Return a reading-frame-matched Varcode effect for ``protein_sequence``.
 

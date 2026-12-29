@@ -1223,8 +1223,11 @@ class TemplateDataCreator(object):
             rows.append(dict(rank=len(rows) + 1, gene=top.antigen.display_gene_name,
                 assay_badges=[f"{row['assay']} ({row['target_resolution']}): {_trajectory_label(row)}"
                              for row in assessments],
-                source_key=report_source_key(source),
-                identifier=(source.short_description if isinstance(source, Variant) else top.antigen.display_identifier),
+                source_key=report_source_key(source, top.antigen),
+                identifier=(
+                    top.antigen.source_identifier
+                    or (source.short_description if isinstance(source, Variant) else top.antigen.display_identifier)
+                ),
                 kind=antigen_source_label(top.antigen, self.source_evidence), score=_sanitize(top.combined_score),
                 window=top.amino_acids, window_count=len(peptides),
                 products=', '.join(sorted(selected)) if selected else unmapped_label,
@@ -1248,7 +1251,7 @@ class TemplateDataCreator(object):
                 protein_context=protein_contexts.get(protein_context_key(peptides[0].antigen)),
             )
             row['rank'] = len(rows) + 1
-            row['source_key'] = report_source_key(source)
+            row['source_key'] = report_source_key(source, peptides[0].antigen)
             rows.append(row)
         return rows
 
@@ -1299,7 +1302,9 @@ class TemplateDataCreator(object):
                     proteins=', '.join(group['protein_ids']),
                     member_count=len(group['member_indices']),
                     source_keys=list(dict.fromkeys(
-                        report_source_key(key) for member in members for key, _ in matching_candidates(member)
+                        report_source_key(key, cand.antigen)
+                        for member in members
+                        for key, cand in matching_candidates(member)
                     )),
                 ))
             if protein_groups and all(g['completeness'] == 'complete' for g in protein_groups):
@@ -1402,7 +1407,9 @@ class TemplateDataCreator(object):
                     score=score,
                     admission=admission,
                     evidence='; '.join(evidence_parts),
-                    source_keys=list(dict.fromkeys(report_source_key(key) for key, _ in matches)),
+                    source_keys=list(dict.fromkeys(
+                        report_source_key(key, cand.antigen) for key, cand in matches
+                    )),
                 ))
             return protein_groups, protein_note, origin_summaries
 
@@ -1464,13 +1471,13 @@ class TemplateDataCreator(object):
                     for source in sources:
                         for key, candidate in matching_candidates(source):
                             ms_targets.extend(emitted_ms_targets(
-                                report_source_key(key), candidate, antigen['aa'], self.captured_ms))
+                                report_source_key(key, candidate.antigen), candidate, antigen['aa'], self.captured_ms))
                     from .vaccine_library import gene_names_from_antigen_names
                     parsed_name_genes = ', '.join(gene_names_from_antigen_names([antigen['name']]))
                     antigens.append(dict(name=antigen['name'], sequence=antigen['aa'], _ms_targets=ms_targets,
                         display_name=genes or 'Antigen %d' % antigen_index,
-                        source_keys=list(dict.fromkeys(report_source_key(key)
-                            for source in sources for key, _ in matching_candidates(source))),
+                        source_keys=list(dict.fromkeys(report_source_key(key, cand.antigen)
+                            for source in sources for key, cand in matching_candidates(source))),
                         context_labels=context_labels,
                         candidate_contexts=len({s['candidate_sequence'] for s in sources}) if sources else None,
                         protein_groups=protein_groups,
@@ -1479,8 +1486,8 @@ class TemplateDataCreator(object):
                         normal_summaries=normal_summary_lines,
                         normal_details=normal_summary_details,
                         representative=(dict(name=sources[0]['candidate_name'],
-                            source_keys=list(dict.fromkeys(report_source_key(key)
-                                for key, _ in matching_candidates(sources[0])))) if sources else None),
+                            source_keys=list(dict.fromkeys(report_source_key(key, cand.antigen)
+                                for key, cand in matching_candidates(sources[0])))) if sources else None),
                         sequence_html=marked_sequence(
                             antigen['aa'],
                             intervals or (),
@@ -1565,7 +1572,11 @@ class TemplateDataCreator(object):
             mutant_protein_fragment = top_peptide.mutant_protein_fragment
             antigen = getattr(top_peptide, 'antigen', None)
             if isinstance(variant, Variant):
-                variant_short_description = variant.short_description
+                variant_short_description = (
+                    antigen.source_identifier
+                    if antigen is not None and antigen.source_identifier
+                    else variant.short_description
+                )
                 variant_data = self._variant_data(variant, top_peptide)
                 predicted_effect = mutant_protein_fragment.predicted_effect()
                 predicted_effect_outcomes = mutant_protein_fragment.predicted_effect(
@@ -1726,7 +1737,7 @@ class TemplateDataCreator(object):
                 'peptides': peptides,
                 'databases': databases,
                 'source_id': 'S%d' % num,
-                'source_key': report_source_key(variant),
+                'source_key': report_source_key(variant, antigen),
                 '_evidence_key': source_evidence_key(antigen),
                 'prediction_origins': prediction_origins(vaccine_peptides),
             }
@@ -2270,7 +2281,10 @@ def _source_rank_fields(source, peptide, rank, biology):
         rna_product=antigen.origin.rna_product if antigen.origin else '',
         biological_evidence='; '.join('%s: %s' % pair for pair in biology['facts']),
         cta_targeting=json.dumps(biology['targeting']),
-        source_identifier=(variant.short_description if variant is not None else antigen.display_identifier),
+        source_identifier=(
+            antigen.source_identifier
+            or (variant.short_description if variant is not None else antigen.display_identifier)
+        ),
         gene_name=antigen.gene_name,
         amino_acids=peptide.amino_acids,
         chr=variant.contig if variant is not None else None,

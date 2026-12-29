@@ -188,6 +188,23 @@ def _extract_constant_table_columns(
             shared_cols[col] = palette
             encoded_series[col] = codes
 
+    if constant_cols and len(constant_cols) == len(df.columns):
+        # Retain at least one physical column in the serialized table so row
+        # count survives CSV/TSV round-trips (#1381). Prefer the shortest
+        # non-empty scalar column to avoid empty-line skipping.
+        keep_col = min(
+            constant_cols,
+            key=lambda col: (
+                0
+                if isinstance(constant_cols[col], str) and constant_cols[col]
+                else 1
+                if constant_cols[col] is not None
+                and not isinstance(constant_cols[col], (dict, list))
+                else 2,
+                len(str(constant_cols[col])),
+            ),
+        )
+        del constant_cols[keep_col]
     if not constant_cols and not shared_cols:
         return df, {}, {}, []
     original_order = list(df.columns)
@@ -578,7 +595,13 @@ def native_target_fields(payload, path):
         for occurrence, raw in payload.get(name, {}).items():
             digest = _shared_ref_digest(raw)
             record = shared[digest] if digest is not None else project(_json_loads(raw))
-            fields.setdefault(occurrence, {}).update({k: v for k, v in record.items() if v is not None})
+            target = fields.setdefault(occurrence, {})
+            for k, v in record.items():
+                if v is None:
+                    continue
+                if name == "mutation_fragments" and k == "source_identifier" and target.get(k):
+                    continue
+                target[k] = v
     return fields
 
 
@@ -623,29 +646,41 @@ class EpitopeDataset:
     _encoded_policy_evaluations: list[str] | None = field(
         default=None, repr=False, compare=False
     )
+    _policy_evaluations: list[Any] = field(
+        init=False, repr=False, compare=False
+    )
     _mutation_buffer: list[CandidateEpitope] | None = field(
         init=False, repr=False, compare=False, default=None
     )
 
     def __post_init__(self):
-        if self._encoded_policy_evaluations is not None:
+        if not hasattr(self, "_policy_evaluations"):
+            # ``policy_evaluations`` was omitted at construction; keep any lazy
+            # ``_encoded_policy_evaluations`` payload untouched until read.
             self._policy_evaluations = []
+            if self._encoded_policy_evaluations is not None:
+                self._encoded_policy_evaluations = list(self._encoded_policy_evaluations)
+        else:
+            # Explicit ``policy_evaluations`` (including ``dataclasses.replace``)
+            # takes precedence over any inherited lazy payload (#1382).
+            self._encoded_policy_evaluations = None
 
     @property
     def policy_evaluations(self) -> list:
         if self._encoded_policy_evaluations is not None:
             from .selection_policy import decode_evaluations
 
-            encoded = self._encoded_policy_evaluations
+            decoded = decode_evaluations(self._encoded_policy_evaluations)
+            self._policy_evaluations = decoded
             self._encoded_policy_evaluations = None
-            self._policy_evaluations = decode_evaluations(encoded)
         return self._policy_evaluations
 
     @policy_evaluations.setter
     def policy_evaluations(self, value) -> None:
         if isinstance(value, property):
-            if not hasattr(self, "_policy_evaluations"):
-                self._policy_evaluations = []
+            # Default sentinel passed by dataclass __init__ when omitted; leave
+            # ``_policy_evaluations`` unset so ``__post_init__`` distinguishes
+            # omitted defaults from explicit ``policy_evaluations=[]`` (#1382).
             return
         self._encoded_policy_evaluations = None
         self._policy_evaluations = list(value) if value is not None else []
@@ -693,6 +728,8 @@ class EpitopeDataset:
         import copy
 
         clone = copy.copy(self)
+        if clone._encoded_policy_evaluations is not None:
+            clone._encoded_policy_evaluations = list(clone._encoded_policy_evaluations)
         for key, value in changes.items():
             setattr(clone, key, value)
         return clone
@@ -1552,7 +1589,7 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
 
     dataset = report.dataset
     from .core_logic import (
-        select_vaccine_peptides_across_fragments,
+        select_vaccine_peptides_by_reading_frame,
         vaccine_peptides_from_epitopes,
     )
     from .external_report import ExternalReport, ExternalRecord
@@ -1674,7 +1711,7 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             if bucket["dna_vaf"] is None and fragment.dna_vaf is not None:
                 bucket["dna_vaf"] = fragment.dna_vaf
     for bucket in mutation_entries_by_key.values():
-        merged = select_vaccine_peptides_across_fragments(
+        frame_lists = select_vaccine_peptides_by_reading_frame(
             bucket["peptide_lists"],
             vaccine_config=options.vaccine_config,
             max_vaccine_peptides_per_variant=(
@@ -1684,11 +1721,19 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
             ),
             require_target_epitopes=options.require_target_epitopes_in_variant,
         )
-        pending_entries.append(ExternalVariantEntry(
-            variant=bucket["variant"], vaccine_peptide=merged[0] if merged else None,
-            vaccine_peptides=tuple(merged),
-            resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
-            dna_vaf=bucket["dna_vaf"]))
+        if not frame_lists:
+            pending_entries.append(ExternalVariantEntry(
+                variant=bucket["variant"], vaccine_peptide=None,
+                vaccine_peptides=(),
+                resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
+                dna_vaf=bucket["dna_vaf"]))
+            continue
+        for merged in frame_lists:
+            pending_entries.append(ExternalVariantEntry(
+                variant=bucket["variant"], vaccine_peptide=merged[0] if merged else None,
+                vaccine_peptides=tuple(merged),
+                resolved_protein_context=True, has_rna_support=bool(bucket["has_rna"]),
+                dna_vaf=bucket["dna_vaf"]))
     options = source_options
     raw_antigen_groups = [
         (

@@ -695,6 +695,7 @@ class ExternalRankingAccumulator:
     n_with_transcript_ids: int = 0
     n_resolved_transcripts: int = 0
     n_resolved_protein_contexts: int = 0
+    _seen_variants: dict = dataclasses.field(default_factory=dict)
 
     def add(self, entry):
         """Record one variant's metadata and construct outcome."""
@@ -710,17 +711,41 @@ class ExternalRankingAccumulator:
             # repeated-source selection. Input evidence still enters the audit.
             entry = dataclasses.replace(entry, vaccine_peptide=None, vaccine_peptides=())
         self.entries.append(entry)
-        self.n_parseable += 1
         if entry.annotation is not None:
             self.annotation_results.append(entry.annotation)
-        if entry.had_transcript_ids:
-            self.n_with_transcript_ids += 1
-            if entry.resolved_transcript:
+        if entry.source is None and entry.variant is not None:
+            prev = self._seen_variants.get(entry.variant)
+            if prev is None:
+                prev = {
+                    "had_tx": False,
+                    "resolved_tx": False,
+                    "resolved_ctx": False,
+                    "has_rna": False,
+                }
+                self._seen_variants[entry.variant] = prev
+                self.n_parseable += 1
+            if entry.had_transcript_ids and not prev["had_tx"]:
+                prev["had_tx"] = True
+                self.n_with_transcript_ids += 1
+            if entry.had_transcript_ids and entry.resolved_transcript and not prev["resolved_tx"]:
+                prev["resolved_tx"] = True
                 self.n_resolved_transcripts += 1
-        if entry.resolved_protein_context:
-            self.n_resolved_protein_contexts += 1
-        if entry.has_rna_support:
-            self.n_with_rna += 1
+            if entry.resolved_protein_context and not prev["resolved_ctx"]:
+                prev["resolved_ctx"] = True
+                self.n_resolved_protein_contexts += 1
+            if entry.has_rna_support and not prev["has_rna"]:
+                prev["has_rna"] = True
+                self.n_with_rna += 1
+        else:
+            self.n_parseable += 1
+            if entry.had_transcript_ids:
+                self.n_with_transcript_ids += 1
+                if entry.resolved_transcript:
+                    self.n_resolved_transcripts += 1
+            if entry.resolved_protein_context:
+                self.n_resolved_protein_contexts += 1
+            if entry.has_rna_support:
+                self.n_with_rna += 1
         if entry.dna_vaf is not None and entry.variant is not None:
             self.dna_vaf_by_variant[entry.variant] = entry.dna_vaf
         if entry.source_vaf is not None and entry.variant is not None:

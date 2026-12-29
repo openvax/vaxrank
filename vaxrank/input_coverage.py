@@ -77,9 +77,17 @@ FAMILIES = {
 }
 
 
-def report_source_key(source):
+def report_source_key(source, antigen=None):
     # Same identity as the shared ranker's observation grouping. Input scope is
     # validated before pooling; duplicate observations do not become new events.
+    # Multi-reading-frame variants disambiguate distinct frames via antigen.source_identifier.
+    if (
+        isinstance(source, Variant)
+        and antigen is not None
+        and getattr(antigen, "source_identifier", "")
+        and antigen.source_identifier != source.short_description
+    ):
+        return canonical_digest([type(source).__name__, str(source), antigen.source_identifier])
     return canonical_digest([type(source).__name__, str(source)])
 
 
@@ -119,7 +127,11 @@ def ranking_coverage(
     rows: dict[str, dict[str, Any]] = {}
     retained = Counter()
     target_overlap = Counter()
-    ranked_keys = {report_source_key(source): i for i, (source, _) in enumerate(ranked, 1)}
+    ranked_keys = {}
+    for i, (source, peptides) in enumerate(ranked, 1):
+        ranked_keys.setdefault(report_source_key(source), i)
+        if peptides:
+            ranked_keys[report_source_key(source, peptides[0].antigen)] = i
     selection_reasons = {d['source_key']: d['reason']
                          for d in dataset.selection.get('ranked_source_selection', ())}
 
