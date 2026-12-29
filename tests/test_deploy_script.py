@@ -23,7 +23,8 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolate_pytest_options(monkeypatch):
     """Each nested test.sh invocation controls its own worker settings."""
-    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for name in ("PYTEST_ADDOPTS", "TEST_SH_AUTO_WORKERS", "PER_WORKER_GB", "TEST_SH_MAX", "TEST_SH_MIN"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _write_fake_python(path):
@@ -454,29 +455,42 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
     head_sha = git("rev-parse", "HEAD")
     head_tree = git("rev-parse", "HEAD^{tree}")
     required = mod.required_test_check_names(repo)
-    assert required == ("build (3.11)", "build (3.12)", "build (3.13)", "build (3.14)")
+    assert required == (
+        "build (3.12, 1/3)",
+        "build (3.12, 2/3)",
+        "build (3.12, 3/3)",
+        "python-matrix (3.11)",
+        "python-matrix (3.13)",
+        "python-matrix (3.14)",
+    )
+    pr_required = mod.required_test_check_names(repo, pull_request=True)
+    assert pr_required == ("build (3.12, 1/3)", "build (3.12, 2/3)", "build (3.12, 3/3)")
 
     # 1. Direct HEAD green (including newer rerun superseding an earlier failure).
     direct_runs = [
-        {"id": 1, "name": "build (3.11)", "status": "completed", "conclusion": "failure"},
-        {"id": 2, "name": "build (3.11)", "status": "completed", "conclusion": "success"},
-        {"id": 3, "name": "build (3.12)", "status": "completed", "conclusion": "success"},
-        {"id": 4, "name": "build (3.13)", "status": "completed", "conclusion": "success"},
-        {"id": 5, "name": "build (3.14)", "status": "completed", "conclusion": "success"},
+        {"id": 1, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "failure"},
+        {"id": 2, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "success"},
+        {"id": 3, "name": "build (3.12, 2/3)", "status": "completed", "conclusion": "success"},
+        {"id": 4, "name": "build (3.12, 3/3)", "status": "completed", "conclusion": "success"},
+        {"id": 5, "name": "python-matrix (3.11)", "status": "completed", "conclusion": "success"},
+        {"id": 6, "name": "python-matrix (3.13)", "status": "completed", "conclusion": "success"},
+        {"id": 7, "name": "python-matrix (3.14)", "status": "completed", "conclusion": "success"},
     ]
     summary = mod.verify_head_ci_green(repo, api_get=lambda ep, **_kw: direct_runs)
     assert f"HEAD {head_sha[:12]}" in summary
 
-    # 2. HEAD push still pending, but squash-merged PR has bit-for-bit identical tree & all green.
+    # 2. HEAD push still pending, but squash-merged PR has bit-for-bit identical tree & PR shards green.
     pr_sha = "a" * 40
     pr_runs = [
         {"id": 10, "name": "Release version", "status": "completed", "conclusion": "success"},
-        *direct_runs,
+        {"id": 11, "name": "build (3.12, 1/3)", "status": "completed", "conclusion": "success"},
+        {"id": 12, "name": "build (3.12, 2/3)", "status": "completed", "conclusion": "success"},
+        {"id": 13, "name": "build (3.12, 3/3)", "status": "completed", "conclusion": "success"},
     ]
 
     def api_pr_match(ep, **_kw):
         if f"/commits/{head_sha}/check-runs" in ep:
-            return [{"id": 1, "name": "build (3.11)", "status": "in_progress", "conclusion": None}]
+            return [{"id": 1, "name": "build (3.12, 1/3)", "status": "in_progress", "conclusion": None}]
         if f"/commits/{head_sha}/pulls" in ep:
             return [{"number": 1367, "merged_at": "2026-12-28T03:00:00Z", "head": {"sha": pr_sha}}]
         if f"/git/commits/{pr_sha}" in ep:
@@ -499,13 +513,13 @@ def test_verify_ci_green_checks_direct_head_and_exact_tree_merged_pr(tmp_path):
         mod.verify_head_ci_green(repo, api_get=api_tree_mismatch)
 
     # 4. Missing or failed check on both HEAD and PR must fail loudly.
-    def api_missing_314(ep, **_kw):
+    def api_missing_shard(ep, **_kw):
         if f"/commits/{pr_sha}/check-runs" in ep:
-            return [r for r in pr_runs if r["name"] != "build (3.14)"]
+            return [r for r in pr_runs if r["name"] != "build (3.12, 3/3)"]
         return api_pr_match(ep, **_kw)
 
-    with pytest.raises(mod.CIGateError, match=r"build \(3\.14\): missing"):
-        mod.verify_head_ci_green(repo, api_get=api_missing_314)
+    with pytest.raises(mod.CIGateError, match=r"build \(3\.12, 3/3\): missing"):
+        mod.verify_head_ci_green(repo, api_get=api_missing_shard)
 
 
 @pytest.mark.parametrize("max_workers,expect_xdist", [(1, False), (2, True)])
@@ -558,5 +572,32 @@ def test_publish_workflow_uses_oidc_trusted_publishing_and_ci_verification():
         str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@")
         for step in steps
     )
+
+
+def test_select_test_shard_partitions_all_test_files_and_pins_shell_script(tmp_path):
+    """select_test_shard.py partitions every test_*.py file disjointly and pins test_shell_script.py to shard 1."""
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "select_test_shard", repo_root / "scripts" / "select_test_shard.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    shards = [set(mod.select_shard_files(repo_root / "tests", idx, 3)) for idx in (1, 2, 3)]
+    all_files = {str(p) for p in (repo_root / "tests").rglob("test_*.py")}
+    assert shards[0].isdisjoint(shards[1])
+    assert shards[0].isdisjoint(shards[2])
+    assert shards[1].isdisjoint(shards[2])
+    assert shards[0] | shards[1] | shards[2] == all_files
+    assert all(len(s) > 0 for s in shards)
+    assert str(repo_root / "tests" / "test_shell_script.py") in shards[0]
+
+    with pytest.raises(ValueError, match="Invalid shard spec"):
+        mod.parse_shard_spec("4/3")
+
+
 
 

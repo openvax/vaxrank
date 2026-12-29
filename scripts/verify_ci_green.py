@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Mapping, Sequence
+import itertools
 import json
 from pathlib import Path
 import re
@@ -40,21 +41,58 @@ def parse_github_slug(remote_url: str) -> str:
     )
 
 
-def required_test_check_names(repo_root: Path) -> tuple[str, ...]:
-    """Read required Python matrix check names from ``.github/workflows/tests.yml``."""
+def _job_matrix_check_names(job_id: str, job: Mapping[str, Any]) -> tuple[str, ...]:
+    """Expand a workflow job into the exact GitHub check-run names it produces."""
+    base_name = str(job.get("name") or job_id)
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, Mapping) else None
+    if not isinstance(matrix, Mapping):
+        return (base_name,)
+    axes: list[list[Any]] = []
+    for key, values in matrix.items():
+        if key in ("include", "exclude"):
+            continue
+        if not isinstance(values, list) or not values:
+            raise CIGateError(f"Empty matrix axis {key!r} in job {job_id!r}")
+        axes.append(values)
+    if not axes:
+        return (base_name,)
+    return tuple(
+        f"{base_name} ({', '.join(str(item) for item in combo)})"
+        for combo in itertools.product(*axes)
+    )
+
+
+def _job_runs_on_pull_request(job: Mapping[str, Any]) -> bool:
+    condition = str(job.get("if") or "")
+    return "github.event_name != 'pull_request'" not in condition and (
+        'github.event_name != "pull_request"' not in condition
+    )
+
+
+def required_test_check_names(
+    repo_root: Path,
+    *,
+    pull_request: bool = False,
+) -> tuple[str, ...]:
+    """Read required check-run names from ``.github/workflows/tests.yml``."""
     workflow_path = Path(repo_root) / ".github" / "workflows" / "tests.yml"
     if not workflow_path.is_file():
         raise CIGateError(f"Missing CI workflow file: {workflow_path}")
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    try:
-        versions = workflow["jobs"]["build"]["strategy"]["matrix"]["python-version"]
-    except (KeyError, TypeError) as exc:
-        raise CIGateError(
-            f"Could not read jobs.build.strategy.matrix.python-version from {workflow_path}"
-        ) from exc
-    if not isinstance(versions, list) or not versions:
-        raise CIGateError(f"Empty python-version matrix in {workflow_path}")
-    return tuple(f"build ({version})" for version in versions)
+    jobs = workflow.get("jobs") if isinstance(workflow, Mapping) else None
+    if not isinstance(jobs, Mapping) or not jobs:
+        raise CIGateError(f"Missing jobs mapping in {workflow_path}")
+    names: list[str] = []
+    for job_id, job in jobs.items():
+        if not isinstance(job, Mapping):
+            continue
+        if pull_request and not _job_runs_on_pull_request(job):
+            continue
+        names.extend(_job_matrix_check_names(str(job_id), job))
+    if not names:
+        raise CIGateError(f"No required checks resolved from {workflow_path}")
+    return tuple(names)
 
 
 def evaluate_check_runs(
@@ -186,7 +224,8 @@ def verify_head_ci_green(
     head_sha = run_git(repo_path, "rev-parse", f"{head}^{{commit}}")
     head_tree = run_git(repo_path, "rev-parse", f"{head_sha}^{{tree}}")
     slug = parse_github_slug(run_git(repo_path, "remote", "get-url", remote))
-    test_checks = required_test_check_names(repo_path)
+    test_checks = required_test_check_names(repo_path, pull_request=False)
+    pr_test_checks = required_test_check_names(repo_path, pull_request=True)
 
     head_runs = api_get(
         f"repos/{slug}/commits/{head_sha}/check-runs?per_page=100",
@@ -222,7 +261,7 @@ def verify_head_ci_green(
                     f"{(pr_tree or 'missing')[:12]} != HEAD tree {head_tree[:12]}"
                 )
                 continue
-            pr_required = ("Release version", *test_checks)
+            pr_required = ("Release version", *pr_test_checks)
             pr_runs = api_get(
                 f"repos/{slug}/commits/{pr_head_sha}/check-runs?per_page=100",
                 paginated_key="check_runs",

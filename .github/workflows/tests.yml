@@ -1,16 +1,30 @@
-# This workflow will install Python dependencies, run tests and lint with a variety of Python versions
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python
+# CI workflow for vaxrank.
+#
+# Pull requests run three parallel Python 3.12 file shards covering 100% of the
+# test suite, lint/ty, strict docs build, NetMHCpan, and both PDF backends in
+# ~6 min. Pushes to main, weekly scheduled runs, and manual workflow_dispatch
+# runs also run the full Python 3.11 (minimum Hitlist/msgspec floors), 3.13,
+# and 3.14 (PEP 669 coverage + Coveralls) compatibility matrix.
 
 name: Tests
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
 
-# Keep each PR's newest test matrix and leave main pushes independent.
+# Keep each PR's newest test run and leave main pushes independent.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Disable pip/uv disk caches so multi-GB wheels never evict the expensive
+  # Ensembl/OncoRef/reference-proteome caches under GitHub's 10 GB repo limit.
+  PIP_NO_CACHE_DIR: "1"
+  UV_NO_CACHE: "1"
 
 jobs:
   build:
@@ -26,15 +40,18 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.12"]
+        shard: ["1/3", "2/3", "3/3"]
     steps:
       - uses: actions/checkout@v6
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-          cache-dependency-path: 'requirements.txt'
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
       - name: Checkout private netmhc-bundle repo
         if: env.HAS_NETMHC_TOKEN == 'true'
         uses: actions/checkout@v6
@@ -42,7 +59,6 @@ jobs:
           repository: openvax/netmhc-bundle
           token: ${{ secrets.NETMHC_BUNDLE_ACCESS_TOKEN }}
           path: netmhc-bundle
-
       - name: Install netmhc-bundle dependencies
         if: env.HAS_NETMHC_TOKEN == 'true'
         uses: awalsh128/cache-apt-pkgs-action@v1.6.3
@@ -60,28 +76,25 @@ jobs:
           echo `which netMHCpan` && netMHCpan -h
           echo `which netMHCcons` && netMHCcons -h
       - name: Install dependencies
+        env:
+          PIP_INSTALL_USE_UV: "1"
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
-          # CPU-only Ubuntu runner: install official CPU PyTorch wheel first so
-          # pip does not download multi-GB unused CUDA runtime packages (#732).
-          # Keep GPU-equipped workflows explicit if any are added.
-          bash scripts/pip_install.sh --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.0.0'
-          # Exercise minimum supported Hitlist and msgspec floors on Python 3.11
-          # and latest compatible versions on 3.12-3.14 so every PR validates the
-          # full compatibility envelope in 4 jobs instead of separate sidecar jobs.
-          if [ "${{ matrix.python-version }}" = "3.11" ]; then
-            bash scripts/pip_install.sh '.' 'topiary>=6.9.0,<7' 'hitlist==2.151.0' 'msgspec==0.18.6'
-          else
-            bash scripts/pip_install.sh '.' 'topiary>=6.9.0,<7'
-          fi
+          bash scripts/pip_install.sh 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
+          # CPU-only Ubuntu runner: resolve torch from PyTorch's official CPU
+          # wheel index first so we never download multi-GB CUDA runtime packages (#732).
+          # Under uv's first-index strategy, --extra-index-url takes priority over
+          # default PyPI for torch while pure-Python dependencies fall back to PyPI.
+          bash scripts/pip_install.sh --extra-index-url https://download.pytorch.org/whl/cpu 'torch>=2.0.0'
+          bash scripts/pip_install.sh '.' 'topiary>=6.54.0,<7'
           python -m pip check
           python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
           python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"
       - name: Build documentation
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3'
+        env:
+          PIP_INSTALL_USE_UV: "1"
         run: |
-          python -m pip install mkdocs mkdocs-material
+          bash scripts/pip_install.sh mkdocs mkdocs-material
           python scripts/prepare_docs.py
           mkdocs build --strict
       - name: Check package and CLI startup
@@ -111,12 +124,16 @@ jobs:
       - name: Prefetch and verify OncoRef data bundle
         run: python scripts/prefetch_oncoref_data.py
       - name: Install wkhtmltopdf
+        if: matrix.shard == '1/3'
         timeout-minutes: 5
         run: bash scripts/install_wkhtmltopdf.sh
       - name: Install weasyprint system dependencies
-        run: |
-          sudo apt-get install -y libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf2.0-0
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf2.0-0
+          version: 1.0
       - name: Lint with Ruff and ty
+        if: matrix.shard == '1/3'
         run: |
           ./lint.sh
       - name: Restore Ensembl genome data
@@ -128,19 +145,26 @@ jobs:
       - name: Download Ensembl data
         run: |
           echo "Before installing Ensembl releases" && df -h
-          # Tests reopen canonical EnsemblRelease sources. Mirror downloads
-          # have distinct cache identities in current PyEnsembl.
-          pyensembl install --release 75 --species human
-          pyensembl install --release 102 --species mouse
-          pyensembl install --release 93 --species human
-          pyensembl install --release 93 --species mouse
-          python - <<'PY'
+          verify_ensembl() {
+            python - <<'PY'
           from pyensembl import EnsemblRelease
           for release, species in [(75, "human"), (102, "mouse"), (93, "human"), (93, "mouse")]:
               genome = EnsemblRelease(release, species=species)
               if not genome.installed():
                   raise SystemExit(f"Canonical {species} release {release} is not fully indexed")
           PY
+          }
+          if [[ "${{ steps.pyensembl-cache.outputs.cache-hit }}" == "true" ]] && verify_ensembl; then
+            echo "All canonical Ensembl releases already downloaded and indexed (verified cache hit)"
+          else
+            # Tests reopen canonical EnsemblRelease sources. Mirror downloads
+            # have distinct cache identities in current PyEnsembl.
+            pyensembl install --release 75 --species human
+            pyensembl install --release 102 --species mouse
+            pyensembl install --release 93 --species human
+            pyensembl install --release 93 --species mouse
+            verify_ensembl
+          fi
       - name: Compute reference proteome cache key
         id: refproteome-key
         run: |
@@ -231,17 +255,16 @@ jobs:
           )
           PY
           du -sh .ci-cache/vaxrank
-      # Save verified reference-proteome caches before pytest on one matrix leg
+      # Save verified reference-proteome caches before pytest on shard 1/3
       # so parallel jobs do not collide and test-time files cannot pollute the cache.
       - name: Save vaxrank reference proteome index
-        if: matrix.python-version == '3.12' && steps.refproteome-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.refproteome-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/vaxrank
           key: ${{ steps.refproteome-cache.outputs.cache-primary-key }}
       - name: Test with pytest
         run: |
-          # Configure netmhc-bundle paths when private bundle is available.
           if [ -d "$PWD/netmhc-bundle/bin" ]; then
             export NETMHC_BUNDLE_HOME=$PWD/netmhc-bundle
             echo "NetMHC-bundle dir:" && ls -l $NETMHC_BUNDLE_HOME
@@ -251,35 +274,172 @@ jobs:
           else
             echo "netmhc-bundle unavailable; NetMHCpan-specific tests will be skipped."
           fi
-          # Run 3 xdist workers via ./test.sh on GitHub's 4-vCPU / 16 GB runner
-          # with --dist loadscope to keep per-module genome caches warm and
-          # BoundedCache capping per-worker RSS well under 4.5 GB. Collect
-          # coverage only on Python 3.14 (PEP 669 sys.monitoring).
-          export PER_WORKER_GB=4.5
-          if [ "${{ matrix.python-version }}" = "3.14" ]; then
-            COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --durations=30 --cov=vaxrank/ --cov-report=term-missing
-          else
-            ./test.sh -n 3 --dist loadscope --durations=30
-          fi
-      - name: Publish coverage to Coveralls
-        if: matrix.python-version == '3.14'
-        uses: coverallsapp/github-action@v2.3.6
-      # The matrix shares these keys; one job owns each save to avoid collisions.
+          # Run 1/3 of test files per shard with 2 dedicated physical-core workers
+          # and --dist loadscope to keep per-module caches warm and collection fast.
+          mapfile -t SHARD_FILES < <(python scripts/select_test_shard.py "${{ matrix.shard }}")
+          echo "Shard ${{ matrix.shard }}: ${#SHARD_FILES[@]} test files"
+          PER_WORKER_GB=4.5 ./test.sh -n 2 --dist loadscope --durations=30 "${SHARD_FILES[@]}"
+      # One shard owns each cache save to avoid cross-job key collisions.
       - name: Save openvax-v3 test reads
-        if: matrix.python-version == '3.12' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.openvax-v3-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/osteosarc/osteosarc/bundles
           key: ${{ steps.openvax-v3-cache.outputs.cache-primary-key }}
       - name: Save OncoRef data bundle
-        if: matrix.python-version == '3.12' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.oncoref-data-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/oncoref
           key: ${{ steps.oncoref-data-cache.outputs.cache-primary-key }}
       - name: Save Ensembl genome data
-        if: matrix.python-version == '3.12' && steps.pyensembl-cache.outputs.cache-hit != 'true'
+        if: matrix.python-version == '3.12' && matrix.shard == '1/3' && steps.pyensembl-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ci-cache/pyensembl
           key: ${{ steps.pyensembl-cache.outputs.cache-primary-key }}
+
+  python-matrix:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    env:
+      PYENSEMBL_CACHE_DIR: ${{ github.workspace }}/.ci-cache/pyensembl
+      VAXRANK_REF_PEPTIDES_DIR: ${{ github.workspace }}/.ci-cache/vaxrank
+      OSTEOSARC_CACHE: ${{ github.workspace }}/.ci-cache/osteosarc
+      ONCOREF_CACHE_DIR: ${{ github.workspace }}/.ci-cache/oncoref
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ["3.11", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Install dependencies
+        env:
+          PIP_INSTALL_USE_UV: "1"
+        run: |
+          bash scripts/pip_install.sh 'setuptools>=77.0.3' pytest pytest-cov pytest-xdist ruff 'ty>=1.1,<2' 'pandas-stubs>=3,<4'
+          bash scripts/pip_install.sh --extra-index-url https://download.pytorch.org/whl/cpu 'torch>=2.0.0'
+          # Exercise minimum supported Hitlist and msgspec floors on Python 3.11
+          # and latest compatible versions on 3.13-3.14.
+          if [ "${{ matrix.python-version }}" = "3.11" ]; then
+            bash scripts/pip_install.sh '.' 'topiary>=6.54.0,<7' 'hitlist==2.151.0' 'msgspec==0.18.6'
+          else
+            bash scripts/pip_install.sh '.' 'topiary>=6.54.0,<7'
+          fi
+          python -m pip check
+          python -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.cuda.is_available()); assert '+cpu' in torch.__version__, f'Expected CPU torch wheel, got {torch.__version__}'"
+          python -c "from vaxrank.cta_reference_adapter import require_common_cta_data; require_common_cta_data()"
+      - name: Key the openvax-v3 test reads by their manifest
+        id: openvax-v3
+        run: |
+          echo "manifest=$(python -c 'from osteosarc.shared import published; print(published("openvax-v3")["manifest_sha256"])')" >> "$GITHUB_OUTPUT"
+      - name: Restore openvax-v3 test reads
+        id: openvax-v3-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-cache/osteosarc/osteosarc/bundles
+          key: openvax-v3-${{ steps.openvax-v3.outputs.manifest }}
+      - name: Key the OncoRef data bundle by its pinned release
+        id: oncoref-data
+        run: |
+          echo "version=$(python -c 'from oncoref.data_bundle import DATA_VERSION, SOURCE_MATRIX_VERSION; print(f"{DATA_VERSION}-{SOURCE_MATRIX_VERSION}")')" >> "$GITHUB_OUTPUT"
+      - name: Restore OncoRef data bundle
+        id: oncoref-data-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-cache/oncoref
+          key: oncoref-data-v1-${{ steps.oncoref-data.outputs.version }}
+      - name: Prefetch and verify OncoRef data bundle
+        run: python scripts/prefetch_oncoref_data.py
+      - name: Install weasyprint system dependencies
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf2.0-0
+          version: 1.0
+      - name: Restore Ensembl genome data
+        id: pyensembl-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-cache/pyensembl
+          key: pyensembl-v4-canonical-human75-human93-full-mouse93-full-mouse102
+      - name: Download Ensembl data
+        run: |
+          verify_ensembl() {
+            python - <<'PY'
+          from pyensembl import EnsemblRelease
+          for release, species in [(75, "human"), (102, "mouse"), (93, "human"), (93, "mouse")]:
+              genome = EnsemblRelease(release, species=species)
+              if not genome.installed():
+                  raise SystemExit(f"Canonical {species} release {release} is not fully indexed")
+          PY
+          }
+          if [[ "${{ steps.pyensembl-cache.outputs.cache-hit }}" == "true" ]] && verify_ensembl; then
+            echo "All canonical Ensembl releases already downloaded and indexed (verified cache hit)"
+          else
+            pyensembl install --release 75 --species human
+            pyensembl install --release 102 --species mouse
+            pyensembl install --release 93 --species human
+            pyensembl install --release 93 --species mouse
+            verify_ensembl
+          fi
+      - name: Compute reference proteome cache key
+        id: refproteome-key
+        run: |
+          python - <<'PY'
+          import os
+          from pyensembl import EnsemblRelease
+          from vaxrank.reference_proteome import reference_proteome_cache_fingerprint
+
+          releases = [(75, "human"), (93, "human"), (93, "mouse"), (102, "mouse")]
+          genomes = [EnsemblRelease(release, species=species) for release, species in releases]
+          fp = reference_proteome_cache_fingerprint(genomes, include_cta=True)
+          prefix = (
+              f"vaxrank-refproteome-v5-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}"
+              "-human75-human93-mouse93-mouse102-"
+          )
+          key = f"{prefix}{fp['short_digest']}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"prefix={prefix}\n")
+              handle.write(f"key={key}\n")
+          PY
+      - name: Restore vaxrank reference proteome index
+        id: refproteome-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-cache/vaxrank
+          key: ${{ steps.refproteome-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.refproteome-key.outputs.prefix }}
+            vaxrank-refproteome-v4-human75-human93-full-mouse93-full-mouse102-
+      - name: Verify and prebake vaxrank reference proteome index
+        run: |
+          python - <<'PY'
+          from pyensembl import EnsemblRelease
+          from vaxrank.reference_proteome import prebake_reference_proteome
+
+          for release, species in [(75, "human"), (93, "human"), (93, "mouse"), (102, "mouse")]:
+              genome = EnsemblRelease(release, species=species)
+              prebake_reference_proteome(
+                  genome,
+                  include_cta=(species == "human"),
+                  verify_checksum=True,
+              )
+          PY
+      - name: Test with pytest
+        run: |
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            PER_WORKER_GB=4.5 COVERAGE_CORE=sysmon ./test.sh -n 3 --dist loadscope --durations=30 --cov=vaxrank/ --cov-report=term-missing
+          else
+            PER_WORKER_GB=4.5 ./test.sh -n 3 --dist loadscope --durations=30
+          fi
+      - name: Publish coverage to Coveralls
+        if: matrix.python-version == '3.14'
+        uses: coverallsapp/github-action@v2.3.6

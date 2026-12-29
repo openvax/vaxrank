@@ -7,7 +7,49 @@ import pandas as pd
 from topiary import TopiaryResult
 
 from .cta_expression import load_cta_expression_result
-from .native_serialization import WindowAuditArchive, from_native_json, to_native_repr
+from .native_serialization import (
+    WindowAuditArchive,
+    _json_loads,
+    _native_serializable_classes,
+    from_native_repr,
+    native_graph_node_classes,
+    to_native_repr,
+    validate_native_repr,
+)
+
+
+def _validate_compacted_window_refs(node, archive):
+    """Verify every window-evidence reference pointer in a compacted audit."""
+    if isinstance(node, list):
+        for item in node:
+            _validate_compacted_window_refs(item, archive)
+    elif isinstance(node, dict):
+        audit = node.get("window_selection")
+        if isinstance(audit, dict):
+            alts = audit.get("alternatives")
+            if isinstance(alts, dict) and archive.marker in alts:
+                rows = archive.resolve(alts, list)
+                for row in rows:
+                    if not isinstance(row, dict):
+                        raise ValueError("Invalid window alternative")
+                    source = row.get("source")
+                    if isinstance(source, dict) and archive.marker in source:
+                        archive.resolve(source, dict)
+                    parent = row.get("parent_window")
+                    if isinstance(parent, dict) and isinstance(parent.get("sequence"), dict):
+                        if archive.marker in parent["sequence"]:
+                            archive.resolve(parent["sequence"], str)
+            mfg = audit.get("manufacturing_alternatives")
+            if isinstance(mfg, list):
+                for row in mfg:
+                    if isinstance(row, dict):
+                        parent = row.get("parent_window")
+                        if isinstance(parent, dict) and isinstance(parent.get("sequence"), dict):
+                            if archive.marker in parent["sequence"]:
+                                archive.resolve(parent["sequence"], str)
+        for key in archive._WALK_KEYS:
+            if key in node:
+                _validate_compacted_window_refs(node[key], archive)
 
 
 def selected_regions(ranked, dataset):
@@ -80,9 +122,31 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
         state=state,
     )
     saved = dataset.selection.get('cta_product_audit')
-    audit_repr = None
+    compact_audit_body = None
+    compact_audit_records = None
+    audit_predictions = ()
     if saved is not None and saved['identity'] == identity:
-        audit = from_native_json(saved['payload'], dict)
+        saved_node = _json_loads(saved['payload'])
+        if not isinstance(saved_node, dict):
+            raise ValueError('Native payload decoded to %s, expected dict' % type(saved_node).__name__)
+        registry = _native_serializable_classes()
+        graph_registry = native_graph_node_classes()
+        validate_memo: dict = {}
+        if WindowAuditArchive.table in saved_node:
+            archive = WindowAuditArchive(payload=saved_node)
+            validate_native_repr(saved_node, registry, graph_registry, memo=validate_memo)
+            validate_native_repr(archive.records, registry, graph_registry, memo=validate_memo)
+            _validate_compacted_window_refs(saved_node, archive)
+            compact_audit_body = saved_node
+            compact_audit_records = archive.records
+        else:
+            validate_native_repr(saved_node, registry, graph_registry, memo=validate_memo)
+            compacted = WindowAuditArchive.compact_copy(saved_node)
+            compact_audit_records = compacted.pop(WindowAuditArchive.table, None)
+            compact_audit_body = compacted
+        raw_predictions = compact_audit_body.get('predictions')
+        if isinstance(raw_predictions, list):
+            audit_predictions = from_native_repr(raw_predictions, list)
     else:
         audit = dict(products=products, sequences=sequences, selected_regions=regions,
                      mhc_status='unassessed', reason='mhc_predictor_not_requested',
@@ -162,10 +226,16 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
                              reason='processing_unassessed', predictions=frame.to_dict('records'))
             else:
                 audit['reason'] = 'unsupported_chemical_modifications'
+        audit_predictions = audit['predictions']
         audit_repr = to_native_repr(audit)
         compact_audit_repr = WindowAuditArchive.compact_copy(audit_repr)
         dataset.selection['cta_product_audit'] = dict(
             identity=identity, payload=json.dumps(compact_audit_repr, allow_nan=False)
+        )
+        compact_audit_records = compact_audit_repr.get(WindowAuditArchive.table)
+        compact_audit_body = (
+            {k: v for k, v in compact_audit_repr.items() if k != WindowAuditArchive.table}
+            if compact_audit_records else compact_audit_repr
         )
     if args.output_dir:
         directory = Path(args.output_dir)
@@ -189,16 +259,14 @@ def write_cta_design(args, ranked, dataset, products, predictor=None, *, state=N
         pd.DataFrame(decisions).to_csv(directory / 'cta_target_decisions.csv', index=False)
         design = dict(
             admission=to_native_repr(admission),
-            final_product_audit=audit_repr if audit_repr is not None else to_native_repr(audit),
+            final_product_audit=compact_audit_body,
             interpretation='Public MS is not a patient measurement. MHC inventories and target masks do not establish processing, immunogenicity or clinical safety.',
         )
-        windows = WindowAuditArchive()
-        windows.transform(design['final_product_audit'])
-        if windows.records:
-            design[windows.table] = windows.records
+        if compact_audit_records:
+            design[WindowAuditArchive.table] = compact_audit_records
         (directory / 'cta_design.json').write_text(json.dumps(design, allow_nan=False) + '\n')
-        if audit['predictions']:
-            TopiaryResult(pd.DataFrame(audit['predictions'])).to_tsv(directory / 'cta_product_predictions.tsv')
+        if audit_predictions:
+            TopiaryResult(pd.DataFrame(audit_predictions)).to_tsv(directory / 'cta_product_predictions.tsv')
     design_dataset = (
         state.dataset
         if state is not None

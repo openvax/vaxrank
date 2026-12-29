@@ -658,9 +658,11 @@ def index_epitopes_by_offset(epitopes):
     :func:`slice_indexed_epitopes` instead of scanning every epitope on every
     window of a long SV or fusion protein (#1215).
     """
-    by_offset: dict[int, list[tuple[int, CandidateEpitope]]] = {}
+    by_offset: dict[int, list[tuple[int, int, CandidateEpitope]]] = {}
     for idx, epitope in enumerate(epitopes):
-        by_offset.setdefault(epitope.offset, []).append((idx, epitope))
+        by_offset.setdefault(epitope.offset, []).append(
+            (idx, epitope.offset + len(epitope.sequence), epitope)
+        )
     return by_offset
 
 
@@ -675,24 +677,47 @@ def slice_indexed_epitopes(
     returning them.
     """
     matched: list[tuple[int, CandidateEpitope]] = []
+    last_idx = -1
+    needs_sort = False
+    cached_src = None
+    cached_window = ""
     for pos in range(start_offset, end_offset):
         bucket = indexed_epitopes.get(pos)
         if not bucket:
             continue
-        for idx, epitope in bucket:
-            if not isolate_mutable and type(epitope) is CandidateEpitope:
-                if not epitope._slice_fits(start_offset, end_offset):
+        for entry in bucket:
+            if len(entry) == 3:
+                idx, ep_end, epitope = entry
+                if ep_end > end_offset:
                     continue
+            else:
+                idx, epitope = entry
+            if not isolate_mutable and type(epitope) is CandidateEpitope:
+                src = epitope.source_sequence
+                if len(entry) != 3 and not epitope._slice_fits(start_offset, end_offset):
+                    continue
+                if end_offset > len(src) or start_offset < 0:
+                    continue
+                if src is not cached_src:
+                    cached_src = src
+                    cached_window = src[start_offset:end_offset]
                 sliced = object.__new__(CandidateEpitope)
-                sliced.__dict__.update(epitope.__dict__)
-                sliced.__dict__["source_sequence"] = epitope.source_sequence[start_offset:end_offset]
-                sliced.__dict__["offset"] = epitope.offset - start_offset
+                sliced_dict = sliced.__dict__
+                sliced_dict.update(epitope.__dict__)
+                sliced_dict["source_sequence"] = cached_window
+                sliced_dict["offset"] = pos - start_offset
+                if idx < last_idx:
+                    needs_sort = True
+                last_idx = idx
                 matched.append((idx, sliced))
             else:
                 sliced = epitope.sliced(start_offset, end_offset)
                 if sliced is not None:
+                    if idx < last_idx:
+                        needs_sort = True
+                    last_idx = idx
                     matched.append((idx, sliced))
-    if len(matched) > 1:
+    if needs_sort:
         matched.sort(key=lambda pair: pair[0])
     return [epitope for _, epitope in matched]
 

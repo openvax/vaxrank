@@ -246,12 +246,23 @@ def attach_selection_decisions(data, selection, ranked, products):
         if 'source_graph' in record
     }
     recorded_windows = {}
+    alt_digest_cache: dict[int, tuple[object, str]] = {}
     for graph in graphs.values():
         for source in graph['inputs']:
             for candidate in source['candidates']:
                 key = (canonical_json_sha256(candidate['antigen']), candidate['amino_acids'])
                 audit = candidate.get('window_selection', {})
-                serialized = canonical_json_sha256(audit)
+                if isinstance(audit, dict) and isinstance(audit.get('alternatives'), list):
+                    alts = audit['alternatives']
+                    cached_alt = alt_digest_cache.get(id(alts))
+                    if cached_alt is not None and cached_alt[0] is alts:
+                        alt_sha = cached_alt[1]
+                    else:
+                        alt_sha = canonical_json_sha256(alts)
+                        alt_digest_cache[id(alts)] = (alts, alt_sha)
+                    serialized = canonical_json_sha256({**audit, 'alternatives': alt_sha})
+                else:
+                    serialized = canonical_json_sha256(audit)
                 recorded_windows.setdefault(key, {})[serialized] = audit
     groups, by_value = [], {}
 
@@ -269,6 +280,22 @@ def attach_selection_decisions(data, selection, ranked, products):
             group['products'].append(product)
         return group['identifier']
 
+    decoded_audit_cache: dict[int, tuple[object, dict]] = {}
+    decode_memo: dict = {}
+    from .native_serialization import _decode_native_repr, _native_serializable_classes, native_graph_node_classes
+    native_registry = _native_serializable_classes()
+    native_graph_registry = native_graph_node_classes()
+
+    def decode_recorded_audit(audit):
+        cached = decoded_audit_cache.get(id(audit))
+        if cached is not None and cached[0] is audit:
+            return cached[1]
+        decoded = _decode_native_repr(audit, native_registry, native_graph_registry, memo=decode_memo)
+        if not isinstance(decoded, dict):
+            decoded = from_native_repr(audit, dict)
+        decoded_audit_cache[id(audit)] = (audit, decoded)
+        return decoded
+
     for row in data['ranked_candidates']:
         row['assembly_outcomes'] = []
         identifiers = []
@@ -278,7 +305,7 @@ def attach_selection_decisions(data, selection, ranked, products):
             key = (canonical_json_sha256(to_native_repr(peptide.antigen)), peptide.amino_acids)
             # A current reranking can produce new audit details. Historical
             # product reports use only decisions stored with those products.
-            audits = ([from_native_repr(audit, dict)
+            audits = ([decode_recorded_audit(audit)
                        for audit in recorded_windows.get(key, {}).values()] if graphs else
                       [peptide.window_selection_audit])
             identifiers.extend(identifier for audit in audits

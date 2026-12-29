@@ -23,6 +23,8 @@ from .native_serialization import to_native_json
 from .reference_proteome import self_reference_matches
 from .hitlist_evidence import capture_local_hitlist_evidence, hitlist_annotations
 
+_DEFAULT_SELF_REFERENCE_MATCHES = self_reference_matches
+
 
 def validate_cta_args(args):
     """Reject ambiguous input contracts before reference loading/prediction."""
@@ -335,9 +337,14 @@ def predict_cta_source(source, predictor, *, genome, epitope_config=None, host_r
             frame[name] = annotations[name]
 
     if antigens:
+        effective_self_matcher = (
+            None
+            if self_reference_matches is _DEFAULT_SELF_REFERENCE_MATCHES
+            else self_reference_matches
+        )
         dataset = predict_antigens(antigens, predictor, genome=genome, provenance=provenance,
                                    config=epitope_config, annotate=annotate,
-                                   self_matcher=self_reference_matches, host_reference=host_reference,
+                                   self_matcher=effective_self_matcher, host_reference=host_reference,
                                    cta_bundle=source.target_reference)
     else:
         from .epitope_dataset import EpitopeDataset

@@ -558,3 +558,63 @@ def test_write_tumor_board_report_yaml_handles_ordereddict_and_replay(tmp_path):
         "HLA-A*01:01"
     ]
 
+
+def test_window_source_summary_and_native_decode_preserve_shared_alternatives():
+    """Sliced antigens share one source summary dict and decoded archives keep alternatives shared."""
+    from vaxrank.native_serialization import WindowAuditArchive, from_native_repr, to_native_repr
+    from vaxrank.vaccine_antigen import (
+        AminoAcidInterval,
+        TargetableMask,
+        TumorSpecificityAttestation,
+        VaccineAntigen,
+    )
+    from vaxrank.window_selection import _antigen_source_summary
+
+    antigen = VaccineAntigen(
+        kind="CTA",
+        amino_acids="M" + "ACDEFGHIKLMNPQRSTVWY" * 4,
+        targetable_mask=TargetableMask((AminoAcidInterval(0, 81),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status="admitted",
+            evidence_kind="cta_expression",
+            evidence_source="OncoRef",
+        ),
+        gene_name="PRAME",
+        gene_id="ENSG00000185686",
+        transcript_ids=("ENST00000398743",),
+        protein_ids=("ENSP00000381726",),
+        species="Homo sapiens",
+        source_identifier="patient-001:ENSG00000185686",
+        source_metadata=(("canonical_gene_id", "ENSG00000185686"), ("tier", "1")),
+    )
+    slice_a = antigen.sliced(0, 25)
+    slice_b = antigen.sliced(5, 30)
+    assert slice_a.source_metadata is not slice_b.source_metadata
+    cache = {}
+    summary_a = _antigen_source_summary(slice_a, cache)
+    summary_b = _antigen_source_summary(slice_b, cache)
+    assert summary_a is summary_b
+
+    alternatives = [
+        {
+            "sequence": antigen.amino_acids[i:i + 15],
+            "parent_window": {"sequence": antigen.amino_acids, "start": i, "end": i + 15},
+            "source": summary_a,
+            "combined_score": float(100 - i),
+        }
+        for i in range(12)
+    ]
+    payload = {
+        "selected_regions": [
+            {"window_selection": {"alternatives": alternatives}},
+            {"window_selection": {"alternatives": alternatives}},
+        ]
+    }
+    compacted = WindowAuditArchive.compact_copy(to_native_repr(payload))
+    decoded = from_native_repr(compacted, dict)
+    alts_0 = decoded["selected_regions"][0]["window_selection"]["alternatives"]
+    alts_1 = decoded["selected_regions"][1]["window_selection"]["alternatives"]
+    assert alts_0 is alts_1
+    assert alts_0[0]["source"] is alts_0[1]["source"]
+
+
