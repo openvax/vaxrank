@@ -153,6 +153,8 @@ def test_cli_cram_reference_decodes_detached_cram_without_genome_fasta(tmp_path,
         "--mhc-epitope-lengths", "8",
         "--vaccine-peptide-length", "10",
         "--min-alt-rna-reads", "1",
+        "--min-epitope-score", "0",
+        "--config-text", "epitopes.score_expr=1.0",
         "--no-processing-aware-annotation",
         "--output-epitopes", str(out_epitopes),
     ])
@@ -365,6 +367,7 @@ def test_direct_normal_rna_evidence_survives_reload(
         "--normal-bam", str(normal), "--normal-cram-reference", str(fasta),
         "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
         "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1",
+        "--min-epitope-score", "0", "--config-text", "epitopes.score_expr=1.0",
         "--no-processing-aware-annotation", "--output-isovar-csv", str(table),
         "--output-epitopes", str(evidence), "--output-passing-variants-csv", str(passing),
     ])
@@ -451,6 +454,7 @@ def test_pooled_long_deletion_and_matched_normal_replay(tmp_path, monkeypatch, s
         "--rna-combine-alignment-files", "--pooled-sample-id", "tumor", "--normal-bam", str(normal),
         "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
         "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1",
+        "--min-epitope-score", "0", "--config-text", "epitopes.score_expr=1.0",
         "--no-processing-aware-annotation", "--output-epitopes", str(evidence),
         "--output-passing-variants-csv", str(passing),
     ])
