@@ -16,6 +16,7 @@ Reference proteome indexing for checking if peptides exist in the reference.
 Uses a set-based index for O(1) membership testing of peptide kmers.
 """
 
+import bisect
 import gzip
 import hashlib
 import importlib.metadata
@@ -2124,6 +2125,125 @@ def _germline_altered_window(effect, ref_protein, mut_protein, max_kmer_length):
     return mut_protein[win_start:win_end]
 
 
+_GERMLINE_EXON_MARGIN_BP = 20
+_GENOME_EXON_INTERVALS_LOCK = threading.Lock()
+_GENOME_EXON_INTERVALS_CACHE: weakref.WeakKeyDictionary[
+    Any, tuple[frozenset[str], dict[str, tuple[tuple[int, ...], tuple[int, ...]]]]
+] = weakref.WeakKeyDictionary()
+
+
+def _exon_intervals_for_contigs(
+    genome,
+    contigs: Iterable[str],
+    *,
+    margin: int = _GERMLINE_EXON_MARGIN_BP,
+) -> Optional[tuple[frozenset[str], dict[str, tuple[tuple[int, ...], tuple[int, ...]]]]]:
+    """Return merged ``[exon_start - margin, exon_end + margin]`` intervals per contig.
+
+    Uses PyEnsembl's covering index ``(seqname, start, end)`` on the ``exon``
+    table so deep-intronic and intergenic germline variants skip per-variant
+    SQLite lookups and Varcode annotation without dropping splice-site variants
+    (Varcode's intronic splice margin is 7 bp; default margin is 20 bp).
+    """
+    db = getattr(genome, "db", None)
+    con = getattr(db, "connection", None)
+    if con is None:
+        return None
+    requested = {str(c) for c in contigs if c is not None}
+    with _GENOME_EXON_INTERVALS_LOCK:
+        cached = _GENOME_EXON_INTERVALS_CACHE.get(genome)
+        if cached is None:
+            try:
+                known_seqnames = frozenset(
+                    str(row[0])
+                    for row in con.execute("SELECT DISTINCT seqname FROM exon").fetchall()
+                )
+            except Exception:
+                return None
+            contig_map: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {}
+            try:
+                _GENOME_EXON_INTERVALS_CACHE[genome] = (known_seqnames, contig_map)
+            except TypeError:
+                # Non-weakrefable custom genome object; skip caching.
+                pass
+        else:
+            known_seqnames, contig_map = cached
+        missing = sorted(c for c in requested if c in known_seqnames and c not in contig_map)
+        if missing:
+            placeholders = ",".join("?" * len(missing))
+            try:
+                rows = con.execute(
+                    f"SELECT seqname, start, end FROM exon "
+                    f"WHERE seqname IN ({placeholders}) ORDER BY seqname, start",
+                    missing,
+                ).fetchall()
+            except Exception:
+                return None
+            cur_contig: Optional[str] = None
+            cur_start = 0
+            cur_end = -1
+            cur_starts: list[int] = []
+            cur_ends: list[int] = []
+            for seqname, s, e in rows:
+                seqname_str = str(seqname)
+                s_adj = int(s) - margin
+                e_adj = int(e) + margin
+                if seqname_str != cur_contig:
+                    if cur_contig is not None:
+                        cur_starts.append(cur_start)
+                        cur_ends.append(cur_end)
+                        contig_map[cur_contig] = (tuple(cur_starts), tuple(cur_ends))
+                    cur_contig = seqname_str
+                    cur_start = s_adj
+                    cur_end = e_adj
+                    cur_starts = []
+                    cur_ends = []
+                elif s_adj <= cur_end + 1:
+                    if e_adj > cur_end:
+                        cur_end = e_adj
+                else:
+                    cur_starts.append(cur_start)
+                    cur_ends.append(cur_end)
+                    cur_start = s_adj
+                    cur_end = e_adj
+            if cur_contig is not None:
+                cur_starts.append(cur_start)
+                cur_ends.append(cur_end)
+                contig_map[cur_contig] = (tuple(cur_starts), tuple(cur_ends))
+            for contig in missing:
+                contig_map.setdefault(contig, ((), ()))
+        return known_seqnames, dict(contig_map)
+
+
+def _interval_overlaps_merged(
+    intervals: tuple[tuple[int, ...], tuple[int, ...]],
+    start: int,
+    end: int,
+) -> bool:
+    starts, ends = intervals
+    if not starts:
+        return False
+    idx = bisect.bisect_right(starts, end) - 1
+    return idx >= 0 and ends[idx] >= start
+
+
+def _is_standard_small_germline_variant(variant, base_variant_cls) -> bool:
+    if base_variant_cls is None or not isinstance(variant, base_variant_cls):
+        return False
+    if getattr(variant, "sv_type", None) is not None:
+        return False
+    if type(variant).effects is not base_variant_cls.effects:
+        return False
+    vdict = getattr(variant, "__dict__", None)
+    if isinstance(vdict, dict) and "effects" in vdict:
+        return False
+    return (
+        isinstance(getattr(variant, "start", None), int)
+        and isinstance(getattr(variant, "end", None), int)
+        and getattr(variant, "genome", None) is not None
+    )
+
+
 class GermlineProteomeOverlay:
     """Lightweight per-run exact k-mer and provenance overlay from patient germline variants.
 
@@ -2162,12 +2282,73 @@ class GermlineProteomeOverlay:
 
     @staticmethod
     def _build_entries(variants, max_kmer_length: int):
-        sources_by_sequence: dict[str, set[SelfReferenceSource]] = {}
+        try:
+            from varcode import Variant as _VarcodeVariant
+        except Exception:
+            _VarcodeVariant = None
+
+        contigs_by_genome: dict[int, tuple[Any, set[str]]] = {}
+        standard_flags: list[bool] = []
         for variant in variants:
-            transcripts = getattr(variant, "transcripts", None) or ()
-            if not any(getattr(t, "protein_sequence", None) for t in transcripts):
-                continue
-            effects = variant.effects(raise_on_error=False)
+            is_std = _is_standard_small_germline_variant(variant, _VarcodeVariant)
+            standard_flags.append(is_std)
+            if is_std:
+                genome = variant.genome
+                gid = id(genome)
+                entry = contigs_by_genome.get(gid)
+                if entry is None:
+                    contigs_by_genome[gid] = (genome, {str(variant.contig)})
+                else:
+                    entry[1].add(str(variant.contig))
+
+        exon_index_by_genome: dict[
+            int,
+            Optional[tuple[frozenset[str], dict[str, tuple[tuple[int, ...], tuple[int, ...]]]]],
+        ] = {
+            gid: _exon_intervals_for_contigs(genome, contigs)
+            for gid, (genome, contigs) in contigs_by_genome.items()
+        }
+
+        sources_by_sequence: dict[str, set[SelfReferenceSource]] = {}
+        margin = _GERMLINE_EXON_MARGIN_BP
+        for variant, is_std in zip(variants, standard_flags):
+            if is_std:
+                exon_info = exon_index_by_genome.get(id(variant.genome))
+                if exon_info is not None:
+                    known_seqnames, contig_map = exon_info
+                    contig_key = str(variant.contig)
+                    if contig_key in known_seqnames:
+                        intervals = contig_map.get(contig_key)
+                        if intervals is not None and not _interval_overlaps_merged(
+                            intervals, variant.start, variant.end
+                        ):
+                            continue
+                transcripts = getattr(variant, "transcripts", None) or ()
+                coding_txs = [
+                    t for t in transcripts if getattr(t, "protein_sequence", None)
+                ]
+                if not coding_txs:
+                    continue
+                v_start, v_end = variant.start, variant.end
+                effects = []
+                for transcript in coding_txs:
+                    exons = getattr(transcript, "exons", None)
+                    if exons and not any(
+                        v_end >= ex.start - margin and v_start <= ex.end + margin
+                        for ex in exons
+                    ):
+                        continue
+                    try:
+                        effect = variant.effect_on_transcript(transcript)
+                    except Exception:
+                        continue
+                    if effect is not None:
+                        effects.append(effect)
+            else:
+                transcripts = getattr(variant, "transcripts", None) or ()
+                if not any(getattr(t, "protein_sequence", None) for t in transcripts):
+                    continue
+                effects = variant.effects(raise_on_error=False)
             variant_label = getattr(variant, "short_description", str(variant))
             for effect in effects:
                 if getattr(effect, "modifies_protein_sequence", False) is not True:

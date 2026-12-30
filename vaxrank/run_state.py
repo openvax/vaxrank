@@ -43,6 +43,7 @@ class RunState:
     input_species_scope: dict[str, Any] = field(default_factory=dict)
     candidate_prediction_mode: str | None = None
     candidate_model_runs: list[dict[str, Any]] = field(default_factory=list)
+    prediction_models_cache: dict[Any, list[Any]] = field(default_factory=dict)
     effective_epitope_configuration: dict[str, Any] = field(default_factory=dict)
     recorded_prediction_configuration: dict[str, Any] = field(default_factory=dict)
     effective_prediction_configuration: dict[str, Any] = field(default_factory=dict)
