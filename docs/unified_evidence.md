@@ -37,10 +37,12 @@ unreported peptide windows. See [prediction modes](input-workflows.md#generate-c
 
 ## Inspect and replay
 
-`EpitopeDataset.evidence_views()` exposes event, ORF, occurrence and RNA
+`run.dataset.evidence_views()` (from `rank_inputs(...)` or
+`replay_saved_design(...)`) exposes event, ORF, occurrence and RNA
 relationships supplied through Topiary's reconciliation API. Native exports
-retain source observations, scoring policies, antigen references and saved
-products. Replayed designs use that evidence without rerunning upstream tools.
+(`candidate_predictions.parquet`, or legacy 3.x `.tsv`) retain source
+observations, scoring policies, antigen references and saved products. Replayed
+designs use that evidence without rerunning upstream tools.
 
 Construction still selects one source-derived window per grouped external
 source. Full ORF-aware selection remains integration work. The

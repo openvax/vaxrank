@@ -43,11 +43,13 @@ patient gene TPM while the recorded read count stays zero; under default
 multiplicative expression scoring, zero-read DNA-only loci at `0.0` TPM
 are skipped before MHC prediction (pass `--min-proxy-expression-tpm 0`
 to retain them, or a positive floor such as `1.0`). Use
-`--reference-fallback rna_alt` to require measured alternate support for
-fallback. An explicit `never` conflicts with the patient fallback table.
+`--reference-fallback rna_alt` (with optional `--fallback-min-alt-reads`,
+distinct from Isovar's `--min-alt-rna-reads`) to require measured alternate
+support for fallback. An explicit `never` conflicts with the patient fallback
+table.
 
 With patient expression, `--cancer-type` supplies the OncoRef cancer code
-and lineage for reports, native evidence and the tumor board dossier.
+and lineage for reports, native evidence and the tumor board report.
 Missing patient measurements stay missing. Cohort median TPM is used only
 for DNA-only variants when a cancer type is supplied without patient
 expression. Standalone CTA expression retains its own admission rules.
@@ -243,26 +245,28 @@ LENS splice and ERV rows stay available for review. Construct selection requires
 
 Native exports retain source rows, scope, content hashes, producer declarations,
 manifest assertions, comparators and RNA units/derivation. Output directories
-include `candidate_predictions.tsv` for replay and `ranked_candidates.csv` for
-reviewing source windows. `--output-neoepitope-report predictions.csv` exports
+include `candidate_predictions.parquet` for replay and `ranked_candidates.csv` for
+reviewing source windows (legacy 3.x `candidate_predictions.tsv` archives remain
+readable). `--output-neoepitope-report predictions.csv` exports
 prediction evidence with scope columns and `input_provenance_json`. See the
 [evidence model](unified_evidence.md) for identities and source relationships.
 
 ## Reload or rank a normalized table
 
 ```sh
-vaxrank --external-input candidates.tsv --output-epitopes saved.tsv --output-csv ranked.csv
-vaxrank --external-input saved.tsv --output-csv reloaded.csv
+vaxrank --external-input candidates.tsv --output-epitopes saved.parquet --output-csv ranked.csv
+vaxrank replay saved.parquet --output-csv reloaded.csv
 ```
 
 Topiary tables use `peptide`, `allele`, `kind`, `value` and optional prediction
-and annotation columns. Its CSV/TSV writers preserve typed metadata and unknown
-versus empty flanks. Enriched Vaxrank exports add native candidates, the evidence
-frame, scoring policy and antigen references.
+and annotation columns. Its CSV/TSV/Parquet writers preserve typed metadata and
+unknown versus empty flanks. Enriched Vaxrank exports add native candidates, the
+evidence frame, scoring policy and antigen references.
 
-`load_predictions(path)` returns candidates; `EpitopeDataset.load(path)` exposes
-the richer evidence. Older candidate-only files remain readable, but cannot
-recover construction evidence they did not save.
+In Python, `load_predictions(path)` returns candidates, and
+`replay_saved_design(path)` / `rank_inputs(path)` return a `RankedRun` exposing
+the full evidence dataset (`run.dataset`). Older candidate-only files remain
+readable, but cannot recover construction evidence they did not save.
 
 ## Replay a saved vaccine design
 
@@ -304,7 +308,8 @@ preferences survive export, as do all observations after duplicate selection.
 
 Table-only candidates need a `VaccineAntigen` for construction: sequence,
 targetable mask and admission evidence. Supply `vaxrank_antigen_json` with a
-matching `peptide_offset`, or use `EpitopeDataset.antigens` in Python. Missing or
+matching `peptide_offset`, or inspect `run.dataset.antigens` (or
+`AntigenDataset.from_epitope_dataset(run.dataset)`) in Python. Missing or
 held-out evidence appears in `Construction limitation`.
 
 Add named prediction features without replacing originals:
@@ -389,7 +394,7 @@ another source's prediction, admission or support. Legacy report IDs remain in
 ## Evidence model
 
 See [Evidence and provenance](unified_evidence.md) for the data model.
-Run `vaxrank --print-default-config` for current configuration defaults.
+Run `vaxrank config` for current configuration defaults.
 
 ## Coverage in design reports
 
@@ -426,13 +431,13 @@ Use `--no-output-epitopes` to keep the report/product bundle while disabling its
 default native evidence export:
 
 ```sh
-vaxrank --external-input saved/candidate_predictions.tsv \
+vaxrank replay saved/candidate_predictions.parquet \
   --output-dir review --no-output-epitopes \
   --output-html-report review/report.html
 ```
 
 This writes the usual product files, text/PDF reports and ranked CSV, plus the
-requested HTML report. It does not rewrite `candidate_predictions.tsv`.
+requested HTML report. It does not rewrite `candidate_predictions.parquet`.
 Original native inputs and their reference bundles remain the evidence source;
 keep them together. Effective policy, saved product mappings and replay checks
 remain active. Changing design controls can still request a new assembly;

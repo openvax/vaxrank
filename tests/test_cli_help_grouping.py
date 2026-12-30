@@ -191,6 +191,9 @@ def test_every_visible_action_across_all_parsers_is_covered_by_topics():
                 continue
             if set(action.option_strings) & _GLOBAL_OPTIONS:
                 continue
+            assert isinstance(action.help, str) and action.help.strip(), (
+                f"{mode_name} option {action.option_strings} is missing help text"
+            )
             assert any(opt in all_topics_text for opt in action.option_strings), (
                 f"{mode_name} option {action.option_strings} missing from HELP_TOPICS"
             )
@@ -289,3 +292,25 @@ def test_help_flag_after_an_activity_word_shows_help(argv, capsys):
         main(argv) or sys.exit(0)
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.startswith("usage: vaxrank")
+
+
+def test_config_and_policies_help_show_dedicated_subcommand_usage(capsys):
+    from vaxrank.cli.entry_point import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["config", "--help"])
+    assert exit_info.value.code == 0
+    config_help = capsys.readouterr().out
+    assert config_help.startswith("usage: vaxrank config")
+    assert "--config FILE" in config_help
+    assert "Examples:" not in config_help
+
+    for argv in (["policies", "--help"], ["policies", "show", "--help"]):
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv)
+        assert exit_info.value.code == 0
+        pol_help = capsys.readouterr().out
+        assert pol_help.startswith("usage: vaxrank policies")
+        assert "show NAME" in pol_help
+        assert "builtin:NAME" in pol_help
+        assert "Examples:" not in pol_help

@@ -68,7 +68,7 @@ The annotation describes the host; each antigen keeps its own source species
 and accession. New predictions require an installed host annotation for
 exact-self assessment. Conflicting reference or genotype declarations fail.
 The Python equivalent is `inputs.predict(predictor, genome=genome)`, using a
-Topiary predictor. It returns the shared `EpitopeDataset`.
+Topiary predictor. It returns the native candidate-prediction dataset.
 
 Reuse contextual Topiary predictions while retaining live coverage for cache
 misses:
@@ -461,11 +461,11 @@ a snapshot or a live genome.
 
 The ordinary ranking, peptide/mRNA assembly and reports apply to every kind.
 Reports distinguish resolved, admitted and held-out records by source kind.
-`design/candidate_predictions.tsv` retains predictions, policies and actual
+`design/candidate_predictions.parquet` retains predictions, policies and actual
 products for replay:
 
 ```sh
-vaxrank --external-input design/candidate_predictions.tsv --output-dir replay
+vaxrank replay design/candidate_predictions.parquet --output-dir replay
 ```
 
 `--output-antigens` exports resolved native antigen records in the input JSON
@@ -533,8 +533,8 @@ catalog with trial-specific viral strain sequences:
 
 - In `vaxrank`: classifies ranked candidate ligands against the active catalog
   and records the catalog provenance and viral classifications in
-  `candidate_predictions.tsv` (`selection["oncovirus_classification"]`),
-  `--output-json-file`, `tumor_board_dossier.json`, and `run_summary.txt`.
+  `candidate_predictions.parquet` (`selection["oncovirus_classification"]`),
+  `--output-json-file`, `--output-tumor-board-report`, and `run_summary.txt`.
 - In `vaxrank audit`: classifies emitted construct MHC ligands (or the final
   construct sequence when MHC auditing is not requested) against the active
   catalog and records `oncovirus_catalog_source`, `oncovirus_catalog_sha256`,
