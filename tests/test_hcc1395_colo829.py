@@ -19,7 +19,6 @@ import pysam
 import pytest
 from isovar import ProteinSequenceCreator, run_isovar
 from mhctools import RandomBindingPredictor
-from pyensembl import EnsemblRelease
 from varcode import VariantCollection, load_vcf
 
 from vaxrank.cli.entry_point import run_cli
@@ -37,18 +36,14 @@ from vaxrank.vaccine_config import VaccineConfig
 DATA = Path(__file__).parent / "data" / "hcc1395_colo829_original"
 
 
-def _grch38():
-    return EnsemblRelease(93)
-
-
-def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
+def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(grch38, tmp_path, monkeypatch):
     """HCC1395/BL SEQC2 chr11:64320895 T>C (PRDX5 p.F157L):
     - ONT cDNA SRR23456710 yields 22 alt fragments, 15 supporting the
       reconstructed protein. Each selected window must retain the somatic L.
     - ONT direct RNA SRR23456709 has 18 alt reads but 0 default translations,
       exercising the explicit no-RNA-protein path (0 ranked vaccine peptides).
     """
-    genome = _grch38()
+    genome = grch38
     variants = load_vcf(str(DATA / "hcc1395_selected.vcf"), genome=genome, only_passing=False)
     prdx5_var = next(v for v in variants if (v.contig, v.start) == ("11", 64320895))
     ostc_var = next(v for v in variants if (v.contig, v.start) == ("4", 108650682))
@@ -167,7 +162,7 @@ def test_hcc1395_prdx5_cdna_vs_direct_rna_and_replay(tmp_path, monkeypatch):
     assert "HCC1395" in replay_body and "PRDX5" in replay_body
 
 
-def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypatch):
+def test_colo829_naxd_and_no_rna_support_boundary_with_replay(grch38, tmp_path, monkeypatch):
     """COLO829/BL SMaHT somatic calls + CCLE paired RNA SRR8615617:
     - NAXD p.P205S (chr13:110634738 C>T) reconstructs LWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAV
       (S at [20, 21), 94 alt reads / 78 alt fragments, 59 supporting fragments) and ranks with
@@ -175,7 +170,7 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
     - SH3BP4 (chr2:235053593 C>T, 3 alt reads, 0 translated proteins) and an
       unexpressed locus control (0 RNA reads) stay excluded under RNA-backed ranking.
     """
-    genome = _grch38()
+    genome = grch38
     variants = load_vcf(str(DATA / "colo829_selected.vcf"), genome=genome)
     naxd_var = next(v for v in variants if (v.contig, v.start) == ("13", 110634738))
     sh3bp4_var = next(v for v in variants if (v.contig, v.start) == ("2", 235053593))
@@ -293,7 +288,7 @@ def test_colo829_naxd_and_no_rna_support_boundary_with_replay(tmp_path, monkeypa
     assert "COLO829" in replay_body and "NAXD" in replay_body
 
 
-def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, monkeypatch):
+def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(grch38, tmp_path, monkeypatch):
     """HCC1395/BL SEQC2 + complete ONT direct RNA run SRR23456709 (Isovar PR #546):
     - Translates and ranks OSTC p.F9L (COSM32736), PRDX5 p.F157L (COSM32759), and
       the chr8:123220221 A>AGGGCTAC indel with somatic residues inside ranked windows.
@@ -303,7 +298,7 @@ def test_hcc1395_whole_run_direct_rna_atlas_and_proteomics_separation(tmp_path, 
     - Records independent PMC12853167 proteogenomics comparisons strictly separate from
       RNA read support, matched-normal DNA VAF, and MHC presentation.
     """
-    genome = _grch38()
+    genome = grch38
     whole_vcf = DATA / "hcc1395_whole_run_selected.vcf"
     whole_bam = DATA / "hcc1395_srr23456709_whole_run.bam"
     variants = load_vcf(str(whole_vcf), genome=genome, only_passing=False)

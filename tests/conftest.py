@@ -96,10 +96,17 @@ def mouse_genome():
 
 
 @pytest.fixture(scope="session")
+def grch38():
+    """Keep the GRCh38 release 93 used by the read fixtures alive in this worker."""
+    from pyensembl import EnsemblRelease
+    return EnsemblRelease.cached(93)
+
+
+@pytest.fixture(scope="session")
 def human_genome_grch37():
     """Lazy session-scoped pyensembl GRCh37 (Ensembl release 75) handle."""
     from pyensembl import EnsemblRelease
-    return EnsemblRelease(75)
+    return EnsemblRelease.cached(75)
 
 
 def pytest_configure(config):
@@ -125,3 +132,26 @@ requires_netmhcpan = pytest.mark.skipif(
     not netmhcpan_available(),
     reason="NetMHCpan not found in PATH"
 )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session):
+    """Refresh installed indexes once before collection and xdist worker startup."""
+    import os
+
+    config = session.config
+    if hasattr(config, "workerinput") or config.option.collectonly or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+
+    from pyensembl import EnsemblRelease
+
+    releases = (("human", 75), ("human", 93), ("human", 115), ("mouse", 93), ("mouse", 102))
+    for species, release in releases:
+        with EnsemblRelease(release, species=species) as genome:
+            # Missing or read-only installations may be intentional. Never download here.
+            state = genome.inspect_data()
+            if not state["installed"]:
+                continue
+            database = state["files"]["gtf_index"].path
+            if os.access(database, os.W_OK) and os.access(os.path.dirname(database), os.W_OK):
+                genome.upgrade_index()

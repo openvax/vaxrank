@@ -64,6 +64,8 @@ export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-1}"
 export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-1}"
+export POLARS_MAX_THREADS="${POLARS_MAX_THREADS:-1}"
+export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
 export LOKY_MAX_CPU_COUNT="${LOKY_MAX_CPU_COUNT:-1}"
 
 case "$(uname -s)" in
@@ -142,70 +144,6 @@ available_bytes() {
     *)     return 1 ;;
   esac
 }
-
-CPUS=$(cpu_count)
-if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
-    CPU_CAP=$CPUS
-else
-    CPU_CAP=$(cpu_cap "$CPUS")
-fi
-
-avail=""
-if avail=$(available_bytes 2>/dev/null) && [[ -n "$avail" ]]; then
-  MEM_CAP=$(awk -v b="$avail" -v g="$PER_WORKER_GB" -v r="$RAM_RESERVE_GB" 'BEGIN {
-    usable = b / 1024^3 - r
-    n = int(usable / g)
-    if (n < 1) n = 1
-    print n
-  }')
-else
-  MEM_CAP=1
-fi
-
-if (( CPU_CAP < MEM_CAP )); then WORKERS=$CPU_CAP; else WORKERS=$MEM_CAP; fi
-if (( TEST_SH_MAX > 0 && WORKERS > TEST_SH_MAX )); then WORKERS=$TEST_SH_MAX; fi
-if (( WORKERS < TEST_SH_MIN )); then WORKERS=$TEST_SH_MIN; fi
-
-# Guard against unsafe caller -n / --numprocesses overrides (-n auto, -n N > WORKERS).
-CALLER_N=""
-check_n_arg() {
-  local val="$1"
-  if [[ "$val" =~ ^[0-9]+$ ]]; then
-    if (( val > WORKERS )); then
-      log "refusing -n ${val}: exceeds safe cap workers=${WORKERS} (omit -n for serial or pass -n 0..${WORKERS})"
-      exit 64
-    fi
-    CALLER_N="$val"
-  else
-    log "refusing -n ${val}: exceeds safe cap workers=${WORKERS} (omit -n for serial or pass -n 0..${WORKERS})"
-    exit 64
-  fi
-}
-
-parse_args=("$@")
-if [[ -n "${PYTEST_ADDOPTS:-}" ]]; then
-  # shellcheck disable=SC2206
-  parse_args+=(${PYTEST_ADDOPTS})
-fi
-i=0
-while (( i < ${#parse_args[@]} )); do
-  arg="${parse_args[$i]}"
-  case "$arg" in
-    -n|--numprocesses)
-      i=$(( i + 1 ))
-      if (( i < ${#parse_args[@]} )); then
-        check_n_arg "${parse_args[$i]}"
-      fi
-      ;;
-    -n*)
-      check_n_arg "${arg#-n}"
-      ;;
-    --numprocesses=*)
-      check_n_arg "${arg#--numprocesses=}"
-      ;;
-  esac
-  i=$(( i + 1 ))
-done
 
 # Acquire machine-wide local serialization lock unless in CI, opted out, or nested.
 acquire_local_lock() {
@@ -287,6 +225,71 @@ os.write(fd, f"pid={owner} repo={repo} started={now}\n".encode())
 }
 
 acquire_local_lock
+
+# Memory and load may have changed while waiting for another suite.
+CPUS=$(cpu_count)
+if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+    CPU_CAP=$CPUS
+else
+    CPU_CAP=$(cpu_cap "$CPUS")
+fi
+
+avail=""
+if avail=$(available_bytes 2>/dev/null) && [[ -n "$avail" ]]; then
+  MEM_CAP=$(awk -v b="$avail" -v g="$PER_WORKER_GB" -v r="$RAM_RESERVE_GB" 'BEGIN {
+    usable = b / 1024^3 - r
+    n = int(usable / g)
+    if (n < 1) n = 1
+    print n
+  }')
+else
+  MEM_CAP=1
+fi
+
+if (( CPU_CAP < MEM_CAP )); then WORKERS=$CPU_CAP; else WORKERS=$MEM_CAP; fi
+if (( TEST_SH_MAX > 0 && WORKERS > TEST_SH_MAX )); then WORKERS=$TEST_SH_MAX; fi
+if (( WORKERS < TEST_SH_MIN )); then WORKERS=$TEST_SH_MIN; fi
+
+# Guard against unsafe caller -n / --numprocesses overrides (-n auto, -n N > WORKERS).
+CALLER_N=""
+check_n_arg() {
+  local val="$1"
+  if [[ "$val" =~ ^[0-9]+$ ]]; then
+    if (( val > WORKERS )); then
+      log "refusing -n ${val}: exceeds safe cap workers=${WORKERS} (omit -n for serial or pass -n 0..${WORKERS})"
+      exit 64
+    fi
+    CALLER_N="$val"
+  else
+    log "refusing -n ${val}: exceeds safe cap workers=${WORKERS} (omit -n for serial or pass -n 0..${WORKERS})"
+    exit 64
+  fi
+}
+
+parse_args=("$@")
+if [[ -n "${PYTEST_ADDOPTS:-}" ]]; then
+  # shellcheck disable=SC2206
+  parse_args+=(${PYTEST_ADDOPTS})
+fi
+i=0
+while (( i < ${#parse_args[@]} )); do
+  arg="${parse_args[$i]}"
+  case "$arg" in
+    -n|--numprocesses)
+      i=$(( i + 1 ))
+      if (( i < ${#parse_args[@]} )); then
+        check_n_arg "${parse_args[$i]}"
+      fi
+      ;;
+    -n*)
+      check_n_arg "${arg#-n}"
+      ;;
+    --numprocesses=*)
+      check_n_arg "${arg#--numprocesses=}"
+      ;;
+  esac
+  i=$(( i + 1 ))
+done
 
 EXTRA_FLAGS=()
 if [[ -z "$CALLER_N" && "$TEST_SH_AUTO_WORKERS" == "1" && "$WORKERS" -gt 1 ]]; then

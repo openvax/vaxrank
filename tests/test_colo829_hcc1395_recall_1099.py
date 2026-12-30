@@ -97,7 +97,7 @@ class _StubNonMHCPredictor:
 
 
 def _make_fragment(sequence, start, end, *, gene_name, n_alt_reads=100):
-    genome = EnsemblRelease(93)
+    genome = EnsemblRelease.cached(93)
     variant = Variant("9", 21971154, "CCG", "C", genome)
     return MutantProteinFragment(
         variant=variant,
@@ -205,7 +205,7 @@ def test_colo829_cdkn2a_24aa_frameshift_ranked_and_scores_12mer_and_10mer(monkey
     epitopes = predict_epitopes(
         TopiaryPredictor(models=[model]),
         protein_fragment=fragment,
-        genome=EnsemblRelease(93),
+        genome=EnsemblRelease.cached(93),
         epitope_config=EpitopeConfig(),
     )
     target_seqs = {e.sequence for e in epitopes if e.is_targetable and e.epitope_score > 0}
