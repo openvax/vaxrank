@@ -42,7 +42,7 @@ dependencies, Apple Silicon library paths, and companion package versions.
 
 | Starting from | Entry point | Guide |
 |---|---|---|
-| Somatic VCF + tumor RNA-seq BAM | `--vcf`, `--bam`, `--mhc-predictor`, `--mhc-alleles` | [Input workflows](https://openvax.github.io/vaxrank/input-workflows/) |
+| Somatic VCF + tumor RNA-seq BAM | `--vcf`, `--bam`, `--predictor`, `--alleles` | [Input workflows](https://openvax.github.io/vaxrank/input-workflows/) |
 | Scored report (LENS, pVACseq, Topiary, Exacto, or saved Vaxrank evidence) | `--external-input FILE` | [Input workflows](https://openvax.github.io/vaxrank/input-workflows/) |
 | RNA fusion calls (Arriba, STAR-Fusion, generic TSV, or Isovar JSON) | `--fusions FILE` | [Unified antigen workflow](https://openvax.github.io/vaxrank/unified-antigen-workflow/) |
 | Resolved antigens or CTA expression tables (experimental) | `--input-antigens` or `--gene-expression` | [Antigen inputs](https://openvax.github.io/vaxrank/antigen-inputs/) |
@@ -60,8 +60,8 @@ vaxrank \
     --download-reference-genome-data \
     --vcf tests/data/b16.f10/b16.vcf \
     --bam tests/data/b16.f10/b16.combined.bam \
-    --mhc-predictor random \
-    --mhc-alleles 'H2-Kb,H2-Db' \
+    --predictor random \
+    --alleles 'H2-Kb,H2-Db' \
     --output-ascii-report vaccine-peptides.txt
 ```
 
@@ -90,9 +90,9 @@ vaccine_out/` to write peptide and/or mRNA construct FASTAs, manifests,
 and ranking interpretation.
 
 For a real VCF + RNA run, replace the test inputs with your somatic `--vcf`,
-tumor RNA-seq `--bam`, a biological `--mhc-predictor` such as NetMHCpan or
+tumor RNA-seq `--bam`, a biological `--predictor` such as NetMHCpan or
 MHCflurry ([available predictors](https://openvax.github.io/vaxrank/mhc-predictors/)),
-and quoted patient `--mhc-alleles` (for example `'HLA-A*02:01,HLA-B*07:02'`;
+and quoted patient `--alleles` (for example `'HLA-A*02:01,HLA-B*07:02'`;
 quotes prevent shells from expanding `*`). For an offline canine DNA/RNA
 replay, see the
 [WLOS_0001 TP53 example](https://github.com/openvax/vaxrank/tree/main/examples/wlos0001_tp53).

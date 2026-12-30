@@ -244,7 +244,7 @@ def test_fresh_direct_input_checks_the_worker_by_default_but_replay_does_not(tmp
     evidence = tmp_path / "direct.tsv.gz"
     flags = [
         "--vcf", str(vcf), "--bam", str(cram), "--cram-reference", str(fasta),
-        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--mhc-epitope-lengths", "8",
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--peptide-lengths", "8",
         "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1", "--min-epitope-score", "1e-100",
     ]
     entry_point.run_cli([*flags, "--output-epitopes", str(evidence)])

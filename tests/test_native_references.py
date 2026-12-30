@@ -427,7 +427,7 @@ def test_cli_cram_with_genome_fasta_forwards_reference_and_completes(tmp_path, m
         "--genome-fasta", str(moved_fa),
         "--mhc-predictor", "random",
         "--mhc-alleles", "H2-Kb",
-        "--mhc-epitope-lengths", "8",
+        "--peptide-lengths", "8",
         "--vaccine-peptide-length", "10",
         "--min-alt-rna-reads", "1",
         "--min-epitope-score", "0",

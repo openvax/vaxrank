@@ -1,8 +1,18 @@
 # MHC binding predictors
 
 Vaxrank runs MHC binding predictors through
-[MHCtools](https://github.com/openvax/mhctools). Select one with
-`--mhc-predictor <name>`. Names marked "requires local install" need the
+[MHCTools](https://github.com/openvax/mhctools). Run `vaxrank list-predictors`
+to see names and aliases offline, then `vaxrank help predict` for prediction
+and runtime options. Select one or more models with `--predictor`. Supply
+`--alleles` or `--alleles-file` and optional `--peptide-lengths`. Repeat
+the length option to add distinct lengths. The `--mhc-predictor`,
+`--mhc-alleles`, `--mhc-alleles-file` and `--mhc-peptide-lengths` spellings
+remain available. Replace `--mhc-epitope-lengths` with `--peptide-lengths`.
+
+Use `--mhc-num-workers` for prediction and `--num-workers` for RNA processing.
+Set `MIXMHCPRED_PYTHON` to the backend interpreter for MixMHCpred and PRIME.
+
+Names marked "requires local install" need the
 vendor's own executable on your `PATH`. The historical IEDB names also run
 local tools; they do not call a web API or fall back to HTTP.
 
@@ -10,7 +20,7 @@ MHCflurry also needs model weights (`mhcflurry-downloads fetch`). Check the
 [MHCtools predictor guide](https://openvax.github.io/mhctools/) for model
 installation and allele/length support.
 
-| `--mhc-predictor` | Tool | MHC Class | Notes |
+| `--predictor` | Tool | MHC Class | Notes |
 |--------------------|------|-----------|-------|
 | `mhcflurry` | [MHCflurry](https://github.com/openvax/mhcflurry) | I | Open-source neural network; Python package installed with MHCtools; fetch model weights separately |
 | `mhcflurry-processing` | MHCflurry processing | I | Allele-independent flanking-context antigen processing model |
@@ -19,7 +29,7 @@ installation and allele/length support.
 | `deeptap` | DeepTAP | -- | Human TAP1/TAP2 peptide transport predictor |
 | `tap-smm`, `tap-smm-human`, `tap-smm-mouse` | TAP-SMM | -- | Species-specific TAP transport predictors (Peters 2003 human; Burgevin 2008 mouse) |
 | `eramer` | ERAMER | -- | Human ERAP1 N-terminal trimming predictor |
-| `bigmhc` | [BigMHC](https://github.com/KarchinLab/bigmhc) | I | Auto-detects EL or IM model |
+| `bigmhc` | [BigMHC](https://github.com/KarchinLab/bigmhc) | I | Defaults to the EL model |
 | `bigmhc-el` | [BigMHC](https://github.com/KarchinLab/bigmhc) EL | I | Presentation (eluted ligand) model |
 | `bigmhc-im` | [BigMHC](https://github.com/KarchinLab/bigmhc) IM | I | Immunogenicity model |
 | `pepsickle` | [Pepsickle](https://github.com/pdxgx/pepsickle) | -- | Proteasomal cleavage predictor |

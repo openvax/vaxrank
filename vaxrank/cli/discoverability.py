@@ -30,7 +30,7 @@ _EXAMPLES_TEMPLATE = """\
 Examples:
   Rank variants against tumor RNA and write peptide and mRNA constructs:
     vaxrank --vcf somatic.vcf --bam rnaseq.bam \\
-        --mhc-predictor netmhcpan --mhc-alleles HLA-A*02:01,HLA-B*07:02 \\
+        --predictor netmhcpan --alleles 'HLA-A*02:01,HLA-B*07:02' \\
         --output-dir vaccine_out/
 
   Import a pVACseq, LENS, Topiary, or native evidence file (format auto-detected, no BAM needed):
@@ -39,7 +39,7 @@ Examples:
 
   Rank RNA fusion calls (Arriba, STAR-Fusion, generic TSV, or Isovar JSON; format auto-detected):
     vaxrank --fusions fusions.tsv --genome GRCh38 \\
-        --mhc-predictor netmhcpan --mhc-alleles HLA-A*02:01 \\
+        --predictor netmhcpan --alleles 'HLA-A*02:01' \\
         --output-dir vaccine_out/
 
   Replay a saved native dataset (Parquet/TSV) or legacy ranked JSON:
@@ -48,6 +48,7 @@ Examples:
 
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
 Other activities start with a word:
+    vaxrank list-predictors        list predictor names and aliases offline
     vaxrank data COMMAND           inspect/prebake/prune caches or export test data (dirs, status, path, prebake, prune, test-data)
     vaxrank audit FILE -o OUT.json audit final constructs (whole-peptide half-life, site cleavage profiles)
     vaxrank compare RUN_A RUN_B    diff two runs (ranks, Top-K attribution, constructs)
@@ -86,13 +87,14 @@ HELP_TOPICS = {
     "replay": "re-emitting saved native datasets or legacy ranked JSON runs",
 }
 
-ACTIVITIES = ("run", "data", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
+ACTIVITIES = ("run", "list-predictors", "data", "audit", "compare", "mhc-status", "policies", "config", "replay", "help")
 
 _RETIRED_FLAG_HINTS = {
     "--min-rna-alt-reads": (
         "renamed to --fallback-min-alt-reads in vaxrank 4.0 "
         "(distinct from Isovar's --min-alt-rna-reads)"
     ),
+    "--mhc-epitope-lengths": "use --peptide-lengths instead",
     "--print-default-config": "replaced by 'vaxrank config' in vaxrank 4.0",
     "--list-policies": "replaced by 'vaxrank policies' in vaxrank 4.0",
     "--show-policy": "replaced by 'vaxrank policies show NAME' in vaxrank 4.0",
@@ -318,6 +320,16 @@ def resolve_command_line(args_list):
     end = tokens.index("--") if "--" in tokens else len(tokens)
     if tokens and not tokens[0].startswith("-"):
         word, rest = tokens[0], tokens[1:]
+        if word == "list-predictors":
+            from mhctools.cli.integrations import format_predictor_catalog
+
+            if rest in (["-h"], ["--help"]):
+                print("usage: vaxrank list-predictors\n\nList predictor names and aliases offline.")
+            elif rest:
+                _command_error("list-predictors takes no arguments")
+            else:
+                print(format_predictor_catalog())
+            return True, tokens
         if word == "data":
             from .data_cli import run as run_data_cli
             run_data_cli(rest)

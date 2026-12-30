@@ -326,7 +326,7 @@ def test_b16_mixed_cli_assembly_and_reload(tmp_path, mouse_genome, monkeypatch):
     run_cli(['--vcf', data_path('b16.f10/b16.vcf'),
              '--bam', data_path('b16.f10/b16.combined.bam'),
              '--mhc-predictor', 'random', '--mhc-alleles', 'H2-Kb,H2-Db',
-             '--mhc-epitope-lengths', '8', '--padding-around-mutation', '0',
+             '--peptide-lengths', '8', '--padding-around-mutation', '0',
              '--input-manifest', manifest, '--output-epitopes', str(native)] + common)
     import mhctools.cli
     monkeypatch.setattr(mhctools.cli, 'predictors_from_args', forbidden)
@@ -393,7 +393,7 @@ def test_native_direct_replay_writes_passing_csv_after_type_exclusion(tmp_path, 
     common = ['--vcf', data_path('b16.f10/b16.vcf'),
               '--bam', data_path('b16.f10/b16.combined.bam'),
               '--mhc-predictor', 'random', '--mhc-alleles', 'H2-Kb,H2-Db',
-              '--mhc-epitope-lengths', '8', '--padding-around-mutation', '0',
+              '--peptide-lengths', '8', '--padding-around-mutation', '0',
               '--vaccine-peptide-length', '15', '--min-epitope-score', '0',
               '--no-processing-aware-annotation']
     # Capture native evidence WITHOUT requesting --output-passing-variants-csv.
