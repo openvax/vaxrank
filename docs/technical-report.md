@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 30, 2026** · **Vaxrank v4.3.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 30, 2026** · **Vaxrank v4.1.1** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [Preprint PDF (Main)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Preprint PDF (Combined)](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-combined.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 The T1K genotype importer now uses the quality of each allele before computing RNA abundance ratios. It rejects nonpositive or missing quality and reports unresolved allele alternatives. See the [T1K output specification](https://github.com/mourisl/T1K#inputoutput).
 
@@ -71,7 +71,7 @@ Rather than re-implementing genomics and immunology utilities inside one package
 
 *Figure 1. Overview of the Vaxrank workflow across the OpenVax stack. Primary runs start from somatic variants (VCF), tumor RNA-seq alignments (BAM), patient MHC alleles, and optional germline variants; optional import paths accept precomputed LENS or pVACseq tables, viral ORFs, or CTA expression.*
 
-Vaxrank 4.3.0 uses the [MHCTools CLI registry](mhc-predictors.md)
+Vaxrank 4.1.1 uses the [MHCTools CLI registry](mhc-predictors.md)
 to list predictors offline and complete names. The parser forwards prediction
 worker settings independently of RNA processing and preserves the same
 lengths for cached and live predictions.
