@@ -496,7 +496,7 @@ _ARG_GROUPS = (
     )),
     ("MHC", (
         'mhc_predictor', 'mhc_alleles', 'mhc_alleles_file',
-        'mhc_epitope_lengths', 'mhc_allele_status', 'mhc_loh_alleles',
+        'mhc_peptide_lengths', 'mhc_allele_status', 'mhc_loh_alleles',
         'clonality_input', 'cn_segments', 'tumor_purity',
         'purity_evidence', 'purity_aliquot_id', 'allow_rna_purity_proxy',
         'clonality_mode',

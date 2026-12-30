@@ -150,7 +150,7 @@ def test_b16_multi_worker_isovar_matches_serial_with_precomputed_dna(tmp_path, m
 
     def _make_predictors(args):
         alleles = mhctools.cli.mhc_alleles_from_args(args)
-        lengths = getattr(args, "mhc_epitope_lengths", None) or [8]
+        lengths = getattr(args, "mhc_peptide_lengths", None) or getattr(args, "mhc_epitope_lengths", None) or [8]
         return [_DeterministicBindingPredictor(alleles=alleles, default_peptide_lengths=lengths)]
 
     monkeypatch.setattr(mhctools.cli, "predictors_from_args", _make_predictors)

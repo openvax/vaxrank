@@ -86,7 +86,7 @@ def _patch_deterministic_predictor(monkeypatch):
 
     def _make_predictors(args):
         alleles = mhctools.cli.mhc_alleles_from_args(args)
-        lengths = getattr(args, "mhc_epitope_lengths", None) or [8]
+        lengths = getattr(args, "mhc_peptide_lengths", None) or getattr(args, "mhc_epitope_lengths", None) or [8]
         return [
             _DeterministicVersionedPredictor(
                 alleles=alleles, default_peptide_lengths=lengths
