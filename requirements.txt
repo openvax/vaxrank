@@ -31,7 +31,7 @@ mhctools>=4.55.0,<5
 # processing composites, native Parquet + streaming I/O, and 164 Parakeet-accelerated
 # peptide properties including corrected Robinson deamidation kinetics and calibrated
 # pepsynth v0.4.0 SPPS/purity/stability probability models.
-topiary>=6.69.0,<7.0.0
+topiary>=6.66.0,<7.0.0
 # 1.67.18+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.18,<2.0.0
 # Transcript-level RiboNN / CPU translation tables (load_translation_table),
