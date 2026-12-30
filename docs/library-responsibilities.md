@@ -4,8 +4,8 @@
 | --- | --- |
 | [**Varcode**](https://github.com/openvax/varcode) | Interpret genomic alterations on transcript paths, phase variants against patient baselines, and predict coding consequences. |
 | [**Isovar**](https://github.com/openvax/isovar) | Reconstruct observed RNA paths, quantify sample-scoped read and fragment support, and reconcile RNA assemblies with DNA hypotheses. |
-| [**Topiary**](https://github.com/openvax/topiary) | Project protein consequences and boundaries onto `ProteinFragment` target intervals, enumerate overlapping peptides, and run MHC/epitope prediction. |
-| [**Vaxrank**](https://github.com/openvax/vaxrank) | Enforce antigen admission and evidence policies, screen self-proteome and safety gates, select windows, and assemble peptide/mRNA vaccines. |
+| [**Topiary**](https://github.com/openvax/topiary) | Project protein consequences and boundaries onto `ProteinFragment` target intervals, compute process-agnostic single-peptide physicochemical properties and calibrated synthesis/stability models (`topiary.properties`), and run MHC/epitope prediction. |
+| [**Vaxrank**](https://github.com/openvax/vaxrank) | Enforce antigen admission and evidence policies, screen self-proteome and safety gates, select windows, apply chemistry-parameterized SPPS risk rules and exact Poisson-binomial portfolio delivery forecasting (`vaxrank.spps_manufacturability`), and assemble peptide/mRNA vaccines. |
 
 ## Separation of concerns across layers
 

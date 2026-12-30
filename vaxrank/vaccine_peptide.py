@@ -111,6 +111,7 @@ class VaccinePeptide(DataclassSerializable):
     sort_epitopes_by: str = "ic50"
     manufacturability_thresholds: Optional[dict] = None
     manufacturability_rules: Optional[tuple] = None
+    manufacturability_process_profile: Optional[str] = None
     # DSL expression that produces this peptide's ``combined_score``.
     # ``None`` resolves from the available fragment evidence. The resolved
     # expression is used by the DSL and retained during serialization.
@@ -334,7 +335,18 @@ class VaccinePeptide(DataclassSerializable):
             self.manufacturability_scores,
             thresholds,
             rules=rules,
+            sequence=self.amino_acids,
+            process_profile=self.manufacturability_process_profile,
         )
+
+    def manufacturability_assessment(self, profile=None):
+        """Return a process-parameterized :class:`ManufacturabilityAssessment`."""
+        from .spps_manufacturability import assess_peptide_manufacturability
+
+        effective_profile = (
+            self.manufacturability_process_profile if profile is None else profile
+        )
+        return assess_peptide_manufacturability(self.amino_acids, effective_profile)
 
     def lexicographic_sort_key(self):
         """
@@ -404,6 +416,8 @@ class VaccinePeptide(DataclassSerializable):
             d["manufacturability_thresholds"] = self.manufacturability_thresholds
         if self.manufacturability_rules is not None:
             d["manufacturability_rules"] = list(self.manufacturability_rules)
+        if self.manufacturability_process_profile is not None:
+            d["manufacturability_process_profile"] = self.manufacturability_process_profile
         if self.combined_score_expr != DEFAULT_COMBINED_SCORE_EXPR:
             d["combined_score_expr"] = self.combined_score_expr
         if self.ranking_rules is not None:

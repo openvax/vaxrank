@@ -68,6 +68,14 @@ if TYPE_CHECKING:
     )
     from .isovar_antigens import antigens_from_isovar as antigens_from_isovar
     from .isovar_input import load_isovar_input as load_isovar_input
+    from .manufacturability import (
+        DATA_GROUNDED_MANUFACTURABILITY_RULES as DATA_GROUNDED_MANUFACTURABILITY_RULES,
+        DEFAULT_MANUFACTURABILITY_RULES as DEFAULT_MANUFACTURABILITY_RULES,
+        ManufacturabilityScores as ManufacturabilityScores,
+    )
+    from .manufacturability_config import (
+        ManufacturabilityConfig as ManufacturabilityConfig,
+    )
     from .mutant_protein_fragment import (
         reading_frame_key as reading_frame_key,
         reading_frame_label as reading_frame_label,
@@ -80,6 +88,16 @@ if TYPE_CHECKING:
         RunState as RunState,
         rank_inputs as rank_inputs,
         replay_saved_design as replay_saved_design,
+    )
+    from .spps_manufacturability import (
+        SPPS_PROCESS_PROFILES as SPPS_PROCESS_PROFILES,
+        ManufacturabilityAssessment as ManufacturabilityAssessment,
+        PortfolioDeliveryForecast as PortfolioDeliveryForecast,
+        SppsProcessProfile as SppsProcessProfile,
+        assess_peptide_manufacturability as assess_peptide_manufacturability,
+        assess_peptides_manufacturability_batch as assess_peptides_manufacturability_batch,
+        forecast_portfolio_delivery as forecast_portfolio_delivery,
+        resolve_spps_process_profile as resolve_spps_process_profile,
     )
     from .vaccine_antigen import (
         ANTIGEN_KIND_CTA as ANTIGEN_KIND_CTA,
@@ -160,6 +178,18 @@ _LAZY_EXPORTS = {
     "RunState": (".run_state", "RunState"),
     "rank_inputs": (".run_state", "rank_inputs"),
     "replay_saved_design": (".run_state", "replay_saved_design"),
+    "ManufacturabilityConfig": (".manufacturability_config", "ManufacturabilityConfig"),
+    "ManufacturabilityScores": (".manufacturability", "ManufacturabilityScores"),
+    "DEFAULT_MANUFACTURABILITY_RULES": (".manufacturability", "DEFAULT_MANUFACTURABILITY_RULES"),
+    "DATA_GROUNDED_MANUFACTURABILITY_RULES": (".manufacturability", "DATA_GROUNDED_MANUFACTURABILITY_RULES"),
+    "SppsProcessProfile": (".spps_manufacturability", "SppsProcessProfile"),
+    "SPPS_PROCESS_PROFILES": (".spps_manufacturability", "SPPS_PROCESS_PROFILES"),
+    "ManufacturabilityAssessment": (".spps_manufacturability", "ManufacturabilityAssessment"),
+    "PortfolioDeliveryForecast": (".spps_manufacturability", "PortfolioDeliveryForecast"),
+    "resolve_spps_process_profile": (".spps_manufacturability", "resolve_spps_process_profile"),
+    "assess_peptide_manufacturability": (".spps_manufacturability", "assess_peptide_manufacturability"),
+    "assess_peptides_manufacturability_batch": (".spps_manufacturability", "assess_peptides_manufacturability_batch"),
+    "forecast_portfolio_delivery": (".spps_manufacturability", "forecast_portfolio_delivery"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]

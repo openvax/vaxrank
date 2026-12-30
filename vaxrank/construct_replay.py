@@ -447,6 +447,10 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
         configuration.pop('junction_rank_kind')
     if configuration.get('num_pools', 1) == 1:
         configuration.pop('num_pools', None)
+    if configuration.get('process_profile') is None:
+        configuration.pop('process_profile', None)
+    if configuration.get('max_failure_probability') is None:
+        configuration.pop('max_failure_probability', None)
     from .peptide_pools import PeptidePoolPolicy
     resolved_pool = PeptidePoolPolicy.resolve(configuration.get('pool_partition'))
     if resolved_pool == PeptidePoolPolicy():
@@ -556,6 +560,13 @@ def _assembly_identity(args, ranked, options, context, *, legacy_names=False, so
         epitopes.pop('cta_target_policy', None)
     if 'epitopes' in policy:
         policy['epitopes'] = epitopes
+    if isinstance(policy.get('manufacturability'), dict):
+        mfg_policy = dict(policy['manufacturability'])
+        if mfg_policy.get('process_profile') is None:
+            mfg_policy.pop('process_profile', None)
+        if mfg_policy.get('max_failure_probability') is None:
+            mfg_policy.pop('max_failure_probability', None)
+        policy['manufacturability'] = mfg_policy
     dataset = _state_dataset(args, state)
     definition = (graph, configuration, context, policy)
     if dataset is not None and dataset.host_reference is not None:

@@ -1533,8 +1533,11 @@ class TemplateDataCreator(object):
                     antigens=antigens, antigen_names=product.antigen_names,
                     n_terminal_acetylation=product.components.get('n_terminal_acetylation'),
                     c_terminal_amidation=product.components.get('c_terminal_amidation'),
-                    manufacturability={k: _sanitize(v) for k, v in product.manufacturability.items()}
-                        if modality == 'peptide' else {}))
+                    manufacturability={
+                        k: _sanitize(v)
+                        for k, v in product.manufacturability.items()
+                        if not (isinstance(v, (list, tuple)) and len(v) == 0)
+                    } if modality == 'peptide' else {}))
             pool_summary = None
             if modality == 'peptide':
                 from .peptide_pools import summarize_peptide_pools
@@ -2146,12 +2149,15 @@ def _str_sig_figs(input, n_sig_figs):
 
 def _sanitize(val):
     """
-    Converts values into display-friendly
+    Converts values into display-friendly scalars/strings.
     """
     if isinstance(val, bool):
         return int(val)
-    else:
+    if isinstance(val, (int, float)):
         return _str_sig_figs(val, 5)
+    if isinstance(val, (list, tuple)):
+        return "; ".join(str(item) for item in val) if val else "none"
+    return str(val)
 
 def _format_ic50(value):
     try:

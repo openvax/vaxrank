@@ -333,9 +333,14 @@ def _peptide_construct_options(args, *, state=None):
     yaml_mode = yaml_kwargs.get('mode')
     yaml_content = yaml_kwargs.get('antigen_content')
     peptide_section_content = None
+    mfg_kwargs = {}
     try:
-        from ..config.loader import load_vaxrank_config
+        from ..config.loader import (
+            extract_manufacturability_config_kwargs,
+            load_vaxrank_config,
+        )
         merged_cfg = load_vaxrank_config(args, state=state)
+        mfg_kwargs = extract_manufacturability_config_kwargs(merged_cfg)
         peptide_section = merged_cfg.get('peptide')
         if isinstance(peptide_section, dict) and peptide_section.get('antigen_content') is not None:
             peptide_section_content = peptide_section['antigen_content']
@@ -363,6 +368,12 @@ def _peptide_construct_options(args, *, state=None):
     num_pools = cfg('peptide_num_pools', 'num_pools')
     if num_pools is None:
         num_pools = 1
+    cli_process_profile = getattr(args, 'peptide_process_profile', None)
+    process_profile = (
+        cli_process_profile
+        if cli_process_profile is not None
+        else mfg_kwargs.get('process_profile')
+    )
     config_kwargs = dict(
         mode=resolved_mode,
         antigen_content=antigen_content,
@@ -388,6 +399,8 @@ def _peptide_construct_options(args, *, state=None):
         epitopes_per_antigen=epitopes_per_antigen,
         window_selection=yaml_kwargs.get('window_selection'),
         antigen_allocation=yaml_kwargs.get('antigen_allocation'),
+        process_profile=process_profile,
+        max_failure_probability=mfg_kwargs.get('max_failure_probability'),
     )
     return _lazy("PeptideConstructConfig")(**config_kwargs)
 
@@ -490,7 +503,7 @@ _ARG_GROUPS = (
         'peptide_candidates_per_slot', 'peptide_n_terminal_acetyl',
         'peptide_c_terminal_amide', 'peptide_scale_mg',
         'peptide_purity_percent', 'peptide_counterion',
-        'peptide_num_pools',
+        'peptide_num_pools', 'peptide_process_profile',
         'peptide_antigen_content', 'peptide_epitopes_per_antigen',
     )),
     ("mRNA", (

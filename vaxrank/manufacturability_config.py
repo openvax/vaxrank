@@ -21,6 +21,7 @@ when ``--vaccine-type`` doesn't include peptide, the parameter is
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import msgspec
@@ -30,6 +31,7 @@ from .config.defaults import (
     DEFAULT_MANUFACTURABILITY_MAX_KMER_HYDROPATHY_HIGH_PRIORITY,
     DEFAULT_MANUFACTURABILITY_MAX_KMER_HYDROPATHY_LOW_PRIORITY,
     DEFAULT_MANUFACTURABILITY_MIN_KMER_HYDROPATHY,
+    SPPS_PROCESS_PROFILE_NAMES,
 )
 from .manufacturability import MANUFACTURABILITY_RULE_REGISTRY
 
@@ -61,6 +63,15 @@ class ManufacturabilityConfig(
         ``vaccine_peptides.ranking_rules``. ``None`` means use the
         registry's default rule set
         (:data:`vaxrank.manufacturability.DEFAULT_MANUFACTURABILITY_RULES`).
+    process_profile : Optional[str]
+        Optional SPPS synthesis and formulation profile preset from
+        :data:`vaxrank.spps_manufacturability.SPPS_PROCESS_PROFILES`
+        (e.g. ``'gmp_batch_wang'``, ``'gmp_batch_2ctc'``, ``'fast_flow_afps'``,
+        ``'jpt_spot'``). ``None`` defaults to ``'gmp_batch_wang'`` when
+        process-aware assessment rules or construct risk summaries run.
+    max_failure_probability : Optional[float]
+        Optional high-risk cutoff in ``(0, 1]`` for calibrated failure
+        probabilities (defaults to ``0.50`` on the active process profile).
     """
 
     max_c_terminal_hydropathy: float = (
@@ -71,6 +82,8 @@ class ManufacturabilityConfig(
     max_kmer_hydropathy_high_priority: float = (
         DEFAULT_MANUFACTURABILITY_MAX_KMER_HYDROPATHY_HIGH_PRIORITY)
     rules: Optional[tuple[str, ...]] = None
+    process_profile: Optional[str] = None
+    max_failure_probability: Optional[float] = None
 
     def __post_init__(self):
         if self.rules is not None:
@@ -80,6 +93,18 @@ class ManufacturabilityConfig(
                         f"Unknown manufacturability rule "
                         f"'{rule_name}'. Available: "
                         f"{sorted(MANUFACTURABILITY_RULE_REGISTRY)}")
+        if self.process_profile is not None:
+            if self.process_profile not in SPPS_PROCESS_PROFILE_NAMES:
+                raise ValueError(
+                    f"Unknown SPPS process profile '{self.process_profile}'. "
+                    f"Available: {list(SPPS_PROCESS_PROFILE_NAMES)}"
+                )
+        if self.max_failure_probability is not None:
+            p = self.max_failure_probability
+            if isinstance(p, bool) or not math.isfinite(p) or not (0.0 < p <= 1.0):
+                raise ValueError(
+                    f"max_failure_probability must be in (0, 1]; got {p!r}"
+                )
 
     def thresholds_dict(self) -> dict[str, float]:
         """Convenience: the four threshold knobs as a dict, in the

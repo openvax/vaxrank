@@ -1396,6 +1396,7 @@ def vaccine_peptides_for_antigen(
             num_target_epitopes_to_keep=num_target_epitopes_to_keep,
             manufacturability_thresholds=mfg.thresholds_dict(),
             manufacturability_rules=mfg.rules,
+            manufacturability_process_profile=mfg.process_profile,
             window_selection_audit={'parent_window': dict(sequence=antigen.amino_acids, start=start, end=end)},
         )
         if require_target_epitopes and not candidate.contains_target_epitopes():
@@ -1606,6 +1607,7 @@ def vaccine_peptides_from_epitopes(
             num_target_epitopes_to_keep=vaccine_config.num_target_epitopes_to_keep,
             manufacturability_thresholds=mfg.thresholds_dict(),
             manufacturability_rules=mfg.rules,
+            manufacturability_process_profile=mfg.process_profile,
             combined_score_expr=vaccine_config.combined_score_expr,
             ranking_rules=vaccine_config.ranking_rules,
             window_selection_audit={'parent_window': dict(

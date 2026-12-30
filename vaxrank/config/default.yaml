@@ -342,6 +342,13 @@ peptide:
   # peptide-only report sections when --vaccine-type doesn't
   # include 'peptide'.
   manufacturability:
+    # ---- SPPS process profile & calibrated risk threshold ----
+    # Optional preset: gmp_batch_wang | gmp_batch_2ctc | gmp_batch_rink |
+    # fast_flow_afps | jpt_spot | screening_crude (null defaults to gmp_batch_wang).
+    process_profile: null
+    # Optional cutoff in (0, 1] for flagging high-risk peptides (null uses 0.50).
+    max_failure_probability: null
+
     # ---- Numeric thresholds (passed to the rule functions) ----
     max_c_terminal_hydropathy: 1.5
     min_kmer_hydropathy: 0.0
@@ -350,8 +357,11 @@ peptide:
 
     # Ordered list of synthesis-difficulty rules. The order below
     # matches the legacy hard-coded tie-break order (preserved
-    # byte-for-byte). 'n_terminal_methionine' is registered but not
-    # in the legacy default — uncomment to enable.
+    # byte-for-byte). Additional process-aware and data-grounded rules
+    # (hard_stop_cliff, predicted_failure_probability, chiral_risk,
+    # purification_risk, synthesis_risk, stability_risk, c_terminal_histidine,
+    # c_terminal_pro_pro, hplc_retention_index, fast_deamidation_sites,
+    # n_terminal_methionine, ...) are registered and opt-in.
     rules:
       - cysteine_count
       - cterm_hydropathy

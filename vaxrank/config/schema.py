@@ -72,6 +72,8 @@ class ManufacturabilityConfigSchema(
     max_kmer_hydropathy_low_priority: Optional[float] = None
     max_kmer_hydropathy_high_priority: Optional[float] = None
     rules: Optional[list[str]] = None
+    process_profile: Optional[str] = None
+    max_failure_probability: Optional[float] = None
 
 
 class VaccinePeptidesConfigSchema(
