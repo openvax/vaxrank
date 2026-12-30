@@ -328,12 +328,26 @@ def manufacturability_config_from_args(
     peptide-synthesis difficulty thresholds + rules."""
     import msgspec
     from ..config.loader import extract_manufacturability_config_kwargs, load_vaxrank_config
+    from ..manufacturability import resolve_manufacturability_rules
     from ..manufacturability_config import ManufacturabilityConfig
+    from ..spps_manufacturability import (
+        apply_process_profile_overrides,
+        extract_cli_process_profile_overrides,
+    )
 
     if merged_config is None:
         merged_config = load_vaxrank_config(args)
     kwargs = extract_manufacturability_config_kwargs(merged_config)
     cli_profile = getattr(args, "peptide_process_profile", None)
-    if cli_profile is not None:
-        kwargs["process_profile"] = cli_profile
+    base_profile = cli_profile if cli_profile is not None else kwargs.get("process_profile")
+    cli_overrides = extract_cli_process_profile_overrides(args)
+    max_fail_override = cli_overrides.pop("max_failure_probability", None)
+    if max_fail_override is not None:
+        kwargs["max_failure_probability"] = max_fail_override
+    merged_profile = apply_process_profile_overrides(base_profile, **cli_overrides)
+    if merged_profile is not None:
+        kwargs["process_profile"] = merged_profile
+    cli_rules = getattr(args, "peptide_manufacturability_rules", None)
+    if cli_rules is not None:
+        kwargs["rules"] = resolve_manufacturability_rules(cli_rules)
     return msgspec.convert(kwargs, ManufacturabilityConfig)

@@ -71,7 +71,10 @@ if TYPE_CHECKING:
     from .manufacturability import (
         DATA_GROUNDED_MANUFACTURABILITY_RULES as DATA_GROUNDED_MANUFACTURABILITY_RULES,
         DEFAULT_MANUFACTURABILITY_RULES as DEFAULT_MANUFACTURABILITY_RULES,
+        MANUFACTURABILITY_RULE_PRESETS as MANUFACTURABILITY_RULE_PRESETS,
         ManufacturabilityScores as ManufacturabilityScores,
+        OPENVAX_V1_MANUFACTURABILITY_RULES as OPENVAX_V1_MANUFACTURABILITY_RULES,
+        resolve_manufacturability_rules as resolve_manufacturability_rules,
     )
     from .manufacturability_config import (
         ManufacturabilityConfig as ManufacturabilityConfig,
@@ -94,9 +97,11 @@ if TYPE_CHECKING:
         ManufacturabilityAssessment as ManufacturabilityAssessment,
         PortfolioDeliveryForecast as PortfolioDeliveryForecast,
         SppsProcessProfile as SppsProcessProfile,
+        apply_process_profile_overrides as apply_process_profile_overrides,
         assess_peptide_manufacturability as assess_peptide_manufacturability,
         assess_peptides_manufacturability_batch as assess_peptides_manufacturability_batch,
         forecast_portfolio_delivery as forecast_portfolio_delivery,
+        normalize_process_profile_spec as normalize_process_profile_spec,
         resolve_spps_process_profile as resolve_spps_process_profile,
     )
     from .vaccine_antigen import (
@@ -181,12 +186,17 @@ _LAZY_EXPORTS = {
     "ManufacturabilityConfig": (".manufacturability_config", "ManufacturabilityConfig"),
     "ManufacturabilityScores": (".manufacturability", "ManufacturabilityScores"),
     "DEFAULT_MANUFACTURABILITY_RULES": (".manufacturability", "DEFAULT_MANUFACTURABILITY_RULES"),
+    "OPENVAX_V1_MANUFACTURABILITY_RULES": (".manufacturability", "OPENVAX_V1_MANUFACTURABILITY_RULES"),
     "DATA_GROUNDED_MANUFACTURABILITY_RULES": (".manufacturability", "DATA_GROUNDED_MANUFACTURABILITY_RULES"),
+    "MANUFACTURABILITY_RULE_PRESETS": (".manufacturability", "MANUFACTURABILITY_RULE_PRESETS"),
+    "resolve_manufacturability_rules": (".manufacturability", "resolve_manufacturability_rules"),
     "SppsProcessProfile": (".spps_manufacturability", "SppsProcessProfile"),
     "SPPS_PROCESS_PROFILES": (".spps_manufacturability", "SPPS_PROCESS_PROFILES"),
     "ManufacturabilityAssessment": (".spps_manufacturability", "ManufacturabilityAssessment"),
     "PortfolioDeliveryForecast": (".spps_manufacturability", "PortfolioDeliveryForecast"),
     "resolve_spps_process_profile": (".spps_manufacturability", "resolve_spps_process_profile"),
+    "normalize_process_profile_spec": (".spps_manufacturability", "normalize_process_profile_spec"),
+    "apply_process_profile_overrides": (".spps_manufacturability", "apply_process_profile_overrides"),
     "assess_peptide_manufacturability": (".spps_manufacturability", "assess_peptide_manufacturability"),
     "assess_peptides_manufacturability_batch": (".spps_manufacturability", "assess_peptides_manufacturability_batch"),
     "forecast_portfolio_delivery": (".spps_manufacturability", "forecast_portfolio_delivery"),

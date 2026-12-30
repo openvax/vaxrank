@@ -1,0 +1,261 @@
+\documentclass[10pt,letterpaper]{article}
+
+\usepackage[left=0.88in,right=0.88in,top=0.88in,bottom=0.84in,headheight=20pt,headsep=16pt,footskip=26pt]{geometry}
+\usepackage{fontspec}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{setspace}
+\usepackage{needspace}
+\usepackage{placeins}
+
+\usepackage[
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent,
+  citecolor=accent,
+  pdftitle={Vaxrank: Designing personalized cancer vaccines},
+  pdfauthor={Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher}
+]{hyperref}
+
+% Typography: Palatino serif body, Helvetica Neue sans headings, Menlo code
+\setmainfont{Palatino}[Ligatures=TeX]
+\setsansfont{Helvetica Neue}[Scale=0.92]
+\setmonofont{Menlo}[Scale=0.78]
+
+% Palette
+\definecolor{ink}{HTML}{141414}
+\definecolor{accent}{HTML}{1B4F72}
+\definecolor{muted}{HTML}{525860}
+\definecolor{codeink}{HTML}{26323D}
+\definecolor{rulegray}{HTML}{D2D7DC}
+\definecolor{tint}{HTML}{F7F8FA}
+
+\color{ink}
+\setstretch{1.14}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.2pt}
+\setlength{\columnsep}{18pt}
+\emergencystretch=1.5em
+
+% Inline code styling
+\newcommand{\code}[1]{\texttt{\color{codeink}#1}}
+
+% Section kickers & headings
+\newcommand{\sectionkicker}[1]{%
+  \par\addvspace{12pt}%
+  \Needspace{8\baselineskip}%
+  \noindent\textsf{\textbf{\fontsize{7.2}{9}\selectfont\color{accent}#1}}\par\nobreak\vspace{1.5pt}%
+}
+\titleformat{\section}
+  {\sffamily\bfseries\fontsize{12.0}{15.0}\selectfont\color{ink}}
+  {}{0pt}{}
+\titlespacing*{\section}{0pt}{2pt}{4.5pt}
+
+\titleformat{\subsection}
+  {\sffamily\bfseries\fontsize{9.7}{13.0}\selectfont\color{ink}}
+  {}{0pt}{}
+\titlespacing*{\subsection}{0pt}{8.5pt}{3pt}
+
+% Float & caption tuning
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.80}
+\captionsetup{
+  font={small,color=muted},
+  labelfont={sf,bf,color=ink},
+  labelsep=period,
+  justification=justified,
+  singlelinecheck=false,
+  skip=5pt
+}
+
+% Running headers & footers
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\fontsize{8.2}{10}\selectfont\color{muted}\textit{Rubinsteyn et al. $\cdot$ Vaxrank 4.2 (Supplementary Information)}}
+\fancyhead[R]{\fontsize{7.5}{10}\selectfont\color{muted}\textsf{Supplement $\cdot$ December 2026}}
+\fancyfoot[C]{\fontsize{8.6}{10}\selectfont\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0pt}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[C]{\fontsize{8.6}{10}\selectfont\color{muted}\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+}
+
+\begin{document}
+\thispagestyle{plain}
+
+{\raggedright
+\noindent\textsf{\textbf{\fontsize{7.8}{10}\selectfont\color{accent}SUPPLEMENTARY INFORMATION $\cdot$ WORKING PREPRINT}}\par\vspace{4pt}
+\noindent\textsf{\textbf{\fontsize{16.5}{20.5}\selectfont\color{ink}Vaxrank: Designing personalized cancer vaccines}}\par\vspace{4pt}
+\noindent\textit{\fontsize{10.6}{14}\selectfont\color{muted}Selecting tumor antigens and designing peptide and mRNA vaccines from somatic variants, tumor RNA, and MHC binding predictions}\par\vspace{7pt}
+\noindent\textsf{\textbf{\fontsize{9.6}{13}\selectfont\color{ink}Alex Rubinsteyn*, Julia Kodysh, Isaac Hodes, Tim O'Donnell, John P. Finnigan, Nina Bhardwaj, Jeff Hammerbacher}}\par\vspace{2pt}
+\noindent\textit{\fontsize{8.6}{11.8}\selectfont\color{muted}OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA $\cdot$ *Correspondence: alex.rubinsteyn@unc.edu}\par\vspace{5pt}
+\noindent\textsf{\fontsize{8.0}{10.5}\selectfont\color{muted}Supplementary Methods and Tables S1--S5 $\cdot$ Vaxrank v4.2.0-wip $\cdot$ \href{https://github.com/openvax/vaxrank}{github.com/openvax/vaxrank}}\par\vspace{6pt}
+}
+\noindent\textcolor{ink}{\rule{\textwidth}{0.65pt}}\par\vspace{10pt}
+
+
+
+
+\setcounter{figure}{0}
+\setcounter{table}{0}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\renewcommand{\thetable}{S\arabic{table}}
+\FloatBarrier
+
+\sectionkicker{SUPPLEMENTARY INFORMATION}
+
+\section*{Supplementary Methods}
+
+\subsection*{Reproducing the benchmarks and PDFs}
+
+Cohort benchmark numbers in Tables S1–S4 are stored in the repository benchmark JSON generated with NetMHCpan 4.2c (Vaxrank 3.112.0, Varcode 14.7.2, Isovar 1.107.7, MHCtools 4.14.6, Topiary 5.128.0, MHCgnomes 3.103.6, OncoRef 1.64.1, Hitlist 2.99.0, ORFdata 0.63.5, Osteosarc 0.15.15, PyEnsembl 2.44.7). Empirical SPPS failure curves in Figures 7–11 and Table S5 are computed directly from curated pepsynth v0.3.0/v0.4.0 Parquet tables with Topiary 6.66.0 and Vaxrank 4.2.0:
+
+
+\begin{itemize}[leftmargin=1.4em, itemsep=3pt, topsep=4pt]
+
+\item \textbf{SEQC2 HCC1395 v1.2 truth VCFs:} fetched and cached automatically via DataCache from the NCBI SEQC2 FTP release.
+
+\item \textbf{pepsynth empirical SPPS datasets:} curated public synthesis, LC-MS recovery, fast-flow UV aggregation, and 21-day aqueous stability benchmarks archived in \href{https://github.com/openvax/pepsynth}{openvax/pepsynth} v0.4.0.
+
+\item \textbf{Living Technical Report PDF (WeasyPrint):} built from the living technical report Markdown via the repository technical-report build script.
+
+\item \textbf{Working Preprint PDFs (XeLaTeX):} compiled from this directory's manuscript Markdown and vector PDF figures via XeLaTeX.
+
+\end{itemize}
+
+\FloatBarrier
+
+\sectionkicker{SUPPLEMENTARY TABLES}
+
+\section*{Supplementary Tables}
+
+\begin{table}[tbp]
+\centering
+\caption{Summary of real-cohort and genome-wide benchmarks (NetMHCpan 4.2c).}
+\label{tab:S1}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{r >{\raggedright\arraybackslash}p{0.21\linewidth} >{\raggedright\arraybackslash}p{0.36\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Module}} & \textbf{\textsf{Benchmark}} & \textbf{\textsf{Primary Quantitative Result}} & \textbf{\textsf{Key Finding}} \\
+\midrule
+1 & SEQC2 HCC1395 v1.2 (Full Exome) & 41,482 WGS to 368 coding to 192 ranked (32 <= 50 nM, 111 <= 500 nM) & 12 unphased same-codon SNVs skipped (6 genes); 108/446 (24.2\%) self 9-mers removed \\
+2 & Sid (IPISRC044) Osteosarcoma & 39/44 Illumina, 30/44 ONT, 3/44 PacBio ORFs; 12 complex admitted; 9 SV held out & Platform denominators kept separate; self-trim cuts non-CTA self -60.6\% at 100\% target \\
+3 & Genome-Wide OncoRef CTAs (n = 621) & 308/621 (49.6\%) CTAs share >= 1 exact non-CTA 9-mer (18,422/278,438 = 6.62\%) & POTEF 92.7\% actin collision; caught alt-contig aliasing gap affecting 15 CTAs \\
+4 & SiHa (GSM4785628) HPV16 E7 & 1/13 complete ORF admitted; RAHYNIVTF 38.55 nM (HLA-C*03:04); 0 self hits & 0/13 without admission policy; 12 partials held out; sample L28F preserved \\
+5 & HCC1395/BL ONT cDNA vs direct RNA & cDNA PRDX5 p.F157L translated (best 6,518.20 nM, 8 self filtered); direct RNA 0 ranked & No silent DNA fallback on 0-translation direct RNA \\
+6 & COLO829/BL SMaHT + CCLE RNA & 7/8 translated, 6 ranked; top ARHGAP5 p.T437I EMKEKFKKI 82.47 nM; cis-MNV + PRC1 & PTBP3/KATNA1 single-SNV errors collapsed; PRC1 germline overlay catches GTVCHSPVS \\
+7 & Canine WLOS\_0001 \& Mouse B16-F10 & Dog TP53 297 alt / 107 ref (DLA-88); Mouse Phip p.T441N 470.34 nM (H2-K*b) & Cross-species MHC parsing (MHCgnomes) and self-proteome screening \\
+8 & SLP Pooling \& mRNA Design & 20 HCC1395 SLPs: 427 to 84 pairs (-80.3\%); 10-Ag mRNA: 88\% to 68\% window GC & DNA Chisel clears both synthesis flags; COLO829 5-Ag Held-Karp DP cuts strong 2 to 0 \\
+9 & Empirical SPPS Failure \& Portfolio Risk & 201,784 unique peptides (pepsynth v0.4.0); Guo > 100 \& GRAVY > 3.8: 90–100\% failure & Risk filtering lifts P(>= 16 of 20 delivered) from 15.9\% (67\% baseline) to 94.8\% \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Top 12 ranked neoantigen candidates from full-exome SEQC2 HCC1395 v1.2 (NetMHCpan 4.2c, HLA-A*29:02, HLA-B*08:01, HLA-B*45:01, HLA-C*06:02, HLA-C*07:01).}
+\label{tab:S2}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{r >{\raggedright\arraybackslash}p{0.18\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.29\linewidth} r r}
+\toprule
+\textbf{\textsf{Rank}} & \textbf{\textsf{Gene \& Variant Class}} & \textbf{\textsf{Target Score}} & \textbf{\textsf{Best Non-Self 9-mer (Allele)}} & \textbf{\textsf{IC50 (nM)}} & \textbf{\textsf{Presentation}} \\
+\midrule
+1 & OR51L1 (StopLoss) & 5.293 & VLRRRTSVL (HLA-B*08:01) & 5.54 & 0.8880 \\
+2 & SYNE3 (Substitution) & 4.385 & DLMLRMAEA (HLA-B*08:01) & 66.85 & 0.8282 \\
+3 & MUC16 (FrameShift) & 3.742 & YRKGLPLPI (HLA-C*06:02) & 28.08 & 0.8464 \\
+4 & GPR68 (FrameShift) & 3.531 & QLVSRRPVL (HLA-B*08:01) & 66.32 & 0.6875 \\
+5 & NPW (Substitution) & 3.466 & MGLRRSRYL (HLA-B*08:01) & 32.69 & 0.7156 \\
+6 & SELENOO (Substitution) & 3.199 & NMRRKLGLV (HLA-B*08:01) & 38.24 & 0.4095 \\
+7 & DNAH10 (Substitution) & 3.132 & KRNAFTRFF (HLA-C*07:01) & 27.89 & 0.7207 \\
+8 & ENPP2 (Substitution) & 2.910 & STEERHFLY (HLA-A*29:02) & 21.00 & 0.8983 \\
+9 & CYBRD1 (Substitution) & 2.723 & IFSLRNPAY (HLA-A*29:02) & 44.21 & 0.7961 \\
+10 & ALG5 (Deletion) & 2.684 & NCSAFLLPY (HLA-A*29:02) & 134.69 & 0.1465 \\
+11 & ZNF548 (Substitution) & 2.635 & VVFEYVAIY (HLA-A*29:02) & 13.33 & 0.9450 \\
+12 & TTI1 (Substitution) & 2.615 & LVYSHTLAF (HLA-A*29:02) & 27.38 & 0.7254 \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Ranked COLO829/BL somatic neoantigens (SMaHT VCF + CCLE SRR8615617, NetMHCpan 4.2c, HLA-A*01:01, HLA-B*08:01, HLA-B*40:02, HLA-C*03:04, HLA-C*07:06).}
+\label{tab:S3}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{r >{\raggedright\arraybackslash}p{0.18\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.29\linewidth} r r}
+\toprule
+\textbf{\textsf{Rank}} & \textbf{\textsf{Gene \& Effect}} & \textbf{\textsf{Alt Reads (Fragments)}} & \textbf{\textsf{Best Non-Self 9-mer (Allele)}} & \textbf{\textsf{IC50 (nM)}} & \textbf{\textsf{Presentation}} \\
+\midrule
+1 & ARHGAP5 p.T437I & 337 (229) & EMKEKFKKI (HLA-B*08:01) & 82.47 & 0.8804 \\
+2 & NAXD p.P205S & 94 (59) & VLTSNHVEF (HLA-C*03:04) & 834.67 & 0.1308 \\
+3 & SEMA4C p.R407W & 44 (29) & VGPWWSRPL (HLA-C*03:04) & 1,081.29 & 0.0245 \\
+4 & EPB41L2 p.P568S & 165 (10) & LMKDFSGAA (HLA-B*08:01) & 1,281.95 & 0.0140 \\
+5 & SMG5 p.P549L & 297 (201) & PPRGRSEAL (HLA-B*08:01) & 1,374.85 & 0.2785 \\
+6 & SYT14 p.S682F & 5 (5) & FQMSVSEMS (HLA-B*40:02) & 4,796.30 & 0.0005 \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{FixVac-style mRNA coding-sequence QC and Held-Karp DP junction optimization across HCC1395 (10 antigens) and COLO829 (5 antigens).}
+\label{tab:S4}
+\vspace{2pt}
+{\scriptsize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.19\linewidth} >{\raggedright\arraybackslash}p{0.15\linewidth} >{\raggedright\arraybackslash}p{0.15\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Design Strategy}} & \textbf{\textsf{Construct}} & \textbf{\textsf{GC \% (50-nt Window)}} & \textbf{\textsf{Homopolymer / T7}} & \textbf{\textsf{Synthesis Flags \& Junctions}} \\
+\midrule
+\textbf{Best-codon baseline} & HCC1395 10-Ag (1,536 nt) & 69.9\% (50–88\%) & 7 nt (Cx7) / 0 & \textbf{2 flags} (50-nt GC > 68\%, homopolymer > 5 nt); CAI 1.000 \\
+\textbf{DNA Chisel synthesis-safe} & HCC1395 10-Ag (1,536 nt) & \textbf{63.8\% (50–68\%)} & \textbf{4 nt} / 0 & \textbf{0 flags}; CAI 0.900; Biotite PASS; 2 strong / 4 mild+strong \\
+\textbf{Fixed (G4S)2 linker} & COLO829 5-Ag (1,107 nt) & Baseline & None & 2 strong / 4 mild+strong neo-junctions \\
+\textbf{Joint Held-Karp DP} & COLO829 5-Ag (1,107 nt) & 70.6\% & 6 nt / 0 & \textbf{0 strong (-100\%) / 2 mild+strong (-50\%)}; Biotite PASS \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Verified empirical SPPS hard-stop cliffs and exact Poisson-binomial portfolio delivery probabilities (pepsynth v0.4.0, Topiary 6.66.0, Vaxrank 4.2.0).}
+\label{tab:S5}
+\vspace{2pt}
+{\footnotesize
+\renewcommand{\arraystretch}{1.20}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\textsf{Rule / Scenario}} & \textbf{\textsf{Condition / Scope}} & \textbf{\textsf{Empirical Rate}} & \textbf{\textsf{Vaxrank 4.2 Action}} \\
+\midrule
+\textbf{Extreme RP-HPLC retention} & Guo retention index > 100 (all processes) & 90.2\%–100\% failure & Universal hard stop \\
+\textbf{SPOT cellulose retention} & Guo retention index > 80 (SPOT cellulose) & 97.1\% failure & Process-specific hard stop \\
+\textbf{Extreme hydrophobic patch} & Peak 7-mer GRAVY > 3.8 & 95.8\%–96.2\% failure & Universal hard stop \\
+\textbf{Moderate hydrophobic patch} & Peak 7-mer GRAVY > 3.0 & \textasciitilde{}60.0\% PepSySco failure & Continuous purification penalty (not hard stop) \\
+\textbf{High oxidation burden} & Met + Trp + Cys >= 6 at >= 95\% purity & 95.8\% tryptic failure & High-purity hard stop \\
+\textbf{Neutral aqueous deamidation} & >= 2 Asn-Gly sites in aqueous neutral buffer & > 90\% decay (t50 \textasciitilde{} 1 d) & Formulation-gated hard stop \\
+\textbf{Portfolio delivery (N = 20)} & 67.0\% baseline vs. 89.5\% risk-filtered pool & P(>= 16): 15.9\% vs. 94.8\% & Exact Poisson-binomial pool forecast \\
+\bottomrule
+\end{tabularx}}
+\end{table}
+
+\end{document}

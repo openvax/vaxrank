@@ -95,6 +95,35 @@ def resolved_saved_design(args, config, dataset, *, state=None):
                 key = {'5p_utr': 'utr_5p', '3p_utr': 'utr_3p'}.get(key, key)
                 if key in values:
                     values[key] = getattr(cli, attribute)
+        if modality == 'peptide':
+            from .spps_manufacturability import (
+                apply_process_profile_overrides,
+                extract_cli_process_profile_overrides,
+            )
+            cli_profile = (
+                getattr(cli, 'peptide_process_profile', None)
+                if 'peptide_process_profile' in explicit
+                else None
+            )
+            cli_overrides = extract_cli_process_profile_overrides(
+                cli, explicit_attrs=explicit
+            )
+            cli_max_fail = cli_overrides.pop('max_failure_probability', None)
+            if cli_profile is not None or cli_overrides:
+                base_prof = cli_profile if cli_profile is not None else values.get('process_profile')
+                values['process_profile'] = apply_process_profile_overrides(
+                    base_prof, **cli_overrides
+                )
+            if cli_max_fail is not None:
+                values['max_failure_probability'] = cli_max_fail
+            if (
+                'peptide_manufacturability_rules' in explicit
+                and getattr(cli, 'peptide_manufacturability_rules', None) is not None
+            ):
+                from .manufacturability import resolve_manufacturability_rules
+                values['manufacturability_rules'] = list(
+                    resolve_manufacturability_rules(getattr(cli, 'peptide_manufacturability_rules'))
+                )
         if modality == 'mrna':
             if 'mrna_cds_synthesis_safe' in explicit and getattr(cli, 'mrna_cds_synthesis_safe', False):
                 from .mrna_cds import MRNACDSOptimizationPolicy

@@ -44,30 +44,18 @@ from typing import Any, Iterable, Mapping, Sequence
 import pandas as pd
 from topiary import add_peptide_properties, peptide_properties
 
-from .config.defaults import SPPS_PROCESS_PROFILE_NAMES
+from .config.defaults import (
+    SPPS_COUPLINGS,
+    SPPS_FORMULATIONS,
+    SPPS_PROCESS_PROFILE_NAMES,
+    SPPS_RESINS,
+    SPPS_SYNTHESIS_MODES,
+)
 
-VALID_SYNTHESIS_MODES = frozenset({
-    "batch_fmoc",
-    "microwave_fmoc",
-    "fast_flow_afps",
-    "spot_cellulose",
-})
-VALID_RESINS = frozenset({
-    "wang",
-    "2ctc",
-    "rink_amide",
-    "cellulose_ester",
-})
-VALID_COUPLINGS = frozenset({
-    "uronium_base",
-    "carbodiimide_oxyma",
-    "pyaop",
-})
-VALID_FORMULATIONS = frozenset({
-    "lyophilized",
-    "aqueous_acidic",
-    "aqueous_neutral",
-})
+VALID_SYNTHESIS_MODES = frozenset(SPPS_SYNTHESIS_MODES)
+VALID_RESINS = frozenset(SPPS_RESINS)
+VALID_COUPLINGS = frozenset(SPPS_COUPLINGS)
+VALID_FORMULATIONS = frozenset(SPPS_FORMULATIONS)
 
 # Exact Topiary property names requested in a single scalar or batch pass.
 SPPS_TOPIARY_PROPERTIES: tuple[str, ...] = (
@@ -414,6 +402,89 @@ def resolve_spps_process_profile(
     if max_failure_probability is not None:
         updates["max_failure_probability"] = float(max_failure_probability)
     return replace(resolved, **updates) if updates else resolved
+
+
+def normalize_process_profile_spec(
+    profile: str | SppsProcessProfile | Mapping[str, Any] | None,
+) -> str | dict[str, Any] | None:
+    """Validate and canonicalize a process profile for JSON/YAML serialization.
+
+    Returns ``None`` when unset, the preset name ``str`` when the resolved
+    profile matches a built-in preset verbatim, or a validated full dict when
+    custom chemistry/formulation overrides are present.
+    """
+    if profile is None:
+        return None
+    resolved = resolve_spps_process_profile(profile)
+    preset = SPPS_PROCESS_PROFILES.get(resolved.name)
+    if preset is not None and resolved == preset:
+        return resolved.name
+    return resolved.to_dict()
+
+
+def apply_process_profile_overrides(
+    base_profile: str | SppsProcessProfile | Mapping[str, Any] | None = None,
+    *,
+    synthesis_mode: str | None = None,
+    resin: str | None = None,
+    coupling: str | None = None,
+    purity_spec_percent: float | None = None,
+    formulation: str | None = None,
+    use_pseudoprolines: bool | None = None,
+    use_backbone_asp_protection: bool | None = None,
+    use_his_boc: bool | None = None,
+    max_failure_probability: float | None = None,
+) -> str | dict[str, Any] | None:
+    """Layer non-None chemistry/formulation overrides onto ``base_profile``.
+
+    Returns ``None`` when both ``base_profile`` and all overrides are ``None``
+    (preserving default unset semantics for replay), a preset name ``str`` if
+    the result matches a preset verbatim, or a validated dict otherwise.
+    """
+    raw_overrides = {
+        "synthesis_mode": synthesis_mode,
+        "resin": resin,
+        "coupling": coupling,
+        "purity_spec_percent": purity_spec_percent,
+        "formulation": formulation,
+        "use_pseudoprolines": use_pseudoprolines,
+        "use_backbone_asp_protection": use_backbone_asp_protection,
+        "use_his_boc": use_his_boc,
+        "max_failure_probability": max_failure_probability,
+    }
+    active = {k: v for k, v in raw_overrides.items() if v is not None}
+    if not active:
+        return normalize_process_profile_spec(base_profile)
+    resolved = resolve_spps_process_profile(base_profile)
+    updated = replace(resolved, **active)
+    return normalize_process_profile_spec(updated)
+
+
+def extract_cli_process_profile_overrides(
+    args: Any,
+    *,
+    explicit_attrs: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Extract non-None SPPS chemistry/formulation CLI overrides from ``args``."""
+    attr_to_field = (
+        ("peptide_synthesis_mode", "synthesis_mode"),
+        ("peptide_resin", "resin"),
+        ("peptide_coupling", "coupling"),
+        ("peptide_formulation", "formulation"),
+        ("peptide_pseudoprolines", "use_pseudoprolines"),
+        ("peptide_backbone_asp_protection", "use_backbone_asp_protection"),
+        ("peptide_his_boc", "use_his_boc"),
+        ("peptide_max_failure_probability", "max_failure_probability"),
+    )
+    allowed = set(explicit_attrs) if explicit_attrs is not None else None
+    overrides: dict[str, Any] = {}
+    for attr, field_name in attr_to_field:
+        if allowed is not None and attr not in allowed:
+            continue
+        val = getattr(args, attr, None)
+        if val is not None:
+            overrides[field_name] = val
+    return overrides
 
 
 @dataclass(frozen=True)

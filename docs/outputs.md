@@ -6,7 +6,10 @@ files.
 ## Analysis reports
 
 Tables of ranked candidates, predicted epitopes and applicable
-manufacturability metrics.
+manufacturability metrics (for peptide designs, including calibrated
+`P(succeed)`, risk tier, hard-stop flags, chemist advisories, and exact
+Poisson-binomial `portfolio_delivery_forecast` in `selection_audit`; see
+[Peptide manufacturability](manufacturability.md)).
 
 The console run summary and human-readable reports use the same rule for
 resolved provenance. Patient alleles and host-species scope inferred or copied

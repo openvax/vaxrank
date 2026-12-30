@@ -16,6 +16,7 @@ from vaxrank.manufacturability import (
     DEFAULT_MANUFACTURABILITY_RULES,
     MANUFACTURABILITY_RULE_REGISTRY,
     ManufacturabilityScores,
+    OPENVAX_V1_MANUFACTURABILITY_RULES,
     compute_manufacturability_tuple,
 )
 
@@ -110,16 +111,22 @@ def _legacy_manufacturability_tuple(scores, thresholds):
     "DP" + "A" * 21 + "NP",
     "H" * 3 + "A" * 22,
 ])
-def test_default_rules_match_legacy_tuple(seq):
+def test_openvax_v1_rules_match_legacy_tuple(seq):
     scores = ManufacturabilityScores.from_amino_acids(seq)
     legacy = _legacy_manufacturability_tuple(scores, DEFAULT_THRESHOLDS)
-    registry_tuple = compute_manufacturability_tuple(scores, DEFAULT_THRESHOLDS)
+    registry_tuple = compute_manufacturability_tuple(
+        scores, DEFAULT_THRESHOLDS, rules="openvax-v1"
+    )
     assert legacy == registry_tuple
+    assert compute_manufacturability_tuple(
+        scores, DEFAULT_THRESHOLDS, rules=OPENVAX_V1_MANUFACTURABILITY_RULES
+    ) == legacy
 
 
-def test_rule_registry_covers_default_order():
-    # Every rule in the default order must be in the registry.
+def test_rule_registry_covers_default_and_openvax_v1_orders():
     for rule_name in DEFAULT_MANUFACTURABILITY_RULES:
+        assert rule_name in MANUFACTURABILITY_RULE_REGISTRY
+    for rule_name in OPENVAX_V1_MANUFACTURABILITY_RULES:
         assert rule_name in MANUFACTURABILITY_RULE_REGISTRY
 
 

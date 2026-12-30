@@ -22,11 +22,14 @@ import vaxrank
 from vaxrank.manufacturability import (
     DATA_GROUNDED_MANUFACTURABILITY_RULES,
     DEFAULT_MANUFACTURABILITY_RULES,
+    MANUFACTURABILITY_RULE_PRESETS,
     MANUFACTURABILITY_RULE_REGISTRY,
     ManufacturabilityScores,
+    OPENVAX_V1_MANUFACTURABILITY_RULES,
     c_terminal_histidine,
     c_terminal_pro_pro,
     compute_manufacturability_tuple,
+    resolve_manufacturability_rules,
 )
 from vaxrank.manufacturability_config import ManufacturabilityConfig
 from vaxrank.peptide import PeptideConstructConfig, assemble_peptide_constructs
@@ -240,29 +243,33 @@ def test_poisson_binomial_portfolio_delivery_math():
     assert 0.85 < hetero.prob_at_least_16 < 0.99
 
 
-def test_data_grounded_rules_and_vaccine_peptide_window_shift():
-    """DATA_GROUNDED_MANUFACTURABILITY_RULES avoids hard stops and C-term His
-    under Wang resin, while allowing C-term His under 2-CTC."""
-    for rule in DATA_GROUNDED_MANUFACTURABILITY_RULES:
+def test_data_grounded_rules_are_default_and_openvax_v1_preserves_legacy():
+    """Data-grounded rules are now the default; 'openvax-v1' preserves the
+    historical 10-rule tie-break order."""
+    assert DEFAULT_MANUFACTURABILITY_RULES == DATA_GROUNDED_MANUFACTURABILITY_RULES
+    assert resolve_manufacturability_rules(None) == DEFAULT_MANUFACTURABILITY_RULES
+    assert resolve_manufacturability_rules("default") == DEFAULT_MANUFACTURABILITY_RULES
+    assert resolve_manufacturability_rules("openvax-v1") == OPENVAX_V1_MANUFACTURABILITY_RULES
+    assert MANUFACTURABILITY_RULE_PRESETS["default"] == DEFAULT_MANUFACTURABILITY_RULES
+    assert MANUFACTURABILITY_RULE_PRESETS["openvax-v1"] == OPENVAX_V1_MANUFACTURABILITY_RULES
+    for rule in DEFAULT_MANUFACTURABILITY_RULES:
         assert rule in MANUFACTURABILITY_RULE_REGISTRY
     assert "c_terminal_histidine" in MANUFACTURABILITY_RULE_REGISTRY
-    assert "c_terminal_histidine" not in DEFAULT_MANUFACTURABILITY_RULES
+    assert "c_terminal_histidine" not in OPENVAX_V1_MANUFACTURABILITY_RULES
 
     clean_vp = _make_vp(
         "KLAEGRSTVDKLAEGRSTVDKLAEA",
-        rules=DATA_GROUNDED_MANUFACTURABILITY_RULES,
         process_profile="gmp_batch_wang",
     )
     his_vp = _make_vp(
         "KLAEGRSTVDKLAEGRSTVDKLAEH",
-        rules=DATA_GROUNDED_MANUFACTURABILITY_RULES,
         process_profile="gmp_batch_wang",
     )
     cliff_vp = _make_vp(
         "IIIIIIIIIIIIIILLLLLLLLLLL",
-        rules=DATA_GROUNDED_MANUFACTURABILITY_RULES,
         process_profile="gmp_batch_wang",
     )
+    # Default (no explicit rules=) already uses the data-grounded rules.
     assert clean_vp.lexicographic_sort_key() < his_vp.lexicographic_sort_key()
     assert his_vp.lexicographic_sort_key() < cliff_vp.lexicographic_sort_key()
     assert his_vp.manufacturability_assessment().chiral_risk >= 0.75
@@ -274,6 +281,85 @@ def test_data_grounded_rules_and_vaccine_peptide_window_shift():
         compute_manufacturability_tuple(
             scores, DEFAULT_THRESHOLDS, rules=("c_terminal_histidine",)
         )
+
+
+def test_symmetric_yaml_cli_and_python_expressiveness(tmp_path):
+    """YAML, CLI, and Python API can all express identical custom chemistry
+    profiles and rule presets ('default', 'openvax-v1', or custom rule lists)."""
+    from vaxrank.cli.arg_parser import make_vaxrank_arg_parser
+    from vaxrank.cli.entry_point import _peptide_construct_options
+    from vaxrank.cli.vaccine_config_args import manufacturability_config_from_args
+    from vaxrank.config.loader import load_vaxrank_config
+
+    # 1. Python API
+    py_mfg = ManufacturabilityConfig(
+        process_profile={
+            "name": "gmp_batch_wang",
+            "resin": "2ctc",
+            "formulation": "aqueous_neutral",
+            "use_pseudoprolines": True,
+            "use_backbone_asp_protection": True,
+            "use_his_boc": True,
+        },
+        max_failure_probability=0.40,
+        rules="openvax-v1",
+    )
+    assert py_mfg.rules == OPENVAX_V1_MANUFACTURABILITY_RULES
+    py_prof = py_mfg.resolved_process_profile(purity_spec_percent=98.0)
+
+    # 2. YAML config
+    cfg_path = tmp_path / "custom_spps.yaml"
+    cfg_path.write_text(
+        "peptide:\n"
+        "  purity_percent: 98.0\n"
+        "  manufacturability:\n"
+        "    process_profile:\n"
+        "      name: gmp_batch_wang\n"
+        "      resin: 2ctc\n"
+        "      formulation: aqueous_neutral\n"
+        "      use_pseudoprolines: true\n"
+        "      use_backbone_asp_protection: true\n"
+        "      use_his_boc: true\n"
+        "    max_failure_probability: 0.40\n"
+        "    rules: openvax-v1\n"
+    )
+    parser = make_vaxrank_arg_parser()
+    yaml_args = parser.parse_args(["--mhc-predictor", "random", "--config", str(cfg_path)])
+    yaml_mfg = manufacturability_config_from_args(yaml_args)
+    assert yaml_mfg == py_mfg
+    assert yaml_mfg.resolved_process_profile(purity_spec_percent=98.0) == py_prof
+    yaml_opts = _peptide_construct_options(yaml_args)
+    assert resolve_spps_process_profile(
+        yaml_opts.process_profile,
+        purity_spec_percent=yaml_opts.purity_percent,
+        max_failure_probability=yaml_opts.max_failure_probability,
+    ) == py_prof
+
+    # 3. CLI flags alone (no YAML)
+    cli_args = parser.parse_args([
+        "--mhc-predictor", "random",
+        "--peptide-purity-percent", "98.0",
+        "--peptide-process-profile", "gmp_batch_wang",
+        "--peptide-resin", "2ctc",
+        "--peptide-formulation", "aqueous_neutral",
+        "--peptide-pseudoprolines",
+        "--peptide-backbone-asp-protection",
+        "--peptide-his-boc",
+        "--peptide-max-failure-probability", "0.40",
+        "--peptide-manufacturability-rules", "openvax-v1",
+    ])
+    cli_mfg = manufacturability_config_from_args(cli_args)
+    assert cli_mfg == py_mfg
+    cli_opts = _peptide_construct_options(cli_args)
+    assert resolve_spps_process_profile(
+        cli_opts.process_profile,
+        purity_spec_percent=cli_opts.purity_percent,
+        max_failure_probability=cli_opts.max_failure_probability,
+    ) == py_prof
+
+    # 4. builtin:openvax-v1 stays pinned to the historical 10-rule tuple
+    openvax_v1_cfg = load_vaxrank_config(config_path="builtin:openvax-v1")
+    assert tuple(openvax_v1_cfg["peptide"]["manufacturability"]["rules"]) == OPENVAX_V1_MANUFACTURABILITY_RULES
 
 
 def test_assemble_peptide_constructs_attaches_assessment_and_portfolio_forecast():

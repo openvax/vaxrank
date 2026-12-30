@@ -32,7 +32,11 @@ from .isovar_config_args import ISOVAR_CONFIG_FIELDS
 from .vaccine_config_args import add_vaccine_peptide_args
 from ..config.defaults import (
     PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS,
+    SPPS_COUPLINGS,
+    SPPS_FORMULATIONS,
     SPPS_PROCESS_PROFILE_NAMES,
+    SPPS_RESINS,
+    SPPS_SYNTHESIS_MODES,
 )
 from ..modalities import known_modalities
 from ..version import __version__
@@ -1225,11 +1229,67 @@ def add_peptide_output_args(group):
         "--peptide-process-profile",
         default=None,
         choices=list(SPPS_PROCESS_PROFILE_NAMES),
-        help="SPPS synthesis and formulation process profile used for "
+        help="SPPS synthesis and formulation process profile preset used for "
              "chemistry-parameterized risk assessment, advisories, and "
              "portfolio delivery forecasting (e.g. gmp_batch_wang, "
-             "gmp_batch_2ctc, fast_flow_afps, jpt_spot). Default: "
+             "gmp_batch_2ctc, fast_flow_afps, jpt_spot). Individual chemistry "
+             "knobs below override fields on the selected preset. Default: "
              "peptide.manufacturability.process_profile or gmp_batch_wang.")
+    group.add_argument(
+        "--peptide-synthesis-mode",
+        default=None,
+        choices=list(SPPS_SYNTHESIS_MODES),
+        help="Override SPPS synthesis mode on the active process profile "
+             "(batch_fmoc, microwave_fmoc, fast_flow_afps, spot_cellulose).")
+    group.add_argument(
+        "--peptide-resin",
+        default=None,
+        choices=list(SPPS_RESINS),
+        help="Override solid-phase synthesis resin on the active process "
+             "profile (wang, 2ctc, rink_amide, cellulose_ester).")
+    group.add_argument(
+        "--peptide-coupling",
+        default=None,
+        choices=list(SPPS_COUPLINGS),
+        help="Override activation/coupling chemistry on the active process "
+             "profile (uronium_base, carbodiimide_oxyma, pyaop).")
+    group.add_argument(
+        "--peptide-formulation",
+        default=None,
+        choices=list(SPPS_FORMULATIONS),
+        help="Override formulation storage mode on the active process profile "
+             "(lyophilized, aqueous_acidic, aqueous_neutral).")
+    group.add_argument(
+        "--peptide-pseudoprolines",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Ser/Thr pseudoproline dipeptide mitigation for "
+             "on-resin beta-sheet aggregation on the active process profile.")
+    group.add_argument(
+        "--peptide-backbone-asp-protection",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Asp(OMpe)/Dmb backbone protection against "
+             "aspartimide formation on the active process profile.")
+    group.add_argument(
+        "--peptide-his-boc",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Fmoc-His(Boc)-OH protection against C-terminal "
+             "and internal histidine epimerization on the active process profile.")
+    group.add_argument(
+        "--peptide-max-failure-probability",
+        default=None,
+        type=float,
+        help="Calibrated failure-probability cutoff in (0, 1] for tagging "
+             "peptides as high_risk (default: 0.50).")
+    group.add_argument(
+        "--peptide-manufacturability-rules",
+        default=None,
+        help="Manufacturability window-selection rule preset ('default' for "
+             "data-grounded pepsynth rules, 'openvax-v1' for the historical "
+             "2017 10-rule tuple) or comma-separated rule names from "
+             "MANUFACTURABILITY_RULE_REGISTRY.")
 
 
 def add_supplemental_report_args(arg_parser):

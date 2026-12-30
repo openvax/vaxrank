@@ -343,37 +343,35 @@ peptide:
   # include 'peptide'.
   manufacturability:
     # ---- SPPS process profile & calibrated risk threshold ----
-    # Optional preset: gmp_batch_wang | gmp_batch_2ctc | gmp_batch_rink |
-    # fast_flow_afps | jpt_spot | screening_crude (null defaults to gmp_batch_wang).
+    # Preset string (gmp_batch_wang | gmp_batch_2ctc | gmp_batch_rink |
+    # fast_flow_afps | jpt_spot | screening_crude) OR a mapping overriding
+    # any SppsProcessProfile field (synthesis_mode, resin, coupling,
+    # purity_spec_percent, formulation, use_pseudoprolines,
+    # use_backbone_asp_protection, use_his_boc, max_failure_probability).
+    # Null defaults to gmp_batch_wang.
     process_profile: null
     # Optional cutoff in (0, 1] for flagging high-risk peptides (null uses 0.50).
     max_failure_probability: null
 
-    # ---- Numeric thresholds (passed to the rule functions) ----
+    # ---- Numeric thresholds (used by openvax-v1 / legacy GRAVY rules) ----
     max_c_terminal_hydropathy: 1.5
     min_kmer_hydropathy: 0.0
     max_kmer_hydropathy_low_priority: 1.5
     max_kmer_hydropathy_high_priority: 2.5
 
-    # Ordered list of synthesis-difficulty rules. The order below
-    # matches the legacy hard-coded tie-break order (preserved
-    # byte-for-byte). Additional process-aware and data-grounded rules
-    # (hard_stop_cliff, predicted_failure_probability, chiral_risk,
-    # purification_risk, synthesis_risk, stability_risk, c_terminal_histidine,
-    # c_terminal_pro_pro, hplc_retention_index, fast_deamidation_sites,
-    # n_terminal_methionine, ...) are registered and opt-in.
+    # Ordered list of synthesis-difficulty rules (or preset string 'default'
+    # or 'openvax-v1'). The default set below is derived from pepsynth v0.4.0
+    # empirical failure models and orthogonal mechanistic axes. Pass
+    # ``rules: openvax-v1`` (or ``--config builtin:openvax-v1``) to reproduce
+    # the historical 2017 10-rule tie-break order.
     rules:
-      - cysteine_count
-      - cterm_hydropathy
-      - max_hydropathy_high
-      - difficult_n_terminal
-      - c_terminal_cysteine
-      - c_terminal_proline
-      - n_terminal_asparagine
-      # - n_terminal_methionine
-      - aspartate_proline
-      - max_hydropathy_low
-      - min_hydropathy
+      - hard_stop_cliff
+      - risk_tier
+      - predicted_failure_probability
+      - chiral_risk
+      - purification_risk
+      - synthesis_risk
+      - stability_risk
 
 
 mrna:

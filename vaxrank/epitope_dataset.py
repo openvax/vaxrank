@@ -1102,6 +1102,7 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
                     ranking_rules=options.ranking_rules,
                     manufacturability_thresholds=options.manufacturability_thresholds,
                     manufacturability_rules=options.manufacturability_rules,
+                    manufacturability_process_profile=options.manufacturability_process_profile,
                 )
             ],
         )

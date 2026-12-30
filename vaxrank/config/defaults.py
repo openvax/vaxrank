@@ -35,6 +35,32 @@ SPPS_PROCESS_PROFILE_NAMES = (
     "jpt_spot",
     "screening_crude",
 )
+SPPS_SYNTHESIS_MODES = (
+    "batch_fmoc",
+    "microwave_fmoc",
+    "fast_flow_afps",
+    "spot_cellulose",
+)
+SPPS_RESINS = (
+    "wang",
+    "2ctc",
+    "rink_amide",
+    "cellulose_ester",
+)
+SPPS_COUPLINGS = (
+    "uronium_base",
+    "carbodiimide_oxyma",
+    "pyaop",
+)
+SPPS_FORMULATIONS = (
+    "lyophilized",
+    "aqueous_acidic",
+    "aqueous_neutral",
+)
+MANUFACTURABILITY_RULE_PRESET_NAMES = (
+    "default",
+    "openvax-v1",
+)
 
 DEFAULT_MIN_KMER_LENGTH = 8
 DEFAULT_MAX_KMER_LENGTH = 15

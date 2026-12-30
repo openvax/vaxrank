@@ -35,10 +35,12 @@ from .spps_manufacturability import (
     ManufacturabilityAssessment,
     PortfolioDeliveryForecast,
     SppsProcessProfile,
+    apply_process_profile_overrides,
     assess_peptide_manufacturability,
     assess_peptides_manufacturability_batch,
     forecast_portfolio_delivery,
     min_order_size_for_target,
+    normalize_process_profile_spec,
     poisson_binomial_pmf,
     poisson_binomial_prob_at_least,
     resolve_spps_process_profile,
@@ -441,10 +443,10 @@ MANUFACTURABILITY_RULE_REGISTRY = {
     **ASSESSMENT_MANUFACTURABILITY_RULES,
 }
 
-# Legacy ordering preserved byte-for-byte: this is the exact tuple order
-# `peptide_synthesis_difficulty_score_tuple` produced before rules were
-# made configurable. Do not reorder without updating parity tests.
-DEFAULT_MANUFACTURABILITY_RULES = (
+# Historical Vaxrank 1.x–4.1.0 10-rule tie-break order (preserved under the
+# 'openvax-v1' preset and pinned by builtin:openvax-v1). Do not reorder
+# without updating openvax-v1 parity tests.
+OPENVAX_V1_MANUFACTURABILITY_RULES = (
     "cysteine_count",
     "cterm_hydropathy",
     "max_hydropathy_high",
@@ -457,9 +459,9 @@ DEFAULT_MANUFACTURABILITY_RULES = (
     "min_hydropathy",
 )
 
-# Data-grounded, process-parameterized rule preset built from calibrated
+# Data-grounded, process-parameterized default rule set built from calibrated
 # pepsynth v0.4.0 models and orthogonal mechanistic axes (vaxrank#1404).
-DATA_GROUNDED_MANUFACTURABILITY_RULES = (
+DEFAULT_MANUFACTURABILITY_RULES = (
     "hard_stop_cliff",
     "risk_tier",
     "predicted_failure_probability",
@@ -468,6 +470,53 @@ DATA_GROUNDED_MANUFACTURABILITY_RULES = (
     "synthesis_risk",
     "stability_risk",
 )
+
+# Alias kept for callers importing DATA_GROUNDED_MANUFACTURABILITY_RULES (4.1.0).
+DATA_GROUNDED_MANUFACTURABILITY_RULES = DEFAULT_MANUFACTURABILITY_RULES
+
+MANUFACTURABILITY_RULE_PRESETS = {
+    "default": DEFAULT_MANUFACTURABILITY_RULES,
+    "openvax-v1": OPENVAX_V1_MANUFACTURABILITY_RULES,
+}
+
+
+def resolve_manufacturability_rules(rules) -> tuple[str, ...]:
+    """Resolve a rule preset name, comma-separated string, or rule sequence.
+
+    Parameters
+    ----------
+    rules : str, Sequence[str], or None
+        ``None`` or ``'default'`` resolves to :data:`DEFAULT_MANUFACTURABILITY_RULES`
+        (the data-grounded process-aware rule set). ``'openvax-v1'`` resolves to
+        :data:`OPENVAX_V1_MANUFACTURABILITY_RULES` (the historical 2017 10-rule
+        tuple). Comma-separated strings (e.g. from CLI) and explicit rule lists
+        are validated against :data:`MANUFACTURABILITY_RULE_REGISTRY`.
+
+    Returns
+    -------
+    tuple[str, ...]
+    """
+    if rules is None:
+        return DEFAULT_MANUFACTURABILITY_RULES
+    if isinstance(rules, str):
+        stripped = rules.strip()
+        if not stripped:
+            raise ValueError("Manufacturability rules specification cannot be empty.")
+        if stripped in MANUFACTURABILITY_RULE_PRESETS:
+            return MANUFACTURABILITY_RULE_PRESETS[stripped]
+        names = [tok.strip() for tok in stripped.split(",") if tok.strip()]
+    else:
+        names = [str(item).strip() for item in rules]
+        if len(names) == 1 and names[0] in MANUFACTURABILITY_RULE_PRESETS:
+            return MANUFACTURABILITY_RULE_PRESETS[names[0]]
+    for rule_name in names:
+        if rule_name not in MANUFACTURABILITY_RULE_REGISTRY:
+            raise ValueError(
+                f"Unknown manufacturability rule '{rule_name}'. "
+                f"Presets: {sorted(MANUFACTURABILITY_RULE_PRESETS)}. "
+                f"Available rules: {sorted(MANUFACTURABILITY_RULE_REGISTRY)}"
+            )
+    return tuple(names)
 
 
 def compute_manufacturability_tuple(
@@ -481,24 +530,17 @@ def compute_manufacturability_tuple(
 ):
     """Apply the ordered rule list against a ManufacturabilityScores instance.
 
-    ``rules`` defaults to ``DEFAULT_MANUFACTURABILITY_RULES`` (the legacy
-    order). Each entry must be a key in ``MANUFACTURABILITY_RULE_REGISTRY``.
-    Process-aware rules in ``ASSESSMENT_MANUFACTURABILITY_RULES`` evaluate
-    against ``assessment`` (or compute one lazily from ``sequence`` and
-    ``process_profile``) so legacy rule sets incur zero extra overhead.
+    ``rules`` defaults to ``DEFAULT_MANUFACTURABILITY_RULES`` (the data-grounded
+    rule set; pass ``'openvax-v1'`` or ``OPENVAX_V1_MANUFACTURABILITY_RULES`` for
+    the historical 10-rule tuple). Process-aware rules in
+    ``ASSESSMENT_MANUFACTURABILITY_RULES`` evaluate against ``assessment`` (or
+    compute one lazily from ``sequence`` and ``process_profile``).
     """
-    if rules is None:
-        rules = DEFAULT_MANUFACTURABILITY_RULES
+    resolved_rules = resolve_manufacturability_rules(rules)
     tuple_values = []
     resolved_assessment = assessment
-    for rule_name in rules:
-        try:
-            fn = MANUFACTURABILITY_RULE_REGISTRY[rule_name]
-        except KeyError:
-            raise ValueError(
-                f"Unknown manufacturability rule '{rule_name}'. "
-                f"Available: {sorted(MANUFACTURABILITY_RULE_REGISTRY)}"
-            ) from None
+    for rule_name in resolved_rules:
+        fn = MANUFACTURABILITY_RULE_REGISTRY[rule_name]
         if rule_name in ASSESSMENT_MANUFACTURABILITY_RULES:
             if resolved_assessment is None:
                 if sequence is None:
@@ -519,12 +561,15 @@ __all__ = [
     "ASSESSMENT_MANUFACTURABILITY_RULES",
     "DATA_GROUNDED_MANUFACTURABILITY_RULES",
     "DEFAULT_MANUFACTURABILITY_RULES",
+    "MANUFACTURABILITY_RULE_PRESETS",
     "MANUFACTURABILITY_RULE_REGISTRY",
     "ManufacturabilityAssessment",
     "ManufacturabilityScores",
+    "OPENVAX_V1_MANUFACTURABILITY_RULES",
     "PortfolioDeliveryForecast",
     "SPPS_PROCESS_PROFILES",
     "SppsProcessProfile",
+    "apply_process_profile_overrides",
     "aspartate_proline_bond_count",
     "assess_peptide_manufacturability",
     "assess_peptides_manufacturability_batch",
@@ -546,7 +591,9 @@ __all__ = [
     "min_order_size_for_target",
     "n_terminal_asparagine",
     "n_terminal_methionine",
+    "normalize_process_profile_spec",
     "poisson_binomial_pmf",
     "poisson_binomial_prob_at_least",
+    "resolve_manufacturability_rules",
     "resolve_spps_process_profile",
 ]
