@@ -59,6 +59,20 @@ _MFG_FLAG_LABELS = {
     'aspartate_proline_bond_count': 'Asp-Pro',
 }
 
+# Detailed process-assessment keys retained in manifest.json / full views but
+# omitted from the one-line compact peptide table cell.
+_MFG_COMPACT_SKIP_KEYS = frozenset({
+    'process_profile',
+    'synthesis_risk',
+    'chiral_risk',
+    'purification_risk',
+    'stability_risk',
+    'predicted_failure_probability',
+    'hard_stop_reasons',
+    'out_of_distribution_flags',
+    'chemist_advisories',
+})
+
 
 def _parse_number(value):
     if isinstance(value, bool):
@@ -74,11 +88,12 @@ def _parse_number(value):
 def compact_manufacturability(mfg):
     """Return concise ``(label, display_value)`` pairs for compact peptide tables.
 
-    GRAVY scores and any non-zero synthesis flags are always shown explicitly.
-    When all known synthesis flags are zero, they collapse to a single
+    GRAVY scores, calibrated synthesis success probability / risk tier (when
+    present), and any non-zero synthesis flags are shown explicitly. When all
+    known synthesis flags are zero, they collapse to a single
     ``('Flags', 'all 0')`` summary so actual synthesis hazards stand out instead
-    of getting buried in seven zero lines per peptide. Full exact fields stay
-    in ``order_form.csv``, ``manifest.json``, and the ASCII report.
+    of getting buried in seven zero lines per peptide. Full exact fields and
+    chemist advisories stay in ``manifest.json`` and the ASCII report.
     """
     if not mfg:
         return ()
@@ -86,6 +101,17 @@ def compact_manufacturability(mfg):
     seen_flags = 0
     nonzero_flags = []
     for key, value in mfg.items():
+        if key in _MFG_COMPACT_SKIP_KEYS:
+            continue
+        if key == 'predicted_success_probability':
+            num = _parse_number(value)
+            if num is not None:
+                items.append(('P(succeed)', '%d%%' % round(100.0 * num)))
+            continue
+        if key == 'risk_tier':
+            if value and str(value) != 'high_confidence':
+                items.append(('Risk', str(value).replace('_', ' ')))
+            continue
         num = _parse_number(value)
         if key in _MFG_CONTINUOUS_LABELS:
             if num is not None:

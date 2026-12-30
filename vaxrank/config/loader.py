@@ -519,6 +519,9 @@ _MANUFACTURABILITY_CONFIG_MAPPING: list[tuple[str, str]] = [
     ("peptide.manufacturability.max_kmer_hydropathy_high_priority",
      "max_kmer_hydropathy_high_priority"),
     ("peptide.manufacturability.rules", "rules"),
+    ("peptide.manufacturability.process_profile", "process_profile"),
+    ("peptide.manufacturability.max_failure_probability",
+     "max_failure_probability"),
 ]
 
 

@@ -30,7 +30,10 @@ from .epitope_config_args import add_epitope_prediction_args
 from .help import HelpArgumentParser
 from .isovar_config_args import ISOVAR_CONFIG_FIELDS
 from .vaccine_config_args import add_vaccine_peptide_args
-from ..config.defaults import PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS
+from ..config.defaults import (
+    PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS,
+    SPPS_PROCESS_PROFILE_NAMES,
+)
 from ..modalities import known_modalities
 from ..version import __version__
 
@@ -1218,6 +1221,15 @@ def add_peptide_output_args(group):
              "peptides across (e.g. 4 for clinical SLP multi-site pooling). "
              "When >1, separates peptides competing for the same MHC allele "
              "and balances cysteine count, GRAVY, and net charge. Default: 1.")
+    group.add_argument(
+        "--peptide-process-profile",
+        default=None,
+        choices=list(SPPS_PROCESS_PROFILE_NAMES),
+        help="SPPS synthesis and formulation process profile used for "
+             "chemistry-parameterized risk assessment, advisories, and "
+             "portfolio delivery forecasting (e.g. gmp_batch_wang, "
+             "gmp_batch_2ctc, fast_flow_afps, jpt_spot). Default: "
+             "peptide.manufacturability.process_profile or gmp_batch_wang.")
 
 
 def add_supplemental_report_args(arg_parser):

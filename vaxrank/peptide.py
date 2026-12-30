@@ -36,6 +36,12 @@ from dataclasses import dataclass, field
 
 from .assembly_antigens import antigens_for_assembly, pack_antigens, product_gene_names, record_assembly_decisions
 from .manufacturability import ManufacturabilityScores
+from .spps_manufacturability import (
+    assess_peptide_manufacturability,
+    assess_peptides_manufacturability_batch,
+    forecast_portfolio_delivery,
+    resolve_spps_process_profile,
+)
 from .construct_sequence import ConstructPlacement, validate_construct_placements
 from .native_serialization import to_native_json
 from .vaccine_library import (
@@ -111,6 +117,8 @@ class PeptideConstructConfig:
     num_pools: int = 1              # formulation injection pools (>1 partitions by MHC/physicochemical balance)
     pool_partition: dict | None = None  # per-trial PeptidePoolPolicy parameters
     window_selection: dict | None = None
+    process_profile: str | None = None  # optional SPPS process profile preset name
+    max_failure_probability: float | None = None  # optional high-risk cutoff in (0, 1]
 
     def __post_init__(self):
         from .antigen_allocation import AntigenAllocation
@@ -170,6 +178,12 @@ class PeptideConstructConfig:
             WindowSelection.resolve(self.window_selection)
             if self.antigen_content != 'mutation_spanning' or self.antigens_per_construct != 1:
                 raise ValueError('Peptide window selection requires one SLP per construct')
+        if self.process_profile is not None or self.max_failure_probability is not None:
+            resolve_spps_process_profile(
+                self.process_profile,
+                purity_spec_percent=self.purity_percent,
+                max_failure_probability=self.max_failure_probability,
+            )
 
 
 @dataclass
@@ -213,10 +227,14 @@ def peptide_construct_from_sequence(record):
     )
 
 
-def _manufacturability_for(sequence):
-    """Recompute ManufacturabilityScores from the final emitted sequence."""
+def _manufacturability_for(sequence, *, assessment=None, profile=None):
+    """Recompute ManufacturabilityScores and process assessment from the final sequence."""
     scores = ManufacturabilityScores.from_amino_acids(sequence)
-    return {f: getattr(scores, f) for f in ManufacturabilityScores._fields}
+    payload = {f: getattr(scores, f) for f in ManufacturabilityScores._fields}
+    if assessment is None:
+        assessment = assess_peptide_manufacturability(sequence, profile)
+    payload.update(assessment.summary_dict())
+    return payload
 
 
 def assemble_peptide_constructs(
@@ -296,10 +314,20 @@ def assemble_peptide_constructs(
             "Linker '%s' is functionally inert in synthesized peptides "
             "(2A skipping is co-translational). Including for vocabulary "
             "symmetry; manifest annotates components.linker_inert=True.", options.linker)
+    resolved_profile = resolve_spps_process_profile(
+        options.process_profile,
+        purity_spec_percent=options.purity_percent,
+        max_failure_probability=options.max_failure_probability,
+    )
+    packed_sequences = [linker_aa.join(a.amino_acids for a in group) for group in packed]
+    assessments_by_seq = assess_peptides_manufacturability_batch(
+        packed_sequences,
+        profile=resolved_profile,
+    )
     constructs = []
-    for group in packed:
+    construct_assessments = []
+    for group, sequence in zip(packed, packed_sequences):
         names = [a.name for a in group]
-        sequence = linker_aa.join(a.amino_acids for a in group)
         segments, offset = [], 0
         for antigen in group:
             aa = antigen.amino_acids
@@ -315,10 +343,25 @@ def assemble_peptide_constructs(
             audit = audit_queue.pop(0) if audit_queue else {}
             if audit:
                 components['window_selection'] = audit
+        assessment = assessments_by_seq[sequence]
+        construct_assessments.append(assessment)
         constructs.append(PeptideConstruct(
             name=_peptide_construct_name(len(constructs) + 1, group),
             sequence=sequence, antigen_names=names, antigens=segments,
-            components=components, manufacturability=_manufacturability_for(sequence)))
+            components=components,
+            manufacturability=_manufacturability_for(sequence, assessment=assessment)))
+    if constructs:
+        target_successes = (
+            16
+            if options.max_constructs >= 16
+            else max(1, int(round(0.8 * options.max_constructs)))
+        )
+        portfolio_forecast = forecast_portfolio_delivery(
+            construct_assessments,
+            target_successes=target_successes,
+            max_failure_probability=resolved_profile.max_failure_probability,
+        )
+        selection_audit['portfolio_delivery_forecast'] = portfolio_forecast.to_dict()
     if options.num_pools > 1 and constructs:
         from .peptide_pools import partition_peptide_constructs
         pool_summary = partition_peptide_constructs(

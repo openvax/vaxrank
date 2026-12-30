@@ -333,4 +333,7 @@ def manufacturability_config_from_args(
     if merged_config is None:
         merged_config = load_vaxrank_config(args)
     kwargs = extract_manufacturability_config_kwargs(merged_config)
+    cli_profile = getattr(args, "peptide_process_profile", None)
+    if cli_profile is not None:
+        kwargs["process_profile"] = cli_profile
     return msgspec.convert(kwargs, ManufacturabilityConfig)

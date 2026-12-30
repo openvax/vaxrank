@@ -33,11 +33,28 @@ vaccine_peptides:
 
 peptide:
   manufacturability:                        # GRAVY = mean hydropathy
+    process_profile: gmp_batch_wang         # gmp_batch_wang | gmp_batch_2ctc | gmp_batch_rink | fast_flow_afps | jpt_spot | screening_crude
+    max_failure_probability: 0.50           # high-risk cutoff for calibrated SPPS failure probabilities
     max_c_terminal_hydropathy: 1.5          # max GRAVY of C-terminal 7-mer
     min_kmer_hydropathy: 0.0                # min max-7mer GRAVY (floor)
     max_kmer_hydropathy_low_priority: 1.5   # low-priority max-7mer GRAVY cap
     max_kmer_hydropathy_high_priority: 2.5  # high-priority max-7mer GRAVY cap
 ```
+
+Available SPPS process profiles (`--peptide-process-profile` or
+`peptide.manufacturability.process_profile`) parameterize synthesis chemistry,
+resin, coupling reagent, RP-HPLC purity specification, and formulation storage
+mode. Per-peptide biophysical descriptors and calibrated dataset-level
+probabilities come from [Topiary](https://github.com/openvax/topiary)
+(`topiary.properties`), while Vaxrank applies process-specific chiral, DKP,
+purification, and formulation rules, surfaces empirically verified 90%–100%
+precision hard-stop cliffs, emits chemist advisories, and computes exact
+Poisson-binomial portfolio delivery forecasts (e.g. `P(>=16/20 delivered)`).
+Opt in to data-grounded window tie-breaking by setting
+`peptide.manufacturability.rules` to
+`[hard_stop_cliff, risk_tier, predicted_failure_probability, chiral_risk, purification_risk, synthesis_risk, stability_risk]`
+(or any subset of registered rules, including `c_terminal_histidine`,
+`c_terminal_pro_pro`, `hplc_retention_index`, and `fast_deamidation_sites`).
 
 To start from the shipped, commented YAML of supported keys and current
 defaults:

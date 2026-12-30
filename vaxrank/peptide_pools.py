@@ -40,15 +40,9 @@ from dataclasses import asdict, dataclass, fields
 import math
 from typing import Iterable, Optional
 
+from topiary import net_charge_at_ph as _topiary_net_charge_at_ph
+
 from .identifiers import normalize_mhc_allele
-
-
-# Lehninger Principles of Biochemistry standard pKa values for
-# Henderson-Hasselbalch peptide net-charge calculation.
-_PKA_N_TERM = 9.69
-_PKA_C_TERM = 2.34
-_PKA_POSITIVE = {'K': 10.53, 'R': 12.48, 'H': 6.00}
-_PKA_NEGATIVE = {'D': 3.86, 'E': 4.25, 'C': 8.33, 'Y': 10.07}
 
 
 def _check_finite_nonnegative(name: str, value: float) -> float:
@@ -142,23 +136,17 @@ def net_charge_at_ph(
     n_terminal_acetylation: bool = False,
     c_terminal_amidation: bool = False,
 ) -> float:
-    """Estimate peptide net charge at ``ph`` via Henderson-Hasselbalch pKa."""
+    """Estimate peptide net charge at ``ph`` via Topiary's Henderson-Hasselbalch model."""
     if not sequence:
         return 0.0
-    seq = sequence.upper()
-    charge = 0.0
-    for aa in seq:
-        pka_pos = _PKA_POSITIVE.get(aa)
-        if pka_pos is not None:
-            charge += 1.0 / (1.0 + 10.0 ** (ph - pka_pos))
-        else:
-            pka_neg = _PKA_NEGATIVE.get(aa)
-            if pka_neg is not None:
-                charge -= 1.0 / (1.0 + 10.0 ** (pka_neg - ph))
-    if not n_terminal_acetylation:
-        charge += 1.0 / (1.0 + 10.0 ** (ph - _PKA_N_TERM))
-    if not c_terminal_amidation:
-        charge -= 1.0 / (1.0 + 10.0 ** (_PKA_C_TERM - ph))
+    charge = float(
+        _topiary_net_charge_at_ph(
+            sequence,
+            ph=ph,
+            n_term_acetylated=n_terminal_acetylation,
+            c_term_amidated=c_terminal_amidation,
+        )
+    )
     rounded = round(charge, 2)
     return 0.0 if rounded == 0.0 else rounded
 
