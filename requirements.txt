@@ -23,7 +23,7 @@ isovar>=2.36.2,<3
 mhcgnomes>=3.104.1,<4.0.0
 # Class1Processing, Class1Presentation, DeepTAP, ERAMER, TAPSMM (human/mouse),
 # MHCflurry_Processing, and verified Pepsickle cleavage batches.
-mhctools>=4.52.0,<5
+mhctools>=4.55.0,<5
 # Standardized 4-quantity abundance vocabulary (protein_synthesis_rate /
 # relative_protein_synthesis_rate with explicit ln_/log2_/linear_ translation
 # efficiency scales), orfdata RiboNN / CPU translation tables, mhc_gene/where,

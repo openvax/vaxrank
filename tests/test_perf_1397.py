@@ -238,7 +238,6 @@ def test_configured_prediction_models_reused_within_run_state(monkeypatch):
         mhc_alleles="HLA-A*02:01,HLA-B*07:02",
         mhc_alleles_file=None,
         mhc_peptide_lengths=[9],
-        mhc_epitope_lengths=None,
         prediction_cache=None,
     )
 

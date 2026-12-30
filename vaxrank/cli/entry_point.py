@@ -481,7 +481,7 @@ _ARG_GROUPS = (
     )),
     ("MHC", (
         'mhc_predictor', 'mhc_alleles', 'mhc_alleles_file',
-        'mhc_epitope_lengths', 'mhc_allele_status', 'mhc_loh_alleles',
+        'mhc_peptide_lengths', 'mhc_allele_status', 'mhc_loh_alleles',
         'clonality_input', 'cn_segments', 'tumor_purity',
         'purity_evidence', 'purity_aliquot_id', 'allow_rna_purity_proxy',
         'clonality_mode',
@@ -782,7 +782,6 @@ def _linker_prediction_configuration(args, config_kwargs=None, *, state=None):
     prediction_args.mhc_alleles = ','.join(alleles)
     prediction_args.mhc_alleles_file = None
     prediction_args.mhc_peptide_lengths = list(_lazy("RNAConstructConfig")().junction_kmer_lengths)
-    prediction_args.mhc_epitope_lengths = None
     return prediction_args, alleles
 
 
@@ -794,10 +793,7 @@ def resolve_mhc_for_linker_optimizer(args, config_kwargs=None, *, state=None):
     if prediction_args is None:
         return None, None
     try:
-        from ..prediction_policy import mhc_predictor_args
-        predictor = _lazy("mhc_binding_predictor_from_args")(
-            mhc_predictor_args(prediction_args)
-        )
+        predictor = _lazy("mhc_binding_predictor_from_args")(prediction_args)
     except (KeyError, ValueError) as error:
         raise ValueError('Could not configure junction prediction. Select one '
                          '--mrna-junction-predictor: %s' % error) from error
