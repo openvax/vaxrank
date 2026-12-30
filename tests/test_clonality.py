@@ -200,6 +200,37 @@ def test_upstream_dna_parsers_and_auto_detection(tmp_path):
     assert est.ccf >= 0.85
 
 
+def test_load_sequenza_segments_accepts_total_major_minor_cn_and_rejects_unrecognized_schema(tmp_path):
+    """#1400: accept total_cn/major_cn/minor_cn aliases and fail loudly on non-empty unparsed TSV."""
+    magnetar_segs = tmp_path / "cn_segments.tsv"
+    magnetar_segs.write_text(
+        "chrom\tstart\tend\ttotal_cn\tmajor_cn\tminor_cn\n"
+        "chr7\t140000000\t141000000\t4\t4\t0\n"
+        "chr9\t21000000\t22000000\t0\t0\t0\n",
+        encoding="utf-8",
+    )
+    segs, purity, ploidy = load_sequenza_segments(magnetar_segs)
+    assert purity is None and ploidy is None
+    assert len(segs) == 2
+    assert (segs[0].contig, segs[0].cn_total, segs[0].cn_major, segs[0].cn_minor) == ("chr7", 4.0, 4.0, 0.0)
+    assert (segs[1].contig, segs[1].cn_total, segs[1].cn_major, segs[1].cn_minor) == ("chr9", 0.0, 0.0, 0.0)
+
+    # Header-only empty table remains valid and returns [].
+    empty_segs = tmp_path / "empty_segments.tsv"
+    empty_segs.write_text("chrom\tstart\tend\ttotal_cn\tmajor_cn\tminor_cn\n", encoding="utf-8")
+    assert load_sequenza_segments(empty_segs) == ([], None, None)
+
+    # Non-empty table with unrecognized CN column names fails loudly instead of returning [].
+    bad_segs = tmp_path / "bad_segments.tsv"
+    bad_segs.write_text(
+        "chrom\tstart\tend\tcopy_number\n"
+        "chr1\t100\t2000\t3\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Parsed 0 copy-number segments"):
+        load_sequenza_segments(bad_segs)
+
+
 def test_multi_caller_reconciliation_precedence_and_discordance_envelope():
     """Multiple DNA callers on the same reads follow precedence and widen CI when discordant."""
     # Concordant callers -> PyClone-VI wins by precedence, no discordance
