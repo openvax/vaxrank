@@ -87,9 +87,10 @@ vaxrank policies
 vaxrank policies show NAME
 ```
 
-`vaxrank policies show` prints the resolved formulas and the measurements a policy
-requires (the older spellings `--list-policies`, `--show-policy` and
-`--print-default-config` still work). [Published comparison policies](published-policies.md) cover LENS,
+`vaxrank policies show NAME` prints the resolved formulas and the measurements a
+policy requires, and `vaxrank config` prints the default YAML configuration
+(replacing the removed 3.x `--list-policies`, `--show-policy`, and
+`--print-default-config` flags). [Published comparison policies](published-policies.md) cover LENS,
 pVACseq aggregate ordering and experimental TESLA gates.
 [Selection policies](selection-policies.md) covers experimental
 presentation/processing ensembles, self-content trimming, serum susceptibility

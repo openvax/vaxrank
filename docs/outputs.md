@@ -21,7 +21,7 @@ classification rule.
 | `--output-pdf-report` | PDF report (WeasyPrint default; legacy `--pdf-backend=pdfkit` opt-in) |
 | `--output-xlsx-report` | Ranked candidate windows: All sheet and one sheet per source |
 | `--output-csv` | The same ranked candidate rows and columns as the workbook |
-| `--output-epitopes` | Native prediction evidence and design state, CSV or TSV with optional gzip |
+| `--output-epitopes` | Native prediction evidence and design state: Parquet (`.parquet`, default) or TSV/CSV with optional gzip |
 | `--output-neoepitope-report` | Ranked prediction rows, CSV or TSV with optional gzip, or XLSX |
 | `--output-json-file` | Explicit legacy ranked-object JSON export |
 | `--output-policy-dir` | Optional resolved configuration and policy decision/evidence tables |
@@ -30,7 +30,7 @@ classification rule.
 | `--output-effects-json` | Direct-run complete pre-selection Varcode DNA effects archive (`varcode.dna.v1`, `stage="input"`) |
 | `--output-phase-refined-effects-json` | Direct-run RNA phase-refined Varcode DNA effects archive (`varcode.dna.v1`, `stage="phase_refined"`) |
 | `--output-topiary-tsv` | Native pre-ranking Topiary prediction table (`.tsv`/`.csv`, optional `.gz`) before Vaxrank scoring, self-checks, admission, and ranking |
-| `--output-tumor-board-dossier` | Machine-readable 6-layer `tumor_board_dossier.json` with deterministic hard safety gates and soft review flags |
+| `--output-tumor-board-report` | Structured 6-layer tumor-board report as YAML (`.yaml`/`.yml`) or JSON (`.json`) with deterministic hard safety gates, explicit MHC LOH masking, and review flags (alias: `--output-tumor-board-dossier`) |
 | `--interactive-review-html` | Embed self-contained offline tumor-board review UI into HTML report (exports `tumor_board_overrides.json` for `--selection-overrides` replay) |
 
 CSV/XLSX candidate rows use one schema for VCF/BAM, external and native inputs.
@@ -43,24 +43,27 @@ manifests and FASTAs describe the emitted products. Empty results still write
 headers and an empty `All` worksheet.
 
 With `--output-dir`, the default bundle is `ranked_candidates.csv`,
-`candidate_predictions.tsv`, `vaccine_report.txt`, `vaccine_report.pdf` and the
-modality construct files. Native evidence retains source provenance, configuration
-and policy decisions. `--output-policy-dir DIR` additionally writes
-`DIR/selection_policy.json` and `DIR/policy_evidence/` for inspecting individual
-criteria. Removing those optional exports does not prevent native replay.
-Checksum-verified `candidate_predictions.tsv.references/` resources, when present,
-are required for portable annotation/reference access; keep them with the dataset.
+`candidate_predictions.parquet`, `vaccine_report.txt`, `vaccine_report.pdf` and
+the modality construct files. Native evidence retains source provenance,
+configuration and policy decisions; legacy 3.x `candidate_predictions.tsv`
+archives remain readable for replay. `--output-policy-dir DIR` additionally
+writes `DIR/selection_policy.json` and `DIR/policy_evidence/` for inspecting
+individual criteria. Removing those optional exports does not prevent native
+replay. Checksum-verified `candidate_predictions.parquet.references/` (or
+`.tsv.references/`) resources, when present, are required for portable
+annotation/reference access; keep them with the dataset.
 
 When WeasyPrint cannot load its native libraries, Vaxrank warns and skips
 the automatic PDF. An explicit `--output-pdf-report` request checks the
 renderer before prediction and stops immediately if it is unavailable.
 
-Vaxrank 3.141.0 stores repeated window alternatives, source records and parent
-protein sequences once per native prediction file or `cta_design.json`.
-Each file carries its own `shared_window_evidence` table when needed.
-`EpitopeDataset.load` and `from_native_json` resolve the references and check
-their contents before replay. They also read earlier inline records. Use
-Vaxrank 3.141.0 or newer for files that contain shared window evidence.
+Vaxrank stores repeated window alternatives, source records and parent
+protein sequences once per native prediction archive or `cta_design.json`.
+Each archive carries its own `shared_window_evidence` table when needed.
+`replay_saved_design`, `rank_inputs`, and `load_predictions` (backed by
+`vaxrank.epitope_dataset.EpitopeDataset.load` and `from_native_json`) resolve
+the references and check their contents before replay, while still reading
+earlier inline and legacy `.tsv` records.
 
 For large runs, set `--output-epitopes candidates.tsv.gz` and
 `--output-neoepitope-report predictions.csv.gz`. Both options accept

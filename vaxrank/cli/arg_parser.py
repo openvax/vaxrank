@@ -81,7 +81,7 @@ _VARIANT_GROUP_OPTIONS = frozenset({
     "--sv-max-scanned-records",
 })
 
-_GLOBAL_OPTIONS = frozenset({"-h", "--help", "--version", "-v", "--verbose"})
+_GLOBAL_OPTIONS = frozenset({"-h", "--help", "--version"})
 
 
 def register_topic_groups(parser, topic, groups):
@@ -200,12 +200,6 @@ def make_vaxrank_arg_parser():
     )
     _classify_isovar_groups(arg_parser)
     arg_parser.add_argument('--version', action='version', version='Vaxrank %s' % (__version__,))
-    arg_parser.add_argument(
-        "--verbose", "-v",
-        action="store_true",
-        default=False,
-        help="Print debug-level log messages to the console (by default only "
-             "INFO and above are printed; DEBUG is always written to the log file).")
 
     rna_group = capture_topic_groups(arg_parser, "isovar", enable_multi_bam_args)
     capture_topic_groups(arg_parser, "isovar", add_normal_rna_args)
@@ -687,6 +681,12 @@ def add_output_args(arg_parser):
         default="python.log",
         help="File path to write the vaxrank Python log to (default: python.log)")
     output_args_group.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        default=False,
+        help="Print debug-level log messages to the console (by default only "
+             "INFO and above are printed; DEBUG is always written to the log file).")
+    output_args_group.add_argument(
         "--output-tumor-board-report",
         "--output-tumor-board-dossier",
         dest="output_tumor_board_dossier",
@@ -779,8 +779,16 @@ def add_output_args(arg_parser):
     design_group.add_argument("--longitudinal-min-regions", type=int, help="Minimum distinct positive biological regions.")
     design_group.add_argument("--longitudinal-carry-forward", action=BooleanOptionalAction, default=None,
                               help="Allow an earlier positive when the latest visit lacks the required measurement.")
-    design_group.add_argument("--longitudinal-unknown-handling", choices=("exclude", "retain_lower_tier"))
-    design_group.add_argument("--longitudinal-conflict-handling", choices=("exclude", "retain_with_flag"))
+    design_group.add_argument(
+        "--longitudinal-unknown-handling",
+        choices=("exclude", "retain_lower_tier"),
+        help="How to handle targets with missing/unknown longitudinal measurements: "
+             "'exclude' (default) or 'retain_lower_tier' for review below measured positives.")
+    design_group.add_argument(
+        "--longitudinal-conflict-handling",
+        choices=("exclude", "retain_with_flag"),
+        help="How to handle targets with conflicting longitudinal measurements across "
+             "assays or regions: 'exclude' (default) or 'retain_with_flag' for review.")
     design_group.add_argument(
         "--clonality-input",
         action="append",
@@ -1640,7 +1648,10 @@ def add_external_rescoring_args(arg_parser, *, config_group=None):
     )
     cta = arg_parser.add_argument_group('Patient CTA expression input')
     register_topic_groups(arg_parser, "cta", [cta])
-    cta.add_argument('--cta-expression-level', choices=('gene', 'transcript'))
+    cta.add_argument(
+        '--cta-expression-level',
+        choices=('gene', 'transcript'),
+        help="Measurement level of the patient CTA expression table: 'gene' or 'transcript'.")
     for name, help_text in (
         ('id-column', 'Identifier column: human Ensembl IDs, or NCBI Gene/versioned RefSeq IDs for a mapped species reference.'),
         ('value-column', 'Patient expression measurement column.'),
@@ -1718,9 +1729,6 @@ def external_input_arg_parser():
         '--version',
         action='version',
         version='Vaxrank %s' % (__version__,))
-    arg_parser.add_argument(
-        "--verbose", "-v", action="store_true", default=False,
-        help="Print debug-level log messages to the console.")
     config_group = arg_parser.add_argument_group("Configuration & host reference")
     register_topic_groups(arg_parser, "config", [config_group])
     config_group.add_argument(

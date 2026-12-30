@@ -252,6 +252,27 @@ def topic_help(topic):
     return formatter.format_help()
 
 
+_POLICIES_HELP = """\
+usage: vaxrank policies [-h] [show NAME]
+
+List bundled selection policies, or print one resolved policy as YAML.
+
+commands:
+  (none)      list bundled selection policies and their descriptions
+  show NAME   print the resolved YAML configuration for bundled policy NAME
+
+Apply a bundled policy to a run with `--config builtin:NAME`.
+"""
+
+_CONFIG_HELP = """\
+usage: vaxrank config [-h]
+
+Print Vaxrank's default YAML configuration to stdout.
+
+Save and customize it, then pass it to a run with `--config FILE`.
+"""
+
+
 def _print_default_config(stream=None):
     text = files("vaxrank.config").joinpath("default.yaml").read_text()
     (stream or sys.stdout).write(text)
@@ -315,6 +336,12 @@ def resolve_command_line(args_list):
             return True, tokens
         if word == "replay" and ("-h" in rest or "--help" in rest):
             sys.stdout.write(style_help(topic_help("replay"), sys.stdout))
+            raise SystemExit(0)
+        if word == "policies" and ("-h" in rest or "--help" in rest):
+            sys.stdout.write(style_help(_POLICIES_HELP, sys.stdout))
+            raise SystemExit(0)
+        if word == "config" and ("-h" in rest or "--help" in rest):
+            sys.stdout.write(style_help(_CONFIG_HELP, sys.stdout))
             raise SystemExit(0)
         if word != "help" and ("-h" in rest or "--help" in rest):
             print_short_help()

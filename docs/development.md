@@ -8,7 +8,7 @@ git clone git@github.com:openvax/vaxrank.git
 cd vaxrank
 python -m venv venv
 source venv/bin/activate
-pip install -e "." 'setuptools>=77.0.3' pytest pytest-cov ruff mkdocs-material
+pip install -e "." 'setuptools>=77.0.3' pytest pytest-cov ruff ty mkdocs-material
 # Reference releases exercised by the test suite
 pyensembl install --release 75 93 --species human
 pyensembl install --release 93 102 --species mouse
@@ -90,11 +90,14 @@ thresholds, which remain separate work.
 ## Scripts
 
 - `develop.sh`: installs the package in editable mode.
-- `lint.sh`: runs Ruff on the package, tests and release helpers.
-- `test.sh`: runs pytest; CI additionally collects coverage.
-- `deploy.sh`: runs lint, tests, build and upload through one Python
-  environment, verifies PyPI artifacts by SHA-256, and safely resumes an
-  interrupted upload from its original artifacts.
+- `lint.sh`: runs `ruff check` and `ty check --error-on-warning` on `vaxrank/`,
+  and `ruff check` on `tests/` and helper scripts.
+- `test.sh`: runs pytest with coverage, macOS WeasyPrint library paths, RAM-aware
+  worker limits, and a local cross-repo lock (use `TEST_SH_MAX=1 ./test.sh` under load).
+- `deploy.sh`: runs lint, tests (or exact-tree GitHub CI verification under
+  `./deploy.sh --ci-verified`), build, and upload through one Python environment,
+  verifies PyPI artifacts by SHA-256, and safely resumes an interrupted upload
+  from its original artifacts.
 - `check_release_version.py --base origin/main`: compares the committed PR
   version with the fetched target branch and release tags, without importing
   either version file.

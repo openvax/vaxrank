@@ -10,7 +10,7 @@ vaxrank policies show tesla-presentation-v1
 vaxrank policies show tesla-recognition-v1
 ```
 
-Select a bundle with `--config builtin:NAME`. `--show-policy` prints its resolved
+Select a bundle with `--config builtin:NAME`. `vaxrank policies show NAME` prints its resolved
 configuration, expanded Topiary expressions, required evidence, source version
 and citation. The frozen `openvax-v1` bundle remains available. Overrides create
 a derived configuration; the saved effective definition and digest identify it.

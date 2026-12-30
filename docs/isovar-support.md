@@ -1,14 +1,19 @@
 # Isovar support compatibility
 
-Vaxrank requires Isovar 2.20.0 or later, below 3.0, with Topiary 6.17.0 or
-later, ORFdata 0.72.0 or later, and Osteosarc 0.15.6 or later in the 0.15
-series (the pins in `requirements.txt`). Native
+Vaxrank requires Isovar `>=2.36.2,<3`, Topiary `>=6.54.0,<7`, Varcode
+`>=15.21.5,<16`, ORFdata `>=0.85.0,<1`, and Osteosarc `>=0.15.18,<0.16` (the
+pins in `requirements.txt`). Native
 [Isovar inputs](isovar-inputs.md) cover variant/ncORFs, SV ORFs, fusion,
 viral coding, targeted isoforms, ordinary protein-hypothesis exports, and
 unified `isovar.RNACandidateSet` payloads through Topiary's
 `fragments_from_isovar` pipeline.
 That guide documents reconstruction/admission controls, source-specific
 evidence boundaries and replay.
+
+Soft-clip screening and adapter handling are forwarded directly from Isovar
+(`vaxrank help isovar`) via four orthogonal controls: `--soft-clips`
+(`auto`, `none`, or `raw`), `--[no-]trim-adapters`, `--[no-]trim-poly-a`, and
+`--read-end-profile` (`auto`, JSON path, or omitted).
 
 ## Counts and candidate scores
 

@@ -84,7 +84,7 @@ Below the summary, the report lists the selection policy, ranked antigen
 windows with their scored epitopes, per-source outcomes, and provenance. Add
 `--output-pdf-report vaccine-peptides.pdf` for a PDF report, or `--output-dir
 vaccine_out/` to write peptide and/or mRNA construct FASTAs, manifests,
-`ranked_candidates.csv`, and replayable `candidate_predictions.tsv`. See
+`ranked_candidates.csv`, and replayable `candidate_predictions.parquet`. See
 [Vaccine designs](https://openvax.github.io/vaxrank/vaccine-designs/) and
 [Analysis outputs](https://openvax.github.io/vaxrank/outputs/) for file formats
 and ranking interpretation.
@@ -102,9 +102,10 @@ replay, see the
 `vaxrank` runs a design directly from flags (`vaxrank --vcf ... --bam ...`,
 `vaxrank --external-input ...`, `vaxrank --fusions ...`; `vaxrank run FLAGS` is
 equivalent). Run `vaxrank --help` for a one-screen summary, `vaxrank help
-TOPIC` for one option group (`variants`, `isovar`, `cta`, `predict`, `design`,
-`peptide`, `mrna`, `annotation`, `output`, `advanced`), `vaxrank help all` for
-every flag, and `vaxrank --version` for the installed release.
+TOPIC` for one option group (`variants`, `isovar`, `imports`, `cta`, `predict`,
+`design`, `peptide`, `mrna`, `annotation`, `output`, `config`, `advanced`,
+`replay`), `vaxrank help all` for every flag, and `vaxrank --version` for the
+installed release.
 
 Additional subcommands cover post-design analysis and local data:
 `vaxrank audit` (construct cleavage, half-life, and opt-in safety inventories),
@@ -133,7 +134,7 @@ Full documentation: <https://openvax.github.io/vaxrank/>.
 - [Vaccine designs](https://openvax.github.io/vaxrank/vaccine-designs/) and
   [Analysis outputs](https://openvax.github.io/vaxrank/outputs/):
   peptide pools, mRNA CDS and junction optimization, reports, tumor-board
-  dossiers, `vaxrank compare`, and `vaxrank audit`.
+  reports, `vaxrank compare`, and `vaxrank audit`.
 - [Configuration](https://openvax.github.io/vaxrank/configuration/) and
   [MHC binding predictors](https://openvax.github.io/vaxrank/mhc-predictors/):
   YAML config, Topiary scoring DSL, MHC allele-status masking, and predictors.

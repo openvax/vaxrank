@@ -259,7 +259,7 @@ the current OncoRef bundle or reconstruct Isovar sequences again. Changing the
 sequence-reference policy requires new CTA inputs:
 
 ```sh
-vaxrank --external-input vaccine/candidate_predictions.tsv --output-dir replay
+vaxrank replay vaccine/candidate_predictions.parquet --output-dir replay
 ```
 
 Combining saved and newly predicted CTAs inherits the saved admission policy
