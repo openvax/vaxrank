@@ -586,6 +586,130 @@ def attach_direct_nc_orf_candidates(
     return nc_orf_dataset
 
 
+def _iter_dsl_nodes(node):
+    """Yield *node* and every nested Topiary ``DSLNode`` descendant."""
+    from topiary.ranking.nodes import DSLNode
+
+    if not isinstance(node, DSLNode):
+        return
+    yield node
+    for attr in dir(node):
+        if attr.startswith("_"):
+            continue
+        try:
+            val = getattr(node, attr)
+        except Exception:
+            continue
+        if isinstance(val, DSLNode):
+            yield from _iter_dsl_nodes(val)
+        elif isinstance(val, (list, tuple)):
+            for item in val:
+                if isinstance(item, DSLNode):
+                    yield from _iter_dsl_nodes(item)
+
+
+def _dsl_expression_is_row_local_mhc(expr, criteria_map=None) -> bool:
+    """True when *expr* only references row-local MHC predictor measurements."""
+    if expr is None:
+        return True
+    from topiary.ranking.nodes import Column, Includes, IsIn
+    from topiary.ranking.parser import parse
+
+    try:
+        node = parse(expr, criteria=criteria_map) if isinstance(expr, str) else expr
+    except Exception:
+        return False
+    for child in _iter_dsl_nodes(node):
+        if isinstance(child, (Column, Includes)):
+            return False
+        if isinstance(child, IsIn) and isinstance(child.target, str):
+            return False
+        if getattr(child, "scope", ""):
+            return False
+    return True
+
+
+def can_prefilter_direct_predictions(
+    epitope_config,
+    *,
+    mode: str = "input",
+    hitlist_local_evidence: bool = False,
+    output_policy_dir=None,
+) -> bool:
+    """Whether pooled direct prediction can apply ``epitope_config`` before self/WT work.
+
+    In unified runs (``--vcf`` + ``--input-manifest``), ``prepare_reports`` later
+    scores each report's rows with ``epitope_config``. When ``epitope_config``
+    depends only on row-local MHC prediction measurements (such as default
+    logistic affinity, ``openvax-v1``, ``presentation-v1``, ``presentation-ba-v1``,
+    or pure-MHC DSL filters/scores) and no deferred additive models, Hitlist/MS
+    evidence, or policy decision directory exports are active, applying
+    ``epitope_config`` inside ``run_direct_variants`` eliminates non-binders
+    before exact-self lookups, WT comparator prediction, and dataset construction
+    with identical surviving binders and rankings (#1397).
+
+    Parameters
+    ----------
+    epitope_config : EpitopeConfig
+        Active epitope scoring and filtering configuration.
+    mode : str, default "input"
+        Normalized external prediction mode (``"input"``, ``"additive"``, ``"fresh"``).
+    hitlist_local_evidence : bool, default False
+        Whether deferred Hitlist local evidence annotation is enabled.
+    output_policy_dir : str or Path, optional
+        When set, preserve full unfiltered criterion audits for export.
+
+    Returns
+    -------
+    bool
+    """
+    from .allele_evidence import POLICY_ALL
+
+    if mode != "input":
+        return False
+    if hitlist_local_evidence or output_policy_dir:
+        return False
+    if epitope_config.ms_evidence is not None:
+        return False
+    if epitope_config.allele_free_evidence != POLICY_ALL:
+        return False
+    if not _dsl_expression_is_row_local_mhc(epitope_config.filter_expr):
+        return False
+    if not _dsl_expression_is_row_local_mhc(epitope_config.score_expr):
+        return False
+    if epitope_config.selection_policy is not None:
+        from topiary import SelectionPolicy
+        from topiary.ranking.parser import parse
+
+        try:
+            policy = SelectionPolicy.from_dict(epitope_config.selection_policy)
+        except Exception:
+            return False
+        if policy.ranking_by:
+            return False
+        criteria_map = {}
+        for criterion in policy.criteria:
+            if not _dsl_expression_is_row_local_mhc(criterion.expression, criteria_map):
+                return False
+            if criterion.applies_to is not None and not _dsl_expression_is_row_local_mhc(
+                criterion.applies_to, criteria_map
+            ):
+                return False
+            try:
+                criteria_map[criterion.name] = (
+                    parse(criterion.expression, criteria=criteria_map)
+                    if isinstance(criterion.expression, str)
+                    else criterion.expression
+                )
+            except Exception:
+                return False
+        if not _dsl_expression_is_row_local_mhc(policy.score_by, criteria_map):
+            return False
+        if not _dsl_expression_is_row_local_mhc(policy.filter_by, criteria_map):
+            return False
+    return True
+
+
 def run_direct_variants(
     args,
     *,
@@ -1168,15 +1292,27 @@ def run_direct_variants(
         hitlist_lookup = MSLookup(epitope_config.ms_evidence)
     prediction_config = epitope_config
     if epitope_dataset is not None and not capture_native:
-        from msgspec.structs import replace as struct_replace
-        prediction_config = struct_replace(
-            epitope_config,
-            selection_policy=None,
-            filter_expr=None,
-            score_expr='1.0',
-            min_epitope_score=0,
-            ms_evidence=None,
+        from .external_rescoring import normalize_external_prediction_mode
+
+        external_mode = normalize_external_prediction_mode(
+            getattr(args, 'external_policy', None)
+            or getattr(args, 'external_predictions', 'keep')
         )
+        if not can_prefilter_direct_predictions(
+            epitope_config,
+            mode=external_mode,
+            hitlist_local_evidence=bool(getattr(args, 'hitlist_local_evidence', False)),
+            output_policy_dir=getattr(args, 'output_policy_dir', None),
+        ):
+            from msgspec.structs import replace as struct_replace
+            prediction_config = struct_replace(
+                epitope_config,
+                selection_policy=None,
+                filter_expr=None,
+                score_expr='1.0',
+                min_epitope_score=0,
+                ms_evidence=None,
+            )
     policy_evaluations = []
     patient_background = prepared_background or direct_patient_background(args, epitope_config, isovar_results)
     ref_fallback_arg = getattr(args, 'reference_fallback', None)
@@ -1223,7 +1359,9 @@ def run_direct_variants(
         proxy_expression_lookup=proxy_expression_lookup,
         **({'epitope_dataset': epitope_dataset} if epitope_dataset is not None else {}),
         **({'defer_window_selection': False} if capture_native else {}),
-        **({'policy_evaluations': policy_evaluations} if epitope_config.selection_policy else {}),
+        **({'policy_evaluations': policy_evaluations} if (
+            prediction_config.selection_policy and (capture_native or epitope_dataset is None)
+        ) else {}),
         **({'patient_background': patient_background} if patient_background is not None else {}),
         **({'annotate': hitlist_lookup} if hitlist_lookup is not None else {}),
         **({'germline_variants': patient_normal} if patient_normal is not None else {}),

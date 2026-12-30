@@ -62,12 +62,46 @@ def mhc_predictor_args(args):
     return args
 
 
+def _freeze_cli_value(value):
+    if isinstance(value, (str, int, float, bool, type(None))):
+        return value
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_cli_value(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(_freeze_cli_value(v) for v in value))
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze_cli_value(v)) for k, v in value.items()))
+    return id(value)
+
+
+def _prediction_models_cache_key(args, alleles, predictors_from_args_fn):
+    from .epitope_io import normalize_hla_allele
+
+    norm_alleles = tuple(
+        sorted(normalize_hla_allele(str(a)) for a in (alleles or ()) if a)
+    )
+    mhc_args = mhc_predictor_args(args)
+    args_dict = vars(mhc_args) if hasattr(mhc_args, "__dict__") else {}
+    relevant = tuple(
+        (k, _freeze_cli_value(v))
+        for k, v in sorted(args_dict.items())
+        if k not in ("mhc_alleles", "mhc_alleles_file")
+        and (
+            k.startswith(("mhc_", "predictor"))
+            or k in ("prediction_cache", "num_workers")
+        )
+    )
+    return (id(predictors_from_args_fn), norm_alleles, relevant)
+
+
 def configured_prediction_models(args, alleles, *, state=None):
     """Build the candidate models requested by one CLI prediction stage.
 
     A prediction cache is a model adapter, not a separate inference path. The
     same construction therefore serves direct variants, sequence-backed
     antigens and CTA proteins, and fresh/additive occurrence rescoring.
+    When *state* is provided, identical predictor/allele configurations reuse
+    already-initialized model instances within the same run (#1397).
 
     Parameters
     ----------
@@ -83,6 +117,15 @@ def configured_prediction_models(args, alleles, *, state=None):
         model as its version-checked fallback.
     """
     from mhctools.cli import predictors_from_args
+
+    cache_key = None
+    if state is not None and hasattr(state, "prediction_models_cache"):
+        cache_key = _prediction_models_cache_key(args, alleles, predictors_from_args)
+        cached_models = state.prediction_models_cache.get(cache_key)
+        if cached_models is not None:
+            record_candidate_models(args, cached_models, state=state)
+            return list(cached_models)
+
     models = predictors_from_args(mhc_predictor_args(args))
     cache_path = getattr(args, 'prediction_cache', None)
     explicit_lengths = (
@@ -107,6 +150,8 @@ def configured_prediction_models(args, alleles, *, state=None):
         logger.info("Loaded contextual prediction cache from %s for %d selected allele(s)",
                     cache_path, len(cached.alleles))
     record_candidate_models(args, models, state=state)
+    if cache_key is not None and state is not None:
+        state.prediction_models_cache[cache_key] = list(models)
     return models
 
 

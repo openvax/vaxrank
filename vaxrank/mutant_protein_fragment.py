@@ -337,15 +337,80 @@ def effect_needs_germline_reannotation(variant, effect, germline_context):
     )
 
 
-def _dna_protein_candidates(variant, effects=None, germline=None):
+def _effect_candidate_state(outcomes):
+    """Cheap structural snapshot of candidate lists on a Varcode effect."""
+    if outcomes is None:
+        return None
+    d = getattr(outcomes, "__dict__", None)
+    if not isinstance(d, dict):
+        return None
+    return (
+        d.get("candidates"),
+        d.get("extra_candidates"),
+        d.get("_extra_candidates"),
+        d.get("primary_effects"),
+        d.get("_primary_effects"),
+    )
+
+
+def _dna_selection_cache_token(selection):
+    """Compact cache key capturing identity and key provenance fields of *selection*."""
+    if not isinstance(selection, dict):
+        return selection
+    return (
+        id(selection),
+        selection.get("effect_type"),
+        selection.get("transcript_id"),
+        selection.get("partner_transcript_id"),
+        selection.get("five_prime_transcript_id"),
+        selection.get("three_prime_transcript_id"),
+        selection.get("protein_sha256"),
+        selection.get("reference_protein_sha256"),
+        selection.get("mutation_start"),
+        selection.get("mutation_end"),
+    )
+
+
+def _variant_effects_token(variant):
+    """Detect monkeypatching of ``variant.effects`` without invoking it."""
+    if variant is None:
+        return None
+    vdict = getattr(variant, "__dict__", None)
+    return (
+        id(variant),
+        id(getattr(type(variant), "effects", None)),
+        id(vdict.get("effects")) if isinstance(vdict, dict) else None,
+    )
+
+
+_DNA_SELECTION_IDENTITY_KEYS = (
+    "effect_type",
+    "transcript_id",
+    "partner_transcript_id",
+    "five_prime_transcript_id",
+    "three_prime_transcript_id",
+)
+
+
+def _dna_protein_candidates(variant, effects=None, germline=None, *, target_selection=None):
     """Resolve usable proteins before applying consequence priority.
 
     A set-level change flag says nothing about its primary protein. Structural
     and splice outcomes must supply their own translation; applying the point
     variant to one transcript would substitute a different biological outcome.
+
+    When ``target_selection`` is supplied, skip candidates whose fixed
+    effect-type and transcript identifiers cannot match before computing
+    protein translations, SHA-256 digests, and candidate provenance graphs.
     """
     from varcode.effects import StructuralVariantEffect
     from varcode.mutant_transcript import apply_variant_to_transcript
+
+    if target_selection is not None:
+        if not isinstance(target_selection, dict) or any(
+            k not in target_selection for k in _DNA_SELECTION_IDENTITY_KEYS
+        ):
+            return
 
     germline_context = resolve_germline_context(germline)
     if effects is None:
@@ -363,6 +428,17 @@ def _dna_protein_candidates(variant, effects=None, germline=None):
                 continue
             transcript = effect.transcript
             if transcript is None:
+                continue
+            if target_selection is not None and (
+                type(effect).__name__ != target_selection["effect_type"]
+                or transcript.id != target_selection["transcript_id"]
+                or getattr(getattr(effect, "partner_transcript", None), "id", None)
+                != target_selection["partner_transcript_id"]
+                or getattr(getattr(effect, "five_prime_transcript", None), "id", None)
+                != target_selection["five_prime_transcript_id"]
+                or getattr(getattr(effect, "three_prime_transcript", None), "id", None)
+                != target_selection["three_prime_transcript_id"]
+            ):
                 continue
             # A composed comparison can use a patient-specific baseline. An
             # unavailable baseline must not be replaced by the annotation.
@@ -1026,32 +1102,45 @@ class MutantProteinFragment(DataclassSerializable):
                     if v != variant and v not in resolved_co:
                         resolved_co.append(v)
 
-            fragments.append(
-                cls(
-                    variant=variant,
-                    gene_name=transcript.gene.name,
-                    amino_acids=amino_acids,
-                    mutant_amino_acid_start_offset=local_mut_start,
-                    mutant_amino_acid_end_offset=local_mut_end,
-                    # No RNA was consulted, so there is nothing to label: zero
-                    # here means "no reads counted", and rna_evidence_method stays
-                    # blank rather than claiming a derivation produced the zeros.
-                    n_overlapping_reads=0,
-                    n_alt_reads=0,
-                    n_ref_reads=0,
-                    n_alt_reads_supporting_protein_sequence=0,
-                    sequence_source=SEQUENCE_SOURCE_VARCODE_TRANSLATION,
-                    supporting_reference_transcripts=transcripts,
-                    supporting_reference_protein_ids=tuple(sorted({
-                        t.protein_id for t in transcripts if getattr(t, "protein_id", None)})),
-                    dna_effect_selection=selection,
-                    annotated_effect=(
-                        outcomes if (effects is not None or germline_context is not None) else None
-                    ),
-                    protein_start_offset=window_start,
-                    co_somatic_variants=tuple(resolved_co),
-                )
+            fragment = cls(
+                variant=variant,
+                gene_name=transcript.gene.name,
+                amino_acids=amino_acids,
+                mutant_amino_acid_start_offset=local_mut_start,
+                mutant_amino_acid_end_offset=local_mut_end,
+                # No RNA was consulted, so there is nothing to label: zero
+                # here means "no reads counted", and rna_evidence_method stays
+                # blank rather than claiming a derivation produced the zeros.
+                n_overlapping_reads=0,
+                n_alt_reads=0,
+                n_ref_reads=0,
+                n_alt_reads_supporting_protein_sequence=0,
+                sequence_source=SEQUENCE_SOURCE_VARCODE_TRANSLATION,
+                supporting_reference_transcripts=transcripts,
+                supporting_reference_protein_ids=tuple(sorted({
+                    t.protein_id for t in transcripts if getattr(t, "protein_id", None)})),
+                dna_effect_selection=selection,
+                annotated_effect=(
+                    outcomes if (effects is not None or germline_context is not None) else None
+                ),
+                protein_start_offset=window_start,
+                co_somatic_variants=tuple(resolved_co),
             )
+            # Pre-populate the effect cache from the candidate we just resolved
+            # so repeated wildtype_peptide_at() / predicted_effect() calls are O(1)
+            # while still invalidating if the underlying outcomes mutate in place.
+            candidate_state = _effect_candidate_state(outcomes)
+            sel_token = _dna_selection_cache_token(selection)
+            var_token = _variant_effects_token(variant)
+            tx_token = tuple(id(t) for t in transcripts)
+            ann_token = id(fragment.annotated_effect)
+            fragment._predicted_effect_cache[
+                (OUTCOME_SELECTION_HIGHEST_PRIORITY, ann_token, sel_token, var_token, tx_token)
+            ] = (best_effect, outcomes, candidate_state)
+            fragment._predicted_effect_cache[
+                (OUTCOME_SELECTION_MULTI_OUTCOME, ann_token, sel_token, var_token, tx_token)
+            ] = (outcomes, outcomes, candidate_state)
+            fragments.append(fragment)
         return fragments
 
     @classmethod
@@ -1259,13 +1348,12 @@ class MutantProteinFragment(DataclassSerializable):
                                           else self.protein_start_offset + subsequence_start_offset),
                     mutant_amino_acid_start_offset=mutant_amino_acid_start_offset,
                     mutant_amino_acid_end_offset=mutant_amino_acid_end_offset)
-                if self.dna_effect_selection is None:
-                    subsequence_mutant_protein_fragment._predicted_effect_cache = (
-                        self._predicted_effect_cache
-                    )
-                    subsequence_mutant_protein_fragment._global_start_pos_cache = (
-                        self._global_start_pos_cache
-                    )
+                subsequence_mutant_protein_fragment._predicted_effect_cache = (
+                    self._predicted_effect_cache
+                )
+                subsequence_mutant_protein_fragment._global_start_pos_cache = (
+                    self._global_start_pos_cache
+                )
                 yield subsequence_start_offset, subsequence_mutant_protein_fragment
 
     def sorted_subsequences(
@@ -1326,9 +1414,6 @@ class MutantProteinFragment(DataclassSerializable):
                 OUTCOME_SELECTION_MULTI_OUTCOME}:
             select_varcode_effect_outcome(None, outcome_selection)
         transcripts = self.supporting_reference_transcripts or ()
-        # DNA fallback fragments dynamically validate saved dna_effect_selection
-        # against live variant.effects(), so only cache RNA/annotated fragments.
-        cache_key = None
         if self.dna_effect_selection is None:
             cache_key = (
                 outcome_selection,
@@ -1337,12 +1422,34 @@ class MutantProteinFragment(DataclassSerializable):
             )
             if cache_key in self._predicted_effect_cache:
                 return self._predicted_effect_cache[cache_key]
+        else:
+            cache_key = (
+                outcome_selection,
+                id(self.annotated_effect),
+                _dna_selection_cache_token(self.dna_effect_selection),
+                _variant_effects_token(self.variant),
+                tuple(id(t) for t in transcripts),
+            )
+            cached = self._predicted_effect_cache.get(cache_key)
+            if cached is not None:
+                cached_result, cached_outcomes, cached_state = cached
+                if (
+                    cached_outcomes is None
+                    or _effect_candidate_state(cached_outcomes) == cached_state
+                ):
+                    return cached_result
 
         result = None
+        matched_outcomes = None
         if self.dna_effect_selection is not None:
             supplied = ([self.annotated_effect] if self.annotated_effect is not None else None)
-            for outcomes, effect, _protein, provenance in _dna_protein_candidates(self.variant, supplied):
+            for outcomes, effect, _protein, provenance in _dna_protein_candidates(
+                self.variant,
+                supplied,
+                target_selection=self.dna_effect_selection,
+            ):
                 if provenance == self.dna_effect_selection:
+                    matched_outcomes = outcomes
                     if outcome_selection == OUTCOME_SELECTION_MULTI_OUTCOME:
                         result = outcomes
                     elif outcome_selection == OUTCOME_SELECTION_MOST_LIKELY:
@@ -1386,16 +1493,20 @@ class MutantProteinFragment(DataclassSerializable):
                     result = next(original for original, selected in effect_pairs if selected is best)
                 else:
                     result = best
-        if cache_key is not None:
+        if self.dna_effect_selection is None:
             self._predicted_effect_cache[cache_key] = result
+        else:
+            self._predicted_effect_cache[cache_key] = (
+                result,
+                matched_outcomes,
+                _effect_candidate_state(matched_outcomes),
+            )
         return result
 
     def global_start_pos(self):
         if self.protein_start_offset is not None:
             return self.protein_start_offset
         transcripts = self.supporting_reference_transcripts or ()
-        cache_key = None
-        missing_key = None
         if self.dna_effect_selection is None:
             missing_key = (
                 id(self.annotated_effect),
@@ -1411,8 +1522,48 @@ class MutantProteinFragment(DataclassSerializable):
             )
             if cache_key in self._global_start_pos_cache:
                 return self._global_start_pos_cache[cache_key]
+        else:
+            sel_token = _dna_selection_cache_token(self.dna_effect_selection)
+            var_token = _variant_effects_token(self.variant)
+            tx_token = tuple(id(t) for t in transcripts)
+            missing_key = (id(self.annotated_effect), sel_token, var_token, tx_token, None)
+            cached_missing = self._global_start_pos_cache.get(missing_key)
+            if cached_missing is not None:
+                cached_pos, cached_outcomes, cached_state = cached_missing
+                if (
+                    cached_outcomes is None
+                    or _effect_candidate_state(cached_outcomes) == cached_state
+                ):
+                    return cached_pos
+            cache_key = (
+                id(self.annotated_effect),
+                sel_token,
+                var_token,
+                tx_token,
+                self.mutant_amino_acid_start_offset,
+            )
+            cached_entry = self._global_start_pos_cache.get(cache_key)
+            if cached_entry is not None:
+                cached_pos, cached_outcomes, cached_state = cached_entry
+                if (
+                    cached_outcomes is None
+                    or _effect_candidate_state(cached_outcomes) == cached_state
+                ):
+                    return cached_pos
         # position of mutation start relative to the full amino acid sequence
         effect = self.predicted_effect()
+        dna_outcomes = None
+        if self.dna_effect_selection is not None:
+            eff_key = (
+                OUTCOME_SELECTION_HIGHEST_PRIORITY,
+                id(self.annotated_effect),
+                _dna_selection_cache_token(self.dna_effect_selection),
+                _variant_effects_token(self.variant),
+                tuple(id(t) for t in transcripts),
+            )
+            eff_entry = self._predicted_effect_cache.get(eff_key)
+            if eff_entry is not None:
+                dna_outcomes = eff_entry[1]
         if effect is None:
             # predicted_effect() returns None whenever no Transcript objects
             # resolved. Callers do arithmetic on this result, so return the
@@ -1420,8 +1571,14 @@ class MutantProteinFragment(DataclassSerializable):
             # AttributeError from deep inside the expression.
             logger.error(
                 'No predicted effect available for variant %s', self.variant)
-            if missing_key is not None:
+            if self.dna_effect_selection is None:
                 self._global_start_pos_cache[missing_key] = -1
+            else:
+                self._global_start_pos_cache[missing_key] = (
+                    -1,
+                    dna_outcomes,
+                    _effect_candidate_state(dna_outcomes),
+                )
             return -1
         global_mutation_start_pos = effect.aa_mutation_start_offset
         if global_mutation_start_pos is None:
@@ -1433,15 +1590,27 @@ class MutantProteinFragment(DataclassSerializable):
                 logger.error(
                     'Could not find mutation start pos for variant %s',
                     self.variant)
-            if missing_key is not None:
+            if self.dna_effect_selection is None:
                 self._global_start_pos_cache[missing_key] = -1
+            else:
+                self._global_start_pos_cache[missing_key] = (
+                    -1,
+                    dna_outcomes,
+                    _effect_candidate_state(dna_outcomes),
+                )
             return -1
 
         # get the global position of the mutant protein fragment: shift left by the amount of
         # the relative mutant start position
         pos = global_mutation_start_pos - self.mutant_amino_acid_start_offset
-        if cache_key is not None:
+        if self.dna_effect_selection is None:
             self._global_start_pos_cache[cache_key] = pos
+        else:
+            self._global_start_pos_cache[cache_key] = (
+                pos,
+                dna_outcomes,
+                _effect_candidate_state(dna_outcomes),
+            )
         return pos
 
     def _upstream_mismatches_explained_by_cis_edits(
