@@ -430,6 +430,8 @@ def test_cli_cram_with_genome_fasta_forwards_reference_and_completes(tmp_path, m
         "--mhc-epitope-lengths", "8",
         "--vaccine-peptide-length", "10",
         "--min-alt-rna-reads", "1",
+        "--min-epitope-score", "0",
+        "--config-text", "epitopes.score_expr=1.0",
         "--no-processing-aware-annotation",
         "--output-epitopes", str(out_epitopes),
     ])
