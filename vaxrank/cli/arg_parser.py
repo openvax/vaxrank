@@ -60,17 +60,31 @@ def _linker_arg(value):
 
 
 def _concise_error(parser, message):
-    """Exit 2 with the error and a pointer to --help, not the whole usage block.
+    """Exit 2 with the error and a pointer to the full option reference.
 
     The default argparse error repeats the complete usage string, which for
     vaxrank is over 150 lines and pushes the one line that matters off screen.
+    Because ``vaxrank --help`` renders the compact activity overview rather than
+    every option, flag-first / ``run`` / import errors point to
+    ``vaxrank help all`` (or a parser-specific ``_help_command`` such as
+    ``vaxrank help replay``) (#1406).
     """
     note = getattr(parser, "_mode_note", "")
-    parser.exit(2, "%s: error: %s\n%sRun '%s --help' to see every option.\n"
-                % (parser.prog, message, note, parser.prog))
+    help_cmd = getattr(parser, "_help_command", None)
+    if not help_cmd:
+        help_cmd = (
+            "%s help all" % parser.prog
+            if parser.prog == "vaxrank"
+            else "%s --help" % parser.prog
+        )
+    parser.exit(2, "%s: error: %s\n%sRun '%s' to see every option.\n"
+                % (parser.prog, message, note, help_cmd))
 
 
 class _ConciseErrorParser(HelpArgumentParser):
+    _help_command: str | None = None
+    _mode_note: str = ""
+
     def error(self, message):
         _concise_error(self, message)
 
@@ -292,6 +306,7 @@ def cached_run_arg_parser():
     add_hitlist_args(annotation_group)
     add_optional_output_args(arg_parser, output_group)
     add_supplemental_report_args(arg_parser)
+    arg_parser._help_command = "vaxrank help replay"
     return arg_parser
 
 

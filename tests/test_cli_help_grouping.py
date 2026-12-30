@@ -127,17 +127,22 @@ def test_activity_mistakes_are_one_line_usage_errors(argv, capsys):
 def test_short_help_is_one_screen_and_help_all_topic_is_the_full_listing(capsys):
     from vaxrank.cli.entry_point import main
 
-    with pytest.raises(SystemExit) as exit_info:
-        main(["--help"])
-    assert exit_info.value.code == 0
-    short = capsys.readouterr().out
-    assert short.startswith("usage: vaxrank")
-    assert "Examples:" in short and "vaxrank help [TOPIC]" in short
-    assert len(short.splitlines()) < 40
+    for argv in (["--help"], ["run", "--help"]):
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv)
+        assert exit_info.value.code == 0
+        short = capsys.readouterr().out
+        assert short.startswith("usage: vaxrank")
+        assert "Examples:" in short
+        assert "--version" in short
+        assert "-h, --help" in short
+        assert "vaxrank help all" in short
+        assert len(short.splitlines()) <= 40
     assert main(["help", "all"]) is None
     full = capsys.readouterr().out
     assert len(full.splitlines()) > 400
     assert "--include-lens-source" in full
+    assert "--version" in full
 
 
 def test_policies_and_config_run_without_flags(capsys):
@@ -314,3 +319,85 @@ def test_config_and_policies_help_show_dedicated_subcommand_usage(capsys):
         assert "show NAME" in pol_help
         assert "builtin:NAME" in pol_help
         assert "Examples:" not in pol_help
+
+
+@pytest.mark.parametrize(
+    "bad_argv, expected_hint, omitted_option",
+    [
+        (["--bogus-openvax-option"], "vaxrank help all", "--peptide-process-profile"),
+        (["run", "--bogus-openvax-option"], "vaxrank help all", "--peptide-process-profile"),
+        (
+            ["--external-input", "x.tsv", "--bogus-openvax-option"],
+            "vaxrank help all",
+            "--include-lens-source",
+        ),
+        (
+            ["--input-json-file", "r.json", "--bogus-openvax-option"],
+            "vaxrank help replay",
+            "--input-json-file",
+        ),
+    ],
+)
+def test_bad_flag_error_points_to_full_reference_that_runs_and_lists_real_options(
+    bad_argv, expected_hint, omitted_option, capsys
+):
+    """Following the hint printed on a bad flag succeeds and displays options absent from --help (#1406)."""
+    import re
+    import shlex
+    from vaxrank.cli.entry_point import main
+
+    # Confirm the option we look for is genuinely omitted from the compact short screen.
+    with pytest.raises(SystemExit) as short_exit:
+        main(["--help"])
+    assert short_exit.value.code == 0
+    short_out = capsys.readouterr().out
+    assert omitted_option not in short_out
+
+    with pytest.raises(SystemExit) as err_exit:
+        main(bad_argv)
+    assert err_exit.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == "", f"Expected empty stdout on error, got: {captured.out!r}"
+    assert "unrecognized argument: --bogus-openvax-option" in captured.err
+    match = re.search(r"Run '([^']+)' to see every option\.", captured.err)
+    assert match is not None, captured.err
+    hinted_cmd = match.group(1)
+    assert hinted_cmd == expected_hint
+
+    # Execute the exact hinted command and verify it succeeds and lists the omitted option.
+    hinted_tokens = shlex.split(hinted_cmd)
+    assert hinted_tokens[0] == "vaxrank"
+    try:
+        main(hinted_tokens[1:])
+    except SystemExit as help_exit:
+        assert help_exit.code == 0
+    hinted_out = capsys.readouterr().out
+    assert omitted_option in hinted_out
+
+
+@pytest.mark.parametrize(
+    "subcmd, bad_argv, expected_usage_prefix",
+    [
+        ("audit", ["audit", "--bogus-openvax-option"], "usage: vaxrank audit"),
+        ("compare", ["compare", "--bogus-openvax-option"], "usage: vaxrank compare"),
+        ("mhc-status", ["mhc-status", "--bogus-openvax-option"], "usage: vaxrank mhc-status"),
+    ],
+)
+def test_activity_subcommands_keep_accurate_error_and_help_guidance(
+    subcmd, bad_argv, expected_usage_prefix, capsys
+):
+    """Activity subcommands keep their own accurate usage/help output (#1406)."""
+    from vaxrank.cli.entry_point import main
+
+    with pytest.raises(SystemExit) as err_exit:
+        main(bad_argv)
+    assert err_exit.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert expected_usage_prefix in captured.err
+    assert "vaxrank help all" not in captured.err
+
+    with pytest.raises(SystemExit) as help_exit:
+        main([subcmd, "--help"])
+    assert help_exit.value.code == 0
+    assert capsys.readouterr().out.startswith(expected_usage_prefix)

@@ -183,7 +183,7 @@ def test_argparse_errors_name_the_problem_without_the_usage_dump(capsys):
         err = capsys.readouterr().err
         assert err.startswith("vaxrank: error: "), err
         assert "usage:" not in err
-        assert "vaxrank --help" in err
+        assert "vaxrank help all" in err
         assert len(err.splitlines()) <= 3
 
 
