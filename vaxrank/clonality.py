@@ -2358,24 +2358,53 @@ def load_purecn_variants(path: str | Path) -> dict[str, list[CallerClonalityEsti
     return out
 
 
+def _first_present_value(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        val = row.get(key)
+        if val is not None and str(val).strip() != "":
+            return val
+    return None
+
+
 def load_sequenza_segments(
     segments_path: str | Path,
     *,
     confints_path: str | Path | None = None,
 ) -> tuple[list[CopyNumberSegment], float | None, float | None]:
-    """Parse Sequenza ``*_segments.txt`` (and optional ``*_confints_CP.txt``)."""
+    """Parse Sequenza ``*_segments.txt`` or compatible copy-number segment TSVs.
+
+    Accepts Sequenza (``CNt``/``A``/``B``), FACETS (``tcn.em``/``lcn.em``), and
+    generic segment schemas (``cn_total``/``cn_major``/``cn_minor`` or
+    ``total_cn``/``major_cn``/``minor_cn``). Raises ``ValueError`` when a
+    non-empty segment table yields zero parsed segments so column-schema
+    mismatches fail loudly rather than silently dropping copy-number data
+    (#1400).
+    """
     segments: list[CopyNumberSegment] = []
+    non_empty_rows = 0
+    fieldnames: list[str] = []
     with _open_text(segments_path) as handle:
         reader = csv.DictReader(handle, delimiter="\t")
+        fieldnames = list(reader.fieldnames or ())
         for row in reader:
-            chrom = str(row.get("chromosome") or row.get("chrom") or row.get("chr") or "").strip().strip('"')
-            start = _safe_int(row.get("start.pos") or row.get("start"))
-            end = _safe_int(row.get("end.pos") or row.get("end"))
-            cnt = _safe_float(row.get("CNt") or row.get("tcn.em") or row.get("cn_total"))
+            if not any(v is not None and str(v).strip() for v in row.values()):
+                continue
+            non_empty_rows += 1
+            raw_chrom = _first_present_value(row, ("chromosome", "chrom", "chr"))
+            chrom = str(raw_chrom).strip().strip('"') if raw_chrom is not None else ""
+            start = _safe_int(_first_present_value(row, ("start.pos", "start")))
+            end = _safe_int(_first_present_value(row, ("end.pos", "end")))
+            cnt = _safe_float(
+                _first_present_value(row, ("CNt", "tcn.em", "cn_total", "total_cn"))
+            )
             if not chrom or start is None or end is None or cnt is None:
                 continue
-            a_cn = _safe_float(row.get("A") or row.get("cn_major"))
-            b_cn = _safe_float(row.get("B") or row.get("lcn.em") or row.get("cn_minor"))
+            a_cn = _safe_float(
+                _first_present_value(row, ("A", "cn_major", "major_cn"))
+            )
+            b_cn = _safe_float(
+                _first_present_value(row, ("B", "lcn.em", "cn_minor", "minor_cn"))
+            )
             segments.append(CopyNumberSegment(
                 contig=chrom,
                 start=start,
@@ -2385,6 +2414,14 @@ def load_sequenza_segments(
                 cn_minor=b_cn,
                 source_tool="sequenza",
             ))
+
+    if non_empty_rows > 0 and not segments:
+        raise ValueError(
+            f"Parsed 0 copy-number segments from {non_empty_rows} data row(s) in "
+            f"{segments_path} (columns: {fieldnames!r}). Expected contig "
+            f"(chromosome/chrom/chr), start (start.pos/start), end (end.pos/end), "
+            f"and total copy number (CNt/tcn.em/cn_total/total_cn)."
+        )
 
     purity: float | None = None
     ploidy: float | None = None
