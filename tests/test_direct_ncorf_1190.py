@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 from isovar import AlleleRead, IsovarResult, ReadEvidence
-from pyensembl import EnsemblRelease
 from varcode import Variant
 from varcode.effects import Intergenic, ThreePrimeUTR
 
@@ -152,13 +151,13 @@ def _patch_direct_bam_io(monkeypatch, isovar_results_factory):
 
 
 def test_direct_ncorf_matches_saved_isovar_input_on_colo829_dynll2(
-    tmp_path, monkeypatch, capsys
+    grch38, tmp_path, monkeypatch, capsys
 ):
     """Direct VCF/BAM ncORF retention matches saved --input-isovar before ranking (#1190)."""
     _patch_fast_self_reference(monkeypatch)
     producer = _compact_colo829_dynll2_fixture()
     sample_id = producer["sample_id"]
-    genome = EnsemblRelease(93)
+    genome = grch38
     variant = Variant("17", 58089866, "G", "A", genome=genome)
     bam = tmp_path / "colo829.bam"
     bam.write_bytes(b"BAM")
@@ -293,11 +292,11 @@ def test_direct_ncorf_matches_saved_isovar_input_on_colo829_dynll2(
 
 
 def test_direct_ncorf_catalog_disabled_omits_ncorfs_and_distinguishes_warning(
-    tmp_path, monkeypatch, capsys
+    grch38, tmp_path, monkeypatch, capsys
 ):
     """Passing --nc-orf-catalog none disables ncORF assessment cleanly (#1190)."""
     _patch_fast_self_reference(monkeypatch)
-    genome = EnsemblRelease(93)
+    genome = grch38
     variant = Variant("17", 58089866, "G", "A", genome=genome)
     bam = tmp_path / "colo829.bam"
     bam.write_bytes(b"BAM")
@@ -354,10 +353,10 @@ def test_direct_ncorf_catalog_disabled_omits_ncorfs_and_distinguishes_warning(
     assert "ncORF assessment was not performed" in no_pep_lines[0]
 
 
-def test_direct_mixed_conventional_coding_and_ncorf_site(tmp_path, monkeypatch):
+def test_direct_mixed_conventional_coding_and_ncorf_site(grch38, tmp_path, monkeypatch):
     """A site with both a canonical coding fragment and an ncORF ranks coding and keeps ncORF held out."""
     _patch_fast_self_reference(monkeypatch)
-    genome = EnsemblRelease(93)
+    genome = grch38
     variant = Variant("1", 100, "A", "T", genome=genome)
     bam = tmp_path / "mixed.bam"
     bam.write_bytes(b"BAM")
@@ -459,11 +458,11 @@ def test_direct_mixed_conventional_coding_and_ncorf_site(tmp_path, monkeypatch):
 
 
 def test_direct_ncorf_admission_options_and_short_unmeasured_candidate(
-    tmp_path, monkeypatch
+    grch38, tmp_path, monkeypatch
 ):
     """Admission overrides match saved input and short unmeasured ncORFs stay retained without crashing."""
     _patch_fast_self_reference(monkeypatch)
-    genome = EnsemblRelease(93)
+    genome = grch38
     variant = Variant("17", 58089866, "G", "A", genome=genome)
     bam = tmp_path / "short.bam"
     bam.write_bytes(b"BAM")

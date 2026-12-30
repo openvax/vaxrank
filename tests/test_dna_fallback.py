@@ -680,7 +680,7 @@ def _write_prc1_germline_vcf(path, gt):
     )
 
 
-def test_dna_fallback_applies_germline_context_colo829_prc1(tmp_path):
+def test_dna_fallback_applies_germline_context_colo829_prc1(grch38, tmp_path):
     """COLO829 PRC1 p.G507E + cis-germline p.Y511C (#1009, openvax/isovar#758).
 
     - Without germline context, DNA fallback emits unphased reference Y511.
@@ -689,9 +689,7 @@ def test_dna_fallback_applies_germline_context_colo829_prc1(tmp_path):
     - With unphased heterozygous germline Y511C, both trans and cis phase
       hypotheses remain attached on annotated_effect.
     """
-    from pyensembl import EnsemblRelease
 
-    grch38 = EnsemblRelease(93)
     somatic = varcode.Variant("15", 90970456, "C", "T", genome=grch38)
 
     # Without germline context -> reference Y511
@@ -732,17 +730,15 @@ def test_dna_fallback_applies_germline_context_colo829_prc1(tmp_path):
     assert phases == {"cis", "trans"}
 
 
-def test_dna_only_cli_and_rna_fallback_honor_germline_vcf_colo829_prc1(tmp_path):
+def test_dna_only_cli_and_rna_fallback_honor_germline_vcf_colo829_prc1(grch38, tmp_path):
     """Both DNA-only CLI (no --bam) and run_vaxrank fallback honor --germline-vcf (#1009)."""
     from isovar import IsovarResult, ReadEvidence
     from mhctools import RandomBindingPredictor
-    from pyensembl import EnsemblRelease
     from vaxrank.cli.entry_point import run_cli
     from vaxrank.core_logic import run_vaxrank
     from vaxrank.epitope_config import EpitopeConfig
     from vaxrank.vaccine_config import VaccineConfig
 
-    grch38 = EnsemblRelease(93)
     somatic_vcf = tmp_path / "prc1_somatic.vcf"
     somatic_vcf.write_text(
         "##fileformat=VCFv4.2\n"

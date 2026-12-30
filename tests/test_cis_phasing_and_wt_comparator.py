@@ -21,7 +21,6 @@ from types import SimpleNamespace
 import pytest
 import varcode
 from mhctools import RandomBindingPredictor
-from pyensembl import EnsemblRelease
 
 from vaxrank.cis_phasing import (
     _refine_germline_effect_for_rna_result,
@@ -35,11 +34,6 @@ from vaxrank.epitope_config import EpitopeConfig
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
 from vaxrank.native_serialization import from_native_json, to_native_json
 from vaxrank.vaccine_config import VaccineConfig
-
-
-@pytest.fixture(scope="module")
-def grch38():
-    return EnsemblRelease(93)
 
 
 class _AlwaysCisSource:

@@ -369,6 +369,12 @@ def test_test_script_lock_timeout_reports_holder_and_exits_75(tmp_path):
         OPENVAX_TEST_LOCK_TIMEOUT="0.2",
         TEST_SH_ALLOW_CONCURRENT="0",
     )
+    # The memory and CPU budget must be sampled only after obtaining the lock.
+    probe = tmp_path / "getconf"
+    probe.write_text('#!/bin/sh\nif [ "$1" = "_NPROCESSORS_ONLN" ]; then touch "$PROBED"; fi\necho 4\n')
+    probe.chmod(0o755)
+    env["PROBED"] = str(tmp_path / "probed")
+    env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
     with open(lock_file, "r+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = subprocess.run(
@@ -379,6 +385,7 @@ def test_test_script_lock_timeout_reports_holder_and_exits_75(tmp_path):
             text=True,
             check=False,
         )
+    assert not Path(env["PROBED"]).exists()
     assert result.returncode == 75
     assert "pid=99999 repo=topiary started=23:04:59" in result.stderr
     assert "--ci-verified" in result.stderr
