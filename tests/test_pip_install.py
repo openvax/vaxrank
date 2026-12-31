@@ -134,9 +134,9 @@ def test_workflow_routes_dependency_installs_through_retry_script(
         "torch>=2.0.0",
     ]
     pkg_reqs = (
-        [".", "topiary>=6.54.0,<7", "hitlist==2.151.0", "msgspec==0.18.6"]
+        [".", "topiary>=6.70.0,<7", "hitlist==2.151.0", "msgspec==0.18.6"]
         if python_version == "3.11"
-        else [".", "topiary>=6.54.0,<7"]
+        else [".", "topiary>=6.70.0,<7"]
     )
     expected = [
         ["-m", "pip", "install", "setuptools>=77.0.3", "pytest", "pytest-cov",
