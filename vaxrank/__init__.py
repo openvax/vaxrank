@@ -104,10 +104,15 @@ if TYPE_CHECKING:
         ValidatedEssentialSelfIndex as ValidatedEssentialSelfIndex,
         ValidatedEssentialSelfLigand as ValidatedEssentialSelfLigand,
         discover_local_hitlist_source as discover_local_hitlist_source,
+        extend_validated_essential_self_index as extend_validated_essential_self_index,
         query_validated_essential_self_ligands as query_validated_essential_self_ligands,
         resolve_essential_tissues_from_oncoref as resolve_essential_tissues_from_oncoref,
         resolve_highly_expressed_essential_genes as resolve_highly_expressed_essential_genes,
         resolve_host_species as resolve_host_species,
+    )
+    from .file_digest import (
+        file_sha256 as file_sha256,
+        hash_files_parallel as hash_files_parallel,
     )
     from .safety_enforcement import (
         DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
@@ -116,6 +121,7 @@ if TYPE_CHECKING:
         SafetyEnforcementResult as SafetyEnforcementResult,
         SafetyLigandFinding as SafetyLigandFinding,
         SafetyPolicyConfig as SafetyPolicyConfig,
+        SafetyRunState as SafetyRunState,
         WindowRepairOutcome as WindowRepairOutcome,
         WindowSafetyDecision as WindowSafetyDecision,
         avoid_validated_essential_self_in_window as avoid_validated_essential_self_in_window,
@@ -125,6 +131,7 @@ if TYPE_CHECKING:
         repair_antigen_window as repair_antigen_window,
         rescan_final_constructs as rescan_final_constructs,
         resolve_safety_tissue_risk as resolve_safety_tissue_risk,
+        run_safety_policy as run_safety_policy,
         scan_constructs_for_validated_essential_self_ligands as scan_constructs_for_validated_essential_self_ligands,
         write_safety_exclusion_reports as write_safety_exclusion_reports,
     )
@@ -244,6 +251,10 @@ _LAZY_EXPORTS = {
     "ValidatedEssentialSelfIndex": (".essential_self_ligands", "ValidatedEssentialSelfIndex"),
     "ValidatedEssentialSelfLigand": (".essential_self_ligands", "ValidatedEssentialSelfLigand"),
     "discover_local_hitlist_source": (".essential_self_ligands", "discover_local_hitlist_source"),
+    "extend_validated_essential_self_index": (
+        ".essential_self_ligands",
+        "extend_validated_essential_self_index",
+    ),
     "query_validated_essential_self_ligands": (
         ".essential_self_ligands",
         "query_validated_essential_self_ligands",
@@ -257,6 +268,8 @@ _LAZY_EXPORTS = {
         "resolve_highly_expressed_essential_genes",
     ),
     "resolve_host_species": (".essential_self_ligands", "resolve_host_species"),
+    "file_sha256": (".file_digest", "file_sha256"),
+    "hash_files_parallel": (".file_digest", "hash_files_parallel"),
     "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
     "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
     "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),
@@ -264,6 +277,7 @@ _LAZY_EXPORTS = {
     "SafetyEnforcementResult": (".safety_enforcement", "SafetyEnforcementResult"),
     "SafetyLigandFinding": (".safety_enforcement", "SafetyLigandFinding"),
     "SafetyPolicyConfig": (".safety_enforcement", "SafetyPolicyConfig"),
+    "SafetyRunState": (".safety_enforcement", "SafetyRunState"),
     "WindowRepairOutcome": (".safety_enforcement", "WindowRepairOutcome"),
     "WindowSafetyDecision": (".safety_enforcement", "WindowSafetyDecision"),
     "avoid_validated_essential_self_in_window": (
@@ -276,6 +290,7 @@ _LAZY_EXPORTS = {
     "repair_antigen_window": (".safety_enforcement", "repair_antigen_window"),
     "rescan_final_constructs": (".safety_enforcement", "rescan_final_constructs"),
     "resolve_safety_tissue_risk": (".safety_enforcement", "resolve_safety_tissue_risk"),
+    "run_safety_policy": (".safety_enforcement", "run_safety_policy"),
     "scan_constructs_for_validated_essential_self_ligands": (
         ".safety_enforcement",
         "scan_constructs_for_validated_essential_self_ligands",

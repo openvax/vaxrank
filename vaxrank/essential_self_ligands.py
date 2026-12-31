@@ -201,6 +201,7 @@ class ValidatedEssentialSelfIndex(DataclassSerializable):
     hitlist_path: str = ""
     hitlist_version: str = ""
     provenance: dict[str, Any] = field(default_factory=dict)
+    queried_kmers: tuple[str, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(
@@ -213,6 +214,12 @@ class ValidatedEssentialSelfIndex(DataclassSerializable):
             "peptide_lengths",
             tuple(sorted({int(x) for x in self.peptide_lengths if int(x) > 0})),
         )
+        if self.queried_kmers:
+            object.__setattr__(
+                self,
+                "queried_kmers",
+                tuple(sorted({str(k).strip().upper() for k in self.queried_kmers if str(k).strip()})),
+            )
 
     def ligands_by_peptide(self) -> dict[str, ValidatedEssentialSelfLigand]:
         """Return ``{peptide: ValidatedEssentialSelfLigand}`` lookup dictionary."""
@@ -291,7 +298,11 @@ def _coerce_int_ids(raw: Any) -> tuple[int, ...]:
     if raw is None or isinstance(raw, (bool, float, str, bytes)):
         return ()
     try:
-        return tuple(int(mid) for mid in raw if not pd.isna(mid))
+        return tuple(
+            int(mid)
+            for mid in raw
+            if mid is not None and (isinstance(mid, int) or not pd.isna(mid))
+        )
     except TypeError:
         return ()
 
@@ -762,7 +773,7 @@ def _query_hitlist_v2_release(
         "hitlist_manifest_sha256": file_sha256(release_dir / "manifest.json"),
     }
 
-    # Step 1: Map only candidate k-mers -> protein_id -> human essential genes.
+    # Step 1: Map candidate k-mers -> protein_id -> human essential genes in pure PyArrow.
     pmap_tbl = ds.dataset(release_dir / "peptide_mappings.parquet", format="parquet").to_table(
         columns=["peptide", "protein_id"],
         filter=ds.field("peptide").isin(list(candidate_peptides)),
@@ -771,35 +782,54 @@ def _query_hitlist_v2_release(
         return (), hitlist_ver, provenance
 
     protein_ids = pmap_tbl["protein_id"].unique().to_pylist()
-    prots_df = ds.dataset(release_dir / "proteins.parquet", format="parquet").to_table(
-        columns=["protein_id", "species", "gene_id", "gene_name"],
+    prots_tbl = ds.dataset(release_dir / "proteins.parquet", format="parquet").to_table(
+        columns=["protein_id", "species", "gene_id"],
         filter=ds.field("protein_id").isin(protein_ids),
-    ).to_pandas()
-    if prots_df.empty:
-        return (), hitlist_ver, provenance
-
-    human_mask = prots_df["species"].astype(str).map(lambda s: mhc_species_compatible(s, "Homo sapiens"))
-    prots_df = prots_df.loc[human_mask].copy()
-    if prots_df.empty:
-        return (), hitlist_ver, provenance
-
-    prots_df["gene_id_norm"] = prots_df["gene_id"].astype(str).map(normalize_ensembl_gene_id)
-    prots_df = prots_df.loc[prots_df["gene_id_norm"].isin(essential_gene_map)]
-    if prots_df.empty:
-        return (), hitlist_ver, provenance
-
-    joined = pmap_tbl.to_pandas().merge(
-        prots_df[["protein_id", "gene_id_norm"]],
-        on="protein_id",
-        how="inner",
     )
-    if joined.empty:
+    if prots_tbl.num_rows == 0:
+        return (), hitlist_ver, provenance
+
+    # Evaluate mhc_species_compatible once per unique species string, then filter in C++ Arrow.
+    human_species = [
+        sp
+        for sp in prots_tbl["species"].unique().to_pylist()
+        if sp is not None and mhc_species_compatible(str(sp), "Homo sapiens")
+    ]
+    if not human_species:
+        return (), hitlist_ver, provenance
+    prots_tbl = prots_tbl.filter(ds.field("species").isin(human_species))
+    if prots_tbl.num_rows == 0:
+        return (), hitlist_ver, provenance
+
+    raw_to_norm_gene: dict[str, str] = {}
+    for raw_gid in prots_tbl["gene_id"].unique().to_pylist():
+        if raw_gid is None:
+            continue
+        raw_str = str(raw_gid)
+        norm_gid = normalize_ensembl_gene_id(raw_str)
+        if norm_gid in essential_gene_map:
+            raw_to_norm_gene[raw_str] = norm_gid
+    if not raw_to_norm_gene:
+        return (), hitlist_ver, provenance
+
+    prots_tbl = prots_tbl.filter(
+        ds.field("gene_id").isin(list(raw_to_norm_gene))
+    ).select(["protein_id", "gene_id"])
+    joined_tbl = pmap_tbl.join(prots_tbl, keys="protein_id", join_type="inner")
+    if joined_tbl.num_rows == 0:
         return (), hitlist_ver, provenance
 
     genes_by_peptide: dict[str, set[str]] = {}
-    for pep, gid in zip(joined["peptide"], joined["gene_id_norm"]):
-        genes_by_peptide.setdefault(str(pep).upper(), set()).add(str(gid))
+    for pep, raw_gid in zip(
+        joined_tbl["peptide"].to_pylist(),
+        joined_tbl["gene_id"].to_pylist(),
+    ):
+        norm_gid = raw_to_norm_gene.get(str(raw_gid))
+        if pep is not None and norm_gid is not None:
+            genes_by_peptide.setdefault(str(pep).upper(), set()).add(norm_gid)
     essential_peptides = sorted(genes_by_peptide)
+    if not essential_peptides:
+        return (), hitlist_ver, provenance
 
     # Step 2: Query MS-eluted MHC ligands strictly for those essential-gene k-mers.
     ms_path = release_dir / "mhc_ms_peptides.parquet"
@@ -815,39 +845,79 @@ def _query_hitlist_v2_release(
         ms_filter = ms_filter & (ds.field("is_predicted_restriction") == False)  # noqa: E712
 
     ms_tbl = ds.dataset(ms_path, format="parquet").to_table(
-        columns=["peptide", "sample_id", "mhc_ids", "detected", "is_potential_contaminant"],
+        columns=["peptide", "sample_id", "mhc_ids"],
         filter=ms_filter,
     )
     if ms_tbl.num_rows == 0:
         return (), hitlist_ver, provenance
 
     sample_ids = ms_tbl["sample_id"].unique().to_pylist()
-    samples_df = ds.dataset(release_dir / "samples.parquet", format="parquet").to_table(
-        columns=[
-            "sample_id",
-            "species_mhc",
-            "mhc_class",
-            "is_monoallelic",
-            "disease_category",
-            "mhc_ids",
-        ],
-        filter=ds.field("sample_id").isin(sample_ids),
-    ).to_pandas()
-    ms_df = ms_tbl.to_pandas().merge(
-        samples_df,
-        on="sample_id",
-        how="left",
-        suffixes=("", "_sample"),
+    samples_filter = ds.field("sample_id").isin(sample_ids)
+    if require_monoallelic:
+        samples_filter = samples_filter & (ds.field("is_monoallelic") == True)  # noqa: E712
+    samples_tbl = ds.dataset(release_dir / "samples.parquet", format="parquet").to_table(
+        columns=["sample_id", "species_mhc", "is_monoallelic", "disease_category", "mhc_ids"],
+        filter=samples_filter,
     )
-    ms_df = ms_df.loc[
-        ms_df["species_mhc"].astype(str).map(lambda s: mhc_species_compatible(s, "Homo sapiens"))
-    ]
-    if ms_df.empty:
+    if samples_tbl.num_rows == 0:
         return (), hitlist_ver, provenance
 
-    ms_records = ms_df.to_dict(orient="records")
-    row_mhc_id_tuples = [extract_hitlist_row_mhc_ids(row) for row in ms_records]
-    referenced_mhc_ids = {mid for ids in row_mhc_id_tuples for mid in ids}
+    human_mhc_species = [
+        sp
+        for sp in samples_tbl["species_mhc"].unique().to_pylist()
+        if sp is not None and mhc_species_compatible(str(sp), "Homo sapiens")
+    ]
+    if not human_mhc_species:
+        return (), hitlist_ver, provenance
+    sample_expr = ds.field("species_mhc").isin(human_mhc_species)
+    if require_healthy_tissue:
+        healthy_vals = [
+            cat
+            for cat in samples_tbl["disease_category"].unique().to_pylist()
+            if cat is not None and str(cat).strip().lower() == "healthy"
+        ]
+        if not healthy_vals:
+            return (), hitlist_ver, provenance
+        sample_expr = sample_expr & ds.field("disease_category").isin(healthy_vals)
+    samples_tbl = samples_tbl.filter(sample_expr).select(
+        ["sample_id", "is_monoallelic", "disease_category", "mhc_ids"]
+    )
+    if samples_tbl.num_rows == 0:
+        return (), hitlist_ver, provenance
+
+    sample_meta_by_id: dict[Any, tuple[bool, bool, tuple[int, ...]]] = {}
+    for sid, raw_mono, raw_disease, raw_s_mhc in zip(
+        samples_tbl["sample_id"].to_pylist(),
+        samples_tbl["is_monoallelic"].to_pylist(),
+        samples_tbl["disease_category"].to_pylist(),
+        samples_tbl["mhc_ids"].to_pylist(),
+    ):
+        if sid is None:
+            continue
+        sample_meta_by_id[sid] = (
+            bool(raw_mono),
+            str(raw_disease or "").strip().lower() == "healthy",
+            _coerce_int_ids(raw_s_mhc),
+        )
+    if not sample_meta_by_id:
+        return (), hitlist_ver, provenance
+
+    ms_rows: list[tuple[str, tuple[int, ...], bool, bool]] = []
+    referenced_mhc_ids: set[int] = set()
+    for raw_pep, sid, raw_r_mhc in zip(
+        ms_tbl["peptide"].to_pylist(),
+        ms_tbl["sample_id"].to_pylist(),
+        ms_tbl["mhc_ids"].to_pylist(),
+    ):
+        sample_meta = sample_meta_by_id.get(sid)
+        if sample_meta is None:
+            continue
+        is_mono, is_healthy, sample_mhc_ids = sample_meta
+        mhc_ids = _coerce_int_ids(raw_r_mhc) or sample_mhc_ids
+        referenced_mhc_ids.update(mhc_ids)
+        ms_rows.append((str(raw_pep).upper(), mhc_ids, is_mono, is_healthy))
+    if not ms_rows:
+        return (), hitlist_ver, provenance
 
     id_to_allele: dict[int, str] = {}
     if referenced_mhc_ids:
@@ -856,12 +926,15 @@ def _query_hitlist_v2_release(
         mhc_filter = ds.field("mhc_id").isin(sorted(referenced_mhc_ids))
         if "is_mutant" in mhc_schema:
             mhc_filter = mhc_filter & (ds.field("is_mutant") == False)  # noqa: E712
-        mhc_df = ds.dataset(mhc_path, format="parquet").to_table(
+        mhc_tbl = ds.dataset(mhc_path, format="parquet").to_table(
             columns=["mhc_id", "canonical_allele"],
             filter=mhc_filter,
-        ).to_pandas()
-        for mid, raw_allele in zip(mhc_df["mhc_id"], mhc_df["canonical_allele"]):
-            if pd.isna(mid) or pd.isna(raw_allele):
+        )
+        for mid, raw_allele in zip(
+            mhc_tbl["mhc_id"].to_pylist(),
+            mhc_tbl["canonical_allele"].to_pylist(),
+        ):
+            if mid is None or raw_allele is None:
                 continue
             try:
                 id_to_allele[int(mid)] = normalize_mhc_allele(str(raw_allele))
@@ -870,15 +943,7 @@ def _query_hitlist_v2_release(
 
     patient_set = set(patient_alleles)
     per_pep_obs: dict[str, dict[str, Any]] = {}
-    for row, mhc_ids in zip(ms_records, row_mhc_id_tuples):
-        pep = str(row["peptide"]).upper()
-        is_mono = bool(row.get("is_monoallelic"))
-        is_healthy = str(row.get("disease_category") or "").strip().lower() == "healthy"
-        if require_monoallelic and not is_mono:
-            continue
-        if require_healthy_tissue and not is_healthy:
-            continue
-
+    for pep, mhc_ids, is_mono, is_healthy in ms_rows:
         row_alleles = {
             allele
             for mid in mhc_ids
@@ -1214,6 +1279,7 @@ def query_validated_essential_self_ligands(
             min_essential_ntpm=essential_genes.min_ntpm if essential_genes is not None else float(min_essential_ntpm),
             hitlist_source=HITLIST_SOURCE_INJECTED,
             provenance={"source": HITLIST_SOURCE_INJECTED},
+            queried_kmers=cleaned_peptides,
         )
 
     if species is not None or norm_patient_alleles:
@@ -1305,4 +1371,116 @@ def query_validated_essential_self_ligands(
         hitlist_path=str(source_dir),
         hitlist_version=hitlist_ver,
         provenance=provenance,
+        queried_kmers=cleaned_peptides,
+    )
+
+
+def extend_validated_essential_self_index(
+    existing_index: ValidatedEssentialSelfIndex,
+    candidate_peptides: Iterable[str],
+    *,
+    patient_alleles: Sequence[str] = (),
+    peptide_lengths: Optional[Sequence[int]] = None,
+    match_patient_alleles: bool = True,
+    min_ms_observations: int = DEFAULT_MIN_MS_OBSERVATIONS,
+    require_monoallelic: bool = False,
+    require_healthy_tissue: bool = False,
+    hitlist_path: Optional[str | Path] = None,
+    species: Optional[str] = None,
+    min_essential_ntpm: Optional[float] = None,
+    tissue_tiers: Sequence[str] = DEFAULT_ESSENTIAL_TISSUE_TIERS,
+    tissue_groups: Optional[Sequence[str]] = None,
+    additional_tissues: Sequence[str] = (),
+    excluded_tissues: Sequence[str] = (),
+) -> ValidatedEssentialSelfIndex:
+    """Reuse ``existing_index`` and query Hitlist only for previously unseen k-mers.
+
+    Avoids redundant full Hitlist Parquet scans during final-construct
+    rescanning: when every construct k-mer was already queried during window
+    avoidance (for example peptide SLPs), returns ``existing_index`` with zero
+    disk I/O. When mRNA linkers or boundaries introduce novel junction k-mers,
+    queries Hitlist strictly for those unseen k-mers and merges the hits.
+
+    Parameters
+    ----------
+    existing_index : ValidatedEssentialSelfIndex
+        Previously built index (e.g. from window avoidance).
+    candidate_peptides : iterable of str
+        Additional candidate k-mers to ensure are covered by the index.
+
+    Returns
+    -------
+    ValidatedEssentialSelfIndex
+    """
+    if (
+        existing_index.status != HITLIST_STATUS_CAPTURED
+        or existing_index.hitlist_source == HITLIST_SOURCE_INJECTED
+        or not existing_index.hitlist_path
+    ):
+        return existing_index
+
+    lengths = (
+        tuple(sorted({int(x) for x in peptide_lengths if int(x) > 0}))
+        if peptide_lengths
+        else existing_index.peptide_lengths
+    )
+    length_set = set(lengths)
+    cleaned = {
+        str(p).strip().upper()
+        for p in candidate_peptides
+        if isinstance(p, str)
+        and len(str(p).strip()) in length_set
+        and has_only_standard_amino_acids(str(p).strip().upper())
+    }
+    if not cleaned:
+        return existing_index
+
+    already_queried = set(existing_index.queried_kmers)
+    missing_kmers = sorted(cleaned - already_queried)
+    if not missing_kmers:
+        return existing_index
+
+    delta_index = query_validated_essential_self_ligands(
+        missing_kmers,
+        patient_alleles=patient_alleles or existing_index.patient_alleles,
+        peptide_lengths=lengths,
+        match_patient_alleles=match_patient_alleles,
+        min_ms_observations=min_ms_observations,
+        require_monoallelic=require_monoallelic,
+        require_healthy_tissue=require_healthy_tissue,
+        hitlist_path=existing_index.hitlist_path or hitlist_path,
+        species=species,
+        min_essential_ntpm=(
+            existing_index.min_essential_ntpm
+            if min_essential_ntpm is None
+            else min_essential_ntpm
+        ),
+        tissue_tiers=tissue_tiers,
+        tissue_groups=tissue_groups,
+        additional_tissues=additional_tissues,
+        excluded_tissues=excluded_tissues,
+    )
+    if delta_index.status != HITLIST_STATUS_CAPTURED:
+        return existing_index
+
+    merged_ligands = existing_index.ligands_by_peptide()
+    for lig in delta_index.ligands:
+        merged_ligands.setdefault(lig.peptide, lig)
+    all_queried = tuple(sorted(already_queried | set(delta_index.queried_kmers) | set(missing_kmers)))
+    merged_prov = dict(existing_index.provenance)
+    merged_prov["queried_candidate_kmer_count"] = len(all_queried)
+    merged_prov["matched_validated_ligand_count"] = len(merged_ligands)
+    return ValidatedEssentialSelfIndex(
+        status=existing_index.status,
+        ligands=tuple(merged_ligands.values()),
+        patient_alleles=existing_index.patient_alleles or delta_index.patient_alleles,
+        peptide_lengths=tuple(sorted(set(existing_index.peptide_lengths) | set(lengths))),
+        essential_gene_count=existing_index.essential_gene_count or delta_index.essential_gene_count,
+        essential_tissues=existing_index.essential_tissues or delta_index.essential_tissues,
+        min_essential_ntpm=existing_index.min_essential_ntpm,
+        hitlist_source=existing_index.hitlist_source or delta_index.hitlist_source,
+        hitlist_path=existing_index.hitlist_path or delta_index.hitlist_path,
+        hitlist_version=existing_index.hitlist_version or delta_index.hitlist_version,
+        provenance=merged_prov,
+        queried_kmers=all_queried,
     )

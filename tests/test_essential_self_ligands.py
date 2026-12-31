@@ -1093,3 +1093,140 @@ def test_hpa_rna_consensus_provenance_tracks_resolved_version_and_report_names_f
         assert "v23" not in html_text
     finally:
         _cached_essential_genes_from_oncoref.cache_clear()
+
+
+def test_run_safety_policy_and_rescan_reuse_validated_self_index_with_arrow_query(
+    tmp_path,
+    monkeypatch,
+):
+    """Regression for #1418: avoid-mode rescan reuses validated_self_index and queries only novel k-mers."""
+    from vaxrank import essential_self_ligands as esl
+    from vaxrank.safety_enforcement import (
+        SafetyRunState,
+        rescan_final_constructs,
+        run_safety_policy,
+    )
+
+    rel_dir = _write_synthetic_hitlist_v2_release(tmp_path / "hitlist_v20")
+    essential_tissues = EssentialTissueSet(
+        tissues=("liver",),
+        tissue_group_by_tissue={"liver": "liver"},
+    )
+    essential_genes = EssentialTissueGeneSet(
+        tissues=essential_tissues,
+        min_ntpm=50.0,
+        genes=(
+            EssentialTissueGene("ENSG00000213995", "NAXD", 87.7, "liver", (("liver", 87.7),), ("liver",)),
+            EssentialTissueGene("ENSG00000198856", "OSTC", 181.1, "liver", (("liver", 181.1),), ("liver",)),
+        ),
+    )
+
+    # Verify pure-Arrow pre-join sample filtering for require_monoallelic and require_healthy_tissue.
+    mono_idx = query_validated_essential_self_ligands(
+        ["AQQPALIHGY", "QQPALIHGY"],
+        essential_genes,
+        patient_alleles=("HLA-A*02:01",),
+        hitlist_path=rel_dir,
+        require_monoallelic=True,
+        species="Homo sapiens",
+    )
+    assert {lig.peptide for lig in mono_idx.ligands} == {"AQQPALIHGY"}
+    assert mono_idx.ligands[0].n_ms_observations == 1
+
+    healthy_idx = query_validated_essential_self_ligands(
+        ["AQQPALIHGY", "QQPALIHGY", "NLKLKKPP"],
+        essential_genes,
+        patient_alleles=("HLA-A*02:01", "HLA-B*08:01"),
+        hitlist_path=rel_dir,
+        require_healthy_tissue=True,
+        species="Homo sapiens",
+    )
+    assert {lig.peptide for lig in healthy_idx.ligands} == {"AQQPALIHGY", "QQPALIHGY"}
+
+    # Spy on _query_hitlist_v2_release to verify zero redundant Hitlist scan on SLP rescan,
+    # and delta-only query when an mRNA junction forms a novel k-mer (NLKLKKPP).
+    monkeypatch.setattr(esl, "resolve_highly_expressed_essential_genes", lambda **_kw: essential_genes)
+    calls: list[tuple[str, ...]] = []
+    real_query = esl._query_hitlist_v2_release
+
+    def spying_query(release_dir, candidate_peptides, *args, **kwargs):
+        calls.append(tuple(candidate_peptides))
+        return real_query(release_dir, candidate_peptides, *args, **kwargs)
+
+    monkeypatch.setattr(esl, "_query_hitlist_v2_release", spying_query)
+
+    naxd_seq = "LWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAV"
+    naxd_ant = _mutation_antigen(naxd_seq, 20, 21, gene_name="NAXD", source_identifier="NAXD_1")
+    naxd_ep = _target_epitope(naxd_seq[15:24], naxd_seq, 15, allele="HLA-A*02:01", score=0.95)
+    vp = VaccinePeptide(
+        antigen=naxd_ant.sliced(0, 25),
+        epitopes=[naxd_ep.sliced(0, 25)],
+        window_selection_audit={"parent_window": {"sequence": naxd_seq, "start": 0, "end": 25}},
+    )
+    policy = SafetyPolicyConfig(mode="avoid", hitlist_release_path=str(rel_dir))
+    safety_run = run_safety_policy(
+        [("v1", [vp])],
+        policy=policy,
+        mhc_alleles=("HLA-A*02:01", "HLA-B*08:01"),
+        genome=SimpleNamespace(species=SimpleNamespace(latin_name="Homo sapiens")),
+    )
+    assert isinstance(safety_run, SafetyRunState)
+    assert safety_run.validated_self_index is not None
+    assert len(calls) == 1
+    first_queried = set(calls[0])
+    assert "AQQPALIHGY" in first_queried
+    assert "NLKLKKPP" not in first_queried
+
+    # 1. Rescanning the repaired peptide SLP (all k-mers already queried) does ZERO Hitlist scans!
+    repaired_seq = safety_run.ranked[0][1][0].amino_acids
+    evidence = ConstructEvidence("test", "documented", "unit test")
+    slp_construct = ConstructSequence(
+        name="slp:NAXD_1",
+        sequence=repaired_seq,
+        modality="peptide",
+        evidence=evidence,
+        mapping_status="unresolved",
+        mapping_reason="unit_test_slp",
+    )
+    slp_scans = rescan_final_constructs(
+        [slp_construct],
+        validated_self_index=safety_run.validated_self_index,
+        mhc_alleles=("HLA-A*02:01", "HLA-B*08:01"),
+        genome=SimpleNamespace(species=SimpleNamespace(latin_name="Homo sapiens")),
+        policy=policy,
+    )
+    assert len(slp_scans) == 1
+    assert slp_scans[0].safe is True
+    assert len(calls) == 1  # No 2nd Hitlist v2 Parquet scan!
+
+    # 2. Rescanning an mRNA construct with a novel junction forming NLKLKKPP queries ONLY unseen k-mers!
+    blocks = [
+        ("antigen_1", repaired_seq[:12] + "NLKL"),
+        ("linker_1", "KK"),
+        ("antigen_2", "PP" + repaired_seq[12:]),
+    ]
+    mrna_seq = "".join(seq for _, seq in blocks)
+    boundaries = construct_boundaries_for_blocks(blocks)
+    mrna_construct = ConstructSequence(
+        name="mrna:orf_1",
+        sequence=mrna_seq,
+        modality="mrna",
+        evidence=evidence,
+        mapping_status="unresolved",
+        mapping_reason="multi_antigen_mrna_orf",
+    )
+    mrna_scans = rescan_final_constructs(
+        [mrna_construct],
+        validated_self_index=safety_run.validated_self_index,
+        mhc_alleles=("HLA-A*02:01", "HLA-B*08:01"),
+        genome=SimpleNamespace(species=SimpleNamespace(latin_name="Homo sapiens")),
+        policy=policy,
+        boundaries_by_name={"mrna:orf_1": boundaries},
+    )
+    assert len(calls) == 2
+    second_queried = set(calls[1])
+    assert second_queried.isdisjoint(first_queried)  # Never re-queries already-checked k-mers!
+    assert "NLKLKKPP" in second_queried
+    assert len(mrna_scans) == 1
+    assert mrna_scans[0].safe is False
+    assert [f.peptide for f in mrna_scans[0].boundary_findings] == ["NLKLKKPP"]
