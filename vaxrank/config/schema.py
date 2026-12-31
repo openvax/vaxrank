@@ -76,6 +76,37 @@ class ManufacturabilityConfigSchema(
     max_failure_probability: Optional[float] = None
 
 
+class SafetyPolicyConfigSchema(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+):
+    """Vaccine safety enforcement, window repair, and near-self gate policy."""
+    mode: Optional[Union[str, bool]] = None
+    binding_percentile_max: Optional[float] = None
+    presentation_percentile_max: Optional[float] = None
+    model_combination: Optional[str] = None
+    min_distance: Optional[int] = None
+    conservative_min_distance: Optional[int] = None
+    conservative_blosum62_min_score: Optional[int] = None
+    additional_conservative_pairs: Optional[list[Any]] = None
+    allow_shift: Optional[bool] = None
+    allow_trim: Optional[bool] = None
+    max_shift_aa: Optional[int] = None
+    min_repaired_length_aa: Optional[int] = None
+    preserve_required_safe_targets: Optional[bool] = None
+    rescan_final_construct: Optional[bool] = None
+    cta_set: Optional[str] = None
+    additional_cta_gene_ids: Optional[list[str]] = None
+    force_negative_gene_ids: Optional[list[str]] = None
+    tissue_groups: Optional[list[str]] = None
+    additional_tissues: Optional[list[str]] = None
+    excluded_tissues: Optional[list[str]] = None
+    ihc_levels: Optional[list[str]] = None
+    ihc_reliabilities: Optional[list[str]] = None
+
+
 class VaccinePeptidesConfigSchema(
     msgspec.Struct,
     frozen=True,
@@ -118,6 +149,7 @@ class VaccinePeptidesConfigSchema(
     candidates_per_slot: Optional[int] = None
     min_antigen_length_aa: Optional[int] = None
     max_antigen_length_aa: Optional[int] = None
+    safety: Optional[SafetyPolicyConfigSchema] = None
 
 
 class PeptidePoolConfigSchema(

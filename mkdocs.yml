@@ -34,6 +34,7 @@ nav:
   - Guides:
     - Vaccine designs: vaccine-designs.md
     - Peptide manufacturability: manufacturability.md
+    - Safety enforcement: safety-enforcement.md
     - Analysis outputs: outputs.md
     - Configuration: configuration.md
     - MHC binding predictors: mhc-predictors.md

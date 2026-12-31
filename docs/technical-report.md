@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**December 30, 2026** · **Vaxrank v4.2.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**December 31, 2026** · **Vaxrank v4.3.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 The T1K genotype importer now uses the quality of each allele before computing RNA abundance ratios. It rejects nonpositive or missing quality and reports unresolved allele alternatives. See the [T1K output specification](https://github.com/mourisl/T1K#inputoutput).
 
@@ -76,9 +76,9 @@ to list predictors offline and complete names. The parser forwards prediction
 worker settings independently of RNA processing and preserves the same
 lengths for cached and live predictions.
 
-**Table 1.** OpenVax libraries tested with Vaxrank `v4.2.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
+**Table 1.** OpenVax libraries tested with Vaxrank `v4.3.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
 
-| Layer | Library | Benchmarked (`3.112.0`) | Tested (`4.2.0`) | Responsibility |
+| Layer | Library | Benchmarked (`3.112.0`) | Tested (`4.3.0`) | Responsibility |
 | :--- | :--- | :--- | :--- | :--- |
 | **Reference & Evidence** | [PyEnsembl](https://github.com/openvax/pyensembl) | `2.44.7` | `2.48.8` | Assembly-matched Ensembl GTF/FASTA annotations, chunked `gtf_stream`, `_PAR_Y`-safe IDs, and proteomes (`GRCh38`, `GRCm38`, `CanFam3.1`). |
 | **Reference & Evidence** | [OncoRef](https://github.com/pirl-unc/oncoref) | `1.64.1` | `1.67.38` | Multi-species CTA classifications, verified sequence bundles, and normal-tissue expression profiles across HPA, GTEx, TCGA, TARGET, and Beat AML [18]. |
@@ -86,11 +86,11 @@ lengths for cached and live predictions.
 | **Reference & Evidence** | [ORFdata](https://github.com/openvax/orfdata) & [Osteosarc](https://github.com/iskandr/osteosarc) | `0.63.5` / `0.15.15` | `0.86.2` / `0.15.18` | Non-canonical ORF catalogs, initiation/translation tables, and the public CC0 Sid osteosarcoma regional read cohort. |
 | **Reference & Evidence** | [PirlyGenes](https://github.com/openvax/pirlygenes) & [DataCache](https://github.com/openvax/datacache) | `6.4.5` / `1.38+` | `6.5.3` / `2.1.2` | Tumor/normal reference expression matrices and checksummed local file caching. |
 | **Variant & RNA** | [Varcode](https://github.com/openvax/varcode) | `14.7.2` | `15.21.12` | Somatic SNV, indel, and VCF 4.5 structural-variant consequence modeling, cis-haplotype collapse, and matched-normal germline context. |
-| **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | `2.39.5` | Multi-worker tumor RNA-seq local translation into unified `RNACandidateSet` records across SNVs/indels, ncORFs, SVs, fusions, viral ORFs, and isoforms with orthogonal soft-clip and adapter screening. |
+| **Variant & RNA** | [Isovar](https://github.com/openvax/isovar) | `1.107.7` | `2.41.1` | Multi-worker tumor RNA-seq local translation into unified `RNACandidateSet` records across SNVs/indels, ncORFs, SVs, fusions, viral ORFs, and isoforms with orthogonal soft-clip and adapter screening. |
 | **Immunogenicity** | [MHCgnomes](https://github.com/pirl-unc/mhcgnomes) | `3.103.6` | `3.108.0` | Species-agnostic MHC allele parsing and normalization (`HLA`, `DLA`, `H2`, `Mamu`), separating expressed and null alleles. |
 | **Immunogenicity** | [MHCtools](https://github.com/openvax/mhctools) | `4.14.6` | `4.55.0` | Uniform Python interface to NetMHCpan [16], NetMHCIIpan, MHCflurry [17], MixMHCpred, Class I processing/presentation composites, TAP-SMM, DeepTAP, ERAMER, and Pepsickle. |
 | **Immunogenicity** | [Topiary](https://github.com/openvax/topiary) | `5.128.0` | `6.70.0` | Shared `ProteinFragment` target space, external-source ingestion, hybrid expression lookups, standardized abundance vocabulary, OncoRef `SelfProteome`, Parquet I/O, declarative epitope scoring, and 164 Parakeet-accelerated peptide physicochemical properties with source-calibrated `pepsynth v0.5.0` synthesis, recovery, and stability models. |
-| **Vaccine Design** | **Vaxrank** | `3.112.0` | `4.2.0` | Antigen admission and ranking, germline-aware self-proteome screening, Parquet v2 replay archives, columnar LOH rescoring, data-grounded chemistry-parameterized SPPS manufacturability and portfolio delivery forecasting, multi-pool SLP formulation, mRNA construct design, and reporting. |
+| **Vaccine Design** | **Vaxrank** | `3.112.0` | `4.3.0` | Antigen admission and ranking, germline-aware self-proteome screening, opt-in vital-organ near-self safety enforcement and counterfactual reporting, Parquet v2 replay archives, columnar LOH rescoring, data-grounded chemistry-parameterized SPPS manufacturability and portfolio delivery forecasting, multi-pool SLP formulation, mRNA construct design, and reporting. |
 
 ## Ranking Antigens, Self-Screening, and Construct Design
 
@@ -119,6 +119,8 @@ The eligible set comes from declared patient typing or the configured prediction
 ### Self-proteome screening and non-somatic antigen admission
 
 Every candidate peptide is checked against an exact k-mer index built from all translated biotypes of the matching Ensembl release. When a patient germline VCF is supplied, germline-translated peptides are overlaid on the self-reference check without altering shared reference caches. For shared cancer–testis antigens, [OncoRef](https://github.com/pirl-unc/oncoref) CTA genes are excluded from the self index so CTA epitopes are not discarded against themselves, while any peptide matching a non-CTA normal human protein verbatim is still removed.
+
+Starting in Vaxrank `4.3.0`, an opt-in safety enforcement module (configured under `vaccine_peptides.safety` with modes `off`, `audit`, and `enforce`; default `off` pending multi-cohort evaluation) screens complete antigen windows and final assembled constructs against exact-self flanks and vital-organ near-self ligands. Vital-organ risk proteins are resolved from verified [OncoRef](https://github.com/pirl-unc/oncoref) Human Protein Atlas immunohistochemistry annotations (High or Medium expression; Approved, Enhanced, or Supported reliability; excluding screened direct cancer-testis source genes while retaining shared non-CTA risk genes). Rather than exhaustively predicting binding across every vital-organ window, a Parakeet-accelerated [Topiary](https://github.com/openvax/topiary) `SelfProteome` pre-filter extracts only risk-protein occurrences within the configured Hamming radius and scores them in merged native flanking contexts, yielding mathematically identical near-self hits for both binding and flank-sensitive presentation models. Windows failing exact-self flank checks or vital-organ near-self thresholds (Hamming distance below 2, or distance 2 carrying a conservative BLOSUM62 >= 2 substitution such as Leu/Ile) undergo deterministic shift-then-trim window repair with batched boundary rescanning, followed by post-assembly rescanning of edited peptide SLPs and translated mRNA polyepitope open reading frames, emitting separate counterfactual HTML, CSV, and JSON exclusion reports (see the [Safety enforcement guide](safety-enforcement.md)).
 
 Non-somatic candidates (viral ORFs, CTAs, endogenous retroviruses, splice isoforms, and externally supplied fusion assemblies) are never admitted from tumor RNA presence alone. Admission requires explicit domain criteria, such as canonical [OncoRef](https://github.com/pirl-unc/oncoref) CTA status plus quantitative tumor TPM for CTAs, or complete-ORF verification for viral RNA assemblies.
 

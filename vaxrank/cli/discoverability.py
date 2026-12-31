@@ -80,6 +80,7 @@ HELP_TOPICS = {
     "cta": "patient cancer-testis antigen expression input",
     "predict": "MHC / T-cell epitope prediction and scoring",
     "design": "what goes in the vaccine: limits, antigen types, LENS labels",
+    "safety": "safety enforcement, window repair, near-self gate and exclusion reports",
     "peptide": "peptide construct options",
     "mrna": "mRNA construct options",
     "annotation": "processing-aware and MS evidence annotation",
@@ -414,6 +415,9 @@ OUTPUT_LABELS = (
     ("HTML report", "output_html_report"),
     ("PDF report", "output_pdf_report"),
     ("tumor board dossier", "output_tumor_board_dossier"),
+    ("safety exclusions", "output_safety_exclusions_html"),
+    ("safety CSV", "output_safety_exclusions_csv"),
+    ("safety audit JSON", "output_safety_audit_json"),
 )
 
 

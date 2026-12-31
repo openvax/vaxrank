@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vaxrank Safety Exclusion &amp; Audit Report</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1a202c; margin: 2rem auto; max-width: 1120px; line-height: 1.5; }
+    h1 { color: #1e3a8a; border-bottom: 2px solid #cbd5e1; padding-bottom: 0.4rem; }
+    h2 { color: #1e3a8a; margin-top: 2rem; }
+    .meta { background: #f8fafc; border-left: 4px solid #1e3a8a; padding: 0.8rem 1rem; margin: 1rem 0; font-size: 0.92rem; }
+    .cards { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
+    .card { background: #f1f5f9; border-radius: 6px; padding: 0.7rem 1.1rem; min-width: 120px; }
+    .card .num { font-size: 1.5rem; font-weight: 700; color: #0f172a; }
+    .card .lbl { font-size: 0.8rem; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.88rem; }
+    th, td { border: 1px solid #cbd5e1; padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+    th { background: #e2e8f0; font-weight: 600; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; background: #f1f5f9; padding: 0.1rem 0.25rem; border-radius: 3px; }
+    .badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; font-size: 0.78rem; font-weight: 600; }
+    .badge-kept { background: #dcfce7; color: #166534; }
+    .badge-shifted, .badge-trimmed { background: #fef9c3; color: #854d0e; }
+    .badge-excluded, .badge-unsafe { background: #fee2e2; color: #991b1b; }
+    .assumptions { background: #fffbeb; border-left: 4px solid #d97706; padding: 0.8rem 1rem; font-size: 0.88rem; }
+  </style>
+</head>
+<body>
+  <h1>Vaxrank Counterfactual Safety Exclusion &amp; Audit Report</h1>
+  <div class="meta">
+    <strong>Mode:</strong> <code>{{ result.mode }}</code> |
+    <strong>Distance gate:</strong> Hamming &lt; {{ result.policy.min_distance }} fails; Hamming &lt; {{ result.policy.conservative_min_distance }} fails on conservative substitution (BLOSUM62 &ge; {{ result.policy.conservative_blosum62_min_score }}) |
+    <strong>Thresholds:</strong> binding &le; {{ result.policy.binding_percentile_max }}%, presentation &le; {{ result.policy.presentation_percentile_max }}% ({{ result.policy.model_combination }}) |
+    <strong>CTA set:</strong> <code>{{ result.policy.cta_set }}</code>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="num">{{ result.outcomes|length }}</div><div class="lbl">Baseline Candidates</div></div>
+    <div class="card"><div class="num">{{ result.summary_by_action.get('kept', 0) }}</div><div class="lbl">Kept</div></div>
+    <div class="card"><div class="num">{{ result.summary_by_action.get('shifted', 0) }}</div><div class="lbl">Shifted</div></div>
+    <div class="card"><div class="num">{{ result.summary_by_action.get('trimmed', 0) }}</div><div class="lbl">Trimmed</div></div>
+    <div class="card"><div class="num">{{ result.summary_by_action.get('excluded', 0) }}</div><div class="lbl">Excluded</div></div>
+    <div class="card"><div class="num">{{ result.final_construct_scans|length }}</div><div class="lbl">Final Constructs Scanned</div></div>
+  </div>
+
+  <h2>Counterfactual Candidate Outcomes</h2>
+  {% if result.outcomes %}
+  <table>
+    <thead>
+      <tr>
+        <th>Candidate</th>
+        <th>Gene</th>
+        <th>Action</th>
+        <th>Baseline Window</th>
+        <th>Final Window</th>
+        <th>Preserved Safe Targets</th>
+        <th>Findings &amp; Risk Provenance</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for o in result.outcomes %}
+      <tr>
+        <td><code>{{ o.candidate_id }}</code></td>
+        <td>{{ o.gene_name }}</td>
+        <td><span class="badge badge-{{ o.action }}">{{ o.action }}</span></td>
+        <td><code>{{ o.baseline_sequence }}</code><br><small>[{{ o.baseline_start }}, {{ o.baseline_end }}) score={{ "%.3g"|format(o.baseline_target_score) }}</small></td>
+        <td>
+          {% if o.final_sequence %}
+          <code>{{ o.final_sequence }}</code><br><small>[{{ o.final_start }}, {{ o.final_end }}) score={{ "%.3g"|format(o.final_target_score or 0.0) }}</small>
+          {% else %}
+          <em>Excluded (no safe window across {{ o.alternatives_evaluated|length }} alternatives)</em>
+          {% endif %}
+        </td>
+        <td>{% for pep in o.preserved_safe_targets %}<code>{{ pep }}</code> {% endfor %}</td>
+        <td>
+          {% for f in o.baseline_decision.all_findings %}
+          <div>
+            <code>{{ f.peptide }}</code> ({{ f.allele }}, {{ f.violation_code }}{% if f.best_percentile_rank is not none %}, rank={{ "%.2f"|format(f.best_percentile_rank) }}%{% endif %})
+            {% if f.nearest_risk_peptide %}
+              &rarr; risk <code>{{ f.nearest_risk_peptide }}</code> (d={{ f.nearest_risk_distance }})
+              {% if f.risk_gene_names %}[{{ f.risk_gene_names|join(', ') }}]{% elif f.risk_gene_ids %}[{{ f.risk_gene_ids|join(', ') }}]{% endif %}
+              {% if f.risk_tissue_groups %} in {{ f.risk_tissue_groups|join(', ') }}{% endif %}
+            {% elif f.exact_self_gene_names %}
+              &rarr; exact self [{{ f.exact_self_gene_names|join(', ') }}]
+            {% endif %}
+          </div>
+          {% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No baseline candidates evaluated (mode: <code>{{ result.mode }}</code>).</p>
+  {% endif %}
+
+  {% if result.final_construct_scans %}
+  <h2>Final Translated Construct Rescans</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Construct</th>
+        <th>Modality</th>
+        <th>Status</th>
+        <th>Length</th>
+        <th>Findings</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for scan in result.final_construct_scans %}
+      <tr>
+        <td><code>{{ scan.construct_id }}</code></td>
+        <td>{{ scan.modality }}</td>
+        <td><span class="badge {{ 'badge-kept' if scan.safe else 'badge-unsafe' }}">{{ 'safe' if scan.safe else 'unsafe' }}</span></td>
+        <td>{{ scan.sequence|length }} aa</td>
+        <td>
+          {% if scan.findings %}
+            {% for f in scan.findings %}
+            <div><code>{{ f.peptide }}</code> ({{ f.allele }}, {{ f.violation_code }}{% if f.crossed_boundaries %}, junction @ {{ f.crossed_boundaries|join(',') }}{% endif %})</div>
+            {% endfor %}
+          {% elif scan.reason_codes %}
+            {{ scan.reason_codes|join(', ') }}
+          {% else %}
+            None
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if result.summary_by_reason or result.summary_by_tissue_group or result.summary_by_allele %}
+  <h2>Summaries by Reason, Tissue Group, and Allele</h2>
+  <table>
+    <thead><tr><th>Category</th><th>Counts</th></tr></thead>
+    <tbody>
+      <tr><td>Reasons</td><td>{% for k, v in result.summary_by_reason.items() %}<code>{{ k }}</code>: {{ v }} &nbsp; {% endfor %}</td></tr>
+      <tr><td>Tissue groups</td><td>{% for k, v in result.summary_by_tissue_group.items() %}<code>{{ k }}</code>: {{ v }} &nbsp; {% endfor %}</td></tr>
+      <tr><td>Alleles</td><td>{% for k, v in result.summary_by_allele.items() %}<code>{{ k }}</code>: {{ v }} &nbsp; {% endfor %}</td></tr>
+      <tr><td>Models</td><td>{% for k, v in result.summary_by_model.items() %}<code>{{ k }}</code>: {{ v }} &nbsp; {% endfor %}</td></tr>
+    </tbody>
+  </table>
+  {% endif %}
+
+  <h2>Documented Assumptions &amp; Limitations</h2>
+  <div class="assumptions">
+    <ul>
+      {% for item in result.assumptions %}
+      <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</body>
+</html>

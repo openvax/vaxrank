@@ -1122,7 +1122,12 @@ _OUTPUT_DIRECTORY_FLAGS = ('output_dir', 'output_policy_dir')
 # Derived from arg_parser._PRIMARY_OUTPUT_FLAGS so new --output-* flags cannot
 # drift out of fail-fast validation (openvax/vaxrank#781), plus secondary file
 # outputs that do not act as standalone run-gate flags.
-_SECONDARY_OUTPUT_FILE_FLAGS = ('output_cta_admission',)
+_SECONDARY_OUTPUT_FILE_FLAGS = (
+    'output_cta_admission',
+    'output_safety_exclusions_html',
+    'output_safety_exclusions_csv',
+    'output_safety_audit_json',
+)
 _OUTPUT_FILE_FLAGS = tuple(
     attr for _, attr, _ in _PRIMARY_OUTPUT_FLAGS
     if attr not in _OUTPUT_DIRECTORY_FLAGS
@@ -1283,6 +1288,20 @@ def collect_planned_output_files(args):
                 '--output-dir tumor single-cell audit (tumor_single_cell_audit.json)',
                 os.path.join(output_dir, 'tumor_single_cell_audit.json'),
             ))
+
+        safety_mode_arg = str(getattr(args, 'safety_mode', '') or '').strip().lower()
+        if safety_mode_arg in ('audit', 'enforce'):
+            for attr, filename in (
+                ('output_safety_exclusions_html', 'safety-exclusions.html'),
+                ('output_safety_exclusions_csv', 'safety-exclusions.csv'),
+                ('output_safety_audit_json', 'safety-audit.json'),
+            ):
+                if not getattr(args, attr, None):
+                    flag = '--' + attr.replace('_', '-')
+                    file_owners.append((
+                        f"{flag} (default in --output-dir)",
+                        os.path.join(output_dir, filename),
+                    ))
 
         file_owners.append((
             '--output-dir (run_summary.txt)',
@@ -1992,6 +2011,9 @@ def write_run_summary(
             ("policy exports", "output_policy_dir"),
             ("input predictions", "output_input_predictions"),
             ("tumor board report", "output_tumor_board_dossier"),
+            ("safety exclusions HTML", "output_safety_exclusions_html"),
+            ("safety exclusions CSV", "output_safety_exclusions_csv"),
+            ("safety audit JSON", "output_safety_audit_json"),
             ("JSON data", "output_json_file"),
             ("HTML report", "output_html_report"),
             ("ASCII report", "output_ascii_report"),
@@ -3162,6 +3184,52 @@ def _run_parsed_cli(args, args_list):
             )
 
     sync_selected_candidate_counts(patient_info, ranked_variants_with_vaccine_peptides)
+
+    # Opt-in vaccine safety auditing / enforcement (vaxrank#311)
+    from .vaccine_config_args import safety_policy_config_from_args
+    safety_policy = safety_policy_config_from_args(args)
+    safety_result = None
+    safety_risk_index = None
+    safety_predictor = None
+    safety_genome = None
+    if safety_policy.is_active:
+        from ..prediction_policy import configured_prediction_models
+        from ..safety_enforcement import apply_safety_policy_to_ranked_variants
+        safety_alleles = tuple(getattr(patient_info, 'mhc_alleles', None) or ())
+        if not safety_alleles and (
+            getattr(args, 'mhc_alleles', None) or getattr(args, 'mhc_alleles_file', None)
+        ):
+            safety_alleles = tuple(_lazy("mhc_alleles_from_args")(args) or ())
+        if report_df is not None and report_df.attrs.get('cta_predictor') is not None:
+            safety_predictor = report_df.attrs['cta_predictor']
+        elif getattr(args, 'mhc_predictor', None) and safety_alleles:
+            models = configured_prediction_models(args, list(safety_alleles), state=state)
+            if len(models) == 1:
+                safety_predictor = models[0]
+            elif len(models) > 1:
+                from topiary import TopiaryPredictor
+                safety_predictor = TopiaryPredictor(models=models)
+        safety_lengths = tuple(getattr(args, 'mhc_peptide_lengths', None) or (8, 9, 10, 11))
+        for variant, _vps in ranked_variants_with_vaccine_peptides:
+            cand_genome = getattr(variant, 'genome', None)
+            if cand_genome is not None:
+                safety_genome = cand_genome
+                break
+        if safety_genome is None:
+            safety_genome = getattr(args, 'genome', None)
+        ranked_variants_with_vaccine_peptides, safety_result, safety_risk_index = (
+            apply_safety_policy_to_ranked_variants(
+                ranked_variants_with_vaccine_peptides,
+                policy=safety_policy,
+                mhc_predictor=safety_predictor,
+                genome=safety_genome,
+                host_reference=(dataset.host_reference if dataset is not None else None),
+                mhc_alleles=safety_alleles,
+                peptide_lengths=safety_lengths,
+            )
+        )
+        sync_selected_candidate_counts(patient_info, ranked_variants_with_vaccine_peptides)
+
     data['variants'] = ranked_variants_with_vaccine_peptides
     oncovirus_classification = (
         classify_ranked_ligands(
@@ -3177,6 +3245,67 @@ def _run_parsed_cli(args, args_list):
     write_ranked_json_report(args, data)
 
     products = emit_outputs(args, ranked_variants_with_vaccine_peptides, source, state=state)
+    if safety_policy.is_active and safety_result is not None:
+        from ..safety_enforcement import (
+            construct_sequences_from_emitted_products,
+            rescan_final_constructs,
+            summarize_enforcement_result,
+            write_safety_exclusion_reports,
+        )
+        final_scans = ()
+        if safety_policy.rescan_final_construct and products and safety_predictor is not None:
+            emitted_constructs = construct_sequences_from_emitted_products(products)
+            if emitted_constructs:
+                final_scans = rescan_final_constructs(
+                    emitted_constructs,
+                    mhc_predictor=safety_predictor,
+                    genome=safety_genome if not isinstance(safety_genome, str) else None,
+                    host_reference=(dataset.host_reference if dataset is not None else None),
+                    risk_index=safety_risk_index,
+                    policy=safety_policy,
+                )
+        if final_scans:
+            safety_result = summarize_enforcement_result(
+                safety_result.mode,
+                safety_result.policy,
+                safety_result.outcomes,
+                final_scans,
+                provenance=safety_result.provenance,
+            )
+        out_dir = getattr(args, 'output_dir', '') or ''
+        html_dest = getattr(args, 'output_safety_exclusions_html', None) or (
+            os.path.join(out_dir, 'safety-exclusions.html') if out_dir else None
+        )
+        csv_dest = getattr(args, 'output_safety_exclusions_csv', None) or (
+            os.path.join(out_dir, 'safety-exclusions.csv') if out_dir else None
+        )
+        json_dest = getattr(args, 'output_safety_audit_json', None) or (
+            os.path.join(out_dir, 'safety-audit.json') if out_dir else None
+        )
+        if html_dest:
+            args.output_safety_exclusions_html = html_dest
+        if csv_dest:
+            args.output_safety_exclusions_csv = csv_dest
+        if json_dest:
+            args.output_safety_audit_json = json_dest
+        written_safety = write_safety_exclusion_reports(
+            safety_result,
+            html_path=html_dest,
+            csv_path=csv_dest,
+            json_path=json_dest,
+        )
+        safety_summary = {
+            "mode": safety_result.mode,
+            "summary_by_action": safety_result.summary_by_action,
+            "summary_by_reason": safety_result.summary_by_reason,
+            "excluded_candidate_ids": list(safety_result.excluded_candidate_ids),
+            "final_construct_count": len(safety_result.final_construct_scans),
+            "reports": written_safety,
+            "provenance": safety_result.provenance,
+        }
+        data.setdefault('selection', {})['safety_enforcement'] = safety_summary
+        if dataset is not None:
+            dataset.selection['safety_enforcement'] = safety_summary
     if need_dossier:
         from ..tumor_board import build_tumor_board_dossier, write_tumor_board_dossier
         if not (overrides_path or saved_overrides_dict):

@@ -8,11 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
+import pandas as pd
 from serializable import DataclassSerializable
-from topiary import TopiaryPredictor, representative_transcript
+from topiary import SelfProteome, TopiaryPredictor, representative_transcript
 
 from .amino_acids import (
     has_only_standard_amino_acids,
@@ -573,6 +576,8 @@ def risk_ligand_index_from_prediction_frame(
     alleles: tuple[str, ...],
     peptide_lengths: tuple[int, ...],
     selection_policy: Optional[RiskLigandSelectionPolicy] = None,
+    expected_occurrences_by_length: Optional[dict[int, set[tuple[str, int]]]] = None,
+    extra_cache_identity: Optional[dict[str, Any]] = None,
 ) -> PatientHLARiskLigandIndex:
     """Build a patient-specific index from unfiltered topiary output."""
     selection_policy = selection_policy or RiskLigandSelectionPolicy()
@@ -736,13 +741,19 @@ def risk_ligand_index_from_prediction_frame(
             sources=sources,
         ))
 
-    expected_windows_by_length = {
-        length: sum(
-            max(0, len(protein.amino_acids) - length + 1)
-            for protein in protein_sequences.proteins
-        )
-        for length in lengths
-    }
+    if expected_occurrences_by_length is not None:
+        expected_windows_by_length = {
+            length: len(expected_occurrences_by_length.get(length, ()))
+            for length in lengths
+        }
+    else:
+        expected_windows_by_length = {
+            length: sum(
+                max(0, len(protein.amino_acids) - length + 1)
+                for protein in protein_sequences.proteins
+            )
+            for length in lengths
+        }
     missing = tuple(
         RiskCoverageGap(
             allele=allele,
@@ -782,6 +793,8 @@ def risk_ligand_index_from_prediction_frame(
         "selection_policy": asdict(selection_policy),
         "predictors": sorted(predictor_identities),
     }
+    if extra_cache_identity:
+        cache_payload["search_scope"] = extra_cache_identity
     cache_identity_sha256 = hashlib.sha256(json.dumps(
         cache_payload, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")).hexdigest()
@@ -840,4 +853,250 @@ def build_patient_hla_risk_ligand_index(
         alleles=alleles,
         peptide_lengths=peptide_lengths,
         selection_policy=selection_policy,
+    )
+
+
+_TARGETED_PROTEOME_CACHE: OrderedDict[tuple[str, tuple[int, ...]], SelfProteome] = OrderedDict()
+_TARGETED_PROTEOME_CACHE_MAX = 4
+
+
+def risk_protein_self_proteome(
+    protein_sequences: RiskProteinSequenceSet,
+    peptide_lengths: tuple[int, ...],
+) -> SelfProteome:
+    """Build or reuse a Parakeet-backed ``SelfProteome`` over risk proteins.
+
+    Parameters
+    ----------
+    protein_sequences : RiskProteinSequenceSet
+        Resolved tissue-risk protein isoforms.
+    peptide_lengths : tuple[int, ...]
+        Peptide lengths to index for bounded Hamming neighborhood search.
+
+    Returns
+    -------
+    topiary.SelfProteome
+    """
+    lengths = tuple(sorted({
+        prediction_integer(length, "Configured peptide length")
+        for length in peptide_lengths
+    }))
+    if not lengths or any(length <= 0 for length in lengths):
+        raise ValueError("peptide_lengths must contain positive integers")
+    named = protein_sequences.named_sequences()
+    digest_payload = json.dumps(
+        [
+            [name, hashlib.sha256(seq.encode("ascii")).hexdigest()]
+            for name, seq in sorted(named.items())
+        ],
+        separators=(",", ":"),
+    ).encode("ascii")
+    cache_key = (hashlib.sha256(digest_payload).hexdigest(), lengths)
+    cached = _TARGETED_PROTEOME_CACHE.get(cache_key)
+    if cached is not None:
+        _TARGETED_PROTEOME_CACHE.move_to_end(cache_key)
+        return cached
+    proteome = SelfProteome.from_peptides(
+        named,
+        peptide_lengths=lengths,
+        species=protein_sequences.species or "homo_sapiens",
+        release=protein_sequences.genome_release or None,
+        include_label="tissue_risk",
+    )
+    _TARGETED_PROTEOME_CACHE[cache_key] = proteome
+    while len(_TARGETED_PROTEOME_CACHE) > _TARGETED_PROTEOME_CACHE_MAX:
+        _TARGETED_PROTEOME_CACHE.popitem(last=False)
+    return proteome
+
+
+def merge_flanked_protein_slices(
+    occurrences_by_source: dict[str, set[tuple[int, int]]],
+    sources_by_name: dict[str, ResolvedRiskProtein],
+    *,
+    flank_length: int,
+) -> tuple[dict[str, str], dict[str, tuple[str, int]]]:
+    """Merge overlapping flanked slices around matched risk-protein occurrences.
+
+    Returns ``(named_slices, slice_origin_map)`` where each slice preserves
+    native ``flank_length`` N- and C-terminal flanking residues for flank-aware
+    MHC predictors while avoiding redundant predictions across adjacent hits.
+    """
+    named_slices: dict[str, str] = {}
+    slice_origin_map: dict[str, tuple[str, int]] = {}
+    for source_name in sorted(occurrences_by_source):
+        protein = sources_by_name[source_name]
+        seq = protein.amino_acids
+        seq_len = len(seq)
+        raw_intervals = sorted(
+            (max(0, offset - flank_length), min(seq_len, offset + length + flank_length))
+            for offset, length in occurrences_by_source[source_name]
+        )
+        merged: list[list[int]] = []
+        for start, end in raw_intervals:
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in merged:
+            slice_key = f"{source_name}@@{start}:{end}"
+            named_slices[slice_key] = seq[start:end]
+            slice_origin_map[slice_key] = (source_name, start)
+    return named_slices, slice_origin_map
+
+
+def build_targeted_risk_ligand_index(
+    mhc_predictor,
+    protein_sequences: RiskProteinSequenceSet,
+    *,
+    query_peptides: Iterable[str],
+    alleles: tuple[str, ...],
+    peptide_lengths: tuple[int, ...],
+    max_mismatches: int = 2,
+    selection_policy: Optional[RiskLigandSelectionPolicy] = None,
+    flank_length: int = 15,
+    self_proteome: Optional[SelfProteome] = None,
+) -> PatientHLARiskLigandIndex:
+    """Build a mathematically equivalent risk-ligand index within Hamming radius.
+
+    Stage 1 uses :class:`topiary.SelfProteome` (Parakeet-accelerated) to find
+    every vital-organ risk-protein k-mer within ``max_mismatches`` substitutions
+    of any peptide in ``query_peptides``. Stage 2 scores only those matched
+    occurrences in their native ``flank_length`` flanking context with the
+    patient's active MHC predictor.
+
+    For every query peptide and every vital-organ risk ligand at Hamming
+    distance ``<= max_mismatches``, the returned
+    :class:`PatientHLARiskLigandIndex` contains the exact same ligands,
+    predictions, and tissue provenance as exhaustive whole-proteome prediction
+    while avoiding hundreds of millions of irrelevant windows per allele.
+    """
+    if isinstance(max_mismatches, bool) or not isinstance(max_mismatches, int) or max_mismatches < 0:
+        raise ValueError("max_mismatches must be a non-negative integer")
+    if isinstance(flank_length, bool) or not isinstance(flank_length, int) or flank_length < 0:
+        raise ValueError("flank_length must be a non-negative integer")
+    lengths = tuple(sorted({
+        prediction_integer(length, "Configured peptide length")
+        for length in peptide_lengths
+    }))
+    if not lengths or any(length <= 0 for length in lengths):
+        raise ValueError("Risk index requires positive peptide lengths")
+    length_set = set(lengths)
+    cleaned_queries = sorted({
+        str(peptide).strip().upper()
+        for peptide in query_peptides
+        if isinstance(peptide, str) and str(peptide).strip()
+        and len(str(peptide).strip()) in length_set
+        and has_only_standard_amino_acids(str(peptide).strip().upper())
+    })
+    query_digest = hashlib.sha256(
+        json.dumps(cleaned_queries, separators=(",", ":")).encode("ascii")
+    ).hexdigest()
+    extra_cache_identity = {
+        "search_mode": "targeted_hamming",
+        "max_mismatches": max_mismatches,
+        "flank_length": flank_length,
+        "query_peptides_sha256": query_digest,
+    }
+    empty_expected: dict[int, set[tuple[str, int]]] = {length: set() for length in lengths}
+    if not cleaned_queries or not protein_sequences.proteins:
+        return risk_ligand_index_from_prediction_frame(
+            None,
+            protein_sequences=protein_sequences,
+            alleles=alleles,
+            peptide_lengths=lengths,
+            selection_policy=selection_policy,
+            expected_occurrences_by_length=empty_expected,
+            extra_cache_identity=extra_cache_identity,
+        )
+
+    sources_by_name = protein_sequences.sources_by_name()
+    proteome = (
+        self_proteome
+        if self_proteome is not None
+        else risk_protein_self_proteome(protein_sequences, lengths)
+    )
+    match_result = proteome.match_candidates(
+        cleaned_queries,
+        max_mismatches=max_mismatches,
+    )
+    match_df = match_result.df
+    expected_occurrences_by_length: dict[int, set[tuple[str, int]]] = {
+        length: set() for length in lengths
+    }
+    occurrences_by_source: dict[str, set[tuple[int, int]]] = {}
+    if match_df is not None and not match_df.empty:
+        matched_rows = match_df[match_df["self_peptide"].notna()]
+        for source_name, raw_offset, raw_length in zip(
+            matched_rows["self_gene_id"],
+            matched_rows["self_reference_offset"],
+            matched_rows["peptide_length"],
+        ):
+            if pd.isna(source_name) or pd.isna(raw_offset) or pd.isna(raw_length):
+                continue
+            src = str(source_name)
+            if src not in sources_by_name:
+                continue
+            offset = int(raw_offset)
+            length = int(raw_length)
+            if length not in length_set:
+                continue
+            expected_occurrences_by_length[length].add((src, offset))
+            occurrences_by_source.setdefault(src, set()).add((offset, length))
+
+    if not occurrences_by_source:
+        return risk_ligand_index_from_prediction_frame(
+            None,
+            protein_sequences=protein_sequences,
+            alleles=alleles,
+            peptide_lengths=lengths,
+            selection_policy=selection_policy,
+            expected_occurrences_by_length=expected_occurrences_by_length,
+            extra_cache_identity=extra_cache_identity,
+        )
+
+    named_slices, slice_origin_map = merge_flanked_protein_slices(
+        occurrences_by_source,
+        sources_by_name,
+        flank_length=flank_length,
+    )
+    predictor = (
+        mhc_predictor
+        if isinstance(mhc_predictor, TopiaryPredictor)
+        else TopiaryPredictor(models=[mhc_predictor])
+    )
+    try:
+        raw_df = predictor.predict_from_named_sequences(named_slices)
+    except Exception as error:
+        raise RiskLigandError("MHC targeted tissue-risk prediction failed") from error
+
+    remapped_rows: list[dict[str, Any]] = []
+    if raw_df is not None and not raw_df.empty:
+        for _, row in raw_df.iterrows():
+            slice_key = str(row.get("source_sequence_name") or "")
+            origin = slice_origin_map.get(slice_key)
+            if origin is None:
+                continue
+            orig_source_name, slice_start = origin
+            raw_len = row.get("peptide_length")
+            raw_off = row.get("peptide_offset")
+            if pd.isna(raw_len) or pd.isna(raw_off):
+                continue
+            length = int(raw_len)
+            global_offset = slice_start + int(raw_off)
+            if (orig_source_name, global_offset) not in expected_occurrences_by_length.get(length, ()):
+                continue
+            updated = row.to_dict()
+            updated["source_sequence_name"] = orig_source_name
+            updated["peptide_offset"] = global_offset
+            remapped_rows.append(updated)
+
+    remapped_df = pd.DataFrame(remapped_rows) if remapped_rows else pd.DataFrame()
+    return risk_ligand_index_from_prediction_frame(
+        remapped_df,
+        protein_sequences=protein_sequences,
+        alleles=alleles,
+        peptide_lengths=lengths,
+        selection_policy=selection_policy,
+        expected_occurrences_by_length=expected_occurrences_by_length,
+        extra_cache_identity=extra_cache_identity,
     )
