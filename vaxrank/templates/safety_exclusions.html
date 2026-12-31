@@ -19,6 +19,7 @@
     .badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; font-size: 0.78rem; font-weight: 600; }
     .badge-kept { background: #dcfce7; color: #166534; }
     .badge-shifted, .badge-trimmed { background: #fef9c3; color: #854d0e; }
+    .badge-retained_with_warning { background: #ffedd5; color: #9a3412; }
     .badge-excluded, .badge-unsafe { background: #fee2e2; color: #991b1b; }
     .assumptions { background: #fffbeb; border-left: 4px solid #d97706; padding: 0.8rem 1rem; font-size: 0.88rem; }
   </style>
@@ -27,8 +28,12 @@
   <h1>Vaxrank Counterfactual Safety Exclusion &amp; Audit Report</h1>
   <div class="meta">
     <strong>Mode:</strong> <code>{{ result.mode }}</code> |
+    {% if result.mode == 'avoid' %}
+    <strong>Strategy:</strong> OncoRef essential tissues (tiers: <code>{{ result.policy.essential_tissue_tiers|join(', ') }}</code>, nTPM &ge; {{ result.policy.min_essential_ntpm }}) + Hitlist MS-validated MHC ligands (min obs &ge; {{ result.policy.min_ms_observations }}, match patient alleles: <code>{{ result.policy.match_patient_alleles }}</code>) |
+    {% else %}
     <strong>Distance gate:</strong> Hamming &lt; {{ result.policy.min_distance }} fails; Hamming &lt; {{ result.policy.conservative_min_distance }} fails on conservative substitution (BLOSUM62 &ge; {{ result.policy.conservative_blosum62_min_score }}) |
     <strong>Thresholds:</strong> binding &le; {{ result.policy.binding_percentile_max }}%, presentation &le; {{ result.policy.presentation_percentile_max }}% ({{ result.policy.model_combination }}) |
+    {% endif %}
     <strong>CTA set:</strong> <code>{{ result.policy.cta_set }}</code>
   </div>
 
@@ -37,6 +42,9 @@
     <div class="card"><div class="num">{{ result.summary_by_action.get('kept', 0) }}</div><div class="lbl">Kept</div></div>
     <div class="card"><div class="num">{{ result.summary_by_action.get('shifted', 0) }}</div><div class="lbl">Shifted</div></div>
     <div class="card"><div class="num">{{ result.summary_by_action.get('trimmed', 0) }}</div><div class="lbl">Trimmed</div></div>
+    {% if result.summary_by_action.get('retained_with_warning', 0) %}
+    <div class="card"><div class="num">{{ result.summary_by_action.get('retained_with_warning', 0) }}</div><div class="lbl">Retained w/ Warning</div></div>
+    {% endif %}
     <div class="card"><div class="num">{{ result.summary_by_action.get('excluded', 0) }}</div><div class="lbl">Excluded</div></div>
     <div class="card"><div class="num">{{ result.final_construct_scans|length }}</div><div class="lbl">Final Constructs Scanned</div></div>
   </div>

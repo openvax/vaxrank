@@ -95,6 +95,19 @@ if TYPE_CHECKING:
         rank_inputs as rank_inputs,
         replay_saved_design as replay_saved_design,
     )
+    from .essential_self_ligands import (
+        DEFAULT_ESSENTIAL_TISSUE_TIERS as DEFAULT_ESSENTIAL_TISSUE_TIERS,
+        DEFAULT_MIN_ESSENTIAL_NTPM as DEFAULT_MIN_ESSENTIAL_NTPM,
+        EssentialTissueGene as EssentialTissueGene,
+        EssentialTissueGeneSet as EssentialTissueGeneSet,
+        EssentialTissueSet as EssentialTissueSet,
+        ValidatedEssentialSelfIndex as ValidatedEssentialSelfIndex,
+        ValidatedEssentialSelfLigand as ValidatedEssentialSelfLigand,
+        discover_local_hitlist_source as discover_local_hitlist_source,
+        query_validated_essential_self_ligands as query_validated_essential_self_ligands,
+        resolve_essential_tissues_from_oncoref as resolve_essential_tissues_from_oncoref,
+        resolve_highly_expressed_essential_genes as resolve_highly_expressed_essential_genes,
+    )
     from .safety_enforcement import (
         DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
         FinalConstructSafetyScan as FinalConstructSafetyScan,
@@ -104,12 +117,14 @@ if TYPE_CHECKING:
         SafetyPolicyConfig as SafetyPolicyConfig,
         WindowRepairOutcome as WindowRepairOutcome,
         WindowSafetyDecision as WindowSafetyDecision,
+        avoid_validated_essential_self_in_window as avoid_validated_essential_self_in_window,
         enforce_safety_on_antigen_candidates as enforce_safety_on_antigen_candidates,
         evaluate_window_safety as evaluate_window_safety,
         is_conservative_substitution as is_conservative_substitution,
         repair_antigen_window as repair_antigen_window,
         rescan_final_constructs as rescan_final_constructs,
         resolve_safety_tissue_risk as resolve_safety_tissue_risk,
+        scan_constructs_for_validated_essential_self_ligands as scan_constructs_for_validated_essential_self_ligands,
         write_safety_exclusion_reports as write_safety_exclusion_reports,
     )
     from .spps_manufacturability import (
@@ -220,6 +235,26 @@ _LAZY_EXPORTS = {
     "assess_peptide_manufacturability": (".spps_manufacturability", "assess_peptide_manufacturability"),
     "assess_peptides_manufacturability_batch": (".spps_manufacturability", "assess_peptides_manufacturability_batch"),
     "forecast_portfolio_delivery": (".spps_manufacturability", "forecast_portfolio_delivery"),
+    "DEFAULT_ESSENTIAL_TISSUE_TIERS": (".essential_self_ligands", "DEFAULT_ESSENTIAL_TISSUE_TIERS"),
+    "DEFAULT_MIN_ESSENTIAL_NTPM": (".essential_self_ligands", "DEFAULT_MIN_ESSENTIAL_NTPM"),
+    "EssentialTissueGene": (".essential_self_ligands", "EssentialTissueGene"),
+    "EssentialTissueGeneSet": (".essential_self_ligands", "EssentialTissueGeneSet"),
+    "EssentialTissueSet": (".essential_self_ligands", "EssentialTissueSet"),
+    "ValidatedEssentialSelfIndex": (".essential_self_ligands", "ValidatedEssentialSelfIndex"),
+    "ValidatedEssentialSelfLigand": (".essential_self_ligands", "ValidatedEssentialSelfLigand"),
+    "discover_local_hitlist_source": (".essential_self_ligands", "discover_local_hitlist_source"),
+    "query_validated_essential_self_ligands": (
+        ".essential_self_ligands",
+        "query_validated_essential_self_ligands",
+    ),
+    "resolve_essential_tissues_from_oncoref": (
+        ".essential_self_ligands",
+        "resolve_essential_tissues_from_oncoref",
+    ),
+    "resolve_highly_expressed_essential_genes": (
+        ".essential_self_ligands",
+        "resolve_highly_expressed_essential_genes",
+    ),
     "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
     "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
     "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),
@@ -229,12 +264,20 @@ _LAZY_EXPORTS = {
     "SafetyPolicyConfig": (".safety_enforcement", "SafetyPolicyConfig"),
     "WindowRepairOutcome": (".safety_enforcement", "WindowRepairOutcome"),
     "WindowSafetyDecision": (".safety_enforcement", "WindowSafetyDecision"),
+    "avoid_validated_essential_self_in_window": (
+        ".safety_enforcement",
+        "avoid_validated_essential_self_in_window",
+    ),
     "enforce_safety_on_antigen_candidates": (".safety_enforcement", "enforce_safety_on_antigen_candidates"),
     "evaluate_window_safety": (".safety_enforcement", "evaluate_window_safety"),
     "is_conservative_substitution": (".safety_enforcement", "is_conservative_substitution"),
     "repair_antigen_window": (".safety_enforcement", "repair_antigen_window"),
     "rescan_final_constructs": (".safety_enforcement", "rescan_final_constructs"),
     "resolve_safety_tissue_risk": (".safety_enforcement", "resolve_safety_tissue_risk"),
+    "scan_constructs_for_validated_essential_self_ligands": (
+        ".safety_enforcement",
+        "scan_constructs_for_validated_essential_self_ligands",
+    ),
     "write_safety_exclusion_reports": (".safety_enforcement", "write_safety_exclusion_reports"),
 }
 

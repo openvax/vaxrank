@@ -1264,20 +1264,75 @@ def add_peptide_output_args(group):
 
 
 def add_safety_enforcement_args(arg_parser):
-    """Add CLI flags for vaccine safety auditing, enforcement, and exclusion reports."""
+    """Add CLI flags for vaccine safety avoidance, auditing, enforcement, and reports."""
     group = arg_parser.add_argument_group(
-        "Safety enforcement",
-        "Opt-in complete-window safety auditing, shift-then-trim repair, "
-        "vital-organ near-self gating, and post-assembly construct rescanning.",
+        "Safety screening",
+        "Default conservative avoidance of Hitlist MS-validated MHC ligands from "
+        "highly expressed OncoRef essential-tissue genes, plus opt-in counterfactual "
+        "auditing and strict predicted near-self enforcement.",
     )
     register_topic_groups(arg_parser, "safety", [group])
     group.add_argument(
         "--safety-mode",
-        choices=("off", "audit", "enforce"),
+        choices=("off", "avoid", "audit", "enforce"),
         default=None,
-        help="Vaccine safety mode: 'off' (default), 'audit' (write counterfactual "
-             "safety report without changing selection), or 'enforce' (shift-then-trim "
-             "window repair, exclusion, and final-construct rescanning).",
+        help="Vaccine safety mode: 'avoid' (default: avoid encoding Hitlist "
+             "MS-validated self MHC ligands from highly expressed OncoRef essential "
+             "tissues by shifting/trimming windows without dropping candidates), "
+             "'off' (disabled), 'audit' (counterfactual safety report without "
+             "changing selection), or 'enforce' (strict predicted near-self gating, "
+             "exclusion, and fail-closed construct rescanning).",
+    )
+    group.add_argument(
+        "--safety-essential-tissue-tier",
+        dest="safety_essential_tissue_tiers",
+        action="append",
+        choices=("vital", "protected", "manageable", "disposable"),
+        default=None,
+        metavar="TIER",
+        help="OncoRef tissue_tiers severity tier treated as essential in 'avoid' "
+             "mode (repeatable; default: vital).",
+    )
+    group.add_argument(
+        "--safety-min-essential-ntpm",
+        type=float,
+        default=None,
+        metavar="NTPM",
+        help="Minimum OncoRef HPA consensus RNA expression (nTPM) in an essential "
+             "tissue for a gene to count as highly expressed in 'avoid' mode "
+             "(default: 50.0).",
+    )
+    group.add_argument(
+        "--safety-min-ms-observations",
+        type=int,
+        default=None,
+        metavar="COUNT",
+        help="Minimum Hitlist MS-eluted MHC ligand observations required per "
+             "validated self peptide in 'avoid' mode (default: 1).",
+    )
+    group.add_argument(
+        "--safety-match-patient-alleles",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Restrict Hitlist validated self ligands to observations compatible "
+             "with the patient's MHC alleles when alleles are provided (default: enabled).",
+    )
+    group.add_argument(
+        "--safety-min-target-score-fraction",
+        type=float,
+        default=None,
+        metavar="FRACTION",
+        help="Preferred fraction of baseline target-epitope score retained when "
+             "shifting/trimming windows to avoid validated self epitopes (default: 0.95).",
+    )
+    group.add_argument(
+        "--safety-hitlist-release",
+        dest="safety_hitlist_release_path",
+        default=None,
+        metavar="DIR",
+        help="Optional path to a local Hitlist v2 release or v1 dataset bundle "
+             "directory for validated self-ligand lookup (default: auto-discover "
+             "local HITLIST_DATA_DIR without downloading).",
     )
     group.add_argument(
         "--safety-binding-percentile-max",

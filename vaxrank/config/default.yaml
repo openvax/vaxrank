@@ -282,12 +282,21 @@ vaccine_peptides:
   min_antigen_length_aa: null
   max_antigen_length_aa: null
 
-  # ---- Vaccine safety enforcement & near-self screening (vaxrank#311) ----
-  # mode: 'off' (default in 4.3.0), 'audit' (counterfactual safety report
-  # without modifying selection), or 'enforce' (shift-then-trim window repair,
-  # hard exclusion, and post-assembly final-construct rescanning).
+  # ---- Vaccine safety avoidance, auditing & near-self screening (vaxrank#311) ----
+  # mode: 'avoid' (default: conservative avoidance of Hitlist MS-validated MHC
+  # ligands from highly expressed OncoRef essential-tissue genes; shifts/trims
+  # windows without dropping candidates or requiring extra MHC predictions, and
+  # cleanly no-ops when local Hitlist data is absent), 'off' (disabled), 'audit'
+  # (counterfactual report without altering selection), or 'enforce' (strict
+  # predicted near-self gating, exclusion, and fail-closed construct rescanning).
   safety:
-    mode: "off"
+    mode: "avoid"
+    essential_tissue_tiers: [vital]
+    min_essential_ntpm: 50.0
+    min_ms_observations: 1
+    match_patient_alleles: true
+    min_target_score_fraction: 0.95
+    hitlist_release_path: null
     binding_percentile_max: 1.0
     presentation_percentile_max: 1.0
     model_combination: union          # union (any) | intersection (all)

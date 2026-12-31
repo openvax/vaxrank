@@ -617,14 +617,14 @@ def extract_safety_policy_config_kwargs(
         return {}
     out = {
         k: v for k, v in section.items()
-        if v is not None or k in ("max_shift_aa", "tissue_groups")
+        if v is not None or k in ("max_shift_aa", "tissue_groups", "hitlist_release_path")
     }
     if out.get("mode") is False:
         # PyYAML 1.1 parses unquoted `mode: off` as boolean False.
         out["mode"] = "off"
     elif out.get("mode") is True:
         raise ValueError(
-            "vaccine_peptides.safety.mode must be 'off', 'audit', or 'enforce' (got boolean true)"
+            "vaccine_peptides.safety.mode must be 'off', 'avoid', 'audit', or 'enforce' (got boolean true)"
         )
     return out
 
