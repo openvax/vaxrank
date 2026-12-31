@@ -18,6 +18,7 @@ from varcode import Variant
 from vaxrank.construct_sequence import ConstructEvidence, ConstructSequence, ConstructSequenceEdit
 from vaxrank.core_logic import vaccine_peptides_for_variant
 from vaxrank.epitope_config import EpitopeConfig
+from vaxrank.manufacturability_config import ManufacturabilityConfig
 from vaxrank.mutant_protein_fragment import MutantProteinFragment
 from vaxrank.native_serialization import from_native_json, to_native_json
 from vaxrank.vaccine_antigen import VaccineAntigen
@@ -196,13 +197,32 @@ def test_real_cached_final_selections_against_documented_sequences(reconstruct, 
         "scan produced, e.g. %s" % (len(missing), sorted(missing)[:3]))
     with caplog.at_level(logging.ERROR):
         selected = vaccine_peptides_for_variant(result, predictor, vaccine_config=config)
+        selected_v1 = vaccine_peptides_for_variant(
+            result,
+            predictor,
+            vaccine_config=config,
+            manufacturability_config=ManufacturabilityConfig(rules="openvax-v1"),
+        )
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     sequences = [p.mutant_protein_fragment.amino_acids for p in selected]
-    # Only independently published strings are exact-match goldens. The other
-    # cases preserve honest disagreement; current output is not relabelled as
-    # the historical expectation, and no ranking parameters are tuned to it.
-    matches = {"dync1h1-mrna-minimal", "dync1h1-cegat", "exoc4-jlf", "exoc4-cegat"}
-    if record["id"] in matches:
+    sequences_v1 = [p.mutant_protein_fragment.amino_acids for p in selected_v1]
+    # Historical 2017 openvax-v1 tie-breaking preserves all four exact-match
+    # goldens; the 4.2 data-grounded default shifts dync1h1-cegat +1 aa
+    # (KHGKRFHATISFDTDTGL -> HGKRFHATISFDTDTGLK) to lower C-terminal on-resin
+    # aggregation risk while retaining identical target epitope score.
+    v1_matches = {"dync1h1-mrna-minimal", "dync1h1-cegat", "exoc4-jlf", "exoc4-cegat"}
+    default_matches = {"dync1h1-mrna-minimal", "exoc4-jlf", "exoc4-cegat"}
+    if record["id"] in v1_matches:
+        assert sequences_v1 == [record["native_sequence"]]
+        fragment_v1 = selected_v1[0].mutant_protein_fragment
+        assert [fragment_v1.mutant_amino_acid_start_offset,
+                fragment_v1.mutant_amino_acid_end_offset] == record["native_mutation_interval"]
+        assert fragment_v1.variant == result.variant
+    else:
+        assert len(sequences_v1) == 1
+        assert sequences_v1[0] != record["native_sequence"]
+        assert sequences_v1[0] in result.top_protein_sequence.amino_acids
+    if record["id"] in default_matches:
         assert sequences == [record["native_sequence"]]
         fragment = selected[0].mutant_protein_fragment
         assert [fragment.mutant_amino_acid_start_offset,

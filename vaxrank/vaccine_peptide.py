@@ -25,7 +25,9 @@ from .combined_score_dsl import (
 from .manufacturability import (
     ManufacturabilityScores,
     compute_manufacturability_tuple,
+    resolve_manufacturability_rules,
 )
+from .spps_manufacturability import normalize_process_profile_spec
 from .ranking import (
     SOURCE_AGNOSTIC_RANKING_RULES,
     MUTATION_SPECIFIC_RANKING_RULES,
@@ -110,8 +112,8 @@ class VaccinePeptide(DataclassSerializable):
     num_target_epitopes_to_keep: Optional[int] = None
     sort_epitopes_by: str = "ic50"
     manufacturability_thresholds: Optional[dict] = None
-    manufacturability_rules: Optional[tuple] = None
-    manufacturability_process_profile: Optional[str] = None
+    manufacturability_rules: Any = None
+    manufacturability_process_profile: Any = None
     # DSL expression that produces this peptide's ``combined_score``.
     # ``None`` resolves from the available fragment evidence. The resolved
     # expression is used by the DSL and retained during serialization.
@@ -176,7 +178,13 @@ class VaccinePeptide(DataclassSerializable):
         # Normalize the optional collection/tuple fields.
         self.manufacturability_thresholds = self.manufacturability_thresholds or {}
         if self.manufacturability_rules is not None:
-            self.manufacturability_rules = tuple(self.manufacturability_rules)
+            self.manufacturability_rules = resolve_manufacturability_rules(
+                self.manufacturability_rules
+            )
+        if self.manufacturability_process_profile is not None:
+            self.manufacturability_process_profile = normalize_process_profile_spec(
+                self.manufacturability_process_profile
+            )
         if self.ranking_rules is not None:
             self.ranking_rules = tuple(self.ranking_rules)
         self.shared_sequence_rna_support = tuple(self.shared_sequence_rna_support or ())

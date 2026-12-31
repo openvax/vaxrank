@@ -352,6 +352,7 @@ DOCUMENTED = json.loads((DATA / "documented.json").read_text())
 def test_osteosarc_acquisition_preserves_real_rna_final_selections(acquired_selection_inputs, record):
     from topiary import CachedPredictor, TopiaryPredictor
     from vaxrank.core_logic import vaccine_peptides_for_variant
+    from vaxrank.manufacturability_config import ManufacturabilityConfig
 
     baseline, acquired = acquired_selection_inputs
     original, original_config = reconstruct_selection(
@@ -369,11 +370,20 @@ def test_osteosarc_acquisition_preserves_real_rna_final_selections(acquired_sele
     selected = vaccine_peptides_for_variant(result, predictor, vaccine_config=config)
     sequences = [p.mutant_protein_fragment.amino_acids for p in selected]
     assert sequences == [p.mutant_protein_fragment.amino_acids for p in original_selected]
+    v1_cfg = ManufacturabilityConfig(rules="openvax-v1")
+    selected_v1 = vaccine_peptides_for_variant(
+        result, predictor, vaccine_config=config, manufacturability_config=v1_cfg
+    )
+    sequences_v1 = [p.mutant_protein_fragment.amino_acids for p in selected_v1]
     if record["id"] in {"dync1h1-mrna-minimal", "dync1h1-cegat", "exoc4-jlf", "exoc4-cegat"}:
-        assert sequences == [record["native_sequence"]]
+        assert sequences_v1 == [record["native_sequence"]]
     elif record["id"] == "h1-2-cegat":
-        assert sequences == []
+        assert sequences == [] and sequences_v1 == []
     else:
+        assert len(sequences_v1) == 1 and sequences_v1[0] != record["native_sequence"]
+    if record["id"] in {"dync1h1-mrna-minimal", "exoc4-jlf", "exoc4-cegat"}:
+        assert sequences == [record["native_sequence"]]
+    elif record["id"] != "h1-2-cegat":
         assert len(sequences) == 1 and sequences[0] != record["native_sequence"]
 
 

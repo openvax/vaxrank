@@ -245,7 +245,8 @@ def test_fresh_direct_input_checks_the_worker_by_default_but_replay_does_not(tmp
     flags = [
         "--vcf", str(vcf), "--bam", str(cram), "--cram-reference", str(fasta),
         "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb", "--peptide-lengths", "8",
-        "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1", "--min-epitope-score", "1e-100",
+        "--vaccine-peptide-length", "10", "--min-alt-rna-reads", "1",
+        "--config-text", "epitopes.score_expr=1.0",
     ]
     entry_point.run_cli([*flags, "--output-epitopes", str(evidence)])
     original = retained_processing([EpitopeDataset.load(evidence)])

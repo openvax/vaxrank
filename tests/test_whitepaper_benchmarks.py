@@ -34,6 +34,14 @@ EXPECTED_FIGURES = (
     "fig6_construct_design_and_pooling.svg",
 )
 
+SPPS_FIGURES = (
+    "fig7_spps_failure_vs_guo_retention.svg",
+    "fig8_spps_failure_vs_max_7mer_gravy.svg",
+    "fig9_spps_failure_vs_peptide_length.svg",
+    "fig10_spps_failure_vs_oxidation_burden.svg",
+    "fig11_spps_portfolio_delivery_curve.svg",
+)
+
 OFFLINE_SMOKE_FIGURES = (
     "fig1_openvax_stack.svg",
     "fig2_cross_dataset_funnel.svg",
@@ -67,7 +75,7 @@ def test_technical_report_and_committed_figures_integrity():
     redirect = WHITEPAPER_MD.read_text(encoding="utf-8")
     assert "technical-report.md" in redirect
 
-    for fig_name in EXPECTED_FIGURES:
+    for fig_name in EXPECTED_FIGURES + SPPS_FIGURES:
         assert f"assets/technical-report/figures/{fig_name}" in text
         for fig_dir in (TECH_REPORT_FIGURES_DIR, WHITEPAPER_FIGURES_DIR):
             fig_path = fig_dir / fig_name
@@ -76,6 +84,10 @@ def test_technical_report_and_committed_figures_integrity():
             assert "<svg" in content and "</svg>" in content
             # Keep committed figures lightweight vector assets (<150 KB each; cf. #791)
             assert fig_path.stat().st_size < 150_000
+
+    mfg_doc = (REPO_ROOT / "docs" / "manufacturability.md").read_text(encoding="utf-8")
+    for fig_name in SPPS_FIGURES:
+        assert f"assets/technical-report/figures/{fig_name}" in mfg_doc
 
     assert TECH_REPORT_PDF.is_file()
     assert TECH_REPORT_PDF.read_bytes().startswith(b"%PDF-")
@@ -221,6 +233,31 @@ def test_preprint_snapshot_integrity_and_latex_renderer():
         supp_body_tex=supp_body_tex,
     )
     assert r"\end{document}" in doc_tex
+
+
+def test_wip_preprint_4_2_snapshot_integrity():
+    """Verify the dated Vaxrank 4.2 WiP preprint includes all 11 vector figures and compiles cleanly."""
+    wip_dir = REPO_ROOT / "preprints" / "2026-12-30-vaxrank-4.2"
+    md_text = (wip_dir / "manuscript.md").read_text(encoding="utf-8")
+    assert "### Abstract" in md_text
+    assert "<!-- PART: SUPPLEMENT -->" in md_text
+    for fig_svg in EXPECTED_FIGURES + SPPS_FIGURES:
+        pdf_name = Path(fig_svg).with_suffix(".pdf").name
+        assert f"figures/{pdf_name}" in md_text
+        fig_pdf = wip_dir / "figures" / pdf_name
+        assert fig_pdf.is_file(), f"Missing WiP preprint vector figure {fig_pdf}"
+        assert fig_pdf.read_bytes().startswith(b"%PDF-")
+    for stem in ("main", "supplement", "combined"):
+        pdf_path = wip_dir / f"vaxrank-preprint-{stem}.pdf"
+        assert pdf_path.is_file() and pdf_path.read_bytes().startswith(b"%PDF-")
+    mod = _load_module("vaxrank_build_preprint_4_2", wip_dir / "build_preprint.py")
+    main_md, supp_md = (s.strip() for s in md_text.split(mod.SUPPLEMENT_MARKER, 1))
+    abstract_tex, main_body_tex = mod.md_body_to_tex(main_md, is_supplement=False)
+    _, supp_body_tex = mod.md_body_to_tex(supp_md, is_supplement=True)
+    assert "Vaxrank 4.2" in abstract_tex
+    assert "HLA-B*08:01" in main_body_tex
+    assert r"\textit{08:01" not in main_body_tex
+    assert r"\begin{tabularx}" in supp_body_tex
 
 
 def test_whitepaper_benchmark_script_offline_smoke(tmp_path):

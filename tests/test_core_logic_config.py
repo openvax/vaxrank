@@ -135,10 +135,18 @@ def test_reranking_windows_before_mutation_keeps_valid_antigen_intervals():
         for offset in range(len(sequence) - 8)
     ]
     peptides = vaccine_peptides_from_epitopes(
-        variant=variant, long_protein_fragment=fragment, epitopes=epitopes,
-        vaccine_peptide_length=15, max_vaccine_peptides_per_variant=50,
+        variant=variant,
+        long_protein_fragment=fragment,
+        epitopes=epitopes,
+        vaccine_config=VaccineConfig(
+            preferred_peptide_length=15,
+            min_peptide_length=15,
+            max_peptide_length=15,
+            max_vaccine_peptides_per_variant=50,
+            max_windows_per_antigen_source=None,
+        ),
     )
-    assert peptides
+    assert len(peptides) > 1
     for peptide in peptides:
         peptide.antigen.targetable_mask.validate_for_sequence(
             peptide.mutant_protein_fragment.amino_acids)

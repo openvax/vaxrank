@@ -23,7 +23,7 @@ still accepted by the loader for one deprecation cycle — see
 itself is the new shape.
 """
 
-from typing import Optional
+from typing import Any, Optional, Union
 
 import msgspec
 
@@ -71,8 +71,8 @@ class ManufacturabilityConfigSchema(
     min_kmer_hydropathy: Optional[float] = None
     max_kmer_hydropathy_low_priority: Optional[float] = None
     max_kmer_hydropathy_high_priority: Optional[float] = None
-    rules: Optional[list[str]] = None
-    process_profile: Optional[str] = None
+    rules: Optional[Union[str, list[str]]] = None
+    process_profile: Optional[Union[str, dict[str, Any]]] = None
     max_failure_probability: Optional[float] = None
 
 

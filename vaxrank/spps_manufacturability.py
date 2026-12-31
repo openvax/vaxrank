@@ -12,10 +12,11 @@
 
 """Chemistry-parameterized SPPS manufacturability and portfolio delivery risk.
 
-Single-peptide, process-agnostic physicochemical descriptors and calibrated
-dataset-level probability models live in :mod:`topiary.properties`
-(``topiary>=6.66.0``). This module owns the **process-aware** layer on the
-Vaxrank side of the boundary (openvax/vaxrank#1404, openvax/vaxrank#174):
+Single-peptide, process-agnostic physicochemical descriptors and source-assay
+calibrated probability models live in :mod:`topiary.properties`
+(``topiary>=6.70.0``, ``pepsynth v0.5.0`` model schema ``2.0``). This module
+owns the **process-aware** layer on the Vaxrank side of the boundary
+(openvax/vaxrank#1404, openvax/vaxrank#174):
 
 1. :class:`SppsProcessProfile` parameterizes synthesis chemistry, resin,
    coupling reagent, RP-HPLC purity specification, formulation storage mode,
@@ -23,11 +24,12 @@ Vaxrank side of the boundary (openvax/vaxrank#1404, openvax/vaxrank#174):
    protection, ``His(Boc)``).
 2. :class:`ManufacturabilityAssessment` evaluates a peptide across four
    orthogonal risk axes (``synthesis_risk``, ``chiral_risk``,
-   ``purification_risk``, ``stability_risk``), pairs them with a calibrated
-   process-matched ``predicted_failure_probability``, surfaces empirically
-   verified 90%–100% precision failure cliffs (``hard_stop_reasons``), flags
-   20–30 aa / MS-blind-spot regimes (``out_of_distribution_flags``), and
-   emits concrete ``chemist_advisories``.
+   ``purification_risk``, ``stability_risk``), pairs them with a
+   process-matched ``predicted_failure_probability`` (source-assay calibrated;
+   clinical GMP target calibration remains unestablished), surfaces
+   empirically verified 90%–100% precision failure cliffs
+   (``hard_stop_reasons``), flags 20–30 aa / MS-blind-spot regimes
+   (``out_of_distribution_flags``), and emits concrete ``chemist_advisories``.
 3. :class:`PortfolioDeliveryForecast` computes exact Poisson-binomial delivery
    probabilities (e.g. ``P(>= 16 of 20 delivered)``) and the minimum order
    size required to hit a target vaccine pool size at a chosen confidence
@@ -44,30 +46,18 @@ from typing import Any, Iterable, Mapping, Sequence
 import pandas as pd
 from topiary import add_peptide_properties, peptide_properties
 
-from .config.defaults import SPPS_PROCESS_PROFILE_NAMES
+from .config.defaults import (
+    SPPS_COUPLINGS,
+    SPPS_FORMULATIONS,
+    SPPS_PROCESS_PROFILE_NAMES,
+    SPPS_RESINS,
+    SPPS_SYNTHESIS_MODES,
+)
 
-VALID_SYNTHESIS_MODES = frozenset({
-    "batch_fmoc",
-    "microwave_fmoc",
-    "fast_flow_afps",
-    "spot_cellulose",
-})
-VALID_RESINS = frozenset({
-    "wang",
-    "2ctc",
-    "rink_amide",
-    "cellulose_ester",
-})
-VALID_COUPLINGS = frozenset({
-    "uronium_base",
-    "carbodiimide_oxyma",
-    "pyaop",
-})
-VALID_FORMULATIONS = frozenset({
-    "lyophilized",
-    "aqueous_acidic",
-    "aqueous_neutral",
-})
+VALID_SYNTHESIS_MODES = frozenset(SPPS_SYNTHESIS_MODES)
+VALID_RESINS = frozenset(SPPS_RESINS)
+VALID_COUPLINGS = frozenset(SPPS_COUPLINGS)
+VALID_FORMULATIONS = frozenset(SPPS_FORMULATIONS)
 
 # Exact Topiary property names requested in a single scalar or batch pass.
 SPPS_TOPIARY_PROPERTIES: tuple[str, ...] = (
@@ -114,7 +104,7 @@ SPPS_TOPIARY_PROPERTIES: tuple[str, ...] = (
     "protected_insolubility_prob",
     "ambient_batch_failure_prob",
     "jpt_spot_unrecovered_prob",
-    "gmp_purity_risk_prob",
+    "crg_filtered_absence_prob",
     "aqueous_21d_degradation_prob",
 )
 _SPPS_TOPIARY_INCLUDE: list[str] = list(SPPS_TOPIARY_PROPERTIES)
@@ -416,6 +406,89 @@ def resolve_spps_process_profile(
     return replace(resolved, **updates) if updates else resolved
 
 
+def normalize_process_profile_spec(
+    profile: str | SppsProcessProfile | Mapping[str, Any] | None,
+) -> str | dict[str, Any] | None:
+    """Validate and canonicalize a process profile for JSON/YAML serialization.
+
+    Returns ``None`` when unset, the preset name ``str`` when the resolved
+    profile matches a built-in preset verbatim, or a validated full dict when
+    custom chemistry/formulation overrides are present.
+    """
+    if profile is None:
+        return None
+    resolved = resolve_spps_process_profile(profile)
+    preset = SPPS_PROCESS_PROFILES.get(resolved.name)
+    if preset is not None and resolved == preset:
+        return resolved.name
+    return resolved.to_dict()
+
+
+def apply_process_profile_overrides(
+    base_profile: str | SppsProcessProfile | Mapping[str, Any] | None = None,
+    *,
+    synthesis_mode: str | None = None,
+    resin: str | None = None,
+    coupling: str | None = None,
+    purity_spec_percent: float | None = None,
+    formulation: str | None = None,
+    use_pseudoprolines: bool | None = None,
+    use_backbone_asp_protection: bool | None = None,
+    use_his_boc: bool | None = None,
+    max_failure_probability: float | None = None,
+) -> str | dict[str, Any] | None:
+    """Layer non-None chemistry/formulation overrides onto ``base_profile``.
+
+    Returns ``None`` when both ``base_profile`` and all overrides are ``None``
+    (preserving default unset semantics for replay), a preset name ``str`` if
+    the result matches a preset verbatim, or a validated dict otherwise.
+    """
+    raw_overrides = {
+        "synthesis_mode": synthesis_mode,
+        "resin": resin,
+        "coupling": coupling,
+        "purity_spec_percent": purity_spec_percent,
+        "formulation": formulation,
+        "use_pseudoprolines": use_pseudoprolines,
+        "use_backbone_asp_protection": use_backbone_asp_protection,
+        "use_his_boc": use_his_boc,
+        "max_failure_probability": max_failure_probability,
+    }
+    active = {k: v for k, v in raw_overrides.items() if v is not None}
+    if not active:
+        return normalize_process_profile_spec(base_profile)
+    resolved = resolve_spps_process_profile(base_profile)
+    updated = replace(resolved, **active)
+    return normalize_process_profile_spec(updated)
+
+
+def extract_cli_process_profile_overrides(
+    args: Any,
+    *,
+    explicit_attrs: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Extract non-None SPPS chemistry/formulation CLI overrides from ``args``."""
+    attr_to_field = (
+        ("peptide_synthesis_mode", "synthesis_mode"),
+        ("peptide_resin", "resin"),
+        ("peptide_coupling", "coupling"),
+        ("peptide_formulation", "formulation"),
+        ("peptide_pseudoprolines", "use_pseudoprolines"),
+        ("peptide_backbone_asp_protection", "use_backbone_asp_protection"),
+        ("peptide_his_boc", "use_his_boc"),
+        ("peptide_max_failure_probability", "max_failure_probability"),
+    )
+    allowed = set(explicit_attrs) if explicit_attrs is not None else None
+    overrides: dict[str, Any] = {}
+    for attr, field_name in attr_to_field:
+        if allowed is not None and attr not in allowed:
+            continue
+        val = getattr(args, attr, None)
+        if val is not None:
+            overrides[field_name] = val
+    return overrides
+
+
 @dataclass(frozen=True)
 class ManufacturabilityAssessment:
     """Process-parameterized manufacturability evaluation for one peptide.
@@ -551,7 +624,10 @@ def evaluate_assessment_from_properties(
     prot_insol_prob = _clamp01(float(clean["protected_insolubility_prob"]))
     batch_fail_prob = _clamp01(float(clean["ambient_batch_failure_prob"]))
     jpt_unrec_prob = _clamp01(float(clean["jpt_spot_unrecovered_prob"]))
-    gmp_purity_prob = _clamp01(float(clean["gmp_purity_risk_prob"]))
+    # CRG filtered-stability-table absence model (pepsynth v0.5.0 / topiary>=6.70.0):
+    # calibrated on JPT tryptic source recovery and used as a transfer proxy
+    # for high-purity isolation risk (clinical GMP target calibration unestablished).
+    crg_absence_prob = _clamp01(float(clean["crg_filtered_absence_prob"]))
     aq_21d_prob = _clamp01(float(clean["aqueous_21d_degradation_prob"]))
 
     # --- 1. On-resin synthesis risk ---
@@ -628,11 +704,15 @@ def evaluate_assessment_from_properties(
     chiral_risk = _noisy_or(cterm_cys_risk, cterm_his_risk, internal_chiral_risk)
 
     # --- 3. Purification, solubility & solution aggregation risk ---
+    # crg_filtered_absence_prob is a JPT tryptic LC-MS table-absence transfer
+    # proxy (pepsynth v0.5.0 / topiary>=6.70.0; clinical GMP calibration
+    # unestablished), so keep it as a conservative secondary signal alongside
+    # biophysical solubility, RP-HPLC retention, GRAVY, pI, and oxidation.
     high_purity = profile.purity_spec_percent >= 95.0
     base_purif = (
-        max(gmp_purity_prob, sol_agg_prob)
+        max(sol_agg_prob, 0.5 * crg_absence_prob)
         if high_purity
-        else 0.5 * gmp_purity_prob + 0.5 * sol_agg_prob
+        else max(0.75 * sol_agg_prob, 0.25 * crg_absence_prob)
     )
     retention_pen = (
         0.95 if hplc_ret > 100.0 else (0.75 if hplc_ret > 80.0 else (0.30 if hplc_ret > 60.0 else 0.0))
@@ -718,22 +798,21 @@ def evaluate_assessment_from_properties(
     if profile.formulation == "aqueous_neutral" and asn_gly >= 2:
         hard_stops.append("extreme_neutral_deamidation_ng_ge_2")
 
-    # --- 6. Calibrated process-matched failure probability ---
+    # --- 6. Process-matched failure probability estimate ---
+    # Keep predicted_failure_probability grounded strictly in the process-matched
+    # synthesis model (never overridden by the uncalibrated CRG tryptic LC-MS
+    # filtered-table absence proxy; openvax/pepsynth#7).
     if profile.synthesis_mode == "spot_cellulose":
         p_fail = jpt_unrec_prob
         if c_pro_pro and profile.resin == "cellulose_ester":
             p_fail = max(p_fail, 0.60)
     elif profile.synthesis_mode == "fast_flow_afps":
-        p_fail = (
-            _noisy_or(on_resin_prob, 0.5 * gmp_purity_prob)
-            if high_purity
-            else on_resin_prob
-        )
+        p_fail = on_resin_prob
     else:
         batch_p = 0.85 * batch_fail_prob if profile.synthesis_mode == "microwave_fmoc" else batch_fail_prob
         if profile.use_pseudoprolines:
             batch_p *= 0.85
-        p_fail = max(batch_p, gmp_purity_prob) if high_purity else batch_p
+        p_fail = batch_p
         if c_pro_pro and profile.resin == "wang":
             p_fail = max(p_fail, 0.55)
 

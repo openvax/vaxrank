@@ -39,14 +39,16 @@ Examples:
 
   Rank RNA fusion calls (Arriba, STAR-Fusion, generic TSV, or Isovar JSON; format auto-detected):
     vaxrank --fusions fusions.tsv --genome GRCh38 \\
-        --predictor netmhcpan --alleles 'HLA-A*02:01' \\
-        --output-dir vaccine_out/
+        --predictor netmhcpan --alleles 'HLA-A*02:01' --output-dir vaccine_out/
 
   Replay a saved native dataset (Parquet/TSV) or legacy ranked JSON:
     vaxrank replay candidate_predictions.parquet --output-dir replay_out/
-    vaxrank replay ranked.json --output-dir replay_out/
 
 Running a design takes flags only; `vaxrank run FLAGS` means the same thing.
+Global flags:
+    -h, --help                     show this overview (run `vaxrank help all` for every option)
+    --version                      print the Vaxrank version and exit
+
 Other activities start with a word:
     vaxrank list-predictors        list predictor names and aliases offline
     vaxrank data COMMAND           inspect/prebake/prune caches or export test data (dirs, status, path, prebake, prune, test-data)
@@ -56,9 +58,9 @@ Other activities start with a word:
     vaxrank policies [show NAME]   list the bundled selection policies, or show one
     vaxrank config                 print the default YAML configuration
     vaxrank replay FILE            re-emit a saved run (native .parquet/.tsv or legacy .json)
-    vaxrank help [TOPIC]           options for one topic (below)
+    vaxrank help [TOPIC|all]       options for one topic, or `vaxrank help all` for every option
 
-Help topics: @TOPICS@, all (every option)."""
+Help topics: @TOPICS@, all."""
 
 _INTRO = """\
 vaxrank ranks personalized cancer neoantigens from somatic variants, tumor RNA

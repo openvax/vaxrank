@@ -904,6 +904,7 @@ class ExternalConstructOptions:
     manufacturability_thresholds: dict = dataclasses.field(
         default_factory=dict)
     manufacturability_rules: Any = None
+    manufacturability_process_profile: Any = None
     included_lens_sources: tuple[str, ...] = (
         DEFAULT_INCLUDED_ANTIGEN_SOURCES
     )
@@ -948,10 +949,11 @@ class ExternalConstructOptions:
             rules = vaccine_config.ranking_rules
             included_sources = vaccine_config.included_lens_sources
         if manufacturability_config is None:
-            thresholds, mfg_rules = {}, None
+            thresholds, mfg_rules, mfg_profile = {}, None, None
         else:
             thresholds = manufacturability_config.thresholds_dict()
             mfg_rules = manufacturability_config.rules
+            mfg_profile = manufacturability_config.process_profile
         return cls(
             vaccine_peptide_length=length,
             vaccine_config=vaccine_config,
@@ -964,6 +966,7 @@ class ExternalConstructOptions:
                 if vaccine_config is not None else True),
             manufacturability_thresholds=thresholds,
             manufacturability_rules=mfg_rules,
+            manufacturability_process_profile=mfg_profile,
             included_lens_sources=tuple(included_sources),
         )
 
@@ -1360,6 +1363,7 @@ def lens_source_antigen_vaccine_entry(
         num_target_epitopes_to_keep=options.num_target_epitopes_to_keep,
         manufacturability_thresholds=options.manufacturability_thresholds,
         manufacturability_rules=options.manufacturability_rules,
+        manufacturability_process_profile=options.manufacturability_process_profile,
         combined_score_expr=options.combined_score_expr,
         ranking_rules=options.ranking_rules,
     )
@@ -1444,6 +1448,7 @@ def external_vaccine_peptide(variant, selection, context, mutant_start,
         num_target_epitopes_to_keep=options.num_target_epitopes_to_keep,
         manufacturability_thresholds=options.manufacturability_thresholds,
         manufacturability_rules=options.manufacturability_rules,
+        manufacturability_process_profile=options.manufacturability_process_profile,
         combined_score_expr=options.combined_score_expr,
         ranking_rules=options.ranking_rules,
     )

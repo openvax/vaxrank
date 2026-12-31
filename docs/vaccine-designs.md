@@ -289,6 +289,7 @@ comes from `--antigen-content` and `--peptide-antigens-per-construct`.
 | `--peptide-num-pools` | Partition SLP constructs into *K* injection pools (default `1`) minimizing within-pool same-MHC competition, cysteine pairing, and GRAVY/charge variance (configurable via `peptide.pool_partition`) |
 | `--peptide-n-terminal-acetyl` | Add an N-terminal acetylation note to the manifest (also accounted for in pool charge at pH 7.0) |
 | `--peptide-c-terminal-amide` | Add a C-terminal amide note to the manifest (also accounted for in pool charge at pH 7.0) |
+| `--peptide-process-profile` | SPPS synthesis and formulation preset (`gmp_batch_wang`, `gmp_batch_2ctc`, `gmp_batch_rink`, `fast_flow_afps`, `jpt_spot`, `screening_crude`), further customizable via `--peptide-resin`, `--peptide-coupling`, `--peptide-formulation`, mitigation flags, and `--peptide-manufacturability-rules` (see [Peptide manufacturability](manufacturability.md)) |
 
 ## mRNA construct files
 

@@ -34,12 +34,16 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from typing import Any
+
 from .assembly_antigens import antigens_for_assembly, pack_antigens, product_gene_names, record_assembly_decisions
 from .manufacturability import ManufacturabilityScores
 from .spps_manufacturability import (
+    SppsProcessProfile,
     assess_peptide_manufacturability,
     assess_peptides_manufacturability_batch,
     forecast_portfolio_delivery,
+    normalize_process_profile_spec,
     resolve_spps_process_profile,
 )
 from .construct_sequence import ConstructPlacement, validate_construct_placements
@@ -117,7 +121,7 @@ class PeptideConstructConfig:
     num_pools: int = 1              # formulation injection pools (>1 partitions by MHC/physicochemical balance)
     pool_partition: dict | None = None  # per-trial PeptidePoolPolicy parameters
     window_selection: dict | None = None
-    process_profile: str | None = None  # optional SPPS process profile preset name
+    process_profile: str | dict[str, Any] | SppsProcessProfile | None = None  # SPPS process profile preset or custom mapping
     max_failure_probability: float | None = None  # optional high-risk cutoff in (0, 1]
 
     def __post_init__(self):
@@ -178,6 +182,8 @@ class PeptideConstructConfig:
             WindowSelection.resolve(self.window_selection)
             if self.antigen_content != 'mutation_spanning' or self.antigens_per_construct != 1:
                 raise ValueError('Peptide window selection requires one SLP per construct')
+        if self.process_profile is not None:
+            self.process_profile = normalize_process_profile_spec(self.process_profile)
         if self.process_profile is not None or self.max_failure_probability is not None:
             resolve_spps_process_profile(
                 self.process_profile,

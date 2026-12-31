@@ -32,7 +32,11 @@ from .isovar_config_args import ISOVAR_CONFIG_FIELDS
 from .vaccine_config_args import add_vaccine_peptide_args
 from ..config.defaults import (
     PRIMARY_OUTPUT_FLAGS as _PRIMARY_OUTPUT_FLAGS,
+    SPPS_COUPLINGS,
+    SPPS_FORMULATIONS,
     SPPS_PROCESS_PROFILE_NAMES,
+    SPPS_RESINS,
+    SPPS_SYNTHESIS_MODES,
 )
 from ..modalities import known_modalities
 from ..version import __version__
@@ -56,17 +60,31 @@ def _linker_arg(value):
 
 
 def _concise_error(parser, message):
-    """Exit 2 with the error and a pointer to --help, not the whole usage block.
+    """Exit 2 with the error and a pointer to the full option reference.
 
     The default argparse error repeats the complete usage string, which for
     vaxrank is over 150 lines and pushes the one line that matters off screen.
+    Because ``vaxrank --help`` renders the compact activity overview rather than
+    every option, flag-first / ``run`` / import errors point to
+    ``vaxrank help all`` (or a parser-specific ``_help_command`` such as
+    ``vaxrank help replay``) (#1406).
     """
     note = getattr(parser, "_mode_note", "")
-    parser.exit(2, "%s: error: %s\n%sRun '%s --help' to see every option.\n"
-                % (parser.prog, message, note, parser.prog))
+    help_cmd = getattr(parser, "_help_command", None)
+    if not help_cmd:
+        help_cmd = (
+            "%s help all" % parser.prog
+            if parser.prog == "vaxrank"
+            else "%s --help" % parser.prog
+        )
+    parser.exit(2, "%s: error: %s\n%sRun '%s' to see every option.\n"
+                % (parser.prog, message, note, help_cmd))
 
 
 class _ConciseErrorParser(HelpArgumentParser):
+    _help_command: str | None = None
+    _mode_note: str = ""
+
     def error(self, message):
         _concise_error(self, message)
 
@@ -243,6 +261,7 @@ def cached_run_arg_parser():
     add_hitlist_args(annotation_group)
     add_optional_output_args(arg_parser, output_group)
     add_supplemental_report_args(arg_parser)
+    arg_parser._help_command = "vaxrank help replay"
     return arg_parser
 
 
@@ -1180,11 +1199,67 @@ def add_peptide_output_args(group):
         "--peptide-process-profile",
         default=None,
         choices=list(SPPS_PROCESS_PROFILE_NAMES),
-        help="SPPS synthesis and formulation process profile used for "
+        help="SPPS synthesis and formulation process profile preset used for "
              "chemistry-parameterized risk assessment, advisories, and "
              "portfolio delivery forecasting (e.g. gmp_batch_wang, "
-             "gmp_batch_2ctc, fast_flow_afps, jpt_spot). Default: "
+             "gmp_batch_2ctc, fast_flow_afps, jpt_spot). Individual chemistry "
+             "knobs below override fields on the selected preset. Default: "
              "peptide.manufacturability.process_profile or gmp_batch_wang.")
+    group.add_argument(
+        "--peptide-synthesis-mode",
+        default=None,
+        choices=list(SPPS_SYNTHESIS_MODES),
+        help="Override SPPS synthesis mode on the active process profile "
+             "(batch_fmoc, microwave_fmoc, fast_flow_afps, spot_cellulose).")
+    group.add_argument(
+        "--peptide-resin",
+        default=None,
+        choices=list(SPPS_RESINS),
+        help="Override solid-phase synthesis resin on the active process "
+             "profile (wang, 2ctc, rink_amide, cellulose_ester).")
+    group.add_argument(
+        "--peptide-coupling",
+        default=None,
+        choices=list(SPPS_COUPLINGS),
+        help="Override activation/coupling chemistry on the active process "
+             "profile (uronium_base, carbodiimide_oxyma, pyaop).")
+    group.add_argument(
+        "--peptide-formulation",
+        default=None,
+        choices=list(SPPS_FORMULATIONS),
+        help="Override formulation storage mode on the active process profile "
+             "(lyophilized, aqueous_acidic, aqueous_neutral).")
+    group.add_argument(
+        "--peptide-pseudoprolines",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Ser/Thr pseudoproline dipeptide mitigation for "
+             "on-resin beta-sheet aggregation on the active process profile.")
+    group.add_argument(
+        "--peptide-backbone-asp-protection",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Asp(OMpe)/Dmb backbone protection against "
+             "aspartimide formation on the active process profile.")
+    group.add_argument(
+        "--peptide-his-boc",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable Fmoc-His(Boc)-OH protection against C-terminal "
+             "and internal histidine epimerization on the active process profile.")
+    group.add_argument(
+        "--peptide-max-failure-probability",
+        default=None,
+        type=float,
+        help="Calibrated failure-probability cutoff in (0, 1] for tagging "
+             "peptides as high_risk (default: 0.50).")
+    group.add_argument(
+        "--peptide-manufacturability-rules",
+        default=None,
+        help="Manufacturability window-selection rule preset ('default' for "
+             "data-grounded pepsynth rules, 'openvax-v1' for the historical "
+             "2017 10-rule tuple) or comma-separated rule names from "
+             "MANUFACTURABILITY_RULE_REGISTRY.")
 
 
 def add_supplemental_report_args(arg_parser):

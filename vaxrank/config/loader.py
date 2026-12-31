@@ -599,10 +599,12 @@ def extract_manufacturability_config_kwargs(
     ``peptide.manufacturability`` sub-section. Returns an empty dict
     when the sub-section is absent — caller should use
     ``ManufacturabilityConfig()`` defaults in that case."""
+    from ..manufacturability import resolve_manufacturability_rules
+
     kwargs = _extract_via_mapping(
         config, _MANUFACTURABILITY_CONFIG_MAPPING)
     if "rules" in kwargs and kwargs["rules"] is not None:
-        kwargs["rules"] = tuple(kwargs["rules"])
+        kwargs["rules"] = resolve_manufacturability_rules(kwargs["rules"])
     return kwargs
 
 

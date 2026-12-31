@@ -69,7 +69,12 @@ def _fake_peptide(
             "max_kmer_hydropathy_high_priority": 2.5,
         }
         filled.update(thresholds)
-        return compute_manufacturability_tuple(manufacturability_scores, filled, rules=rules)
+        return compute_manufacturability_tuple(
+            manufacturability_scores,
+            filled,
+            rules=rules,
+            sequence=amino_acids,
+        )
 
     peptide.peptide_synthesis_difficulty_score_tuple = _difficulty_tuple
     return peptide

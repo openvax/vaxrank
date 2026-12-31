@@ -106,14 +106,18 @@ def _make_mutant_epitope_with_affinities(
 
 
 def test_default_manufacturability_tuple_length():
-    """Default sort tuple length = 10 (legacy behavior, unchanged)."""
+    """Default sort tuple uses the 7-entry data-grounded rule set; openvax-v1
+    retains the historical 10-entry tuple."""
+    from vaxrank.manufacturability import OPENVAX_V1_MANUFACTURABILITY_RULES
+
     vp = VaccinePeptide(
         mutant_protein_fragment=_make_fragment(),
         epitopes=[_make_mutant_epitope()],
     )
     tup = vp.peptide_synthesis_difficulty_score_tuple()
-    assert len(tup) == 10
-    assert len(DEFAULT_MANUFACTURABILITY_RULES) == 10
+    assert len(tup) == len(DEFAULT_MANUFACTURABILITY_RULES) == 7
+    legacy_tup = vp.peptide_synthesis_difficulty_score_tuple(rules="openvax-v1")
+    assert len(legacy_tup) == len(OPENVAX_V1_MANUFACTURABILITY_RULES) == 10
 
 
 def test_vaccine_peptide_sort_ignores_missing_ic50_values():
@@ -335,8 +339,8 @@ vaccine_peptides:
             epitopes=[_make_mutant_epitope()],
             ranking_rules=vc.ranking_rules,
         )
-        # 2 essential + 10 manufacturability defaults = 12 entries
-        assert len(vp.lexicographic_sort_key()) == 12
+        # 2 essential + default data-grounded manufacturability rules (7) = 9 entries
+        assert len(vp.lexicographic_sort_key()) == 2 + len(DEFAULT_MANUFACTURABILITY_RULES)
     finally:
         os.unlink(config_path)
 

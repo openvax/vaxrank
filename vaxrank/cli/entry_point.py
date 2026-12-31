@@ -368,11 +368,26 @@ def _peptide_construct_options(args, *, state=None):
     num_pools = cfg('peptide_num_pools', 'num_pools')
     if num_pools is None:
         num_pools = 1
+    from ..spps_manufacturability import (
+        apply_process_profile_overrides,
+        extract_cli_process_profile_overrides,
+    )
     cli_process_profile = getattr(args, 'peptide_process_profile', None)
-    process_profile = (
+    base_process_profile = (
         cli_process_profile
         if cli_process_profile is not None
         else mfg_kwargs.get('process_profile')
+    )
+    cli_profile_overrides = extract_cli_process_profile_overrides(args)
+    cli_max_fail = cli_profile_overrides.pop('max_failure_probability', None)
+    process_profile = apply_process_profile_overrides(
+        base_process_profile,
+        **cli_profile_overrides,
+    )
+    max_failure_probability = (
+        cli_max_fail
+        if cli_max_fail is not None
+        else mfg_kwargs.get('max_failure_probability')
     )
     config_kwargs = dict(
         mode=resolved_mode,
@@ -400,7 +415,7 @@ def _peptide_construct_options(args, *, state=None):
         window_selection=yaml_kwargs.get('window_selection'),
         antigen_allocation=yaml_kwargs.get('antigen_allocation'),
         process_profile=process_profile,
-        max_failure_probability=mfg_kwargs.get('max_failure_probability'),
+        max_failure_probability=max_failure_probability,
     )
     return _lazy("PeptideConstructConfig")(**config_kwargs)
 
@@ -504,6 +519,10 @@ _ARG_GROUPS = (
         'peptide_c_terminal_amide', 'peptide_scale_mg',
         'peptide_purity_percent', 'peptide_counterion',
         'peptide_num_pools', 'peptide_process_profile',
+        'peptide_synthesis_mode', 'peptide_resin', 'peptide_coupling',
+        'peptide_formulation', 'peptide_pseudoprolines',
+        'peptide_backbone_asp_protection', 'peptide_his_boc',
+        'peptide_max_failure_probability', 'peptide_manufacturability_rules',
         'peptide_antigen_content', 'peptide_epitopes_per_antigen',
     )),
     ("mRNA", (

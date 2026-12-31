@@ -68,14 +68,17 @@ def test_siha_hpv16_e7_viral_provenance_admission_and_partial_boundaries(tmp_pat
     expected = manifest["expected"]
 
     # Confirm Isovar viral reconstruction reproduces exact original-read evidence
+    # (isovar>=2.41.1 / isovar#1123 stops cloning SRR12650977.380150's unbridged
+    # pos-519 T>A read onto spliced E6*I, yielding 6 exact paths and 11 ORFs
+    # while keeping target E7 RNA/protein hashes and fragment support identical).
     assert result["schema"] == "isovar.viral_sequences.v1"
-    assert len(result["sequences"]) == expected["paths"] == 7
+    assert len(result["sequences"]) == 6
     assert result["support"]["target_fragments"] == expected["target_fragments"] == 23
     assert result["reference"]["bam_sequence_identity_unverified"] == ["HPV16"]
 
     # 1) Without an explicit tumor-specificity attestation, RNA alone NEVER admits
     unadmitted = antigens_from_isovar(result)
-    assert len(unadmitted.antigens) == 13
+    assert len(unadmitted.antigens) == 11
     assert sum(a.tumor_specificity.admits_construct for a in unadmitted.antigens.values()) == 0
     assert all(
         a.tumor_specificity.rationale_code == "rna_is_not_tumor_specificity"
@@ -83,7 +86,7 @@ def test_siha_hpv16_e7_viral_provenance_admission_and_partial_boundaries(tmp_pat
     )
 
     # 2) Explicit viral tumor-specificity policy with allow_partial=False:
-    # ONLY the single complete local E7 CDS (98 aa, L28F) is admitted; all 12
+    # ONLY the single complete local E7 CDS (98 aa, L28F) is admitted; all 10
     # partial viral fragments stay held out and marked partial.
     attestation = TumorSpecificityAttestation(
         status="admitted",
@@ -117,7 +120,7 @@ def test_siha_hpv16_e7_viral_provenance_admission_and_partial_boundaries(tmp_pat
     admitted = [a for a in admitted_ds.antigens.values() if a.tumor_specificity.admits_construct]
     held_out = [a for a in admitted_ds.antigens.values() if not a.tumor_specificity.admits_construct]
     assert len(admitted) == 1
-    assert len(held_out) == 12
+    assert len(held_out) == 10
     assert all(a.source_protein_completeness == "partial" for a in held_out)
 
     e7 = admitted[0]
