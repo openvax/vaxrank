@@ -117,7 +117,7 @@ def _basic_args(**overrides):
         ensembl_release=None, genome=None, tumor_sample_name=None,
         input_json_file=None,
         mhc_predictor=None, mhc_alleles=None, mhc_alleles_file=None,
-        mhc_epitope_lengths=None,
+        mhc_peptide_lengths=None,
         vaccine_type=['peptide', 'mrna'],
         vaccine_peptide_length=25, padding_around_mutation=5,
         antigen_content=None, epitopes_per_antigen=None,

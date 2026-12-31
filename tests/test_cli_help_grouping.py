@@ -401,3 +401,23 @@ def test_activity_subcommands_keep_accurate_error_and_help_guidance(
         main([subcmd, "--help"])
     assert help_exit.value.code == 0
     assert capsys.readouterr().out.startswith(expected_usage_prefix)
+
+
+def test_predictor_catalog_and_shared_options_reach_live_models(capsys):
+    from mhctools.cli import predictors_from_args
+    from vaxrank.cli.discoverability import resolve_command_line, topic_help
+
+    handled, _ = resolve_command_line(["list-predictors"])
+    assert handled
+    catalog = capsys.readouterr().out
+    assert "netmhcpan42-el" in catalog and "tap-smm = tap-smm-human" in catalog
+    help_text = " ".join(topic_help("predict").split())
+    assert "vaxrank list-predictors" in help_text and "Predictor runtime" in help_text
+    ns = parse_vaxrank_args([
+        "--vcf", "a.vcf", "--bam", "b.bam", "--output-dir", "out",
+        "--predictor", "random", "--alleles", "HLA-A*02:01",
+        "--peptide-lengths", "8", "--mhc-peptide-lengths", "10-11", "--num-workers", "3",
+    ])
+    assert ns.mhc_num_workers is None
+    model, = predictors_from_args(ns)
+    assert model.default_peptide_lengths == [8, 10, 11]

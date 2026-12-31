@@ -144,6 +144,7 @@ def test_requirements_declare_argcomplete_and_datacache_cli_help_floor():
     [
         "import vaxrank",
         "import argcomplete, vaxrank.cli.entry_point",
+        "from vaxrank.cli.entry_point import main; main(['list-predictors'])",
         (
             "import argcomplete, vaxrank.cli.arg_parser as ap; "
             "ap.make_vaxrank_arg_parser(); "
@@ -193,9 +194,11 @@ def test_top_level_package_lazy_exports_preserve_public_api():
     [
         ("vaxrank ", set(ACTIVITIES)),
         ("vaxrank da", {"data"}),
+        ("vaxrank --predictor random,netmhcpan4", {"random,netmhcpan42-el"}),
         ("vaxrank --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir", "--vaccine-type", "--external-input", "--version"}),
         ("vaxrank --vaccine-type ", {"peptide", "mrna"}),
         ("vaxrank --scoring-mode ", {"affinity", "percentile_rank"}),
+        ("vaxrank run --predictor random,mhcfl", {"random,mhcflurry"}),
         ("vaxrank run --", {"--vcf", "--bam", "--mhc-predictor", "--output-dir"}),
         ("vaxrank data ", {"dirs", "status", "path", "prebake", "prune", "test-data"}),
         ("vaxrank data prebake --", {"--genome", "--ensembl-release", "--species", "--no-cta", "--force", "--json"}),

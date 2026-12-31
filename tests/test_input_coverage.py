@@ -178,7 +178,7 @@ def test_real_direct_pipeline_and_native_replay_keep_original_coverage(tmp_path,
     data = Path(__file__).parent / 'data/b16.f10'
     native = tmp_path / 'native.tsv'
     run_cli(['--vcf', str(data / 'b16.vcf'), '--bam', str(data / 'b16.combined.bam'),
-        '--mhc-predictor', 'random', '--mhc-alleles', 'H2-Kb,H2-Db', '--mhc-peptide-lengths', '8',
+        '--mhc-predictor', 'random', '--mhc-alleles', 'H2-Kb,H2-Db', '--peptide-lengths', '8',
         '--no-processing-aware-annotation', '--vaccine-peptide-length', '15',
         '--output-epitopes', str(native), '--output-ascii-report', str(tmp_path / 'fresh.txt')])
     dataset = EpitopeDataset.load(native)

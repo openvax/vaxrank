@@ -159,7 +159,6 @@ def test_configured_prediction_models_respects_explicit_lengths_and_expands_defa
     )
     default_args = SimpleNamespace(
         mhc_peptide_lengths=None,
-        mhc_epitope_lengths=None,
         prediction_cache=None,
     )
     default_models = configured_prediction_models(default_args, ["HLA-B*40:02"])
@@ -167,7 +166,6 @@ def test_configured_prediction_models_respects_explicit_lengths_and_expands_defa
 
     explicit_args = SimpleNamespace(
         mhc_peptide_lengths=[9],
-        mhc_epitope_lengths=None,
         prediction_cache=None,
     )
     explicit_models = configured_prediction_models(explicit_args, ["HLA-B*40:02"])

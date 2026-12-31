@@ -49,19 +49,6 @@ def apply_default_class1_peptide_lengths(
     return models
 
 
-def mhc_predictor_args(args):
-    """Return a CLI namespace for ``mhctools.cli`` isolated from Isovar's ``num_workers`` (mhctools#947)."""
-    if hasattr(args, "mhc_num_workers") and (
-        getattr(args, "num_workers", None) != args.mhc_num_workers
-    ):
-        from copy import copy
-
-        mhc_args = copy(args)
-        mhc_args.num_workers = args.mhc_num_workers
-        return mhc_args
-    return args
-
-
 def _freeze_cli_value(value):
     if isinstance(value, (str, int, float, bool, type(None))):
         return value
@@ -80,15 +67,14 @@ def _prediction_models_cache_key(args, alleles, predictors_from_args_fn):
     norm_alleles = tuple(
         sorted(normalize_hla_allele(str(a)) for a in (alleles or ()) if a)
     )
-    mhc_args = mhc_predictor_args(args)
-    args_dict = vars(mhc_args) if hasattr(mhc_args, "__dict__") else {}
+    args_dict = vars(args) if hasattr(args, "__dict__") else {}
     relevant = tuple(
         (k, _freeze_cli_value(v))
         for k, v in sorted(args_dict.items())
         if k not in ("mhc_alleles", "mhc_alleles_file")
         and (
             k.startswith(("mhc_", "predictor"))
-            or k in ("prediction_cache", "num_workers")
+            or k in ("prediction_cache", "alanine_pad_flanks", "mixmhcpred_python")
         )
     )
     return (id(predictors_from_args_fn), norm_alleles, relevant)
@@ -126,12 +112,9 @@ def configured_prediction_models(args, alleles, *, state=None):
             record_candidate_models(args, cached_models, state=state)
             return list(cached_models)
 
-    models = predictors_from_args(mhc_predictor_args(args))
+    models = predictors_from_args(args)
     cache_path = getattr(args, 'prediction_cache', None)
-    explicit_lengths = (
-        getattr(args, 'mhc_peptide_lengths', None)
-        or getattr(args, 'mhc_epitope_lengths', None)
-    )
+    explicit_lengths = getattr(args, 'mhc_peptide_lengths', None)
     if not explicit_lengths and not cache_path:
         apply_default_class1_peptide_lengths(models)
     if cache_path:

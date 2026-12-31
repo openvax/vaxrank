@@ -156,57 +156,12 @@ def _classify_isovar_groups(parser):
         register_topic_groups(parser, topic, [group])
 
 
-class _MhcArgGroupAdapter:
-    """Remap mhctools's unprefixed --num-workers to --mhc-num-workers (mhctools#947)."""
-
-    def __init__(self, group, *, allow_unprefixed_num_workers: bool):
-        self._group = group
-        self._allow_unprefixed = allow_unprefixed_num_workers
-
-    def add_argument(self, *option_strings, **kwargs):
-        if "--num-workers" in option_strings:
-            remapped = tuple(
-                opt
-                for opt in option_strings
-                if opt != "--num-workers" or self._allow_unprefixed
-            )
-            if "--mhc-num-workers" not in remapped:
-                remapped = ("--mhc-num-workers", *remapped)
-            if kwargs.get("dest") in (None, "num_workers"):
-                kwargs["dest"] = "mhc_num_workers"
-            return self._group.add_argument(*remapped, **kwargs)
-        return self._group.add_argument(*option_strings, **kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._group, name)
-
-
-class _MhcParserAdapter:
-    def __init__(self, parser, *, allow_unprefixed_num_workers: bool):
-        self._parser = parser
-        self._allow_unprefixed = allow_unprefixed_num_workers
-
-    def add_argument_group(self, *args, **kwargs):
-        group = self._parser.add_argument_group(*args, **kwargs)
-        return _MhcArgGroupAdapter(
-            group, allow_unprefixed_num_workers=self._allow_unprefixed
-        )
-
-    def __getattr__(self, name):
-        return getattr(self._parser, name)
-
-
 def add_vaxrank_mhc_args(arg_parser, *, predictor_required=True):
-    """Register mhctools CLI options without colliding with Isovar's --num-workers (mhctools#947)."""
-    has_isovar_workers = any(
-        "--num-workers" in getattr(action, "option_strings", ())
-        for action in getattr(arg_parser, "_actions", ())
+    """Use the embedded parser so --num-workers remains an Isovar option."""
+    return add_mhc_args(
+        arg_parser, predictor_required=predictor_required,
+        predictor_list_command="vaxrank list-predictors",
     )
-    adapter = _MhcParserAdapter(
-        arg_parser,
-        allow_unprefixed_num_workers=not has_isovar_workers,
-    )
-    return add_mhc_args(adapter, predictor_required=predictor_required)
 
 
 def make_vaxrank_arg_parser():

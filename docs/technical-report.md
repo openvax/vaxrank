@@ -71,6 +71,11 @@ Rather than re-implementing genomics and immunology utilities inside one package
 
 *Figure 1. Overview of the Vaxrank workflow across the OpenVax stack. Primary runs start from somatic variants (VCF), tumor RNA-seq alignments (BAM), patient MHC alleles, and optional germline variants; optional import paths accept precomputed LENS or pVACseq tables, viral ORFs, or CTA expression.*
 
+Vaxrank 4.1.1 uses the [MHCTools CLI registry](mhc-predictors.md)
+to list predictors offline and complete names. The parser forwards prediction
+worker settings independently of RNA processing and preserves the same
+lengths for cached and live predictions.
+
 **Table 1.** OpenVax libraries tested with Vaxrank `v4.2.0` alongside the versions evaluated in `examples/whitepaper/benchmark_results.json` (`v3.112.0`).
 
 | Layer | Library | Benchmarked (`3.112.0`) | Tested (`4.2.0`) | Responsibility |
