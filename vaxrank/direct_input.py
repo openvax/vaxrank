@@ -159,7 +159,15 @@ def filter_unannotatable_variants(variants):
                 contigs_fn = getattr(genome, "contigs", None)
                 if callable(contigs_fn):
                     try:
-                        contigs_by_genome[gid] = frozenset(contigs_fn())
+                        raw_contigs = contigs_fn()
+                        if (
+                            isinstance(raw_contigs, (list, tuple, set, frozenset))
+                            and raw_contigs
+                            and all(isinstance(c, str) for c in raw_contigs)
+                        ):
+                            contigs_by_genome[gid] = frozenset(raw_contigs)
+                        else:
+                            contigs_by_genome[gid] = None
                     except Exception:
                         contigs_by_genome[gid] = None
                 else:
