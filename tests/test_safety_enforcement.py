@@ -97,11 +97,20 @@ def _evidence(group: str, tissue: str, cell: str = "parenchymal") -> TissueRiskE
 
 
 class _StubTranscript:
-    def __init__(self, transcript_id: str, sequence: str, protein_id: str = ""):
+    def __init__(
+        self,
+        transcript_id: str,
+        sequence: str,
+        protein_id: str = "",
+        gene_id: str = "",
+        gene_name: str = "",
+    ):
         self.transcript_id = transcript_id
         self.id = transcript_id
         self.protein_sequence = sequence
         self.protein_id = protein_id or f"P_{transcript_id}"
+        self.gene_id = gene_id
+        self.gene_name = gene_name or gene_id
         self.is_protein_coding = True
         self.biotype = "protein_coding"
         self.complete = True
@@ -115,7 +124,7 @@ class _StubGenome:
         self.genes = {
             gid: SimpleNamespace(
                 transcripts=tuple(
-                    _StubTranscript(tid, seq) for tid, seq in tx_list
+                    _StubTranscript(tid, seq, gene_id=gid) for tid, seq in tx_list
                 )
             )
             for gid, tx_list in gene_sequences.items()
@@ -123,6 +132,9 @@ class _StubGenome:
 
     def gene_by_id(self, gene_id: str):
         return self.genes[gene_id]
+
+    def transcripts(self):
+        return [tx for gene in self.genes.values() for tx in gene.transcripts]
 
 
 class _RefProteome:
@@ -935,6 +947,54 @@ def test_off_audit_enforce_parity_fail_closed_and_counterfactual_reports(tmp_pat
     assert repaired_vp.antigen.amino_acids == trim_seq[2:25]
     assert repaired_vp.epitopes[0].offset == 7
     assert ranked_res.summary_by_action == {"trimmed": 1}
+
+    # Multi-window variant in enforce mode screens vps[1:] too (keeps safe window, trims/drops unsafe).
+    safe_seq = "CCCCCCCCCCMTARGETAACCCCCC"
+    safe_ant = _mutation_antigen(safe_seq, 10, 19, source_identifier="vp_multi")
+    safe_ep = CandidateEpitope(
+        sequence="MTARGETAA",
+        source_sequence=safe_seq,
+        offset=10,
+        overlaps_mutation=True,
+        overlaps_targetable=True,
+        predictions=ep.predictions,
+        per_allele_scores={"HLA-A*02:01": 0.95},
+    )
+    vp_safe = VaccinePeptide(antigen=safe_ant, epitopes=[safe_ep])
+    enforced_multi, multi_res, _ = apply_safety_policy_to_ranked_variants(
+        [("var_multi", [vp_safe, vp])],
+        policy=SafetyPolicyConfig(mode="enforce"),
+        mhc_predictor=trim_pred,
+        reference_proteome=trim_ref,
+    )
+    assert multi_res.summary_by_action == {"kept": 1, "trimmed": 1}
+    assert [o.candidate_id for o in multi_res.outcomes] == ["vp_multi#w1", "vp_trim#w2"]
+    assert enforced_multi[0][1][0].amino_acids == safe_seq
+    assert enforced_multi[0][1][1].amino_acids == trim_seq[2:25]
+
+    # Space-separated "Homo sapiens" genome species resolves via mhcgnomes (not skipped as non-human).
+    from unittest.mock import patch
+
+    stub_human_genome = _StubGenome({"ENSG_RISK": [("T1", "CCCCCCCCCCMTARGETAACCCCCC")]})
+    stub_risk = TissueRiskAssessment(
+        policy=TissueRiskPolicy((SafetyTissueGroup("heart", ("heart muscle",)),)),
+        proteins=(TissueRiskProtein("ENSG_RISK", "RISK", (_evidence("heart", "heart muscle"),)),),
+        coverage=HPAEvidenceCoverage(1, 1, 0, 0, 0, 0, 0, 1, 0),
+        hpa_provenance=_hpa_provenance(),
+        cta_source_gene_count=1,
+        cta_source_gene_ids_sha256="b" * 64,
+    )
+    with patch("vaxrank.safety_enforcement.resolve_safety_tissue_risk", return_value=stub_risk):
+        _, human_audit_res, built_idx = apply_safety_policy_to_ranked_variants(
+            [("var_h", [vp_safe])],
+            policy=SafetyPolicyConfig(mode="audit"),
+            mhc_predictor=trim_pred,
+            genome=stub_human_genome,
+            mhc_alleles=("HLA-A*02:01",),
+            peptide_lengths=(9,),
+        )
+    assert built_idx is not None
+    assert human_audit_res.provenance.get("vital_organ_tissue_risk") == "oncoref_hpa_targeted_hamming"
 
 
 def test_safety_config_yaml_cli_python_symmetry_and_public_exports(tmp_path):

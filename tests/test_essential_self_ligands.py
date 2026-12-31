@@ -132,19 +132,20 @@ def _write_synthetic_hitlist_v2_release(release_dir: Path) -> Path:
     )
     pq.write_table(
         pa.table({
-            "mhc_id": pa.array([10, 20, 30], type=pa.int32()),
-            "canonical_allele": ["HLA-A*02:01", "HLA-B*08:01", "H2-Kb"],
+            "mhc_id": pa.array([10, 20, 30, 40], type=pa.int32()),
+            "canonical_allele": ["HLA-A*02:01", "HLA-B*08:01", "H2-Kb", "HLA-A*02:01"],
+            "is_mutant": [False, False, False, True],
         }),
         release_dir / "mhc.parquet",
     )
     pq.write_table(
         pa.table({
-            "sample_id": pa.array([100, 101, 102, 103], type=pa.int32()),
-            "species_mhc": ["Homo sapiens", "Homo sapiens", "Homo sapiens", "Mus musculus"],
-            "mhc_class": ["I", "I", "I", "I"],
-            "is_monoallelic": [True, False, True, True],
-            "disease_category": ["cancer", "healthy", "cancer", "healthy"],
-            "mhc_ids": [[10], [10], [20], [30]],
+            "sample_id": pa.array([100, 101, 102, 103, 104], type=pa.int32()),
+            "species_mhc": ["Homo sapiens", "Homo sapiens", "Homo sapiens", "Mus musculus", "Homo sapiens"],
+            "mhc_class": ["I", "I", "I", "I", "I"],
+            "is_monoallelic": [True, False, True, True, True],
+            "disease_category": ["cancer", "healthy", "cancer", "healthy", "cancer"],
+            "mhc_ids": [[10], [10], [20], [30], [40]],
         }),
         release_dir / "samples.parquet",
     )
@@ -153,16 +154,35 @@ def _write_synthetic_hitlist_v2_release(release_dir: Path) -> Path:
             "peptide": [
                 "AQQPALIHGY",  # detected monoallelic A*02:01
                 "AQQPALIHGY",  # detected healthy tissue A*02:01
-                "QQPALIHGY",   # detected healthy tissue A*02:01
+                "QQPALIHGY",   # empty row mhc_ids=[] -> must fall back to sample A*02:01
                 "NLKLKKPP",    # detected monoallelic B*08:01
                 "NLKLKKPP",    # contaminant on A*02:01 -> must be ignored
                 "NLKLKKPP",    # not detected on A*02:01 -> must be ignored
                 "AQQPALIHGY",  # mouse sample -> must be ignored for human
+                "NLKLKKPP",    # non-admitted background_control on A*02:01 -> must be ignored
+                "NLKLKKPP",    # predicted restriction on A*02:01 -> must be ignored
+                "NLKLKKPP",    # mutant MHC construct -> must be ignored
             ],
-            "sample_id": pa.array([100, 101, 101, 102, 100, 100, 103], type=pa.int32()),
-            "mhc_ids": pa.array([None, None, None, None, [10], [10], None], type=pa.list_(pa.int32())),
-            "detected": [True, True, True, True, True, False, True],
-            "is_potential_contaminant": [False, False, False, False, True, False, False],
+            "sample_id": pa.array([100, 101, 101, 102, 100, 100, 103, 100, 100, 104], type=pa.int32()),
+            "mhc_ids": pa.array(
+                [None, None, [], None, [10], [10], None, [10], [10], None],
+                type=pa.list_(pa.int32()),
+            ),
+            "detected": [True, True, True, True, True, False, True, True, True, True],
+            "is_potential_contaminant": [False, False, False, False, True, False, False, False, False, False],
+            "eligibility_status": [
+                "admitted",
+                "admitted",
+                "admitted",
+                "admitted",
+                "admitted",
+                "admitted",
+                "admitted",
+                "background_control",
+                "admitted",
+                "admitted",
+            ],
+            "is_predicted_restriction": [False, False, False, False, False, False, False, False, True, False],
         }),
         release_dir / "mhc_ms_peptides.parquet",
     )
@@ -527,6 +547,58 @@ def test_avoid_mode_shifts_colo829_naxd_trims_hcc1395_ostc_and_retains_unavoidab
     assert "QQPALIHGY" not in repaired_vp.amino_acids
     assert naxd_target.sequence in repaired_vp.amino_acids
     assert avoid_res.summary_by_action == {"shifted": 1}
+
+    # 5. Multi-window variant/antigen [vp_safe, vp_unsafe] screens & repairs vps[1:] AND keeps
+    #    window_selection_audit["source_window"] synchronized with parent_window coordinates!
+    safe_seq = "CCCCCCCCCCCMTARGETAACCCCCCCCCCCCC"
+    safe_ant = _mutation_antigen(safe_seq, 11, 20, gene_name="SAFEG", source_identifier="multi_win")
+    safe_ep = _target_epitope("MTARGETAA", safe_seq, 11, allele="HLA-A*02:01", score=0.9)
+    vp_w1 = VaccinePeptide(
+        antigen=safe_ant.sliced(0, 25),
+        epitopes=[safe_ep.sliced(0, 25)],
+        window_selection_audit={
+            "parent_window": {"sequence": safe_seq, "start": 0, "end": 25},
+            "source_window": {"index": 1, "start": 0, "end": 25, "required_targets": [["MTARGETAA", "HLA-A*02:01", 11]]},
+        },
+    )
+    vp_w2 = VaccinePeptide(
+        antigen=sliced_naxd_ant,
+        epitopes=[sliced_ep],
+        window_selection_audit={
+            "parent_window": {"sequence": naxd_seq, "start": 0, "end": 25},
+            "source_window": {
+                "index": 2,
+                "start": 0,
+                "end": 25,
+                "required_targets": [
+                    ["AQQPALIHGY", "HLA-A*02:01", 4],
+                    [naxd_target.sequence, "HLA-A*02:01", 15],
+                ],
+            },
+        },
+    )
+    multi_ds = SimpleNamespace(
+        antigens={"k_safe": safe_ant, "k_naxd": naxd_ant},
+        mutation_fragments={},
+        epitopes=(safe_ep, naxd_target),
+    )
+    multi_ranked, multi_res, _ = apply_safety_policy_to_ranked_variants(
+        [("var_multi", [vp_w1, vp_w2])],
+        policy=policy,
+        validated_self_index=naxd_index,
+        dataset=multi_ds,
+    )
+    assert multi_res.summary_by_action == {"kept": 1, "shifted": 1}
+    assert len(multi_ranked) == 1 and len(multi_ranked[0][1]) == 2
+    repaired_w2 = multi_ranked[0][1][1]
+    assert len(repaired_w2.amino_acids) == 25
+    assert "AQQPALIHGY" not in repaired_w2.amino_acids
+    assert naxd_target.sequence in repaired_w2.amino_acids
+    pw_audit = repaired_w2.window_selection_audit["parent_window"]
+    sw_audit = repaired_w2.window_selection_audit["source_window"]
+    assert (sw_audit["start"], sw_audit["end"]) == (pw_audit["start"], pw_audit["end"])
+    assert sw_audit["start"] > 0
+    assert sw_audit["required_targets"] == [[naxd_target.sequence, "HLA-A*02:01", 15]]
 
 
 def test_cta_peptide_in_safety_list_tissue_is_unsafe_and_avoided():

@@ -3253,66 +3253,28 @@ def _run_parsed_cli(args, args_list):
         from ..safety_enforcement import (
             construct_sequences_from_emitted_products,
             rescan_final_constructs,
-            scan_constructs_for_validated_essential_self_ligands,
             summarize_enforcement_result,
             write_safety_exclusion_reports,
         )
         final_scans = ()
         if safety_policy.rescan_final_construct and products:
             emitted_constructs = construct_sequences_from_emitted_products(products)
-            if emitted_constructs:
-                if safety_policy.mode == "avoid":
-                    if safety_result.provenance.get("hitlist_status") == "captured":
-                        from ..essential_self_ligands import (
-                            DEFAULT_VALIDATED_LIGAND_LENGTHS,
-                            extract_candidate_kmers,
-                            query_validated_essential_self_ligands,
-                        )
-                        construct_lengths = tuple(sorted(
-                            set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
-                            | {int(x) for x in safety_lengths if int(x) > 0}
-                        ))
-                        construct_kmers = extract_candidate_kmers(
-                            (c.sequence for c in emitted_constructs),
-                            peptide_lengths=construct_lengths,
-                        )
-                        construct_species = None
-                        if safety_genome is not None and not isinstance(safety_genome, str):
-                            construct_species = str(
-                                getattr(getattr(safety_genome, 'species', None), 'latin_name', '') or ''
-                            ) or None
-                        elif dataset is not None and getattr(dataset, 'host_reference', None) is not None:
-                            construct_species = str(
-                                getattr(getattr(dataset.host_reference, 'proteome', None), 'species', '') or ''
-                            ) or None
-                        construct_self_index = query_validated_essential_self_ligands(
-                            construct_kmers,
-                            patient_alleles=safety_alleles,
-                            peptide_lengths=construct_lengths,
-                            match_patient_alleles=safety_policy.match_patient_alleles,
-                            min_ms_observations=safety_policy.min_ms_observations,
-                            hitlist_path=safety_policy.hitlist_release_path,
-                            species=construct_species,
-                            min_essential_ntpm=safety_policy.min_essential_ntpm,
-                            tissue_tiers=safety_policy.essential_tissue_tiers,
-                            tissue_groups=safety_policy.tissue_groups,
-                            additional_tissues=safety_policy.additional_tissues,
-                            excluded_tissues=safety_policy.excluded_tissues,
-                        )
-                        if construct_self_index.status == "captured":
-                            final_scans = scan_constructs_for_validated_essential_self_ligands(
-                                emitted_constructs,
-                                construct_self_index,
-                            )
-                elif safety_predictor is not None:
-                    final_scans = rescan_final_constructs(
-                        emitted_constructs,
-                        mhc_predictor=safety_predictor,
-                        genome=safety_genome if not isinstance(safety_genome, str) else None,
-                        host_reference=(dataset.host_reference if dataset is not None else None),
-                        risk_index=safety_risk_index,
-                        policy=safety_policy,
-                    )
+            should_rescan = bool(emitted_constructs) and (
+                safety_result.provenance.get("hitlist_status") == "captured"
+                if safety_policy.mode == "avoid"
+                else safety_predictor is not None
+            )
+            if should_rescan:
+                final_scans = rescan_final_constructs(
+                    emitted_constructs,
+                    mhc_predictor=safety_predictor,
+                    genome=safety_genome if not isinstance(safety_genome, str) else None,
+                    host_reference=(dataset.host_reference if dataset is not None else None),
+                    risk_index=safety_risk_index,
+                    mhc_alleles=safety_alleles,
+                    peptide_lengths=safety_lengths,
+                    policy=safety_policy,
+                )
         if final_scans:
             safety_result = summarize_enforcement_result(
                 safety_result.mode,

@@ -107,6 +107,7 @@ if TYPE_CHECKING:
         query_validated_essential_self_ligands as query_validated_essential_self_ligands,
         resolve_essential_tissues_from_oncoref as resolve_essential_tissues_from_oncoref,
         resolve_highly_expressed_essential_genes as resolve_highly_expressed_essential_genes,
+        resolve_host_species as resolve_host_species,
     )
     from .safety_enforcement import (
         DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
@@ -255,6 +256,7 @@ _LAZY_EXPORTS = {
         ".essential_self_ligands",
         "resolve_highly_expressed_essential_genes",
     ),
+    "resolve_host_species": (".essential_self_ligands", "resolve_host_species"),
     "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
     "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
     "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),

@@ -68,10 +68,13 @@ from .essential_self_ligands import (
     DEFAULT_MIN_MS_OBSERVATIONS,
     DEFAULT_VALIDATED_LIGAND_LENGTHS,
     HITLIST_STATUS_CAPTURED,
+    VALID_ESSENTIAL_TISSUE_TIERS,
     ValidatedEssentialSelfIndex,
     ValidatedEssentialSelfLigand,
     extract_candidate_kmers,
     query_validated_essential_self_ligands,
+    resolve_host_species,
+    species_is_human,
 )
 from .identifiers import normalize_ensembl_gene_id
 from .near_self import (
@@ -238,14 +241,13 @@ class SafetyPolicyConfig(DataclassSerializable):
             )
         object.__setattr__(self, "mode", mode)
 
-        valid_tiers = ("vital", "protected", "manageable", "disposable")
         tiers = tuple(dict.fromkeys(
             str(t).strip().lower() for t in self.essential_tissue_tiers if str(t).strip()
         ))
-        unknown_tiers = set(tiers) - set(valid_tiers)
+        unknown_tiers = set(tiers) - set(VALID_ESSENTIAL_TISSUE_TIERS)
         if not tiers or unknown_tiers:
             raise ValueError(
-                f"essential_tissue_tiers must be a non-empty subset of {valid_tiers}; "
+                f"essential_tissue_tiers must be a non-empty subset of {VALID_ESSENTIAL_TISSUE_TIERS}; "
                 f"got {self.essential_tissue_tiers!r}"
             )
         object.__setattr__(self, "essential_tissue_tiers", tiers)
@@ -399,6 +401,19 @@ class SafetyPolicyConfig(DataclassSerializable):
             "pMHC_presentation": self.presentation_percentile_max,
         }
 
+    def validated_self_query_kwargs(self) -> dict[str, Any]:
+        """Return keyword arguments forwarded to :func:`query_validated_essential_self_ligands`."""
+        return {
+            "match_patient_alleles": self.match_patient_alleles,
+            "min_ms_observations": self.min_ms_observations,
+            "hitlist_path": self.hitlist_release_path,
+            "min_essential_ntpm": self.min_essential_ntpm,
+            "tissue_tiers": self.essential_tissue_tiers,
+            "tissue_groups": self.tissue_groups,
+            "additional_tissues": self.additional_tissues,
+            "excluded_tissues": self.excluded_tissues,
+        }
+
     def selection_policy(
         self,
         kinds: Optional[Sequence[str]] = None,
@@ -446,25 +461,23 @@ class SafetyPolicyConfig(DataclassSerializable):
         unknown = set(value) - valid_fields
         if unknown:
             raise ValueError(f"Unknown safety policy fields: {sorted(unknown)}")
+        tuple_fields = frozenset({
+            "essential_tissue_tiers",
+            "additional_cta_gene_ids",
+            "force_negative_gene_ids",
+            "tissue_groups",
+            "additional_tissues",
+            "excluded_tissues",
+            "ihc_levels",
+            "ihc_reliabilities",
+            "additional_conservative_pairs",
+        })
+        nullable_fields = frozenset({"max_shift_aa", "tissue_groups", "hitlist_release_path"})
         kwargs: dict[str, Any] = {}
         for k, v in value.items():
-            if v is None and k not in ("max_shift_aa", "tissue_groups", "hitlist_release_path"):
+            if v is None and k not in nullable_fields:
                 continue
-            if k in (
-                "essential_tissue_tiers",
-                "additional_cta_gene_ids",
-                "force_negative_gene_ids",
-                "additional_tissues",
-                "excluded_tissues",
-                "ihc_levels",
-                "ihc_reliabilities",
-                "additional_conservative_pairs",
-            ) and isinstance(v, list):
-                kwargs[k] = tuple(v)
-            elif k == "tissue_groups" and isinstance(v, list):
-                kwargs[k] = tuple(v)
-            else:
-                kwargs[k] = v
+            kwargs[k] = tuple(v) if (k in tuple_fields and isinstance(v, list)) else v
         return cls(**kwargs)
 
 
@@ -1193,6 +1206,8 @@ def enforce_safety_on_antigen_candidates(
     validated_self_index: Optional[ValidatedEssentialSelfIndex] = None,
     epitopes_by_index: Optional[Mapping[int, Sequence[Any]]] = None,
     mhc_alleles: Sequence[str] = (),
+    peptide_lengths: Sequence[int] = (),
+    candidate_ids: Optional[Sequence[str]] = None,
     policy: Optional[SafetyPolicyConfig | Mapping[str, Any]] = None,
     required_targets_by_index: Optional[Mapping[int, Sequence[str]]] = None,
     target_scorer: Optional[Callable[[WindowSafetyAssessment, WindowSafetyDecision], float]] = None,
@@ -1238,32 +1253,20 @@ def enforce_safety_on_antigen_candidates(
     if resolved.mode == "avoid":
         resolved_self_index = validated_self_index
         if resolved_self_index is None:
-            species_name = None
-            if genome is not None and not isinstance(genome, str):
-                species_name = str(
-                    getattr(getattr(genome, "species", None), "latin_name", "") or ""
-                ) or None
-            elif host_reference is not None:
-                species_name = str(
-                    getattr(getattr(host_reference, "proteome", None), "species", "") or ""
-                ) or None
+            query_lengths = tuple(sorted(
+                set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
+                | {int(x) for x in peptide_lengths if int(x) > 0}
+            ))
             kmers = extract_candidate_kmers(
                 (ant.amino_acids for ant, _, _ in baseline_list),
-                peptide_lengths=DEFAULT_VALIDATED_LIGAND_LENGTHS,
+                peptide_lengths=query_lengths,
             )
             resolved_self_index = query_validated_essential_self_ligands(
                 kmers,
                 patient_alleles=mhc_alleles,
-                peptide_lengths=DEFAULT_VALIDATED_LIGAND_LENGTHS,
-                match_patient_alleles=resolved.match_patient_alleles,
-                min_ms_observations=resolved.min_ms_observations,
-                hitlist_path=resolved.hitlist_release_path,
-                species=species_name,
-                min_essential_ntpm=resolved.min_essential_ntpm,
-                tissue_tiers=resolved.essential_tissue_tiers,
-                tissue_groups=resolved.tissue_groups,
-                additional_tissues=resolved.additional_tissues,
-                excluded_tissues=resolved.excluded_tissues,
+                peptide_lengths=query_lengths,
+                species=resolve_host_species(genome=genome, host_reference=host_reference),
+                **resolved.validated_self_query_kwargs(),
             )
         run_prov.update({
             "strategy": "oncoref_essential_hitlist_validated_self",
@@ -1282,7 +1285,11 @@ def enforce_safety_on_antigen_candidates(
         avoid_outcomes: list[WindowRepairOutcome] = []
         avoid_candidates: list[tuple[VaccineAntigen, int, int]] = []
         for idx, (antigen, start, end) in enumerate(baseline_list):
-            cid = antigen.source_identifier or f"{antigen.gene_name or 'antigen'}_{idx}"
+            cid = (
+                candidate_ids[idx]
+                if candidate_ids is not None and idx < len(candidate_ids)
+                else (antigen.source_identifier or f"{antigen.gene_name or 'antigen'}_{idx}")
+            )
             outcome = avoid_validated_essential_self_in_window(
                 antigen,
                 baseline_start=start,
@@ -1310,7 +1317,11 @@ def enforce_safety_on_antigen_candidates(
     final_candidates: list[tuple[VaccineAntigen, int, int]] = []
 
     for idx, (antigen, start, end) in enumerate(baseline_list):
-        cid = antigen.source_identifier or f"{antigen.gene_name or 'antigen'}_{idx}"
+        cid = (
+            candidate_ids[idx]
+            if candidate_ids is not None and idx < len(candidate_ids)
+            else (antigen.source_identifier or f"{antigen.gene_name or 'antigen'}_{idx}")
+        )
         outcome = repair_antigen_window(
             antigen,
             baseline_start=start,
@@ -1382,6 +1393,7 @@ def rescan_final_constructs(
     risk_index: Optional[PatientHLARiskLigandIndex] = None,
     validated_self_index: Optional[ValidatedEssentialSelfIndex] = None,
     mhc_alleles: Sequence[str] = (),
+    peptide_lengths: Sequence[int] = (),
     policy: Optional[SafetyPolicyConfig | Mapping[str, Any]] = None,
     boundaries_by_name: Optional[Mapping[str, Sequence[ConstructBoundary]]] = None,
     prediction_requests: tuple[MHCRequest, ...] = (),
@@ -1409,32 +1421,20 @@ def rescan_final_constructs(
     if resolved.mode == "avoid":
         resolved_self_index = validated_self_index
         if resolved_self_index is None:
-            species_name = None
-            if genome is not None and not isinstance(genome, str):
-                species_name = str(
-                    getattr(getattr(genome, "species", None), "latin_name", "") or ""
-                ) or None
-            elif host_reference is not None:
-                species_name = str(
-                    getattr(getattr(host_reference, "proteome", None), "species", "") or ""
-                ) or None
+            query_lengths = tuple(sorted(
+                set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
+                | {int(x) for x in peptide_lengths if int(x) > 0}
+            ))
             kmers = extract_candidate_kmers(
                 (c.sequence for c in constructs),
-                peptide_lengths=DEFAULT_VALIDATED_LIGAND_LENGTHS,
+                peptide_lengths=query_lengths,
             )
             resolved_self_index = query_validated_essential_self_ligands(
                 kmers,
                 patient_alleles=mhc_alleles,
-                peptide_lengths=DEFAULT_VALIDATED_LIGAND_LENGTHS,
-                match_patient_alleles=resolved.match_patient_alleles,
-                min_ms_observations=resolved.min_ms_observations,
-                hitlist_path=resolved.hitlist_release_path,
-                species=species_name,
-                min_essential_ntpm=resolved.min_essential_ntpm,
-                tissue_tiers=resolved.essential_tissue_tiers,
-                tissue_groups=resolved.tissue_groups,
-                additional_tissues=resolved.additional_tissues,
-                excluded_tissues=resolved.excluded_tissues,
+                peptide_lengths=query_lengths,
+                species=resolve_host_species(genome=genome, host_reference=host_reference),
+                **resolved.validated_self_query_kwargs(),
             )
         if resolved_self_index.status != HITLIST_STATUS_CAPTURED:
             return ()
@@ -1616,7 +1616,9 @@ def construct_sequences_from_emitted_products(
     )
     records: list[ConstructSequence] = []
     for modality, items in (products or {}).items():
-        norm_mod = "mrna" if str(modality).lower() == "mrna" else "peptide"
+        norm_mod = str(modality).strip().lower()
+        if norm_mod not in ("mrna", "peptide"):
+            norm_mod = "peptide"
         for idx, product in enumerate(items or ()):
             if norm_mod == "mrna":
                 seq = (
@@ -2160,6 +2162,27 @@ def _rebuild_repaired_vaccine_peptide(
         "start": final_start,
         "end": final_end,
     }
+    raw_source_win = updated_audit.get("source_window")
+    if isinstance(raw_source_win, Mapping):
+        updated_source_win = dict(raw_source_win)
+        updated_source_win["start"] = final_start
+        updated_source_win["end"] = final_end
+        raw_req_targets = updated_source_win.get("required_targets")
+        if isinstance(raw_req_targets, list):
+            kept_req = []
+            for item in raw_req_targets:
+                if (
+                    isinstance(item, (list, tuple))
+                    and len(item) >= 3
+                    and isinstance(item[0], str)
+                    and isinstance(item[2], int)
+                ):
+                    if final_start <= item[2] and item[2] + len(item[0]) <= final_end:
+                        kept_req.append(list(item))
+                else:
+                    kept_req.append(item)
+            updated_source_win["required_targets"] = kept_req
+        updated_audit["source_window"] = updated_source_win
     return top_vp.__class__(
         mutant_protein_fragment=repaired_frag,
         epitopes=repaired_epitopes,
@@ -2213,27 +2236,23 @@ def apply_safety_policy_to_ranked_variants(
                 resolved_genome = cand_genome
                 break
 
-    if policy.mode == "avoid":
-        contexts: list[tuple[int, VaccineAntigen, Any, tuple[Any, ...], int, int]] = []
-        for v_idx, (_variant, vps) in enumerate(baseline_ranked):
-            if not vps:
-                continue
-            ctx = resolve_parent_window_context(vps[0], dataset=dataset)
+    window_contexts: list[tuple[int, int, str, VaccineAntigen, Any, tuple[Any, ...], int, int]] = []
+    for v_idx, (_variant, vps) in enumerate(baseline_ranked):
+        n_windows = len(vps)
+        for w_idx, vp in enumerate(vps):
+            ctx = resolve_parent_window_context(vp, dataset=dataset)
             if ctx is None:
                 continue
             parent_ant, parent_frag, parent_eps, start, end = ctx
-            contexts.append((v_idx, parent_ant, parent_frag, parent_eps, start, end))
+            base_cid = parent_ant.source_identifier or f"{parent_ant.gene_name or 'antigen'}_{v_idx}"
+            cid = f"{base_cid}#w{w_idx + 1}" if n_windows > 1 else base_cid
+            window_contexts.append(
+                (v_idx, w_idx, cid, parent_ant, parent_frag, parent_eps, start, end)
+            )
 
-        species_name: Optional[str] = None
-        if resolved_genome is not None:
-            species_name = str(
-                getattr(getattr(resolved_genome, "species", None), "latin_name", "") or ""
-            ) or None
-        elif host_reference is not None:
-            species_name = str(
-                getattr(getattr(host_reference, "proteome", None), "species", "") or ""
-            ) or None
+    host_species = resolve_host_species(genome=resolved_genome, host_reference=host_reference)
 
+    if policy.mode == "avoid":
         query_lengths = tuple(sorted(
             set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
             | {int(x) for x in peptide_lengths if int(x) > 0}
@@ -2241,22 +2260,15 @@ def apply_safety_policy_to_ranked_variants(
         resolved_self_index = validated_self_index
         if resolved_self_index is None:
             candidate_kmers = extract_candidate_kmers(
-                (ctx[1].amino_acids for ctx in contexts),
+                (ctx[3].amino_acids for ctx in window_contexts),
                 peptide_lengths=query_lengths,
             )
             resolved_self_index = query_validated_essential_self_ligands(
                 candidate_kmers,
                 patient_alleles=mhc_alleles,
                 peptide_lengths=query_lengths,
-                match_patient_alleles=policy.match_patient_alleles,
-                min_ms_observations=policy.min_ms_observations,
-                hitlist_path=policy.hitlist_release_path,
-                species=species_name,
-                min_essential_ntpm=policy.min_essential_ntpm,
-                tissue_tiers=policy.essential_tissue_tiers,
-                tissue_groups=policy.tissue_groups,
-                additional_tissues=policy.additional_tissues,
-                excluded_tissues=policy.excluded_tissues,
+                species=host_species,
+                **policy.validated_self_query_kwargs(),
             )
 
         avoid_prov = {
@@ -2278,9 +2290,10 @@ def apply_safety_policy_to_ranked_variants(
             )
 
         outcomes: list[WindowRepairOutcome] = []
-        outcome_by_vidx: dict[int, tuple[WindowRepairOutcome, VaccineAntigen, Any, tuple[Any, ...]]] = {}
-        for idx, (v_idx, parent_ant, parent_frag, parent_eps, start, end) in enumerate(contexts):
-            cid = parent_ant.source_identifier or f"{parent_ant.gene_name or 'antigen'}_{idx}"
+        outcome_by_key: dict[
+            tuple[int, int], tuple[WindowRepairOutcome, VaccineAntigen, Any, tuple[Any, ...]]
+        ] = {}
+        for v_idx, w_idx, cid, parent_ant, parent_frag, parent_eps, start, end in window_contexts:
             outcome = avoid_validated_essential_self_in_window(
                 parent_ant,
                 baseline_start=start,
@@ -2291,44 +2304,48 @@ def apply_safety_policy_to_ranked_variants(
                 candidate_id=cid,
             )
             outcomes.append(outcome)
-            outcome_by_vidx[v_idx] = (outcome, parent_ant, parent_frag, parent_eps)
+            outcome_by_key[(v_idx, w_idx)] = (outcome, parent_ant, parent_frag, parent_eps)
 
         updated_ranked: list[tuple[Any, list[Any]]] = []
         for v_idx, (variant, vps) in enumerate(baseline_ranked):
-            entry = outcome_by_vidx.get(v_idx)
-            if entry is None or not vps:
-                updated_ranked.append((variant, vps))
-                continue
-            outcome, parent_ant, parent_frag, parent_eps = entry
-            if (
-                outcome.action in ("shifted", "trimmed")
-                and outcome.final_start is not None
-                and outcome.final_end is not None
-            ):
-                logger.info(
-                    "Safety avoidance (%s) for %s: avoided validated essential-tissue self ligand(s) %s",
-                    outcome.action,
-                    outcome.candidate_id,
-                    ", ".join(outcome.removed_unsafe_ligands) or "(none)",
-                )
-                repaired_vp = _rebuild_repaired_vaccine_peptide(
-                    vps[0],
-                    base_antigen=parent_ant,
-                    base_frag=parent_frag,
-                    base_epitopes=parent_eps,
-                    final_start=outcome.final_start,
-                    final_end=outcome.final_end,
-                )
-                updated_ranked.append((variant, [repaired_vp, *vps[1:]]))
-            else:
-                if outcome.action == "retained_with_warning":
-                    logger.warning(
-                        "Safety avoidance could not eliminate validated essential-tissue self "
-                        "ligand(s) %s from %s while preserving target epitopes; retaining window.",
-                        ", ".join(sorted({f.peptide for f in outcome.baseline_decision.all_findings})),
+            new_vps: list[Any] = []
+            for w_idx, vp in enumerate(vps):
+                entry = outcome_by_key.get((v_idx, w_idx))
+                if entry is None:
+                    new_vps.append(vp)
+                    continue
+                outcome, parent_ant, parent_frag, parent_eps = entry
+                if (
+                    outcome.action in ("shifted", "trimmed")
+                    and outcome.final_start is not None
+                    and outcome.final_end is not None
+                ):
+                    logger.info(
+                        "Safety avoidance (%s) for %s: avoided validated essential-tissue self ligand(s) %s",
+                        outcome.action,
                         outcome.candidate_id,
+                        ", ".join(outcome.removed_unsafe_ligands) or "(none)",
                     )
-                updated_ranked.append((variant, vps))
+                    new_vps.append(
+                        _rebuild_repaired_vaccine_peptide(
+                            vp,
+                            base_antigen=parent_ant,
+                            base_frag=parent_frag,
+                            base_epitopes=parent_eps,
+                            final_start=outcome.final_start,
+                            final_end=outcome.final_end,
+                        )
+                    )
+                else:
+                    if outcome.action == "retained_with_warning":
+                        logger.warning(
+                            "Safety avoidance could not eliminate validated essential-tissue self "
+                            "ligand(s) %s from %s while preserving target epitopes; retaining window.",
+                            ", ".join(sorted({f.peptide for f in outcome.baseline_decision.all_findings})),
+                            outcome.candidate_id,
+                        )
+                    new_vps.append(vp)
+            updated_ranked.append((variant, new_vps))
 
         result = summarize_enforcement_result("avoid", policy, outcomes, (), provenance=avoid_prov)
         return updated_ranked, result, None
@@ -2366,25 +2383,16 @@ def apply_safety_policy_to_ranked_variants(
             None,
         )
 
-    candidates: list[tuple[VaccineAntigen, int, int]] = []
-    candidate_contexts: list[tuple[int, VaccineAntigen, Any, tuple[Any, ...]]] = []
-    for v_idx, (_variant, vps) in enumerate(baseline_ranked):
-        if not vps:
-            continue
-        ctx = resolve_parent_window_context(vps[0], dataset=dataset)
-        if ctx is None:
-            continue
-        parent_ant, parent_frag, parent_eps, start, end = ctx
-        candidates.append((parent_ant, start, end))
-        candidate_contexts.append((v_idx, parent_ant, parent_frag, parent_eps))
+    candidates = [
+        (parent_ant, start, end)
+        for _v_idx, _w_idx, _cid, parent_ant, _frag, _eps, start, end in window_contexts
+    ]
+    candidate_ids = [ctx[2] for ctx in window_contexts]
 
     provenance: dict[str, Any] = {}
     resolved_risk_index = risk_index
     if resolved_risk_index is None and resolved_genome is not None:
-        species_name = str(
-            getattr(getattr(resolved_genome, "species", None), "latin_name", "") or ""
-        ).lower()
-        if species_name in ("homo_sapiens", "human") and mhc_alleles:
+        if species_is_human(species=host_species, patient_alleles=mhc_alleles) and mhc_alleles:
             lengths = tuple(sorted({int(x) for x in peptide_lengths if int(x) > 0})) or (8, 9, 10, 11)
             query_peptides: set[str] = set()
             for antigen, _s, _e in candidates:
@@ -2417,8 +2425,8 @@ def apply_safety_policy_to_ranked_variants(
             provenance["vital_organ_tissue_risk"] = "oncoref_hpa_targeted_hamming"
             provenance["tissue_risk_gene_count"] = len(tissue_risk.proteins)
             provenance["hpa_source_sha256"] = tissue_risk.hpa_provenance.source_sha256
-        elif species_name:
-            provenance["vital_organ_tissue_risk"] = f"unavailable_non_human_species:{species_name}"
+        elif host_species:
+            provenance["vital_organ_tissue_risk"] = f"unavailable_non_human_species:{host_species.lower()}"
 
     _final_candidates, result = enforce_safety_on_antigen_candidates(
         candidates,
@@ -2427,6 +2435,7 @@ def apply_safety_policy_to_ranked_variants(
         host_reference=host_reference,
         reference_proteome=reference_proteome,
         risk_index=resolved_risk_index,
+        candidate_ids=candidate_ids,
         policy=policy,
         prediction_requests=prediction_requests,
         provenance=provenance,
@@ -2435,36 +2444,45 @@ def apply_safety_policy_to_ranked_variants(
     if policy.mode != "enforce":
         return baseline_ranked, result, resolved_risk_index
 
-    outcome_by_variant_idx = {
-        candidate_contexts[i][0]: (outcome, candidate_contexts[i][1], candidate_contexts[i][2], candidate_contexts[i][3])
+    enforce_outcome_by_key = {
+        (window_contexts[i][0], window_contexts[i][1]): (
+            outcome,
+            window_contexts[i][3],
+            window_contexts[i][4],
+            window_contexts[i][5],
+        )
         for i, outcome in enumerate(result.outcomes)
     }
     enforced_ranked: list[tuple[Any, list[Any]]] = []
     for v_idx, (variant, vps) in enumerate(baseline_ranked):
-        entry = outcome_by_variant_idx.get(v_idx)
-        if entry is None:
-            enforced_ranked.append((variant, vps))
-            continue
-        outcome, base_antigen, base_frag, base_eps = entry
-        if outcome.action == "excluded":
-            continue
-        if (
-            outcome.action in ("shifted", "trimmed")
-            and outcome.final_start is not None
-            and outcome.final_end is not None
-            and vps
-        ):
-            repaired_vp = _rebuild_repaired_vaccine_peptide(
-                vps[0],
-                base_antigen=base_antigen,
-                base_frag=base_frag,
-                base_epitopes=base_eps,
-                final_start=outcome.final_start,
-                final_end=outcome.final_end,
-            )
-            enforced_ranked.append((variant, [repaired_vp, *vps[1:]]))
-        else:
-            enforced_ranked.append((variant, vps))
+        new_vps = []
+        for w_idx, vp in enumerate(vps):
+            entry = enforce_outcome_by_key.get((v_idx, w_idx))
+            if entry is None:
+                new_vps.append(vp)
+                continue
+            outcome, base_antigen, base_frag, base_eps = entry
+            if outcome.action == "excluded":
+                continue
+            if (
+                outcome.action in ("shifted", "trimmed")
+                and outcome.final_start is not None
+                and outcome.final_end is not None
+            ):
+                new_vps.append(
+                    _rebuild_repaired_vaccine_peptide(
+                        vp,
+                        base_antigen=base_antigen,
+                        base_frag=base_frag,
+                        base_epitopes=base_eps,
+                        final_start=outcome.final_start,
+                        final_end=outcome.final_end,
+                    )
+                )
+            else:
+                new_vps.append(vp)
+        if new_vps:
+            enforced_ranked.append((variant, new_vps))
 
     return enforced_ranked, result, resolved_risk_index
 
