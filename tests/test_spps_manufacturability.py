@@ -443,8 +443,20 @@ def test_manufacturability_config_and_public_exports():
     assert vaxrank.SPPS_PROCESS_PROFILES is SPPS_PROCESS_PROFILES
 
     # topiary>=6.70.0 / pepsynth v0.5.0 schema 2.0: crg_filtered_absence_prob
-    # replaces retired gmp_purity_risk_prob.
+    # replaces retired gmp_purity_risk_prob and must NOT override the
+    # process-matched ambient_batch_failure_prob in predicted_failure_probability
+    # (openvax/pepsynth#7).
     assessment = assess_peptide_manufacturability("SIINFEKL", "gmp_batch_wang")
     assert "crg_filtered_absence_prob" in assessment.properties
     assert "gmp_purity_risk_prob" not in assessment.properties
     assert 0.0 <= float(assessment.properties["crg_filtered_absence_prob"]) <= 1.0
+    assert assessment.predicted_failure_probability == pytest.approx(
+        float(assessment.properties["ambient_batch_failure_prob"]),
+        abs=1e-12,
+    )
+
+    better = assess_peptide_manufacturability("SVIRTLSTIDDVEDRENEKGR", "gmp_batch_wang")
+    worse = assess_peptide_manufacturability("LISVIRTLSTIDDVEDRENEK", "gmp_batch_wang")
+    assert better.predicted_failure_probability < worse.predicted_failure_probability
+    assert better.purification_risk < worse.purification_risk
+    assert better.synthesis_risk < worse.synthesis_risk

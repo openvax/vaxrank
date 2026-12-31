@@ -149,9 +149,11 @@ How chemistry changes the assessment:
 
 Each peptide receives a `ManufacturabilityAssessment` with four orthogonal
 `[0, 1]` risk axes, one process-matched failure probability estimate
-(grounded in Topiary's source-assay calibrated models; clinical GMP target
-calibration remains unestablished), a discrete risk tier, and actionable
-advisories:
+(grounded strictly in the process-matched source model:
+`ambient_batch_failure_prob`, `jpt_spot_unrecovered_prob`, or
+`on_resin_aggregation_prob`, never overridden by the uncalibrated CRG tryptic
+LC-MS table-absence proxy; clinical GMP target calibration remains
+unestablished), a discrete risk tier, and actionable advisories:
 
 1. **`synthesis_risk`** — on-resin chain elongation: process-matched source model (`ambient_batch_failure_prob`, `jpt_spot_unrecovered_prob`, or `on_resin_aggregation_prob`) combined via noisy-OR with on-resin aggregation, resin-gated DKP, protection/heat-gated aspartimide exposure, and beta-branched (`V`/`I`/`T`) steric runs.
 2. **`chiral_risk`** — strictly mechanistic C-terminal and internal `Cys`/`His` epimerization. Deliberately decoupled from MS-trained models because D-His/L-His and D-Cys/L-Cys are isobaric and invisible in mass-spectrometry datasets.

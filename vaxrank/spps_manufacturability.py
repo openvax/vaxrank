@@ -704,11 +704,15 @@ def evaluate_assessment_from_properties(
     chiral_risk = _noisy_or(cterm_cys_risk, cterm_his_risk, internal_chiral_risk)
 
     # --- 3. Purification, solubility & solution aggregation risk ---
+    # crg_filtered_absence_prob is a JPT tryptic LC-MS table-absence transfer
+    # proxy (pepsynth v0.5.0 / topiary>=6.70.0; clinical GMP calibration
+    # unestablished), so keep it as a conservative secondary signal alongside
+    # biophysical solubility, RP-HPLC retention, GRAVY, pI, and oxidation.
     high_purity = profile.purity_spec_percent >= 95.0
     base_purif = (
-        max(crg_absence_prob, sol_agg_prob)
+        max(sol_agg_prob, 0.5 * crg_absence_prob)
         if high_purity
-        else 0.5 * crg_absence_prob + 0.5 * sol_agg_prob
+        else max(0.75 * sol_agg_prob, 0.25 * crg_absence_prob)
     )
     retention_pen = (
         0.95 if hplc_ret > 100.0 else (0.75 if hplc_ret > 80.0 else (0.30 if hplc_ret > 60.0 else 0.0))
@@ -795,23 +799,20 @@ def evaluate_assessment_from_properties(
         hard_stops.append("extreme_neutral_deamidation_ng_ge_2")
 
     # --- 6. Process-matched failure probability estimate ---
-    # Source-assay calibrated models (with CRG filtered-table absence as an
-    # uncalibrated transfer proxy under >=95% purity profiles).
+    # Keep predicted_failure_probability grounded strictly in the process-matched
+    # synthesis model (never overridden by the uncalibrated CRG tryptic LC-MS
+    # filtered-table absence proxy; openvax/pepsynth#7).
     if profile.synthesis_mode == "spot_cellulose":
         p_fail = jpt_unrec_prob
         if c_pro_pro and profile.resin == "cellulose_ester":
             p_fail = max(p_fail, 0.60)
     elif profile.synthesis_mode == "fast_flow_afps":
-        p_fail = (
-            _noisy_or(on_resin_prob, 0.5 * crg_absence_prob)
-            if high_purity
-            else on_resin_prob
-        )
+        p_fail = on_resin_prob
     else:
         batch_p = 0.85 * batch_fail_prob if profile.synthesis_mode == "microwave_fmoc" else batch_fail_prob
         if profile.use_pseudoprolines:
             batch_p *= 0.85
-        p_fail = max(batch_p, crg_absence_prob) if high_purity else batch_p
+        p_fail = batch_p
         if c_pro_pro and profile.resin == "wang":
             p_fail = max(p_fail, 0.55)
 
