@@ -1264,9 +1264,6 @@ def enforce_safety_on_antigen_candidates(
                 tissue_groups=resolved.tissue_groups,
                 additional_tissues=resolved.additional_tissues,
                 excluded_tissues=resolved.excluded_tissues,
-                cta_set=resolved.cta_set,
-                additional_cta_gene_ids=resolved.additional_cta_gene_ids,
-                force_negative_gene_ids=resolved.force_negative_gene_ids,
             )
         run_prov.update({
             "strategy": "oncoref_essential_hitlist_validated_self",
@@ -1438,9 +1435,6 @@ def rescan_final_constructs(
                 tissue_groups=resolved.tissue_groups,
                 additional_tissues=resolved.additional_tissues,
                 excluded_tissues=resolved.excluded_tissues,
-                cta_set=resolved.cta_set,
-                additional_cta_gene_ids=resolved.additional_cta_gene_ids,
-                force_negative_gene_ids=resolved.force_negative_gene_ids,
             )
         if resolved_self_index.status != HITLIST_STATUS_CAPTURED:
             return ()
@@ -1755,7 +1749,14 @@ def _target_score_and_peptides_for_span(
     end: int,
     encoded_self_peptides: set[str],
 ) -> tuple[float, tuple[str, ...], int]:
-    """Compute target score, safe target peptides, and total target count inside ``[start, end)``."""
+    """Compute safe target score, safe target peptides, and total target count inside ``[start, end)``.
+
+    Target epitopes that are themselves encoded validated essential-tissue self
+    ligands (including peptides in a CTA antigen that map to a safety-list
+    tissue gene) are excluded from ``safe_targets`` and receive no safe target
+    score credit, so shifting or trimming off an unsafe self ligand is never
+    penalized as losing safe target coverage.
+    """
     target_peps: set[str] = set()
     safe_targets: set[str] = set()
     per_allele_sum = 0.0
@@ -1771,8 +1772,9 @@ def _target_score_and_peptides_for_span(
         if int(ep_start) < start or ep_end > end:
             continue
         target_peps.add(ep_seq)
-        if ep_seq not in encoded_self_peptides:
-            safe_targets.add(ep_seq)
+        if ep_seq in encoded_self_peptides:
+            continue
+        safe_targets.add(ep_seq)
         per_allele_scores = getattr(ep, "per_allele_scores", None) or {}
         per_allele_sum += sum(float(v) for v in per_allele_scores.values())
         inc = float(getattr(ep, "ms_increment", 0.0) or 0.0)
@@ -1896,6 +1898,7 @@ def avoid_validated_essential_self_in_window(
     ]
     base_len = baseline_end - baseline_start
     baseline_self_peps = {f.peptide for f in baseline_decision.all_findings}
+    baseline_n_safe = len(baseline_decision.safe_target_peptides)
     score_floor = baseline_score * resolved.min_target_score_fraction - 1e-9
 
     evaluated_records: list[RepairAlternativeRecord] = []
@@ -1908,7 +1911,12 @@ def avoid_validated_essential_self_in_window(
 
     for act, start, end in all_spans:
         decision, score, n_targets, n_self = _decision_for_span(start, end)
-        has_target = (n_targets > 0) if baseline_n_targets > 0 else antigen.interval_is_targetable(start, end)
+        if baseline_n_safe > 0:
+            has_target = len(decision.safe_target_peptides) > 0
+        elif baseline_n_targets > 0:
+            has_target = n_targets > 0
+        else:
+            has_target = antigen.interval_is_targetable(start, end)
         preserves_req = (
             required_set <= set(decision.safe_target_peptides)
             if (resolved.preserve_required_safe_targets and required_set)
@@ -2249,9 +2257,6 @@ def apply_safety_policy_to_ranked_variants(
                 tissue_groups=policy.tissue_groups,
                 additional_tissues=policy.additional_tissues,
                 excluded_tissues=policy.excluded_tissues,
-                cta_set=policy.cta_set,
-                additional_cta_gene_ids=policy.additional_cta_gene_ids,
-                force_negative_gene_ids=policy.force_negative_gene_ids,
             )
 
         avoid_prov = {

@@ -18,7 +18,10 @@ Implements Vaxrank's default, non-disruptive ("milquetoast") safety screen:
    tissues from :mod:`oncoref.tissue_tiers`, or explicit safety tissue groups
    from :func:`oncoref.safety_tissue_mapping_table`) and identify their highly
    expressed genes from :func:`oncoref.hpa.hpa_rna_consensus` (default
-   ``nTPM >= 50.0``), excluding screened direct cancer–testis antigens.
+   ``nTPM >= 50.0``). No cancer-testis antigen (CTA) exemption is applied: any
+   gene expressed above threshold in a safety-list tissue enters the safety
+   list, and even if a peptide is inside a CTA antigen it is treated as unsafe
+   when encoded by a safety-list-tissue gene.
 2. Query locally installed :mod:`hitlist` mass-spectrometry immunopeptidomics
    data (read-only; never downloads or rebuilds) via candidate-k-mer pushdown
    to find experimentally validated MHC ligands originating from those highly
@@ -127,7 +130,6 @@ class EssentialTissueGeneSet(DataclassSerializable):
     tissues: EssentialTissueSet
     min_ntpm: float
     genes: tuple[EssentialTissueGene, ...]
-    excluded_cta_gene_ids: tuple[str, ...] = ()
     hpa_version: str = ""
     hpa_source_sha256: str = ""
 
@@ -139,11 +141,6 @@ class EssentialTissueGeneSet(DataclassSerializable):
             self,
             "genes",
             tuple(sorted(self.genes, key=lambda g: g.gene_id)),
-        )
-        object.__setattr__(
-            self,
-            "excluded_cta_gene_ids",
-            tuple(sorted(set(self.excluded_cta_gene_ids))),
         )
 
     def gene_map(self) -> dict[str, EssentialTissueGene]:
@@ -385,9 +382,6 @@ def _cached_essential_genes_from_oncoref(
     tissue_groups: Optional[tuple[str, ...]],
     additional_tissues: tuple[str, ...],
     excluded_tissues: tuple[str, ...],
-    cta_set: str,
-    additional_cta_gene_ids: tuple[str, ...],
-    force_negative_gene_ids: tuple[str, ...],
 ) -> EssentialTissueGeneSet:
     return _compute_highly_expressed_essential_genes(
         min_ntpm=min_ntpm,
@@ -395,9 +389,6 @@ def _cached_essential_genes_from_oncoref(
         tissue_groups=tissue_groups,
         additional_tissues=additional_tissues,
         excluded_tissues=excluded_tissues,
-        cta_set=cta_set,
-        additional_cta_gene_ids=additional_cta_gene_ids,
-        force_negative_gene_ids=force_negative_gene_ids,
         hpa_rna_frame=None,
     )
 
@@ -409,15 +400,8 @@ def _compute_highly_expressed_essential_genes(
     tissue_groups: Optional[tuple[str, ...]],
     additional_tissues: tuple[str, ...],
     excluded_tissues: tuple[str, ...],
-    cta_set: str,
-    additional_cta_gene_ids: tuple[str, ...],
-    force_negative_gene_ids: tuple[str, ...],
     hpa_rna_frame: Optional[pd.DataFrame],
 ) -> EssentialTissueGeneSet:
-    from .reference_proteome import oncoref_cta_source_gene_ids
-
-    if cta_set not in ("screened", "unfiltered"):
-        raise ValueError(f"Unknown cta_set {cta_set!r}; expected 'screened' or 'unfiltered'")
     if isinstance(min_ntpm, bool) or not math.isfinite(float(min_ntpm)) or float(min_ntpm) < 0.0:
         raise ValueError(f"min_ntpm must be finite and >= 0; got {min_ntpm!r}")
 
@@ -445,23 +429,6 @@ def _compute_highly_expressed_essential_genes(
     if missing:
         raise ValueError(f"HPA RNA consensus table is missing required columns: {sorted(missing)}")
 
-    if cta_set == "unfiltered":
-        from oncoref.cta import cta_unfiltered_gene_ids
-
-        raw_cta = cta_unfiltered_gene_ids()
-    else:
-        raw_cta = oncoref_cta_source_gene_ids()
-    forced_negative = {
-        normalize_ensembl_gene_id(g) for g in force_negative_gene_ids if str(g).strip()
-    }
-    cta_gene_ids = frozenset(
-        (
-            {normalize_ensembl_gene_id(g) for g in raw_cta}
-            | {normalize_ensembl_gene_id(g) for g in additional_cta_gene_ids if str(g).strip()}
-        )
-        - forced_negative
-    )
-
     tissue_lookup_cf = {t.casefold(): t for t in essential_tissues.tissues}
     tissue_series = frame["Tissue"].astype(str).str.strip().str.casefold()
     ntpm_series = pd.to_numeric(frame["nTPM"], errors="coerce")
@@ -473,23 +440,18 @@ def _compute_highly_expressed_essential_genes(
             tissues=essential_tissues,
             min_ntpm=float(min_ntpm),
             genes=(),
-            excluded_cta_gene_ids=(),
             hpa_version=hpa_version,
             hpa_source_sha256=hpa_sha256,
         )
 
     qualifying["nTPM"] = pd.to_numeric(qualifying["nTPM"], errors="coerce")
     by_gene: dict[str, dict[str, Any]] = {}
-    excluded_ctas: set[str] = set()
     for row in qualifying.to_dict(orient="records"):
         raw_gid = row.get("Gene")
         if raw_gid is None or pd.isna(raw_gid):
             continue
         gid = normalize_ensembl_gene_id(str(raw_gid))
         if not gid:
-            continue
-        if gid in cta_gene_ids:
-            excluded_ctas.add(gid)
             continue
         raw_name = row.get("Gene name")
         gname = "" if raw_name is None or pd.isna(raw_name) else str(raw_name).strip()
@@ -532,7 +494,6 @@ def _compute_highly_expressed_essential_genes(
         tissues=essential_tissues,
         min_ntpm=float(min_ntpm),
         genes=tuple(genes),
-        excluded_cta_gene_ids=tuple(sorted(excluded_ctas)),
         hpa_version=hpa_version,
         hpa_source_sha256=hpa_sha256,
     )
@@ -545,12 +506,14 @@ def resolve_highly_expressed_essential_genes(
     tissue_groups: Optional[Sequence[str]] = None,
     additional_tissues: Sequence[str] = (),
     excluded_tissues: Sequence[str] = (),
-    cta_set: str = "screened",
-    additional_cta_gene_ids: Sequence[str] = (),
-    force_negative_gene_ids: Sequence[str] = (),
     hpa_rna_frame: Optional[pd.DataFrame] = None,
 ) -> EssentialTissueGeneSet:
-    """Resolve highly expressed non-CTA genes in OncoRef essential tissues.
+    """Resolve genes highly expressed in OncoRef essential tissues.
+
+    No CTA exemption is applied: any gene expressed at or above ``min_ntpm`` in
+    a safety-list tissue qualifies (canonical screened CTAs are absent from the
+    default ``vital`` tier purely by expression, while any CTA gene or shared
+    peptide expressed in a safety-list tissue remains protected).
 
     Parameters
     ----------
@@ -565,10 +528,6 @@ def resolve_highly_expressed_essential_genes(
         ``liver``, ``lung``, ``pancreas``).
     additional_tissues, excluded_tissues : sequence of str, optional
         Explicit HPA tissue additions or exclusions.
-    cta_set : {"screened", "unfiltered"}, default "screened"
-        OncoRef CTA gene set excluded by source identity.
-    additional_cta_gene_ids, force_negative_gene_ids : sequence of str, optional
-        Explicit gene-ID overrides for CTA exclusion.
     hpa_rna_frame : pandas.DataFrame, optional
         Optional injected HPA RNA table (``Gene``, ``Gene name``, ``Tissue``,
         ``nTPM``) for deterministic offline testing.
@@ -585,8 +544,6 @@ def resolve_highly_expressed_essential_genes(
     )
     add_tuple = tuple(sorted({str(t).strip() for t in additional_tissues if str(t).strip()}))
     excl_tuple = tuple(sorted({str(t).strip() for t in excluded_tissues if str(t).strip()}))
-    add_cta = tuple(sorted({normalize_ensembl_gene_id(g) for g in additional_cta_gene_ids if str(g).strip()}))
-    force_neg = tuple(sorted({normalize_ensembl_gene_id(g) for g in force_negative_gene_ids if str(g).strip()}))
     if hpa_rna_frame is None:
         return _cached_essential_genes_from_oncoref(
             float(min_ntpm),
@@ -594,9 +551,6 @@ def resolve_highly_expressed_essential_genes(
             groups_tuple,
             add_tuple,
             excl_tuple,
-            str(cta_set).strip().lower(),
-            add_cta,
-            force_neg,
         )
     return _compute_highly_expressed_essential_genes(
         min_ntpm=float(min_ntpm),
@@ -604,9 +558,6 @@ def resolve_highly_expressed_essential_genes(
         tissue_groups=groups_tuple,
         additional_tissues=add_tuple,
         excluded_tissues=excl_tuple,
-        cta_set=str(cta_set).strip().lower(),
-        additional_cta_gene_ids=add_cta,
-        force_negative_gene_ids=force_neg,
         hpa_rna_frame=hpa_rna_frame,
     )
 
@@ -1120,9 +1071,6 @@ def query_validated_essential_self_ligands(
     tissue_groups: Optional[Sequence[str]] = None,
     additional_tissues: Sequence[str] = (),
     excluded_tissues: Sequence[str] = (),
-    cta_set: str = "screened",
-    additional_cta_gene_ids: Sequence[str] = (),
-    force_negative_gene_ids: Sequence[str] = (),
 ) -> ValidatedEssentialSelfIndex:
     """Query locally installed Hitlist for MS-validated self ligands from OncoRef essential genes.
 
@@ -1255,9 +1203,6 @@ def query_validated_essential_self_ligands(
             tissue_groups=tissue_groups,
             additional_tissues=additional_tissues,
             excluded_tissues=excluded_tissues,
-            cta_set=cta_set,
-            additional_cta_gene_ids=additional_cta_gene_ids,
-            force_negative_gene_ids=force_negative_gene_ids,
         )
 
     gene_map = essential_genes.gene_map()

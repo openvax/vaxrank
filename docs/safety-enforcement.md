@@ -1,6 +1,6 @@
 # Vaccine Safety Screening & Self-Epitope Avoidance
 
-Vaxrank `4.4.0` makes conservative, evidence-grounded self-epitope avoidance the
+Vaxrank makes conservative, evidence-grounded self-epitope avoidance the
 default safety mode (`vaccine_peptides.safety.mode: "avoid"`), alongside
 opt-in counterfactual auditing (`"audit"`) and strict predicted near-self
 enforcement (`"enforce"`) ([openvax/vaxrank#311](https://github.com/openvax/vaxrank/issues/311)).
@@ -28,10 +28,14 @@ direct experimental evidence:
    heart muscle, brain regions, spinal cord, retina, liver, lung, pancreas,
    kidney, bone marrow, adrenal gland, pituitary gland, small intestine,
    duodenum, skeletal muscle, and smooth muscle; or a caller-chosen subset via
-   `tissue_groups`). Keeps non-CTA genes reaching at least
-   `min_essential_ntpm` (default `50.0` nTPM) in `oncoref.hpa.hpa_rna_consensus`,
-   excluding screened direct cancer–testis antigens (such as `PRAME`) by source
-   gene identity.
+   `tissue_groups`). Keeps every gene reaching at least `min_essential_ntpm`
+   (default `50.0` nTPM; **7,073** of 20,162 HPA v23 genes, 35.1%) in
+   `oncoref.hpa.hpa_rna_consensus`. **No CTA exemption is applied**: canonical
+   screened CTAs are already absent from the default `vital >= 50 nTPM` set by
+   expression alone (`0 / 371` screened CTAs reach `10 nTPM` in vital tissues;
+   `PRAME` peaks at `3.6` nTPM), and even if a peptide occurs inside a CTA
+   antigen it is treated as unsafe whenever it maps to a gene expressed in a
+   safety-list tissue (see also [pirl-unc/oncoref#978](https://github.com/pirl-unc/oncoref/issues/978)).
 2. **Validated MHC ligands from Hitlist**
    (`vaxrank.query_validated_essential_self_ligands`):
    Reads the local installed [Hitlist](https://github.com/pirl-unc/hitlist)
@@ -51,7 +55,10 @@ direct experimental evidence:
    - Fixed-length shifts are preferred over shorter trimmed windows (down to
      `min_repaired_length_aa`, default `15`).
    - Target neoepitope content is preserved (preferring at least
-     `min_target_score_fraction`, default `0.95`, of baseline target score).
+     `min_target_score_fraction`, default `0.95`, of baseline safe target score;
+     peptides that are themselves validated safety-list self ligands receive no
+     safe target score credit, so CTA or mutation windows shift cleanly off
+     them while retaining remaining safe target epitopes).
    - Windows encoding zero validated essential-tissue self ligands are chosen
      first; if every valid window still encodes one, the window minimizing the
      count is chosen, or the baseline window is retained with

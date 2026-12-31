@@ -3298,9 +3298,6 @@ def _run_parsed_cli(args, args_list):
                             tissue_groups=safety_policy.tissue_groups,
                             additional_tissues=safety_policy.additional_tissues,
                             excluded_tissues=safety_policy.excluded_tissues,
-                            cta_set=safety_policy.cta_set,
-                            additional_cta_gene_ids=safety_policy.additional_cta_gene_ids,
-                            force_negative_gene_ids=safety_policy.force_negative_gene_ids,
                         )
                         if construct_self_index.status == "captured":
                             final_scans = scan_constructs_for_validated_essential_self_ligands(
