@@ -14,10 +14,10 @@ RP-HPLC release ([Truex et al., *Sci. Rep.* 2020](https://doi.org/10.1038/s41598
 Starting in Vaxrank `4.2.0`, the default peptide manufacturability engine
 replaces the fixed 2017 10-rule tuple with a **chemistry-parameterized,
 data-grounded risk model** backed by ~430,000 curated synthesis and stability
-observations in [pepsynth](https://github.com/openvax/pepsynth) `v0.4.0` and
-[Topiary](https://github.com/openvax/topiary) `>=6.66.0`. The historical 2017
-tie-breaker remains preserved under the `openvax-v1` preset for exact
-reproducibility and replay parity.
+observations in [pepsynth](https://github.com/openvax/pepsynth) `v0.5.0` (model
+schema `2.0`) and [Topiary](https://github.com/openvax/topiary) `>=6.70.0`. The
+historical 2017 tie-breaker remains preserved under the `openvax-v1` preset for
+exact reproducibility and replay parity.
 
 ## Separation of responsibilities across OpenVax
 
@@ -27,13 +27,13 @@ chemistry and clinical delivery math stay in Vaxrank:
 
 | Repository | Responsibility |
 | :--- | :--- |
-| [**pepsynth**](https://github.com/openvax/pepsynth) (`v0.4.0`) | Curated empirical datasets (~430k peptides across PepSySco ambient batch, JPT SPOT HLA-II and tryptic recovery, CRG 21-day aqueous stability, AI4Aggregation/Peptimizer fast-flow AFPS, Truex clinical SLPs, and Robinson Asn/Gln deamidation tables), censoring/MS-blind-spot audits, and calibrated L2 model fitting. |
-| [**Topiary**](https://github.com/openvax/topiary) (`>=6.66.0`, `topiary.properties`) | 164 fast, process-agnostic single-peptide descriptors and 7 calibrated dataset-level probability models accelerated in batch by [Parakeet](https://github.com/openvax/parakeet). Useful to any Topiary caller (immunopeptidomics QC, ELISPOT/multimer validation library filtering, or epitope DSL expressions). |
+| [**pepsynth**](https://github.com/openvax/pepsynth) (`v0.5.0`) | Curated empirical datasets (~430k peptides across PepSySco ambient batch, JPT SPOT HLA-II and tryptic recovery, CRG 21-day aqueous stability, AI4Aggregation/Peptimizer fast-flow AFPS, Truex clinical SLPs, and Robinson Asn/Gln deamidation tables), censoring/MS-blind-spot audits, and source-calibrated L2 model fitting (`model_schema 2.0`). |
+| [**Topiary**](https://github.com/openvax/topiary) (`>=6.70.0`, `topiary.properties`) | 164 fast, process-agnostic single-peptide descriptors and 7 source-calibrated dataset-level probability models accelerated in batch by [Parakeet](https://github.com/openvax/parakeet). Useful to any Topiary caller (immunopeptidomics QC, ELISPOT/multimer validation library filtering, or epitope DSL expressions). |
 | [**Vaxrank**](https://github.com/openvax/vaxrank) (`>=4.2.0`, `vaxrank.spps_manufacturability`) | Explicit synthesis and formulation process profiles, four orthogonal risk axes (including mechanistic chiral risk invisible to MS datasets), empirically verified 90%–100% precision hard-stop cliffs, out-of-distribution blind-spot flags, window-selection rules, chemist advisories, and exact Poisson-binomial vaccine-pool delivery forecasting. |
 
 ## Empirical failure-risk curves
 
-All failure-risk curves below were computed directly with Topiary `6.66.0`
+All failure-risk curves below were computed directly with Topiary descriptors
 across 201,784 unique peptides in `pepsynth` (`1,771` PepSySco ambient-batch
 Fmoc peptides, `73,464` JPT SPOT HLA-II recovery peptides, `124,955` JPT
 tryptic LC-MS recovery peptides, `820` fast-flow AFPS on-resin aggregation
@@ -148,12 +148,14 @@ How chemistry changes the assessment:
 ## Orthogonal risk axes, hard stops, and OOD flags
 
 Each peptide receives a `ManufacturabilityAssessment` with four orthogonal
-`[0, 1]` risk axes, one calibrated delivery probability, a discrete risk tier,
-and actionable advisories:
+`[0, 1]` risk axes, one process-matched failure probability estimate
+(grounded in Topiary's source-assay calibrated models; clinical GMP target
+calibration remains unestablished), a discrete risk tier, and actionable
+advisories:
 
-1. **`synthesis_risk`** — on-resin chain elongation: process-matched calibrated model (`ambient_batch_failure_prob`, `jpt_spot_unrecovered_prob`, or `on_resin_aggregation_prob`) combined via noisy-OR with on-resin aggregation, resin-gated DKP, protection/heat-gated aspartimide exposure, and beta-branched (`V`/`I`/`T`) steric runs.
+1. **`synthesis_risk`** — on-resin chain elongation: process-matched source model (`ambient_batch_failure_prob`, `jpt_spot_unrecovered_prob`, or `on_resin_aggregation_prob`) combined via noisy-OR with on-resin aggregation, resin-gated DKP, protection/heat-gated aspartimide exposure, and beta-branched (`V`/`I`/`T`) steric runs.
 2. **`chiral_risk`** — strictly mechanistic C-terminal and internal `Cys`/`His` epimerization. Deliberately decoupled from MS-trained models because D-His/L-His and D-Cys/L-Cys are isobaric and invisible in mass-spectrometry datasets.
-3. **`purification_risk`** — RP-HPLC isolation and solubility: `gmp_purity_risk_prob`, `solution_aggregation_prob`, `protected_insolubility_prob`, Guo retention index, peak 7-mer GRAVY, neutral-pI / low-net-charge precipitation risk, and >= 95% purity `Met + Trp + Cys` oxidation burden.
+3. **`purification_risk`** — RP-HPLC isolation and solubility: `crg_filtered_absence_prob` (CRG filtered stability-table absence transfer proxy, replacing retired `gmp_purity_risk_prob` in `topiary>=6.70.0` / `pepsynth v0.5.0`), `solution_aggregation_prob`, `protected_insolubility_prob`, Guo retention index, peak 7-mer GRAVY, neutral-pI / low-net-charge precipitation risk, and >= 95% purity `Met + Trp + Cys` oxidation burden.
 4. **`stability_risk`** — formulation-gated chemical stability: `aqueous_21d_degradation_prob`, N-terminal `Cys` thiazolidine/dimerization, cysteine disulfide scrambling, `Met`/`Trp` oxidation, N-terminal `Gln`/`Glu`/`Asn` cyclization, `Asp-Pro` hydrolysis, and Robinson `Asn` deamidation kinetics.
 
 ### Verified hard-stop cliffs (`hard_stop_reasons`)

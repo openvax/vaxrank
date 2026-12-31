@@ -124,14 +124,14 @@
 
 \subsection*{Reproducing the benchmarks and PDFs}
 
-Cohort benchmark numbers in Tables S1–S4 are stored in the repository benchmark JSON generated with NetMHCpan 4.2c (Vaxrank 3.112.0, Varcode 14.7.2, Isovar 1.107.7, MHCtools 4.14.6, Topiary 5.128.0, MHCgnomes 3.103.6, OncoRef 1.64.1, Hitlist 2.99.0, ORFdata 0.63.5, Osteosarc 0.15.15, PyEnsembl 2.44.7). Empirical SPPS failure curves in Figures 7–11 and Table S5 are computed directly from curated pepsynth v0.3.0/v0.4.0 Parquet tables with Topiary 6.66.0 and Vaxrank 4.2.0:
+Cohort benchmark numbers in Tables S1–S4 are stored in the repository benchmark JSON generated with NetMHCpan 4.2c (Vaxrank 3.112.0, Varcode 14.7.2, Isovar 1.107.7, MHCtools 4.14.6, Topiary 5.128.0, MHCgnomes 3.103.6, OncoRef 1.64.1, Hitlist 2.99.0, ORFdata 0.63.5, Osteosarc 0.15.15, PyEnsembl 2.44.7). Empirical SPPS failure curves in Figures 7–11 and Table S5 are computed directly from curated pepsynth Parquet tables with Topiary 6.70.0 and Vaxrank 4.2.0:
 
 
 \begin{itemize}[leftmargin=1.4em, itemsep=3pt, topsep=4pt]
 
 \item \textbf{SEQC2 HCC1395 v1.2 truth VCFs:} fetched and cached automatically via DataCache from the NCBI SEQC2 FTP release.
 
-\item \textbf{pepsynth empirical SPPS datasets:} curated public synthesis, LC-MS recovery, fast-flow UV aggregation, and 21-day aqueous stability benchmarks archived in \href{https://github.com/openvax/pepsynth}{openvax/pepsynth} v0.4.0.
+\item \textbf{pepsynth empirical SPPS datasets:} curated public synthesis, LC-MS recovery, fast-flow UV aggregation, and 21-day aqueous stability benchmarks archived in \href{https://github.com/openvax/pepsynth}{openvax/pepsynth} v0.5.0.
 
 \item \textbf{Living Technical Report PDF (WeasyPrint):} built from the living technical report Markdown via the repository technical-report build script.
 
@@ -164,7 +164,7 @@ Cohort benchmark numbers in Tables S1–S4 are stored in the repository benchmar
 6 & COLO829/BL SMaHT + CCLE RNA & 7/8 translated, 6 ranked; top ARHGAP5 p.T437I EMKEKFKKI 82.47 nM; cis-MNV + PRC1 & PTBP3/KATNA1 single-SNV errors collapsed; PRC1 germline overlay catches GTVCHSPVS \\
 7 & Canine WLOS\_0001 \& Mouse B16-F10 & Dog TP53 297 alt / 107 ref (DLA-88); Mouse Phip p.T441N 470.34 nM (H2-K*b) & Cross-species MHC parsing (MHCgnomes) and self-proteome screening \\
 8 & SLP Pooling \& mRNA Design & 20 HCC1395 SLPs: 427 to 84 pairs (-80.3\%); 10-Ag mRNA: 88\% to 68\% window GC & DNA Chisel clears both synthesis flags; COLO829 5-Ag Held-Karp DP cuts strong 2 to 0 \\
-9 & Empirical SPPS Failure \& Portfolio Risk & 201,784 unique peptides (pepsynth v0.4.0); Guo > 100 \& GRAVY > 3.8: 90–100\% failure & Risk filtering lifts P(>= 16 of 20 delivered) from 15.9\% (67\% baseline) to 94.8\% \\
+9 & Empirical SPPS Failure \& Portfolio Risk & 201,784 unique peptides (pepsynth v0.5.0); Guo > 100 \& GRAVY > 3.8: 90–100\% failure & Risk filtering lifts P(>= 16 of 20 delivered) from 15.9\% (67\% baseline) to 94.8\% \\
 \bottomrule
 \end{tabularx}}
 \end{table}
@@ -238,7 +238,7 @@ Cohort benchmark numbers in Tables S1–S4 are stored in the repository benchmar
 
 \begin{table}[tbp]
 \centering
-\caption{Verified empirical SPPS hard-stop cliffs and exact Poisson-binomial portfolio delivery probabilities (pepsynth v0.4.0, Topiary 6.66.0, Vaxrank 4.2.0).}
+\caption{Verified empirical SPPS hard-stop cliffs and exact Poisson-binomial portfolio delivery probabilities under an independent-trial assumption (pepsynth v0.5.0, Topiary 6.70.0, Vaxrank 4.2.0).}
 \label{tab:S5}
 \vspace{2pt}
 {\footnotesize

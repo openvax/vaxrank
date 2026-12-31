@@ -441,3 +441,10 @@ def test_manufacturability_config_and_public_exports():
     assert vaxrank.assess_peptide_manufacturability is assess_peptide_manufacturability
     assert vaxrank.forecast_portfolio_delivery is forecast_portfolio_delivery
     assert vaxrank.SPPS_PROCESS_PROFILES is SPPS_PROCESS_PROFILES
+
+    # topiary>=6.70.0 / pepsynth v0.5.0 schema 2.0: crg_filtered_absence_prob
+    # replaces retired gmp_purity_risk_prob.
+    assessment = assess_peptide_manufacturability("SIINFEKL", "gmp_batch_wang")
+    assert "crg_filtered_absence_prob" in assessment.properties
+    assert "gmp_purity_risk_prob" not in assessment.properties
+    assert 0.0 <= float(assessment.properties["crg_filtered_absence_prob"]) <= 1.0

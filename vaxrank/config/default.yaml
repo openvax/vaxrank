@@ -360,7 +360,7 @@ peptide:
     max_kmer_hydropathy_high_priority: 2.5
 
     # Ordered list of synthesis-difficulty rules (or preset string 'default'
-    # or 'openvax-v1'). The default set below is derived from pepsynth v0.4.0
+    # or 'openvax-v1'). The default set below is derived from pepsynth v0.5.0
     # empirical failure models and orthogonal mechanistic axes. Pass
     # ``rules: openvax-v1`` (or ``--config builtin:openvax-v1``) to reproduce
     # the historical 2017 10-rule tie-break order.

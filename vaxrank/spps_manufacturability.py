@@ -12,10 +12,11 @@
 
 """Chemistry-parameterized SPPS manufacturability and portfolio delivery risk.
 
-Single-peptide, process-agnostic physicochemical descriptors and calibrated
-dataset-level probability models live in :mod:`topiary.properties`
-(``topiary>=6.66.0``). This module owns the **process-aware** layer on the
-Vaxrank side of the boundary (openvax/vaxrank#1404, openvax/vaxrank#174):
+Single-peptide, process-agnostic physicochemical descriptors and source-assay
+calibrated probability models live in :mod:`topiary.properties`
+(``topiary>=6.70.0``, ``pepsynth v0.5.0`` model schema ``2.0``). This module
+owns the **process-aware** layer on the Vaxrank side of the boundary
+(openvax/vaxrank#1404, openvax/vaxrank#174):
 
 1. :class:`SppsProcessProfile` parameterizes synthesis chemistry, resin,
    coupling reagent, RP-HPLC purity specification, formulation storage mode,
@@ -23,11 +24,12 @@ Vaxrank side of the boundary (openvax/vaxrank#1404, openvax/vaxrank#174):
    protection, ``His(Boc)``).
 2. :class:`ManufacturabilityAssessment` evaluates a peptide across four
    orthogonal risk axes (``synthesis_risk``, ``chiral_risk``,
-   ``purification_risk``, ``stability_risk``), pairs them with a calibrated
-   process-matched ``predicted_failure_probability``, surfaces empirically
-   verified 90%–100% precision failure cliffs (``hard_stop_reasons``), flags
-   20–30 aa / MS-blind-spot regimes (``out_of_distribution_flags``), and
-   emits concrete ``chemist_advisories``.
+   ``purification_risk``, ``stability_risk``), pairs them with a
+   process-matched ``predicted_failure_probability`` (source-assay calibrated;
+   clinical GMP target calibration remains unestablished), surfaces
+   empirically verified 90%–100% precision failure cliffs
+   (``hard_stop_reasons``), flags 20–30 aa / MS-blind-spot regimes
+   (``out_of_distribution_flags``), and emits concrete ``chemist_advisories``.
 3. :class:`PortfolioDeliveryForecast` computes exact Poisson-binomial delivery
    probabilities (e.g. ``P(>= 16 of 20 delivered)``) and the minimum order
    size required to hit a target vaccine pool size at a chosen confidence
@@ -102,7 +104,7 @@ SPPS_TOPIARY_PROPERTIES: tuple[str, ...] = (
     "protected_insolubility_prob",
     "ambient_batch_failure_prob",
     "jpt_spot_unrecovered_prob",
-    "gmp_purity_risk_prob",
+    "crg_filtered_absence_prob",
     "aqueous_21d_degradation_prob",
 )
 _SPPS_TOPIARY_INCLUDE: list[str] = list(SPPS_TOPIARY_PROPERTIES)
@@ -622,7 +624,10 @@ def evaluate_assessment_from_properties(
     prot_insol_prob = _clamp01(float(clean["protected_insolubility_prob"]))
     batch_fail_prob = _clamp01(float(clean["ambient_batch_failure_prob"]))
     jpt_unrec_prob = _clamp01(float(clean["jpt_spot_unrecovered_prob"]))
-    gmp_purity_prob = _clamp01(float(clean["gmp_purity_risk_prob"]))
+    # CRG filtered-stability-table absence model (pepsynth v0.5.0 / topiary>=6.70.0):
+    # calibrated on JPT tryptic source recovery and used as a transfer proxy
+    # for high-purity isolation risk (clinical GMP target calibration unestablished).
+    crg_absence_prob = _clamp01(float(clean["crg_filtered_absence_prob"]))
     aq_21d_prob = _clamp01(float(clean["aqueous_21d_degradation_prob"]))
 
     # --- 1. On-resin synthesis risk ---
@@ -701,9 +706,9 @@ def evaluate_assessment_from_properties(
     # --- 3. Purification, solubility & solution aggregation risk ---
     high_purity = profile.purity_spec_percent >= 95.0
     base_purif = (
-        max(gmp_purity_prob, sol_agg_prob)
+        max(crg_absence_prob, sol_agg_prob)
         if high_purity
-        else 0.5 * gmp_purity_prob + 0.5 * sol_agg_prob
+        else 0.5 * crg_absence_prob + 0.5 * sol_agg_prob
     )
     retention_pen = (
         0.95 if hplc_ret > 100.0 else (0.75 if hplc_ret > 80.0 else (0.30 if hplc_ret > 60.0 else 0.0))
@@ -789,14 +794,16 @@ def evaluate_assessment_from_properties(
     if profile.formulation == "aqueous_neutral" and asn_gly >= 2:
         hard_stops.append("extreme_neutral_deamidation_ng_ge_2")
 
-    # --- 6. Calibrated process-matched failure probability ---
+    # --- 6. Process-matched failure probability estimate ---
+    # Source-assay calibrated models (with CRG filtered-table absence as an
+    # uncalibrated transfer proxy under >=95% purity profiles).
     if profile.synthesis_mode == "spot_cellulose":
         p_fail = jpt_unrec_prob
         if c_pro_pro and profile.resin == "cellulose_ester":
             p_fail = max(p_fail, 0.60)
     elif profile.synthesis_mode == "fast_flow_afps":
         p_fail = (
-            _noisy_or(on_resin_prob, 0.5 * gmp_purity_prob)
+            _noisy_or(on_resin_prob, 0.5 * crg_absence_prob)
             if high_purity
             else on_resin_prob
         )
@@ -804,7 +811,7 @@ def evaluate_assessment_from_properties(
         batch_p = 0.85 * batch_fail_prob if profile.synthesis_mode == "microwave_fmoc" else batch_fail_prob
         if profile.use_pseudoprolines:
             batch_p *= 0.85
-        p_fail = max(batch_p, gmp_purity_prob) if high_purity else batch_p
+        p_fail = max(batch_p, crg_absence_prob) if high_purity else batch_p
         if c_pro_pro and profile.resin == "wang":
             p_fail = max(p_fail, 0.55)
 

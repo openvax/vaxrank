@@ -459,8 +459,8 @@ OPENVAX_V1_MANUFACTURABILITY_RULES = (
     "min_hydropathy",
 )
 
-# Data-grounded, process-parameterized default rule set built from calibrated
-# pepsynth v0.4.0 models and orthogonal mechanistic axes (vaxrank#1404).
+# Data-grounded, process-parameterized default rule set built from
+# pepsynth v0.5.0 models and orthogonal mechanistic axes (vaxrank#1404).
 DEFAULT_MANUFACTURABILITY_RULES = (
     "hard_stop_cliff",
     "risk_tier",
