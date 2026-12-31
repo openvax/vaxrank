@@ -78,9 +78,18 @@ def test_cta_viral_and_saved_mutation_share_design_and_replay(inputs, tmp_path, 
     expression(tmp_path)
     inputs.scope = replace(inputs.scope, patient_id='patient-001')
     monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches', cta_input.self_reference_matches)
-    viral = replace(inputs, antigens={'viral': inputs.antigens['viral']})
+    # Give viral and mutation sequences that are not literal substrings of the
+    # synthetic alphabet CTA protein ('ACDEFGHIKLMNPQRSTVWYACDEFGHIKLMN'), so
+    # CTA window selection cannot accidentally deduplicate against them.
+    viral = replace(
+        inputs,
+        antigens={'viral': replace(inputs.antigens['viral'], amino_acids='KLQSTVWYAR')},
+    )
     viral.save(tmp_path / 'viral.json')
-    mutation = replace(inputs, antigens={'mutation': inputs.antigens['mutation']})
+    mutation = replace(
+        inputs,
+        antigens={'mutation': replace(inputs.antigens['mutation'], amino_acids='RTVWYKLQSA')},
+    )
     old = mutation.predict(TopiaryPredictor(models=[cli_dependencies]), genome=genome,
                            config=EpitopeConfig(score_expr='1.0'))
     old.save(tmp_path / 'mutation.tsv')
