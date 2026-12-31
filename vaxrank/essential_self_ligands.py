@@ -140,6 +140,7 @@ class EssentialTissueGeneSet(DataclassSerializable):
     genes: tuple[EssentialTissueGene, ...]
     hpa_version: str = ""
     hpa_source_sha256: str = ""
+    hpa_source_path: str = ""
 
     def __post_init__(self):
         if isinstance(self.min_ntpm, bool) or not math.isfinite(float(self.min_ntpm)) or float(self.min_ntpm) < 0.0:
@@ -452,16 +453,23 @@ def _compute_highly_expressed_essential_genes(
     )
     hpa_version = ""
     hpa_sha256 = ""
+    hpa_source_path = ""
     if hpa_rna_frame is None:
         from oncoref import reference_data
         from oncoref.hpa import hpa_rna_consensus
 
-        hpa_version = str(reference_data.DEFAULT_HPA_VERSION)
-        source_path = reference_data.ensure(HPA_RNA_CONSENSUS_SOURCE, hpa_version)
+        hpa_version = str(reference_data.resolve_version(HPA_RNA_CONSENSUS_SOURCE, None))
+        source_path = Path(reference_data.ensure(HPA_RNA_CONSENSUS_SOURCE, hpa_version))
+        hpa_source_path = str(source_path)
         hpa_sha256 = file_sha256(source_path)
-        frame = hpa_rna_consensus()
+        frame = hpa_rna_consensus(version=hpa_version)
     else:
         frame = hpa_rna_frame
+        attrs = getattr(frame, "attrs", None)
+        if isinstance(attrs, Mapping):
+            hpa_version = str(attrs.get("version") or "")
+            hpa_source_path = str(attrs.get("path") or "")
+            hpa_sha256 = str(attrs.get("sha256") or "")
 
     required_cols = {"Gene", "Gene name", "Tissue", "nTPM"}
     missing = required_cols - set(frame.columns)
@@ -481,6 +489,7 @@ def _compute_highly_expressed_essential_genes(
             genes=(),
             hpa_version=hpa_version,
             hpa_source_sha256=hpa_sha256,
+            hpa_source_path=hpa_source_path,
         )
 
     qualifying["nTPM"] = pd.to_numeric(qualifying["nTPM"], errors="coerce")
@@ -535,6 +544,7 @@ def _compute_highly_expressed_essential_genes(
         genes=tuple(genes),
         hpa_version=hpa_version,
         hpa_source_sha256=hpa_sha256,
+        hpa_source_path=hpa_source_path,
     )
 
 
@@ -1272,7 +1282,9 @@ def query_validated_essential_self_ligands(
         "status": HITLIST_STATUS_CAPTURED,
         "oncoref_version": essential_genes.tissues.oncoref_version,
         "tissue_tiers_policy_id": essential_genes.tissues.tissue_tiers_policy_id,
+        "hpa_source_name": HPA_RNA_CONSENSUS_SOURCE,
         "hpa_version": essential_genes.hpa_version,
+        "hpa_rna_source_path": essential_genes.hpa_source_path,
         "hpa_rna_source_sha256": essential_genes.hpa_source_sha256,
         "essential_tissue_count": len(essential_genes.tissues.tissues),
         "essential_gene_count": len(essential_genes.genes),

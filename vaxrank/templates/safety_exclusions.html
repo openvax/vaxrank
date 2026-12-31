@@ -36,6 +36,23 @@
     <strong>Thresholds:</strong> binding &le; {{ result.policy.binding_percentile_max }}%, presentation &le; {{ result.policy.presentation_percentile_max }}% ({{ result.policy.model_combination }}) |
     <strong>CTA set:</strong> <code>{{ result.policy.cta_set }}</code>
     {% endif %}
+    {% set prov = result.provenance or {} %}
+    {% set hpa_file = prov.get('hpa_rna_source_path') or prov.get('hpa_source_path') %}
+    {% set hpa_sha = prov.get('hpa_rna_source_sha256') or prov.get('hpa_source_sha256') %}
+    {% if prov.get('hpa_version') or hpa_file or hpa_sha or prov.get('hitlist_path') or prov.get('hitlist_version') %}
+    <br>
+    <strong>Reference provenance:</strong>
+    {% if prov.get('hpa_source_name') or prov.get('hpa_version') or hpa_file %}
+      HPA {% if prov.get('hpa_source_name') %}<code>{{ prov.get('hpa_source_name') }}</code> {% endif %}{% if prov.get('hpa_version') %}<code>{{ prov.get('hpa_version') }}</code>{% endif %}{% if hpa_file %} (file: <code>{{ hpa_file }}</code>){% endif %}{% if hpa_sha %} [sha256: <code>{{ hpa_sha }}</code>]{% endif %}
+    {% endif %}
+    {% if prov.get('hitlist_source') or prov.get('hitlist_version') or prov.get('hitlist_path') %}
+      {% if prov.get('hpa_source_name') or prov.get('hpa_version') or hpa_file %} | {% endif %}
+      Hitlist {% if prov.get('hitlist_version') %}<code>{{ prov.get('hitlist_version') }}</code>{% endif %}{% if prov.get('hitlist_path') %} (<code>{{ prov.get('hitlist_path') }}</code>){% endif %}
+    {% endif %}
+    {% if prov.get('oncoref_version') %}
+      | OncoRef <code>{{ prov.get('oncoref_version') }}</code>
+    {% endif %}
+    {% endif %}
   </div>
 
   <div class="cards">

@@ -224,6 +224,23 @@ def test_build_hpa_provenance_hashes_and_verifies_exact_file(monkeypatch, tmp_pa
     assert result.source_sha256 == hashlib.sha256(b"exact hpa bytes").hexdigest()
     assert result.verification_status == "verified"
 
+    # When resolve_version differs from DEFAULT_HPA_VERSION, provenance follows resolve_version.
+    seen_versions = []
+    monkeypatch.setattr("oncoref.reference_data.DEFAULT_HPA_VERSION", "v23")
+    monkeypatch.setattr(
+        "oncoref.reference_data.resolve_version",
+        lambda name, version=None: "v24.0" if version is None else str(version),
+    )
+
+    def _recording_ensure(name, version):
+        seen_versions.append((name, version))
+        return source
+
+    monkeypatch.setattr("oncoref.reference_data.ensure", _recording_ensure)
+    resolved_result = build_hpa_reference_provenance()
+    assert resolved_result.hpa_version == "v24.0"
+    assert seen_versions == [("hpa_normal_tissue", "v24.0")]
+
 
 def test_build_hpa_provenance_never_calls_unverified_data_verified(
     monkeypatch, tmp_path

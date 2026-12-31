@@ -1829,7 +1829,10 @@ class TemplateDataCreator(object):
             (self.selection or {}).get('tumor_single_cell')
         )
         self.template_data['mhc_allele_status'] = self.mhc_allele_status
-        self.template_data['clonality_summary'] = _build_clonality_report_view(self.selection)
+        self.template_data['clonality_summary'] = build_clonality_report_view(
+            self.selection,
+            ranked_variants=self.ranked_variants_with_vaccine_peptides,
+        )
         self.template_data['tumor_board_dossier'] = self.tumor_board_dossier
         self.template_data['tumor_board_overrides_audit'] = self.tumor_board_overrides_audit
         self.template_data['interactive_review_html'] = self.interactive_review_html
@@ -1956,8 +1959,129 @@ def _assay_observations_view(selection):
     return dict(rows=rows, ordered_timepoints=summary['ordered_timepoints']) if rows else None
 
 
-def _build_clonality_report_view(selection):
-    """Build compact clonality and direct DNA CCF provenance summary for reports (#991, #992)."""
+DEFAULT_MAX_CLONALITY_REPORT_ROWS = 500
+DEFAULT_MAX_CLONALITY_ISSUE_VARIANTS = 25
+
+
+def lookup_clonality_record(records, *, antigen_id=None, variant=None, gene_name=None):
+    """Look up a serialized clonality record without deserializing the whole cohort.
+
+    Parameters
+    ----------
+    records : dict
+        Mapping from canonical clonality identifier to serialized record dict.
+    antigen_id : str, optional
+        Candidate antigen or variant identifier.
+    variant : object, optional
+        Variant-like object exposing ``contig``, ``start``, ``ref``, ``alt``,
+        and/or ``short_description``.
+    gene_name : str, optional
+        Fallback gene symbol.
+
+    Returns
+    -------
+    tuple[str or None, dict or None]
+        Matched ``(record_key, record_dict)`` pair, or ``(None, None)``.
+    """
+    from .clonality import normalize_contig
+
+    candidates = []
+    if antigen_id:
+        candidates.append(str(antigen_id))
+    if variant is not None:
+        contig = getattr(variant, 'contig', None)
+        start = getattr(variant, 'start', None)
+        ref = getattr(variant, 'ref', None)
+        alt = getattr(variant, 'alt', None)
+        if contig and start is not None and ref is not None and alt is not None:
+            norm_contig = normalize_contig(contig)
+            candidates.append(f'{norm_contig}:{int(start)}:{str(ref).upper()}:{str(alt).upper()}')
+            candidates.append(f'{contig}:{start}:{ref}:{alt}')
+            candidates.append(f'chr{norm_contig}:{start}:{ref}:{alt}')
+        short = getattr(variant, 'short_description', None)
+        if short:
+            candidates.append(str(short))
+    if gene_name:
+        candidates.append(str(gene_name))
+        candidates.append(str(gene_name).upper())
+    for key in candidates:
+        rec = records.get(key)
+        if isinstance(rec, dict):
+            return key, rec
+    return None, None
+
+
+def summarize_clonality_cohort(records, fallback_entries=()):
+    """Compute status and cluster counts across the full loaded clonality cohort.
+
+    Parameters
+    ----------
+    records : dict
+        Full cohort mapping from antigen/variant ID to serialized clonality record.
+    fallback_entries : iterable of tuple, optional
+        Fallback ``(antigen_id, record_dict)`` pairs used when ``records`` is empty.
+
+    Returns
+    -------
+    tuple[dict[str, int], dict[str, int]]
+        ``(status_counts, cluster_counts)`` sorted by key.
+    """
+    status_counts = {}
+    cluster_counts = {}
+    iterable = records.values() if records else (rec for _aid, rec in fallback_entries)
+    for rec in iterable:
+        if not isinstance(rec, dict):
+            continue
+        status = str(rec.get('clonality_status') or 'unassessed')
+        status_counts[status] = status_counts.get(status, 0) + 1
+        genomic = rec.get('genomic') or {}
+        cluster_id = genomic.get('cluster_id')
+        if cluster_id is None:
+            for caller in genomic.get('callers') or ():
+                if isinstance(caller, dict) and caller.get('cluster_id') is not None:
+                    cluster_id = caller.get('cluster_id')
+                    break
+        if cluster_id is not None and str(cluster_id).strip():
+            cid = str(cluster_id).strip()
+            cluster_counts[cid] = cluster_counts.get(cid, 0) + 1
+    return dict(sorted(status_counts.items())), dict(sorted(cluster_counts.items()))
+
+
+def build_clonality_report_view(
+    selection,
+    ranked_variants=None,
+    *,
+    max_rows=DEFAULT_MAX_CLONALITY_REPORT_ROWS,
+    max_issue_variants=DEFAULT_MAX_CLONALITY_ISSUE_VARIANTS,
+):
+    """Build compact clonality and direct DNA CCF provenance summary for reports.
+
+    Restricts per-variant rows in HTML/PDF/ASCII reports to ranked candidate
+    antigens (from ``selection['clonality_audit']['annotated']`` or matching
+    ``ranked_variants``) and caps rendered rows at ``max_rows`` while preserving
+    full-cohort totals, status breakdowns, and cluster counts (#991, #992, #1414).
+
+    Parameters
+    ----------
+    selection : dict or None
+        Selection/provenance dictionary containing ``'clonality'`` and/or
+        ``'clonality_audit'``.
+    ranked_variants : sequence of tuple, optional
+        Ranked ``(source, vaccine_peptides)`` pairs used to order and scope
+        rendered clonality rows to evaluated candidate antigens.
+    max_rows : int or None, default 500
+        Maximum number of per-antigen rows emitted into human-readable reports.
+        Pass ``None`` to disable capping.
+    max_issue_variants : int, default 25
+        Maximum number of example variant identifiers listed per direct-DNA
+        provenance issue line (the exact total ``count`` is always preserved).
+
+    Returns
+    -------
+    dict or None
+        Template-ready clonality summary dictionary, or ``None`` when no
+        clonality information is present.
+    """
     if not selection or not isinstance(selection, dict):
         return None
     clon = selection.get('clonality')
@@ -1969,10 +2093,74 @@ def _build_clonality_report_view(selection):
     summary = clon.get('summary') or {}
     records = clon.get('records') or {}
     direct_prov = audit.get('direct_dna_provenance') or {}
+
+    annotated = audit.get('annotated')
+    if isinstance(annotated, dict):
+        filtered_to_ranked = True
+        source_entries = []
+        seen_sids = set()
+        if ranked_variants is not None:
+            for source, _peptides in ranked_variants:
+                sid = str(getattr(source, 'short_description', None) or source)
+                rec = annotated.get(sid)
+                if isinstance(rec, dict) and sid not in seen_sids:
+                    source_entries.append((sid, rec))
+                    seen_sids.add(sid)
+        for sid, rec in annotated.items():
+            sid_str = str(sid)
+            if isinstance(rec, dict) and sid_str not in seen_sids:
+                source_entries.append((sid_str, rec))
+                seen_sids.add(sid_str)
+    elif ranked_variants is not None:
+        filtered_to_ranked = True
+        source_entries = []
+        seen_keys = set()
+        for source, _peptides in ranked_variants:
+            sid = str(getattr(source, 'short_description', None) or source)
+            gene = getattr(source, 'gene_name', None)
+            matched_key, rec = lookup_clonality_record(
+                records,
+                antigen_id=sid,
+                variant=source,
+                gene_name=gene,
+            )
+            if rec is not None and matched_key not in seen_keys:
+                source_entries.append((matched_key, rec))
+                seen_keys.add(matched_key)
+    else:
+        filtered_to_ranked = False
+        source_entries = [
+            (str(aid), rec)
+            for aid, rec in sorted(records.items())
+            if isinstance(rec, dict)
+        ]
+
+    cohort_status_counts, cluster_counts = summarize_clonality_cohort(records, source_entries)
+    status_counts = dict(summary.get('status_counts') or {}) or cohort_status_counts
+    if summary.get('n_antigens') is not None:
+        total_records = int(summary['n_antigens'])
+    elif records:
+        total_records = len(records)
+    else:
+        total_records = len(source_entries)
+
+    matched_candidate_count = len(source_entries)
+    ranked_status_counts = {}
+    if filtered_to_ranked:
+        for _aid, rec in source_entries:
+            status = str(rec.get('clonality_status') or 'unassessed')
+            ranked_status_counts[status] = ranked_status_counts.get(status, 0) + 1
+        ranked_status_counts = dict(sorted(ranked_status_counts.items()))
+
+    if max_rows is not None and max_rows >= 0 and len(source_entries) > max_rows:
+        truncated = True
+        display_entries = source_entries[:max_rows]
+    else:
+        truncated = False
+        display_entries = source_entries
+
     rows = []
-    for aid, rec in sorted(records.items()):
-        if not isinstance(rec, dict):
-            continue
+    for aid, rec in display_entries:
         genomic = rec.get('genomic') or {}
         prov = rec.get('provenance') or genomic.get('provenance') or {}
         cn_seg = prov.get('cn_segment') or {}
@@ -1990,8 +2178,9 @@ def _build_clonality_report_view(selection):
             purity_label = f"{float(purity_info['value']):.2f} ({purity_info.get('source') or 'unknown'})"
         elif genomic.get('tumor_purity') is not None:
             purity_label = f"{float(genomic['tumor_purity']):.2f}"
+        display_id = str(rec.get('antigen_id') or aid)
         rows.append(dict(
-            antigen_id=aid,
+            antigen_id=display_id,
             status=rec.get('clonality_status') or 'unassessed',
             effective_clonality=rec.get('effective_clonality'),
             ci_lower=rec.get('ci_lower'),
@@ -2015,12 +2204,29 @@ def _build_clonality_report_view(selection):
     ):
         vals = list(direct_prov.get(key) or ())
         if vals:
-            issues.append(dict(label=label, count=len(vals), variants=vals))
+            shown_vals = vals[:max_issue_variants] if max_issue_variants is not None else vals
+            issues.append(dict(
+                label=label,
+                count=len(vals),
+                variants=shown_vals,
+                omitted_count=max(0, len(vals) - len(shown_vals)),
+            ))
+    input_paths = [str(p) for p in (audit.get('input_paths') or ()) if str(p).strip()]
     return dict(
         mode=policy.get('mode') or audit.get('mode') or 'annotate',
         precedence_rule=audit.get('precedence_rule') or '',
-        n_antigens=summary.get('n_antigens', len(rows)),
-        status_counts=summary.get('status_counts') or {},
+        n_antigens=total_records,
+        total_records=total_records,
+        matched_candidate_count=matched_candidate_count,
+        shown_rows=len(rows),
+        max_rows=max_rows,
+        filtered_to_ranked=filtered_to_ranked,
+        truncated=truncated,
+        n_clusters=len(cluster_counts),
+        cluster_counts=cluster_counts,
+        status_counts=status_counts,
+        ranked_status_counts=ranked_status_counts,
+        input_paths=input_paths,
         direct_dna_provenance=direct_prov or None,
         issues=issues,
         rows=rows,
