@@ -62,6 +62,11 @@ historical 2017 10-rule tie-breaker. See the
 failure-risk curves, all 6 presets, the 30-rule registry, and why SPPS rules do
 not apply to mRNA constructs.
 
+For opt-in complete-window safety auditing, deterministic shift-then-trim
+window repair, vital-organ near-self gating, and post-assembly construct
+rescanning (`vaccine_peptides.safety:` and `--safety-*`), see the
+[Safety enforcement guide](safety-enforcement.md).
+
 To start from the shipped, commented YAML of supported keys and current
 defaults:
 

@@ -230,6 +230,8 @@ def resolve_tissue_risk_policy(
     *,
     allowed_levels: tuple[str, ...] = DEFAULT_HPA_LEVELS,
     allowed_reliabilities: tuple[str, ...] = DEFAULT_HPA_RELIABILITIES,
+    additional_tissues: tuple[str, ...] = (),
+    excluded_tissues: tuple[str, ...] = (),
 ) -> TissueRiskPolicy:
     """Resolve selected group names through oncoref's live vocabulary."""
     safety_groups = safety_tissue_groups_from_oncoref()
@@ -239,14 +241,23 @@ def resolve_tissue_risk_policy(
     unknown = set(tissue_group_names) - set(safety_groups)
     if unknown:
         raise ValueError(f"Unknown oncoref safety tissue groups: {sorted(unknown)}")
+    excluded_cf = {str(t).strip().casefold() for t in excluded_tissues if str(t).strip()}
+    resolved_groups = []
+    for name in tissue_group_names:
+        kept = tuple(
+            tissue for tissue in safety_groups[name]
+            if tissue.strip().casefold() not in excluded_cf
+        )
+        if kept:
+            resolved_groups.append(SafetyTissueGroup(name=name, tissues=kept))
+    extra = tuple(
+        str(t).strip() for t in additional_tissues
+        if str(t).strip() and str(t).strip().casefold() not in excluded_cf
+    )
+    if extra:
+        resolved_groups.append(SafetyTissueGroup(name="additional", tissues=extra))
     return TissueRiskPolicy(
-        tissue_groups=tuple(
-            SafetyTissueGroup(
-                name=name,
-                tissues=safety_groups[name],
-            )
-            for name in tissue_group_names
-        ),
+        tissue_groups=tuple(resolved_groups),
         allowed_levels=allowed_levels,
         allowed_reliabilities=allowed_reliabilities,
     )
@@ -286,6 +297,11 @@ def derive_tissue_risk_proteins(
     tissue_group_names: Optional[tuple[str, ...]] = None,
     allowed_levels: tuple[str, ...] = DEFAULT_HPA_LEVELS,
     allowed_reliabilities: tuple[str, ...] = DEFAULT_HPA_RELIABILITIES,
+    additional_tissues: tuple[str, ...] = (),
+    excluded_tissues: tuple[str, ...] = (),
+    cta_set: str = "screened",
+    additional_cta_gene_ids: tuple[str, ...] = (),
+    force_negative_gene_ids: tuple[str, ...] = (),
 ) -> TissueRiskAssessment:
     """Apply vaxrank's IHC rule to oncoref-owned HPA and CTA facts.
 
@@ -294,15 +310,20 @@ def derive_tissue_risk_proteins(
     Genes in oncoref's current screened direct-target CTA selection (via
     ``oncoref.antigens``, matching ``oncoref_cta_source_gene_ids()``) are then
     removed by source identity only; legacy unfiltered Unsafe nominations are
-    retained in HPA IHC tissue-risk screening.
+    retained unless ``cta_set='unfiltered'`` is explicitly requested.
     """
     from oncoref.hpa import hpa_normal_tissue
     from .reference_proteome import oncoref_cta_source_gene_ids
+
+    if cta_set not in ("screened", "unfiltered"):
+        raise ValueError(f"Unknown cta_set {cta_set!r}; expected 'screened' or 'unfiltered'")
 
     policy = resolve_tissue_risk_policy(
         tissue_group_names,
         allowed_levels=allowed_levels,
         allowed_reliabilities=allowed_reliabilities,
+        additional_tissues=additional_tissues,
+        excluded_tissues=excluded_tissues,
     )
     if hpa_frame is None:
         hpa_frame = hpa_normal_tissue()
@@ -320,9 +341,20 @@ def derive_tissue_risk_proteins(
             f"HPA normal-tissue data is missing columns: {sorted(missing_columns)}"
         )
 
+    if cta_set == "unfiltered":
+        from oncoref.cta import cta_unfiltered_gene_ids
+        raw_cta = cta_unfiltered_gene_ids()
+    else:
+        raw_cta = oncoref_cta_source_gene_ids()
+    forced_negative = {
+        normalize_ensembl_gene_id(g) for g in force_negative_gene_ids if str(g).strip()
+    }
     cta_gene_ids = frozenset(
-        normalize_ensembl_gene_id(gene_id)
-        for gene_id in oncoref_cta_source_gene_ids()
+        (
+            {normalize_ensembl_gene_id(gene_id) for gene_id in raw_cta}
+            | {normalize_ensembl_gene_id(g) for g in additional_cta_gene_ids if str(g).strip()}
+        )
+        - forced_negative
     )
     tissue_to_groups: dict[str, list[str]] = {}
     for group in policy.tissue_groups:

@@ -85,12 +85,32 @@ if TYPE_CHECKING:
     )
     from .patient_background import PatientBackgroundPairs as PatientBackgroundPairs
     from .proteome import to_proteome as to_proteome
+    from .risk_ligand import (
+        build_targeted_risk_ligand_index as build_targeted_risk_ligand_index,
+    )
     from .rna_support import RNAFeatureEvidence as RNAFeatureEvidence
     from .run_state import (
         RankedRun as RankedRun,
         RunState as RunState,
         rank_inputs as rank_inputs,
         replay_saved_design as replay_saved_design,
+    )
+    from .safety_enforcement import (
+        DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
+        FinalConstructSafetyScan as FinalConstructSafetyScan,
+        SafetyEnforcementError as SafetyEnforcementError,
+        SafetyEnforcementResult as SafetyEnforcementResult,
+        SafetyLigandFinding as SafetyLigandFinding,
+        SafetyPolicyConfig as SafetyPolicyConfig,
+        WindowRepairOutcome as WindowRepairOutcome,
+        WindowSafetyDecision as WindowSafetyDecision,
+        enforce_safety_on_antigen_candidates as enforce_safety_on_antigen_candidates,
+        evaluate_window_safety as evaluate_window_safety,
+        is_conservative_substitution as is_conservative_substitution,
+        repair_antigen_window as repair_antigen_window,
+        rescan_final_constructs as rescan_final_constructs,
+        resolve_safety_tissue_risk as resolve_safety_tissue_risk,
+        write_safety_exclusion_reports as write_safety_exclusion_reports,
     )
     from .spps_manufacturability import (
         SPPS_PROCESS_PROFILES as SPPS_PROCESS_PROFILES,
@@ -200,6 +220,22 @@ _LAZY_EXPORTS = {
     "assess_peptide_manufacturability": (".spps_manufacturability", "assess_peptide_manufacturability"),
     "assess_peptides_manufacturability_batch": (".spps_manufacturability", "assess_peptides_manufacturability_batch"),
     "forecast_portfolio_delivery": (".spps_manufacturability", "forecast_portfolio_delivery"),
+    "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
+    "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
+    "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),
+    "SafetyEnforcementError": (".safety_enforcement", "SafetyEnforcementError"),
+    "SafetyEnforcementResult": (".safety_enforcement", "SafetyEnforcementResult"),
+    "SafetyLigandFinding": (".safety_enforcement", "SafetyLigandFinding"),
+    "SafetyPolicyConfig": (".safety_enforcement", "SafetyPolicyConfig"),
+    "WindowRepairOutcome": (".safety_enforcement", "WindowRepairOutcome"),
+    "WindowSafetyDecision": (".safety_enforcement", "WindowSafetyDecision"),
+    "enforce_safety_on_antigen_candidates": (".safety_enforcement", "enforce_safety_on_antigen_candidates"),
+    "evaluate_window_safety": (".safety_enforcement", "evaluate_window_safety"),
+    "is_conservative_substitution": (".safety_enforcement", "is_conservative_substitution"),
+    "repair_antigen_window": (".safety_enforcement", "repair_antigen_window"),
+    "rescan_final_constructs": (".safety_enforcement", "rescan_final_constructs"),
+    "resolve_safety_tissue_risk": (".safety_enforcement", "resolve_safety_tissue_risk"),
+    "write_safety_exclusion_reports": (".safety_enforcement", "write_safety_exclusion_reports"),
 }
 
 __all__ = ["__version__", *list(_LAZY_EXPORTS)]

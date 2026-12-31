@@ -222,6 +222,7 @@ def make_vaxrank_arg_parser():
     add_external_rescoring_args(arg_parser, config_group=config_group)
     capture_topic_groups(arg_parser, "predict", add_vaxrank_mhc_args)
     capture_topic_groups(arg_parser, "design", add_vaccine_peptide_args)
+    add_safety_enforcement_args(arg_parser)
     capture_topic_groups(arg_parser, "predict", add_epitope_prediction_args)
     add_advanced_args(arg_parser)
     output_group, annotation_group = add_output_args(arg_parser)
@@ -1262,6 +1263,153 @@ def add_peptide_output_args(group):
              "MANUFACTURABILITY_RULE_REGISTRY.")
 
 
+def add_safety_enforcement_args(arg_parser):
+    """Add CLI flags for vaccine safety auditing, enforcement, and exclusion reports."""
+    group = arg_parser.add_argument_group(
+        "Safety enforcement",
+        "Opt-in complete-window safety auditing, shift-then-trim repair, "
+        "vital-organ near-self gating, and post-assembly construct rescanning.",
+    )
+    register_topic_groups(arg_parser, "safety", [group])
+    group.add_argument(
+        "--safety-mode",
+        choices=("off", "audit", "enforce"),
+        default=None,
+        help="Vaccine safety mode: 'off' (default), 'audit' (write counterfactual "
+             "safety report without changing selection), or 'enforce' (shift-then-trim "
+             "window repair, exclusion, and final-construct rescanning).",
+    )
+    group.add_argument(
+        "--safety-binding-percentile-max",
+        type=float,
+        default=None,
+        help="Maximum MHC binding percentile rank (0..100] counted as an emitted or "
+             "vital-organ risk ligand (default: 1.0).",
+    )
+    group.add_argument(
+        "--safety-presentation-percentile-max",
+        type=float,
+        default=None,
+        help="Maximum MHC presentation percentile rank (0..100] counted as an emitted or "
+             "vital-organ risk ligand (default: 1.0).",
+    )
+    group.add_argument(
+        "--safety-model-combination",
+        choices=("union", "any", "intersection", "all"),
+        default=None,
+        help="How binding and presentation rank thresholds combine: 'union'/'any' "
+             "(default) or 'intersection'/'all'.",
+    )
+    group.add_argument(
+        "--safety-min-distance",
+        type=int,
+        default=None,
+        help="Minimum non-conservative Hamming distance from a vital-organ risk "
+             "ligand required to pass (default: 2; distance 0 or 1 fails).",
+    )
+    group.add_argument(
+        "--safety-conservative-min-distance",
+        type=int,
+        default=None,
+        help="Minimum Hamming distance required when any differing residue pair is "
+             "conservative (default: 3; conservative distance 2 such as Leu/Ile fails).",
+    )
+    group.add_argument(
+        "--safety-conservative-blosum62-min-score",
+        type=int,
+        default=None,
+        help="BLOSUM62 score threshold classifying a substitution as conservative "
+             "(default: 2; includes Leu/Ile).",
+    )
+    group.add_argument(
+        "--safety-conservative-pair",
+        dest="safety_additional_conservative_pairs",
+        action="append",
+        default=None,
+        metavar="AA1AA2",
+        help="Extra symmetric residue pair treated as conservative (e.g. DE; repeatable).",
+    )
+    group.add_argument(
+        "--safety-allow-shift",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable fixed-length window shifts during safety repair (default: enabled).",
+    )
+    group.add_argument(
+        "--safety-allow-trim",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Enable/disable shorter trimmed windows when no safe shift exists (default: enabled).",
+    )
+    group.add_argument(
+        "--safety-max-shift-aa",
+        type=int,
+        default=None,
+        help="Optional maximum shift distance in amino acids during window repair (default: unbounded).",
+    )
+    group.add_argument(
+        "--safety-min-repaired-length-aa",
+        type=int,
+        default=None,
+        help="Minimum amino-acid length allowed when trimming an unsafe window (default: 15).",
+    )
+    group.add_argument(
+        "--safety-rescan-final-construct",
+        action=BooleanOptionalAction,
+        default=None,
+        help="Rescan final peptide SLPs and translated mRNA ORFs after assembly (default: enabled).",
+    )
+    group.add_argument(
+        "--safety-cta-set",
+        choices=("screened", "unfiltered"),
+        default=None,
+        help="OncoRef CTA gene set excluded from negative vital-organ source proteins: "
+             "'screened' (default) or 'unfiltered'.",
+    )
+    group.add_argument(
+        "--safety-tissue-group",
+        dest="safety_tissue_groups",
+        action="append",
+        default=None,
+        metavar="GROUP",
+        help="OncoRef HPA safety tissue group to include (repeatable; default: all groups).",
+    )
+    group.add_argument(
+        "--safety-additional-tissue",
+        dest="safety_additional_tissues",
+        action="append",
+        default=None,
+        metavar="TISSUE",
+        help="Extra source-native HPA tissue name added to vital-organ risk screening (repeatable).",
+    )
+    group.add_argument(
+        "--safety-excluded-tissue",
+        dest="safety_excluded_tissues",
+        action="append",
+        default=None,
+        metavar="TISSUE",
+        help="Source-native HPA tissue name excluded from vital-organ risk screening (repeatable).",
+    )
+    group.add_argument(
+        "--output-safety-exclusions-html",
+        default=None,
+        metavar="HTML",
+        help="Destination path for the counterfactual safety-exclusion HTML report.",
+    )
+    group.add_argument(
+        "--output-safety-exclusions-csv",
+        default=None,
+        metavar="CSV",
+        help="Destination path for the counterfactual safety-exclusion CSV table.",
+    )
+    group.add_argument(
+        "--output-safety-audit-json",
+        default=None,
+        metavar="JSON",
+        help="Destination path for the full counterfactual safety-audit JSON artifact.",
+    )
+
+
 def add_supplemental_report_args(arg_parser):
     report_args_group = arg_parser.add_argument_group("Supplemental report options")
     register_topic_groups(arg_parser, "output", [report_args_group])
@@ -1806,6 +1954,7 @@ def external_input_arg_parser():
     # keeps, and how it is scored are all vaccine-design decisions, not
     # properties of where the predictions came from.
     capture_topic_groups(arg_parser, "design", add_vaccine_peptide_args)
+    add_safety_enforcement_args(arg_parser)
     # Template reports (ASCII / HTML / PDF) work on this path too once
     # transcripts are resolved (#268). The supplemental + optional groups
     # contribute the namespace shape ``TemplateDataCreator`` expects

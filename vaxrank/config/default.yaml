@@ -282,6 +282,34 @@ vaccine_peptides:
   min_antigen_length_aa: null
   max_antigen_length_aa: null
 
+  # ---- Vaccine safety enforcement & near-self screening (vaxrank#311) ----
+  # mode: 'off' (default in 4.3.0), 'audit' (counterfactual safety report
+  # without modifying selection), or 'enforce' (shift-then-trim window repair,
+  # hard exclusion, and post-assembly final-construct rescanning).
+  safety:
+    mode: "off"
+    binding_percentile_max: 1.0
+    presentation_percentile_max: 1.0
+    model_combination: union          # union (any) | intersection (all)
+    min_distance: 2                   # Hamming 0 or 1 fails
+    conservative_min_distance: 3      # Hamming 2 fails on conservative substitution
+    conservative_blosum62_min_score: 2
+    additional_conservative_pairs: []
+    allow_shift: true
+    allow_trim: true
+    max_shift_aa: null
+    min_repaired_length_aa: 15
+    preserve_required_safe_targets: true
+    rescan_final_construct: true
+    cta_set: screened                 # screened | unfiltered
+    additional_cta_gene_ids: []
+    force_negative_gene_ids: []
+    tissue_groups: null               # null = all OncoRef HPA safety tissue groups
+    additional_tissues: []
+    excluded_tissues: []
+    ihc_levels: [High, Medium]
+    ihc_reliabilities: [Approved, Enhanced, Supported]
+
 
 # ----------------------------------------------------------------------
 # Per-modality construct-assembly sections.

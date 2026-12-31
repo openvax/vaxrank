@@ -608,6 +608,27 @@ def extract_manufacturability_config_kwargs(
     return kwargs
 
 
+def extract_safety_policy_config_kwargs(
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Extract :class:`SafetyPolicyConfig` kwargs from ``vaccine_peptides.safety``."""
+    section = _resolve_dotted(config, "vaccine_peptides.safety")
+    if not isinstance(section, dict):
+        return {}
+    out = {
+        k: v for k, v in section.items()
+        if v is not None or k in ("max_shift_aa", "tissue_groups")
+    }
+    if out.get("mode") is False:
+        # PyYAML 1.1 parses unquoted `mode: off` as boolean False.
+        out["mode"] = "off"
+    elif out.get("mode") is True:
+        raise ValueError(
+            "vaccine_peptides.safety.mode must be 'off', 'audit', or 'enforce' (got boolean true)"
+        )
+    return out
+
+
 def extract_vaccine_config_kwargs(config: dict[str, Any]) -> dict[str, Any]:
     kwargs = _extract_via_mapping(config, _VACCINE_CONFIG_MAPPING)
 
