@@ -57,9 +57,17 @@ from .ms_evidence import mhc_species_compatible
 logger = logging.getLogger(__name__)
 
 DEFAULT_ESSENTIAL_TISSUE_TIERS: tuple[str, ...] = ("vital",)
+VALID_ESSENTIAL_TISSUE_TIERS: tuple[str, ...] = ("vital", "protected", "manageable", "disposable")
 DEFAULT_MIN_ESSENTIAL_NTPM: float = 50.0
 DEFAULT_VALIDATED_LIGAND_LENGTHS: tuple[int, ...] = (8, 9, 10, 11, 12, 13, 14, 15)
 DEFAULT_MIN_MS_OBSERVATIONS: int = 1
+HITLIST_V1_NEGATIVE_OUTCOMES: frozenset[str] = frozenset({
+    "negative",
+    "not_detected",
+    "absent",
+    "below_threshold",
+    "non_positive",
+})
 
 HPA_RNA_CONSENSUS_SOURCE = "hpa_rna_consensus"
 
@@ -233,6 +241,24 @@ class ValidatedEssentialSelfIndex(DataclassSerializable):
         return tuple(hits)
 
 
+def resolve_host_species(
+    genome: Any = None,
+    host_reference: Any = None,
+) -> Optional[str]:
+    """Extract the host species label from a PyEnsembl genome or HostReference."""
+    if genome is not None and not isinstance(genome, str):
+        latin = str(getattr(getattr(genome, "species", None), "latin_name", "") or "").strip()
+        if latin:
+            return latin
+    if host_reference is not None:
+        proteome_sp = str(
+            getattr(getattr(host_reference, "proteome", None), "species", "") or ""
+        ).strip()
+        if proteome_sp:
+            return proteome_sp
+    return None
+
+
 def species_is_human(
     species: Optional[str] = None,
     patient_alleles: Sequence[str] = (),
@@ -240,16 +266,12 @@ def species_is_human(
     """Return True when ``species`` or ``patient_alleles`` resolves to *Homo sapiens* via mhcgnomes."""
     from mhcgnomes import ParseError, Species, parse
 
+    human_species = Species.get("Homo sapiens")
     if species:
         raw = str(species).strip()
         if raw:
             parsed_sp = Species.get(raw)
-            if parsed_sp is not None:
-                return str(getattr(parsed_sp, "latin_name", "")).lower() == "homo sapiens"
-            normalized = raw.lower().replace("_", " ")
-            if normalized in ("homo sapiens", "human"):
-                return True
-            return False
+            return parsed_sp is not None and parsed_sp == human_species
     for raw_allele in patient_alleles:
         text = str(raw_allele or "").strip()
         if not text:
@@ -259,9 +281,26 @@ def species_is_human(
         except (ParseError, TypeError, ValueError):
             continue
         sp = getattr(parsed, "species", None)
-        if sp is not None and str(getattr(sp, "latin_name", "")).lower() == "homo sapiens":
+        if sp is not None and sp == human_species:
             return True
     return False
+
+
+def _coerce_int_ids(raw: Any) -> tuple[int, ...]:
+    if raw is None or isinstance(raw, (bool, float, str, bytes)):
+        return ()
+    try:
+        return tuple(int(mid) for mid in raw if not pd.isna(mid))
+    except TypeError:
+        return ()
+
+
+def extract_hitlist_row_mhc_ids(row: Mapping[str, Any]) -> tuple[int, ...]:
+    """Return integer MHC IDs for one Hitlist v2 MS row, falling back to sample MHC IDs."""
+    row_ids = _coerce_int_ids(row.get("mhc_ids"))
+    if row_ids:
+        return row_ids
+    return _coerce_int_ids(row.get("mhc_ids_sample"))
 
 
 def normalize_allele_set(alleles: Iterable[str]) -> tuple[str, ...]:
@@ -702,6 +741,7 @@ def _query_hitlist_v2_release(
     require_healthy_tissue: bool,
 ) -> tuple[tuple[ValidatedEssentialSelfLigand, ...], str, dict[str, Any]]:
     import pyarrow.dataset as ds
+    import pyarrow.parquet as pq
 
     manifest = json.loads((release_dir / "manifest.json").read_text(encoding="utf-8"))
     hitlist_ver = str((manifest.get("versions") or {}).get("hitlist") or "")
@@ -752,13 +792,21 @@ def _query_hitlist_v2_release(
     essential_peptides = sorted(genes_by_peptide)
 
     # Step 2: Query MS-eluted MHC ligands strictly for those essential-gene k-mers.
-    ms_tbl = ds.dataset(release_dir / "mhc_ms_peptides.parquet", format="parquet").to_table(
+    ms_path = release_dir / "mhc_ms_peptides.parquet"
+    ms_schema = set(pq.read_schema(ms_path).names)
+    ms_filter = (
+        ds.field("peptide").isin(essential_peptides)
+        & (ds.field("detected") == True)  # noqa: E712
+        & (ds.field("is_potential_contaminant") == False)  # noqa: E712
+    )
+    if "eligibility_status" in ms_schema:
+        ms_filter = ms_filter & (ds.field("eligibility_status") == "admitted")
+    if "is_predicted_restriction" in ms_schema:
+        ms_filter = ms_filter & (ds.field("is_predicted_restriction") == False)  # noqa: E712
+
+    ms_tbl = ds.dataset(ms_path, format="parquet").to_table(
         columns=["peptide", "sample_id", "mhc_ids", "detected", "is_potential_contaminant"],
-        filter=(
-            ds.field("peptide").isin(essential_peptides)
-            & (ds.field("detected") == True)  # noqa: E712
-            & (ds.field("is_potential_contaminant") == False)  # noqa: E712
-        ),
+        filter=ms_filter,
     )
     if ms_tbl.num_rows == 0:
         return (), hitlist_ver, provenance
@@ -787,23 +835,20 @@ def _query_hitlist_v2_release(
     if ms_df.empty:
         return (), hitlist_ver, provenance
 
-    referenced_mhc_ids: set[int] = set()
-    for row in ms_df.to_dict(orient="records"):
-        raw_mhc_ids = row.get("mhc_ids")
-        if raw_mhc_ids is None or (isinstance(raw_mhc_ids, float) and math.isnan(raw_mhc_ids)):
-            raw_mhc_ids = row.get("mhc_ids_sample")
-        if raw_mhc_ids is not None:
-            try:
-                for mid in raw_mhc_ids:
-                    referenced_mhc_ids.add(int(mid))
-            except TypeError:
-                pass
+    ms_records = ms_df.to_dict(orient="records")
+    row_mhc_id_tuples = [extract_hitlist_row_mhc_ids(row) for row in ms_records]
+    referenced_mhc_ids = {mid for ids in row_mhc_id_tuples for mid in ids}
 
     id_to_allele: dict[int, str] = {}
     if referenced_mhc_ids:
-        mhc_df = ds.dataset(release_dir / "mhc.parquet", format="parquet").to_table(
+        mhc_path = release_dir / "mhc.parquet"
+        mhc_schema = set(pq.read_schema(mhc_path).names)
+        mhc_filter = ds.field("mhc_id").isin(sorted(referenced_mhc_ids))
+        if "is_mutant" in mhc_schema:
+            mhc_filter = mhc_filter & (ds.field("is_mutant") == False)  # noqa: E712
+        mhc_df = ds.dataset(mhc_path, format="parquet").to_table(
             columns=["mhc_id", "canonical_allele"],
-            filter=ds.field("mhc_id").isin(sorted(referenced_mhc_ids)),
+            filter=mhc_filter,
         ).to_pandas()
         for mid, raw_allele in zip(mhc_df["mhc_id"], mhc_df["canonical_allele"]):
             if pd.isna(mid) or pd.isna(raw_allele):
@@ -815,7 +860,7 @@ def _query_hitlist_v2_release(
 
     patient_set = set(patient_alleles)
     per_pep_obs: dict[str, dict[str, Any]] = {}
-    for row in ms_df.to_dict(orient="records"):
+    for row, mhc_ids in zip(ms_records, row_mhc_id_tuples):
         pep = str(row["peptide"]).upper()
         is_mono = bool(row.get("is_monoallelic"))
         is_healthy = str(row.get("disease_category") or "").strip().lower() == "healthy"
@@ -824,19 +869,11 @@ def _query_hitlist_v2_release(
         if require_healthy_tissue and not is_healthy:
             continue
 
-        raw_mhc_ids = row.get("mhc_ids")
-        if raw_mhc_ids is None or (isinstance(raw_mhc_ids, float) and math.isnan(raw_mhc_ids)):
-            raw_mhc_ids = row.get("mhc_ids_sample")
-        row_alleles: set[str] = set()
-        if raw_mhc_ids is not None:
-            try:
-                for mid in raw_mhc_ids:
-                    allele = id_to_allele.get(int(mid))
-                    if allele:
-                        row_alleles.add(allele)
-            except TypeError:
-                pass
-
+        row_alleles = {
+            allele
+            for mid in mhc_ids
+            if (allele := id_to_allele.get(mid)) is not None
+        }
         matched_alleles = row_alleles & patient_set if patient_set else set()
         if match_patient_alleles and patient_set and not matched_alleles:
             continue
@@ -938,6 +975,7 @@ def _query_hitlist_v1_bundle(
             "mhc_allele_set",
             "is_monoallelic",
             "restriction_evidence",
+            "is_predicted_restriction",
             "is_potential_contaminant",
             "is_non_peptide_ligand",
             "ms_outcome_status",
@@ -958,16 +996,17 @@ def _query_hitlist_v1_bundle(
     for row in obs_df.to_dict(orient="records"):
         if bool(row.get("is_potential_contaminant")) or bool(row.get("is_non_peptide_ligand")):
             continue
+        restriction_ev = str(row.get("restriction_evidence") or "").strip().lower()
+        if bool(row.get("is_predicted_restriction")) or restriction_ev == "predicted":
+            continue
         outcome = str(row.get("ms_outcome_status") or row.get("qualitative_measurement") or "").strip().lower()
-        if outcome in ("negative", "not_detected", "absent", "below_threshold", "non_positive"):
+        if outcome in HITLIST_V1_NEGATIVE_OUTCOMES:
             continue
         sp = str(row.get("mhc_species") or "").strip()
         if sp and not mhc_species_compatible(sp, "Homo sapiens"):
             continue
 
-        is_mono = bool(row.get("is_monoallelic")) or (
-            str(row.get("restriction_evidence") or "").strip().lower() == "monoallelic"
-        )
+        is_mono = bool(row.get("is_monoallelic")) or restriction_ev == "monoallelic"
         is_healthy = bool(row.get("src_healthy_tissue"))
         if require_monoallelic and not is_mono:
             continue
@@ -977,12 +1016,12 @@ def _query_hitlist_v1_bundle(
         raw_tokens: list[str] = []
         for field_name in ("mhc_restriction", "mhc_allele_set"):
             val = row.get(field_name)
-            if val is None or (isinstance(val, float) and math.isnan(val)):
+            if val is None or isinstance(val, (bool, float)):
                 continue
             if isinstance(val, str):
                 raw_tokens.extend(tok.strip() for tok in val.replace(",", ";").split(";") if tok.strip())
             elif isinstance(val, Iterable):
-                raw_tokens.extend(str(tok).strip() for tok in val if str(tok).strip())
+                raw_tokens.extend(str(tok).strip() for tok in val if not pd.isna(tok) and str(tok).strip())
         row_alleles = set(normalize_allele_set(raw_tokens))
         matched_alleles = row_alleles & patient_set if patient_set else set()
         if match_patient_alleles and patient_set and not matched_alleles:
