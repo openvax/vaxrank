@@ -2961,6 +2961,8 @@ def _run_parsed_cli(args, args_list):
                     ranked_variants_with_vaccine_peptides,
                     clonality_bundle,
                 )
+                if dataset is not None:
+                    dataset.selection['clonality_audit'] = clonality_audit
         else:
             merged_clonality_records = merge_clonality_records(loaded_maps, policy=clonality_policy)
             clonality_bundle = ClonalityBundle(
@@ -2977,6 +2979,8 @@ def _run_parsed_cli(args, args_list):
                 clonality_audit['precedence_rule'] = 'direct_dna_only'
             elif clonality_inputs:
                 clonality_audit['precedence_rule'] = 'imported_caller_only'
+            if clonality_inputs:
+                clonality_audit['input_paths'] = [str(p) for p in clonality_inputs]
             if direct_summary is not None:
                 clonality_audit['direct_dna_provenance'] = direct_summary
             data['variants'] = ranked_variants_with_vaccine_peptides

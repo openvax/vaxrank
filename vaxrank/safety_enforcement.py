@@ -2276,6 +2276,7 @@ def apply_safety_policy_to_ranked_variants(
             "strategy": "oncoref_essential_hitlist_validated_self",
             "hitlist_status": resolved_self_index.status,
             "hitlist_source": resolved_self_index.hitlist_source,
+            "hitlist_path": resolved_self_index.hitlist_path,
             "hitlist_version": resolved_self_index.hitlist_version,
             "essential_gene_count": resolved_self_index.essential_gene_count,
             "min_essential_ntpm": resolved_self_index.min_essential_ntpm,
@@ -2424,6 +2425,9 @@ def apply_safety_policy_to_ranked_variants(
             )
             provenance["vital_organ_tissue_risk"] = "oncoref_hpa_targeted_hamming"
             provenance["tissue_risk_gene_count"] = len(tissue_risk.proteins)
+            provenance["hpa_source_name"] = tissue_risk.hpa_provenance.source_name
+            provenance["hpa_version"] = tissue_risk.hpa_provenance.hpa_version
+            provenance["hpa_source_path"] = tissue_risk.hpa_provenance.source_path
             provenance["hpa_source_sha256"] = tissue_risk.hpa_provenance.source_sha256
         elif host_species:
             provenance["vital_organ_tissue_risk"] = f"unavailable_non_human_species:{host_species.lower()}"

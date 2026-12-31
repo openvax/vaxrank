@@ -248,7 +248,15 @@ def test_resolve_essential_tissues_and_highly_expressed_genes_from_real_oncoref(
     assert heart_only.tissues == ("heart muscle",)
 
     # Real OncoRef HPA consensus expression with biological positive and negative controls.
+    from oncoref import reference_data
+    from vaxrank.file_digest import file_sha256
+
     genes_50 = resolve_highly_expressed_essential_genes(min_ntpm=50.0)
+    expected_hpa_ver = str(reference_data.resolve_version("hpa_rna_consensus", None))
+    expected_hpa_path = Path(reference_data.ensure("hpa_rna_consensus", expected_hpa_ver))
+    assert genes_50.hpa_version == expected_hpa_ver
+    assert genes_50.hpa_source_path == str(expected_hpa_path)
+    assert genes_50.hpa_source_sha256 == file_sha256(expected_hpa_path)
     by_symbol = {g.gene_name: g for g in genes_50.genes if g.gene_name}
     by_id = genes_50.gene_map()
 
@@ -981,3 +989,107 @@ def test_cli_default_avoid_mode_with_hitlist_avoids_validated_self_on_human_anti
     fasta_off = (off_dir / "vaccine.fasta").read_text(encoding="utf-8")
     assert ostc_seq in fasta_off
     assert not (off_dir / "safety-audit.json").exists()
+
+
+def test_hpa_rna_consensus_provenance_tracks_resolved_version_and_report_names_file(
+    tmp_path,
+    monkeypatch,
+):
+    """Regression for #1412: measurements, version, SHA-256, and report match the resolved RNA file."""
+    import hashlib
+    from oncoref import hpa as oncoref_hpa
+    from oncoref import reference_data
+    from vaxrank.essential_self_ligands import _cached_essential_genes_from_oncoref
+
+    v23_file = tmp_path / "hpa_rna_consensus" / "v23" / "rna_tissue_consensus.tsv"
+    v23_file.parent.mkdir(parents=True, exist_ok=True)
+    v23_file.write_text(
+        "Gene\tGene name\tTissue\tnTPM\n"
+        "ENSG00000155657\tTTN\tskeletal muscle\t887.9\n"
+        "ENSG00000213995\tNAXD\tliver\t99.0\n",
+        encoding="utf-8",
+    )
+    v25_file = tmp_path / "hpa_rna_consensus" / "v25.1" / "rna_tissue_consensus.tsv"
+    v25_file.parent.mkdir(parents=True, exist_ok=True)
+    v25_file.write_text(
+        "Gene\tGene name\tTissue\tnTPM\n"
+        "ENSG00000155657\tTTN\tskeletal muscle\t861.9\n"
+        "ENSG00000213995\tNAXD\tliver\t87.7\n",
+        encoding="utf-8",
+    )
+    v23_sha = hashlib.sha256(v23_file.read_bytes()).hexdigest()
+    v25_sha = hashlib.sha256(v25_file.read_bytes()).hexdigest()
+    assert v23_sha != v25_sha
+
+    ensure_calls: list[tuple[str, str]] = []
+    rna_calls: list[str | None] = []
+
+    def fake_resolve_version(name, version=None):
+        if version is not None:
+            return str(version)
+        if name == "hpa_rna_consensus":
+            return "v25.1"
+        return "v23"
+
+    def fake_ensure(name, version=None):
+        concrete = fake_resolve_version(name, version)
+        ensure_calls.append((name, concrete))
+        assert concrete != "v23", "Must not request or download v23 when RNA resolves to v25.1"
+        return v25_file
+
+    def fake_hpa_rna_consensus(version=None, **_kwargs):
+        rna_calls.append(version)
+        assert version == "v25.1"
+        return pd.read_csv(v25_file, sep="\t")
+
+    monkeypatch.setattr(reference_data, "DEFAULT_HPA_VERSION", "v23")
+    monkeypatch.setattr(reference_data, "resolve_version", fake_resolve_version)
+    monkeypatch.setattr(reference_data, "ensure", fake_ensure)
+    monkeypatch.setattr(oncoref_hpa, "hpa_rna_consensus", fake_hpa_rna_consensus)
+
+    _cached_essential_genes_from_oncoref.cache_clear()
+    try:
+        genes = resolve_highly_expressed_essential_genes(min_ntpm=50.0)
+        assert ensure_calls == [("hpa_rna_consensus", "v25.1")]
+        assert rna_calls == ["v25.1"]
+        assert genes.hpa_version == "v25.1"
+        assert genes.hpa_source_path == str(v25_file)
+        assert genes.hpa_source_sha256 == v25_sha
+        assert genes.hpa_source_sha256 != v23_sha
+        assert genes.gene_map()["ENSG00000155657"].max_ntpm == pytest.approx(861.9)
+        assert genes.gene_map()["ENSG00000213995"].max_ntpm == pytest.approx(87.7)
+
+        # End-to-end safety audit JSON and HTML report both name the measured v25.1 file and digest.
+        rel_dir = _write_synthetic_hitlist_v2_release(tmp_path / "hitlist_v20")
+        naxd_seq = "LWLVAQQPALIHGYRKAVLTSNHVEFSRLYDAV"
+        naxd_ant = _mutation_antigen(naxd_seq, 20, 21, gene_name="NAXD", source_identifier="NAXD_1")
+        naxd_ep = _target_epitope(naxd_seq[15:24], naxd_seq, 15, allele="HLA-A*02:01", score=0.95)
+        vp = VaccinePeptide(antigen=naxd_ant, epitopes=[naxd_ep])
+        policy = SafetyPolicyConfig(mode="avoid", hitlist_release_path=str(rel_dir))
+        _updated, result, _risk = apply_safety_policy_to_ranked_variants(
+            [("v1", [vp])],
+            policy=policy,
+            mhc_alleles=("HLA-A*02:01",),
+            genome=SimpleNamespace(species=SimpleNamespace(latin_name="Homo sapiens")),
+        )
+        assert result.provenance["hpa_source_name"] == "hpa_rna_consensus"
+        assert result.provenance["hpa_version"] == "v25.1"
+        assert result.provenance["hpa_rna_source_path"] == str(v25_file)
+        assert result.provenance["hpa_rna_source_sha256"] == v25_sha
+
+        html_out = tmp_path / "safety-exclusions.html"
+        json_out = tmp_path / "safety-audit.json"
+        write_safety_exclusion_reports(result, html_path=html_out, json_path=json_out)
+
+        audit_json = json.loads(json_out.read_text(encoding="utf-8"))
+        assert audit_json["provenance"]["hpa_version"] == "v25.1"
+        assert audit_json["provenance"]["hpa_rna_source_path"] == str(v25_file)
+        assert audit_json["provenance"]["hpa_rna_source_sha256"] == v25_sha
+
+        html_text = html_out.read_text(encoding="utf-8")
+        assert "v25.1" in html_text
+        assert str(v25_file) in html_text
+        assert v25_sha in html_text
+        assert "v23" not in html_text
+    finally:
+        _cached_essential_genes_from_oncoref.cache_clear()

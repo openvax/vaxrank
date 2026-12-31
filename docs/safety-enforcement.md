@@ -29,7 +29,7 @@ direct experimental evidence:
    kidney, bone marrow, adrenal gland, pituitary gland, small intestine,
    duodenum, skeletal muscle, and smooth muscle; or a caller-chosen subset via
    `tissue_groups`). Keeps every gene reaching at least `min_essential_ntpm`
-   (default `50.0` nTPM; **7,073** of 20,162 HPA v23 genes, 35.1%) in
+   (default `50.0` nTPM; **7,073** of 20,162 HPA v25.1 consensus RNA genes, 35.1%) in
    `oncoref.hpa.hpa_rna_consensus`. **No CTA exemption is applied**: canonical
    screened CTAs are already absent from the default `vital >= 50 nTPM` set by
    expression alone (`0 / 371` screened CTAs reach `10 nTPM` in vital tissues;

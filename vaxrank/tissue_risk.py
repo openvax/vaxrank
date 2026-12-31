@@ -269,7 +269,7 @@ def build_hpa_reference_provenance() -> HPAReferenceProvenance:
     from oncoref import reference_data
     from oncoref.version import DATA_VERSION, SOURCE_MATRIX_VERSION
 
-    hpa_version = reference_data.DEFAULT_HPA_VERSION
+    hpa_version = str(reference_data.resolve_version(HPA_NORMAL_TISSUE_SOURCE, None))
     path = reference_data.ensure(HPA_NORMAL_TISSUE_SOURCE, hpa_version)
     source_digest = file_sha256(path)
     try:
@@ -326,9 +326,9 @@ def derive_tissue_risk_proteins(
         excluded_tissues=excluded_tissues,
     )
     if hpa_frame is None:
-        hpa_frame = hpa_normal_tissue()
         if provenance is None:
             provenance = build_hpa_reference_provenance()
+        hpa_frame = hpa_normal_tissue(version=provenance.hpa_version)
     elif provenance is None:
         raise ValueError("Injected HPA data requires explicit provenance")
 

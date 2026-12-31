@@ -1124,3 +1124,160 @@ def test_cellsnp_and_vartrix_reject_truncated_negative_duplicate_and_inconsisten
     vt_ref_ok.write_text(hdr + "1 1 0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Negative MatrixMarket count"):
         load_vartrix_matrices(vt_alt_bad, vt_ref_ok, vt_bc, vt_vcf)
+
+
+def test_clonality_report_filters_to_ranked_candidates_and_caps_rows():
+    """Regression for #1414: WGS clonality tables render ranked rows only and enforce row caps."""
+    import io
+    from types import SimpleNamespace
+
+    from vaxrank.report import (
+        DEFAULT_MAX_CLONALITY_ISSUE_VARIANTS,
+        DEFAULT_MAX_CLONALITY_REPORT_ROWS,
+        build_clonality_report_view,
+        render_report,
+    )
+
+    # Build a 5,000-record WGS clonality cohort across 4 clusters.
+    statuses = ("clonal", "subclonal", "uncertain", "unassessed")
+    records = {}
+    for i in range(5000):
+        pos = 1000 + i
+        aid = f"1:{pos}:A:G"
+        status = statuses[i % len(statuses)]
+        records[aid] = {
+            "antigen_id": aid,
+            "clonality_status": status,
+            "effective_clonality": None if status == "unassessed" else round(0.95 - 0.2 * (i % 4), 3),
+            "ci_lower": None if status == "unassessed" else 0.4,
+            "ci_upper": None if status == "unassessed" else 1.0,
+            "genomic": {
+                "primary_source": "flyby",
+                "cluster_id": f"cluster_{i % 4}",
+                "alt_reads": 20,
+                "depth": 60,
+            },
+            "caveats": [],
+            "provenance": {},
+        }
+
+    ranked_variants = [
+        (SimpleNamespace(contig="1", start=1002, ref="A", alt="G", short_description="chr1 g.1002A>G", gene_name="G2"), []),
+        (SimpleNamespace(contig="1", start=1000, ref="A", alt="G", short_description="chr1 g.1000A>G", gene_name="G0"), []),
+        (SimpleNamespace(contig="1", start=1001, ref="A", alt="G", short_description="chr1 g.1001A>G", gene_name="G1"), []),
+    ]
+    annotated = {
+        "chr1 g.1002A>G": records["1:1002:A:G"],
+        "chr1 g.1000A>G": records["1:1000:A:G"],
+        "chr1 g.1001A>G": records["1:1001:A:G"],
+    }
+    clonality_dict = {
+        "policy": {"mode": "annotate"},
+        "summary": {
+            "policy_mode": "annotate",
+            "n_antigens": 5000,
+            "status_counts": {"clonal": 1250, "subclonal": 1250, "unassessed": 1250, "uncertain": 1250},
+        },
+        "records": records,
+    }
+    selection = {
+        "clonality": clonality_dict,
+        "clonality_audit": {
+            "mode": "annotate",
+            "precedence_rule": "imported_caller_only",
+            "input_paths": ["/data/colo829/clonality.tsv"],
+            "annotated": annotated,
+            "direct_dna_provenance": {
+                "purity": {"value": 0.72, "source": "sequenza"},
+                "missing_cn_segment_variants": [f"1:{2000 + j}:C:T" for j in range(40)],
+            },
+        },
+    }
+
+    view = build_clonality_report_view(selection, ranked_variants=ranked_variants)
+    assert view is not None
+    assert view["total_records"] == 5000
+    assert view["n_antigens"] == 5000
+    assert view["n_clusters"] == 4
+    assert view["matched_candidate_count"] == 3
+    assert view["shown_rows"] == 3
+    assert view["filtered_to_ranked"] is True
+    assert view["truncated"] is False
+    # Exact ranked order and canonical antigen_id preserved (not 5,000 WGS rows).
+    assert [row["antigen_id"] for row in view["rows"]] == [
+        "1:1002:A:G",
+        "1:1000:A:G",
+        "1:1001:A:G",
+    ]
+    # Direct-DNA issue list is capped for readability while preserving exact total count.
+    assert len(view["issues"]) == 1
+    assert view["issues"][0]["count"] == 40
+    assert len(view["issues"][0]["variants"]) == DEFAULT_MAX_CLONALITY_ISSUE_VARIANTS
+    assert view["issues"][0]["omitted_count"] == 40 - DEFAULT_MAX_CLONALITY_ISSUE_VARIANTS
+
+    base_data = {
+        "patient_info": {"Patient ID": "COLO829"},
+        "clonality_summary": view,
+        "args": [],
+        "package_versions": {},
+        "variants": [],
+        "products": [],
+        "prediction_models": [],
+        "source_directory": [],
+    }
+    html_buf = io.StringIO()
+    render_report(base_data, html_buf, "templates/template.html")
+    html_text = html_buf.getvalue()
+    txt_buf = io.StringIO()
+    render_report(base_data, txt_buf, "templates/template.txt")
+    txt_text = txt_buf.getvalue()
+
+    for rendered in (html_text, txt_text):
+        assert "1:1000:A:G" in rendered
+        assert "1:1001:A:G" in rendered
+        assert "1:1002:A:G" in rendered
+        assert "1:5999:A:G" not in rendered
+        assert "5000" in rendered
+        assert "/data/colo829/clonality.tsv" in rendered
+        assert "(+15 more)" in rendered
+
+    # Empty annotated dict (0 ranked candidates matched) must NOT fall back to dumping all 5,000 rows.
+    empty_match_view = build_clonality_report_view(
+        {
+            "clonality": clonality_dict,
+            "clonality_audit": {"mode": "annotate", "annotated": {}},
+        },
+        ranked_variants=[],
+    )
+    assert empty_match_view is not None
+    assert empty_match_view["rows"] == []
+    assert empty_match_view["total_records"] == 5000
+    assert empty_match_view["filtered_to_ranked"] is True
+
+    # Archive replay without clonality_audit still scopes to ranked_variants via direct record lookup.
+    no_audit_view = build_clonality_report_view(
+        {"clonality": clonality_dict},
+        ranked_variants=ranked_variants,
+    )
+    assert no_audit_view is not None
+    assert [row["antigen_id"] for row in no_audit_view["rows"]] == [
+        "1:1002:A:G",
+        "1:1000:A:G",
+        "1:1001:A:G",
+    ]
+    assert no_audit_view["total_records"] == 5000
+
+    # Defense-in-depth hard cap truncates large ranked candidate sets cleanly at 500 rows.
+    large_annotated = {f"chr1 g.{1000 + i}A>G": records[f"1:{1000 + i}:A:G"] for i in range(650)}
+    capped_view = build_clonality_report_view({
+        "clonality": clonality_dict,
+        "clonality_audit": {"mode": "annotate", "annotated": large_annotated},
+    })
+    assert capped_view is not None
+    assert capped_view["matched_candidate_count"] == 650
+    assert capped_view["shown_rows"] == DEFAULT_MAX_CLONALITY_REPORT_ROWS
+    assert len(capped_view["rows"]) == DEFAULT_MAX_CLONALITY_REPORT_ROWS
+    assert capped_view["truncated"] is True
+    capped_txt = io.StringIO()
+    render_report({**base_data, "clonality_summary": capped_view}, capped_txt, "templates/template.txt")
+    assert f"top {DEFAULT_MAX_CLONALITY_REPORT_ROWS} of 650" in capped_txt.getvalue()
