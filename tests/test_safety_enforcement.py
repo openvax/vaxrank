@@ -938,7 +938,7 @@ def test_off_audit_enforce_parity_fail_closed_and_counterfactual_reports(tmp_pat
 
 
 def test_safety_config_yaml_cli_python_symmetry_and_public_exports(tmp_path):
-    # 1. Shipped default.yaml has safety.mode == "off" and empty args default to "off".
+    # 1. Shipped default.yaml has safety.mode == "avoid" and empty args default to "avoid".
     from importlib.resources import files
 
     default_yaml_copy = tmp_path / "default.yaml"
@@ -947,9 +947,9 @@ def test_safety_config_yaml_cli_python_symmetry_and_public_exports(tmp_path):
         encoding="utf-8",
     )
     default_cfg = load_vaxrank_config(config_path=str(default_yaml_copy))
-    assert default_cfg["vaccine_peptides"]["safety"]["mode"] == "off"
+    assert default_cfg["vaccine_peptides"]["safety"]["mode"] == "avoid"
     base_cli = ["--mhc-predictor", "random", "--mhc-alleles", "HLA-A*02:01"]
-    assert safety_policy_config_from_args(parse_vaxrank_args(base_cli)).mode == "off"
+    assert safety_policy_config_from_args(parse_vaxrank_args(base_cli)).mode == "avoid"
 
     # 2. Custom YAML configures every safety knob cleanly.
     cfg_file = tmp_path / "safety.yaml"

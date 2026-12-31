@@ -1,133 +1,124 @@
-# Vaccine Safety Enforcement & Near-Self Screening
+# Vaccine Safety Screening & Self-Epitope Avoidance
 
-Vaxrank `4.3.0` adds an opt-in, policy-driven safety enforcement engine for
-vaccine window repair, vital-organ near-self gating, post-assembly construct
-rescanning, and counterfactual safety reporting
-([openvax/vaxrank#311](https://github.com/openvax/vaxrank/issues/311)).
-
-In `4.3.0`, `vaccine_peptides.safety.mode` defaults to `"off"` so existing
-pipelines remain unchanged while clinical teams evaluate counterfactual
-`audit` and `enforce` results across cohorts.
+Vaxrank `4.4.0` makes conservative, evidence-grounded self-epitope avoidance the
+default safety mode (`vaccine_peptides.safety.mode: "avoid"`), alongside
+opt-in counterfactual auditing (`"audit"`) and strict predicted near-self
+enforcement (`"enforce"`) ([openvax/vaxrank#311](https://github.com/openvax/vaxrank/issues/311)).
 
 ## Operating modes
 
-| Mode | Effect on vaccine selection | Counterfactual reports written | Missing coverage / unsafe final construct |
+| Mode | Evidence source | Effect on vaccine selection | Missing local Hitlist / unavoidable hit |
 | :--- | :--- | :--- | :--- |
-| `"off"` *(default)* | None | None | Not evaluated |
-| `"audit"` | None (byte-identical downstream selection to `"off"`) | HTML, CSV, JSON | Recorded in reports; does not abort run |
-| `"enforce"` | Replaces unsafe windows via shift-then-trim; drops unrepairable candidates | HTML, CSV, JSON | Fails closed with `SafetyEnforcementError` |
+| `"avoid"` *(default)* | [OncoRef](https://github.com/pirl-unc/oncoref) essential tissues & highly expressed genes + [Hitlist](https://github.com/pirl-unc/hitlist) MS-validated MHC ligands | Shifts then trims candidate windows to avoid encoding validated self epitopes while preserving target neoepitopes; scans final constructs | Clean no-op when local Hitlist is absent or species is non-human; retains best-effort window with advisory warning (`retained_with_warning`), never drops candidates or aborts |
+| `"off"` | None | None | Not evaluated |
+| `"audit"` | Exact self-proteome + OncoRef HPA IHC vital-organ predicted near-self index | None (byte-identical downstream selection to `"off"`); writes HTML, CSV, and JSON reports | Recorded in reports; does not abort run |
+| `"enforce"` | Exact self-proteome + OncoRef HPA IHC vital-organ predicted near-self index | Replaces unsafe windows via shift-then-trim; excludes unrepairable candidates; writes HTML, CSV, and JSON reports | Fails closed with `SafetyEnforcementError` |
 
-## How safety screening works
+## Default `"avoid"` mode: OncoRef essential tissues + Hitlist validated MHC ligands
 
-### 1. Targeted vital-organ risk-ligand index
+Instead of predicting speculative near-self cross-reactivity across tens of
+thousands of normal protein isoforms, default `"avoid"` mode acts only on
+direct experimental evidence:
 
-Scoring every 8–11-mer across all human vital-organ proteins exhaustively for
-each patient HLA allele requires hundreds of millions of predictions per run.
-Vaxrank avoids brute-force prediction without losing exactness inside the
-configured Hamming search radius via a two-stage index
-(`vaxrank.build_targeted_risk_ligand_index`):
+1. **Essential tissues and highly expressed genes from OncoRef**
+   (`vaxrank.resolve_essential_tissues_from_oncoref`,
+   `vaxrank.resolve_highly_expressed_essential_genes`):
+   Selects adult human tissues classified in the `vital` tier of
+   `oncoref.tissue_tiers` (22 Human Protein Atlas consensus RNA tissues covering
+   heart muscle, brain regions, spinal cord, retina, liver, lung, pancreas,
+   kidney, bone marrow, adrenal gland, pituitary gland, small intestine,
+   duodenum, skeletal muscle, and smooth muscle; or a caller-chosen subset via
+   `tissue_groups`). Keeps non-CTA genes reaching at least
+   `min_essential_ntpm` (default `50.0` nTPM) in `oncoref.hpa.hpa_rna_consensus`,
+   excluding screened direct cancer–testis antigens (such as `PRAME`) by source
+   gene identity.
+2. **Validated MHC ligands from Hitlist**
+   (`vaxrank.query_validated_essential_self_ligands`):
+   Reads the local installed [Hitlist](https://github.com/pirl-unc/hitlist)
+   immunopeptidomics corpus read-only (auto-discovering the newest Hitlist v2
+   release under `HITLIST_DATA_DIR/releases/` or a local v1 bundle, or using
+   `--safety-hitlist-release`; never downloads or rebuilds). Using candidate
+   k-mer pushdown (8–15-mers across the candidate antigen sequences), it retains
+   positive, non-contaminant human MHC mass-spectrometry ligands mapped to those
+   highly expressed essential-tissue genes and compatible with the patient's
+   MHC alleles (normalized via [MHCgnomes](https://github.com/pirl-unc/mhcgnomes)).
+3. **Conservative window avoidance**
+   (`vaxrank.avoid_validated_essential_self_in_window`):
+   For any candidate whose baseline window encodes one or more of those
+   validated self epitopes (typically in wild-type flanks), Vaxrank searches
+   alternative windows on the full parent antigen sequence without running extra
+   MHC predictions:
+   - Fixed-length shifts are preferred over shorter trimmed windows (down to
+     `min_repaired_length_aa`, default `15`).
+   - Target neoepitope content is preserved (preferring at least
+     `min_target_score_fraction`, default `0.95`, of baseline target score).
+   - Windows encoding zero validated essential-tissue self ligands are chosen
+     first; if every valid window still encodes one, the window minimizing the
+     count is chosen, or the baseline window is retained with
+     `action="retained_with_warning"`. Candidates are never dropped.
+   - Final assembled peptide SLPs and translated mRNA ORFs are also scanned
+     (`vaxrank.scan_constructs_for_validated_essential_self_ligands`) for
+     validated essential-tissue self epitopes, including construct boundaries.
+   - When `--output-dir` is set, `safety-exclusions.html`,
+     `safety-exclusions.csv`, and `safety-audit.json` are written automatically
+     whenever any window is shifted, trimmed, or flagged (or whenever explicit
+     `--output-safety-*` paths are requested).
 
-1. **Tissue-risk protein resolution** (`vaxrank.resolve_safety_tissue_risk`):
-   Reads the verified [OncoRef](https://github.com/pirl-unc/oncoref) Human
-   Protein Atlas (HPA) immunohistochemistry (IHC) safety-tissue mapping
-   (`High`/`Medium` protein level; `Approved`/`Enhanced`/`Supported`
-   reliability). Screened direct cancer–testis antigens (such as `PRAME`) are
-   excluded by source gene while any peptide shared with a non-CTA vital-organ
-   protein remains active.
-2. **Stage 1 — Parakeet-accelerated Hamming pre-filter**:
-   Indexes all resolved vital-organ protein isoforms in a cached
-   [Topiary](https://github.com/openvax/topiary) `SelfProteome` and finds every
-   vital-organ k-mer within `max_mismatches` substitutions of any candidate
-   window peptide.
-3. **Stage 2 — Flank-aware MHC scoring on merged slices**:
-   Merges overlapping `±15 aa` native-flank intervals around Stage 1 matches
-   and invokes the patient's active MHC predictor only on those slices, then
-   maps predictions back to exact global protein coordinates. For every query
-   peptide within `max_mismatches`, the resulting `PatientHLARiskLigandIndex`
-   is mathematically identical to exhaustive whole-proteome prediction,
-   including flank-sensitive presentation models.
+## Opt-in strict screening (`"audit"` and `"enforce"`)
 
-### 2. Complete-window near-self gate
+For teams that also want predicted near-self screening (Hamming distance and
+BLOSUM62 conservative substitutions) against OncoRef HPA immunohistochemistry
+vital-organ proteins, pass `--safety-mode audit` (counterfactual report only) or
+`--safety-mode enforce` (hard repair, exclusion of unrepairable candidates, and
+fail-closed final-construct rescanning):
 
-Every threshold-meeting peptide emitted from a candidate window (default:
-`pMHC_affinity <= 1.0%` or `pMHC_presentation <= 1.0%` percentile rank under
-`model_combination: union`) is screened by `vaxrank.evaluate_window_safety`:
-
-- **Exact-self & non-target flank/junction ligands**: Any threshold-meeting
-  ligand matching the host self-proteome verbatim or falling outside the
-  antigen's targetable mask fails the window.
-- **Vital-organ near-self target ligands**: Targetable ligands are compared
-  against same-allele, same-length ligands in the vital-organ risk index:
-  - Hamming distance `< min_distance` (default `2`, so distance `0` or `1`)
-    fails unconditionally (`near_self_distance_0` / `near_self_distance_1`).
-  - Hamming distance `< conservative_min_distance` (default `3`, so distance
-    `2`) fails (`near_self_conservative_distance_2`) whenever any differing
-    position is a conservative substitution (`BLOSUM62 >= 2` by default, which
-    includes Leu/Ile `+2`, Lys/Arg `+2`, Asp/Glu `+2`, Val/Ile `+3`, and
-    Phe/Tyr `+3`, plus any explicit `additional_conservative_pairs`).
-
-### 3. Deterministic shift-then-trim window repair
-
-When a baseline window fails safety (`vaxrank.repair_antigen_window`):
-
-1. All allowed alternative windows overlapping targetable residues are scored
-   in a single batched predictor call so newly exposed boundary ligands are
-   always evaluated.
-2. **Fixed-length shifts** (`allow_shift: true`, bounded optionally by
-   `max_shift_aa`) are strictly preferred over shorter windows.
-3. **Trimmed windows** (`allow_trim: true`, down to `min_repaired_length_aa`,
-   default `15`) are considered only when no safe fixed-length shift exists.
-4. Among safe alternatives preserving at least one safe target epitope (and
-   any `required_target_peptides`), Vaxrank chooses the highest target score,
-   breaking ties deterministically by smallest length change, smallest shift,
-   and coordinates.
-5. Candidates with no safe repair window are marked `excluded` (removed in
-   `enforce` mode, recorded counterfactually in `audit` mode).
-
-### 4. Post-assembly final-construct rescanning
-
-After peptide SLP or mRNA construct assembly (`rescan_final_construct: true`),
-`vaxrank.rescan_final_constructs` scans every final translated sequence—including
-peptide solubility tails, terminal edits, mRNA signal peptides, linkers,
-antigen–antigen junctions, and MITD domains—for newly created boundary or
-near-self ligands. In `audit` mode, unsafe constructs are flagged in the
-report; in `enforce` mode, any unsafe or unassessed final construct raises
-`SafetyEnforcementError`.
+1. **Targeted vital-organ risk-ligand index** (`vaxrank.build_targeted_risk_ligand_index`):
+   Resolves OncoRef HPA IHC `High`/`Medium` (`Approved`/`Enhanced`/`Supported`)
+   proteins, runs a Parakeet-accelerated [Topiary](https://github.com/openvax/topiary)
+   `SelfProteome` Hamming pre-filter, and scores only merged `±15 aa` native
+   flank slices with the patient's active MHC predictor.
+2. **Complete-window near-self gate** (`vaxrank.evaluate_window_safety`):
+   Screens threshold-meeting ligands (`pMHC_affinity <= 1.0%` or
+   `pMHC_presentation <= 1.0%` under `model_combination: union`) for exact-self
+   flanks/junctions and vital-organ near-self matches (Hamming `< min_distance`
+   default `2`, or `< conservative_min_distance` default `3` with a conservative
+   substitution `BLOSUM62 >= 2`).
+3. **Deterministic shift-then-trim repair & post-assembly rescanning**
+   (`vaxrank.repair_antigen_window`, `vaxrank.rescan_final_constructs`):
+   Batch-rescans all shift/trim windows and final peptide/mRNA constructs;
+   raises `SafetyEnforcementError` in `"enforce"` mode if any final construct
+   is unsafe or unassessed.
 
 ## Configuration (CLI, YAML, and Python)
 
-All safety parameters share the same semantics across CLI flags, YAML config,
-and Python API. Inspect every safety CLI flag with `vaxrank help safety`.
+All safety parameters share identical semantics across CLI flags, YAML config,
+and the Python API. Inspect every safety CLI flag with `vaxrank help safety`.
 
 ### CLI quick start
 
 ```sh
-# Counterfactual audit without altering vaccine selection
+# Default conservative safety (mode="avoid"): uses local Hitlist + OncoRef if installed
 vaxrank \
   --vcf somatic.vcf --bam tumor.bam \
-  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01,HLA-B*07:02' \
-  --safety-mode audit \
+  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01,HLA-B*08:01' \
   --output-dir vaccine_out/
 
-# Hard enforcement with custom tissue and distance policy
+# Customize essential-tissue threshold or point to an explicit local Hitlist v2 release
 vaxrank \
   --vcf somatic.vcf --bam tumor.bam \
-  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01,HLA-B*07:02' \
-  --safety-mode enforce \
-  --safety-binding-percentile-max 1.0 \
-  --safety-presentation-percentile-max 1.0 \
-  --safety-min-distance 2 \
-  --safety-conservative-min-distance 3 \
-  --safety-min-repaired-length-aa 15 \
-  --safety-tissue-group heart --safety-tissue-group brain \
+  --mhc-predictor netmhcpan --mhc-alleles 'HLA-A*02:01,HLA-B*08:01' \
+  --safety-mode avoid \
+  --safety-min-essential-ntpm 100.0 \
+  --safety-hitlist-release ~/.hitlist/releases/v20 \
   --output-dir vaccine_out/
+
+# Disable safety screening completely
+vaxrank ... --safety-mode off --output-dir vaccine_out/
+
+# Opt-in counterfactual audit or strict predicted near-self enforcement
+vaxrank ... --safety-mode audit --output-dir vaccine_out/
+vaxrank ... --safety-mode enforce --output-dir vaccine_out/
 ```
-
-When `--output-dir` is set and `--safety-mode` is `audit` or `enforce`,
-Vaxrank automatically writes `safety-exclusions.html`,
-`safety-exclusions.csv`, and `safety-audit.json` inside `--output-dir` (each
-overridable via `--output-safety-exclusions-html`,
-`--output-safety-exclusions-csv`, and `--output-safety-audit-json`).
 
 ### YAML configuration
 
@@ -138,14 +129,13 @@ be quoted in YAML 1.1 files, though Vaxrank also normalizes unquoted
 ```yaml
 vaccine_peptides:
   safety:
-    mode: "audit"                      # "off" | "audit" | "enforce"
-    binding_percentile_max: 1.0
-    presentation_percentile_max: 1.0
-    model_combination: union           # union (any) | intersection (all)
-    min_distance: 2                    # Hamming 0 or 1 fails
-    conservative_min_distance: 3       # Hamming 2 fails on conservative swap
-    conservative_blosum62_min_score: 2 # BLOSUM62 >= 2 (includes Leu/Ile)
-    additional_conservative_pairs: []  # e.g. ["DE", "KR"]
+    mode: "avoid"                      # "avoid" (default) | "off" | "audit" | "enforce"
+    essential_tissue_tiers: [vital]    # OncoRef tissue_tiers for avoid mode
+    min_essential_ntpm: 50.0           # HPA consensus RNA cutoff (nTPM)
+    min_ms_observations: 1             # Minimum Hitlist MS observations per peptide
+    match_patient_alleles: true        # Restrict to patient-compatible MHC alleles
+    min_target_score_fraction: 0.95    # Preferred target-score retention during shifts/trims
+    hitlist_release_path: null         # Optional explicit local Hitlist release/bundle dir
     allow_shift: true
     allow_trim: true
     max_shift_aa: null
@@ -155,9 +145,17 @@ vaccine_peptides:
     cta_set: screened                  # screened | unfiltered
     additional_cta_gene_ids: []
     force_negative_gene_ids: []
-    tissue_groups: null                # null = all OncoRef HPA safety groups
+    tissue_groups: null                # null = vital tier (avoid) or all HPA safety groups (audit/enforce)
     additional_tissues: []
     excluded_tissues: []
+    # Predicted near-self parameters (used in audit / enforce modes):
+    binding_percentile_max: 1.0
+    presentation_percentile_max: 1.0
+    model_combination: union           # union (any) | intersection (all)
+    min_distance: 2
+    conservative_min_distance: 3
+    conservative_blosum62_min_score: 2
+    additional_conservative_pairs: []
     ihc_levels: [High, Medium]
     ihc_reliabilities: [Approved, Enhanced, Supported]
 ```
@@ -167,62 +165,45 @@ vaccine_peptides:
 ```python
 from vaxrank import (
     SafetyPolicyConfig,
-    build_targeted_risk_ligand_index,
-    enforce_safety_on_antigen_candidates,
-    rescan_final_constructs,
-    resolve_safety_tissue_risk,
-    write_safety_exclusion_reports,
+    avoid_validated_essential_self_in_window,
+    query_validated_essential_self_ligands,
+    resolve_highly_expressed_essential_genes,
 )
-from vaxrank.risk_ligand import resolve_tissue_risk_protein_sequences
 
-policy = SafetyPolicyConfig(mode="enforce", binding_percentile_max=1.0)
-tissue_risk = resolve_safety_tissue_risk(policy)
-risk_proteins = resolve_tissue_risk_protein_sequences(tissue_risk, genome)
-risk_index = build_targeted_risk_ligand_index(
-    mhc_predictor,
-    risk_proteins,
-    query_peptides=candidate_kmers,
-    alleles=("HLA-A*02:01",),
-    peptide_lengths=(8, 9, 10, 11),
-    max_mismatches=policy.risk_search_radius,
-    selection_policy=policy.selection_policy(),
+essential_genes = resolve_highly_expressed_essential_genes(min_ntpm=50.0)
+self_index = query_validated_essential_self_ligands(
+    candidate_kmers,
+    essential_genes,
+    patient_alleles=("HLA-A*02:01", "HLA-B*08:01"),
 )
-final_windows, safety_result = enforce_safety_on_antigen_candidates(
-    baseline_windows,
-    mhc_predictor=mhc_predictor,
-    genome=genome,
-    risk_index=risk_index,
-    policy=policy,
-)
-write_safety_exclusion_reports(
-    safety_result,
-    html_path="vaccine_out/safety-exclusions.html",
-    csv_path="vaccine_out/safety-exclusions.csv",
-    json_path="vaccine_out/safety-audit.json",
+outcome = avoid_validated_essential_self_in_window(
+    antigen,
+    baseline_start=0,
+    baseline_end=25,
+    self_index=self_index,
+    policy=SafetyPolicyConfig(mode="avoid"),
+    epitopes=parent_epitopes,
 )
 ```
 
-## Counterfactual exclusion reports & documented assumptions
+## Reports & documented assumptions
 
-Every `audit` or `enforce` run can write three standalone artifacts kept
-separate from the main vaccine selection tables:
+Safety reports are kept separate from the main vaccine selection tables:
 
-- **`safety-exclusions.html`**: Summary cards (`kept`, `shifted`,
-  `trimmed`, `excluded`), per-candidate baseline-vs-repaired sequence and
-  score diff table, final-construct rescan findings, counts by reason, tissue
-  group, allele, and model, and documented biological assumptions.
+- **`safety-exclusions.html`**: Summary cards (`kept`, `shifted`, `trimmed`,
+  `retained_with_warning`, `excluded`), baseline-vs-final window sequence and
+  score diff table, final-construct scan findings, counts by reason, tissue
+  group, allele, and source, and documented biological assumptions.
 - **`safety-exclusions.csv`**: Machine-readable per-candidate table with
   baseline and final coordinates, sequences, target scores, preserved safe
-  targets, removed unsafe ligands, risk genes, tissue groups, and minimum
-  Hamming distance.
+  targets, removed unsafe ligands, risk genes, and tissue groups.
 - **`safety-audit.json`**: Complete structured JSON serialization including
-  policy parameters, provenance digests (`hpa_source_sha256`,
-  `risk_index_cache_identity_sha256`), every evaluated repair alternative,
-  final construct scans, and `assumptions`.
+  policy parameters, OncoRef/Hitlist provenance digests, evaluated repair
+  alternatives, final construct scans, and `assumptions`.
 
 Automated safety screening reduces predictable off-target risk but does not
-replace tumor-board review or experimental cross-reactivity testing: HPA IHC
-abundance is an indirect proxy for antigen presentation, percentile cutoffs
-are policy thresholds rather than biological boundaries, Hamming/BLOSUM62
-similarity cannot prove absence of TCR cross-reactivity, and missing IHC data
-is not proof of absent normal-tissue expression.
+replace tumor-board review or experimental cross-reactivity testing: absence of
+a peptide from mass-spectrometry immunopeptidomics databases is not proof of
+absent presentation in normal tissues, RNA abundance is an indirect proxy for
+antigen presentation, and exact-sequence screening does not rule out TCR
+cross-reactivity.

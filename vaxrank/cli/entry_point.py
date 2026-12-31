@@ -3185,30 +3185,33 @@ def _run_parsed_cli(args, args_list):
 
     sync_selected_candidate_counts(patient_info, ranked_variants_with_vaccine_peptides)
 
-    # Opt-in vaccine safety auditing / enforcement (vaxrank#311)
+    # Vaccine safety avoidance / auditing / enforcement (vaxrank#311)
     from .vaccine_config_args import safety_policy_config_from_args
     safety_policy = safety_policy_config_from_args(args)
     safety_result = None
     safety_risk_index = None
     safety_predictor = None
     safety_genome = None
+    safety_alleles: tuple[str, ...] = ()
+    safety_lengths: tuple[int, ...] = (8, 9, 10, 11)
     if safety_policy.is_active:
-        from ..prediction_policy import configured_prediction_models
         from ..safety_enforcement import apply_safety_policy_to_ranked_variants
         safety_alleles = tuple(getattr(patient_info, 'mhc_alleles', None) or ())
         if not safety_alleles and (
             getattr(args, 'mhc_alleles', None) or getattr(args, 'mhc_alleles_file', None)
         ):
             safety_alleles = tuple(_lazy("mhc_alleles_from_args")(args) or ())
-        if report_df is not None and report_df.attrs.get('cta_predictor') is not None:
-            safety_predictor = report_df.attrs['cta_predictor']
-        elif getattr(args, 'mhc_predictor', None) and safety_alleles:
-            models = configured_prediction_models(args, list(safety_alleles), state=state)
-            if len(models) == 1:
-                safety_predictor = models[0]
-            elif len(models) > 1:
-                from topiary import TopiaryPredictor
-                safety_predictor = TopiaryPredictor(models=models)
+        if safety_policy.uses_predicted_near_self:
+            from ..prediction_policy import configured_prediction_models
+            if report_df is not None and report_df.attrs.get('cta_predictor') is not None:
+                safety_predictor = report_df.attrs['cta_predictor']
+            elif getattr(args, 'mhc_predictor', None) and safety_alleles:
+                models = configured_prediction_models(args, list(safety_alleles), state=state)
+                if len(models) == 1:
+                    safety_predictor = models[0]
+                elif len(models) > 1:
+                    from topiary import TopiaryPredictor
+                    safety_predictor = TopiaryPredictor(models=models)
         safety_lengths = tuple(getattr(args, 'mhc_peptide_lengths', None) or (8, 9, 10, 11))
         for variant, _vps in ranked_variants_with_vaccine_peptides:
             cand_genome = getattr(variant, 'genome', None)
@@ -3224,6 +3227,7 @@ def _run_parsed_cli(args, args_list):
                 mhc_predictor=safety_predictor,
                 genome=safety_genome,
                 host_reference=(dataset.host_reference if dataset is not None else None),
+                dataset=dataset,
                 mhc_alleles=safety_alleles,
                 peptide_lengths=safety_lengths,
             )
@@ -3249,21 +3253,69 @@ def _run_parsed_cli(args, args_list):
         from ..safety_enforcement import (
             construct_sequences_from_emitted_products,
             rescan_final_constructs,
+            scan_constructs_for_validated_essential_self_ligands,
             summarize_enforcement_result,
             write_safety_exclusion_reports,
         )
         final_scans = ()
-        if safety_policy.rescan_final_construct and products and safety_predictor is not None:
+        if safety_policy.rescan_final_construct and products:
             emitted_constructs = construct_sequences_from_emitted_products(products)
             if emitted_constructs:
-                final_scans = rescan_final_constructs(
-                    emitted_constructs,
-                    mhc_predictor=safety_predictor,
-                    genome=safety_genome if not isinstance(safety_genome, str) else None,
-                    host_reference=(dataset.host_reference if dataset is not None else None),
-                    risk_index=safety_risk_index,
-                    policy=safety_policy,
-                )
+                if safety_policy.mode == "avoid":
+                    if safety_result.provenance.get("hitlist_status") == "captured":
+                        from ..essential_self_ligands import (
+                            DEFAULT_VALIDATED_LIGAND_LENGTHS,
+                            extract_candidate_kmers,
+                            query_validated_essential_self_ligands,
+                        )
+                        construct_lengths = tuple(sorted(
+                            set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
+                            | {int(x) for x in safety_lengths if int(x) > 0}
+                        ))
+                        construct_kmers = extract_candidate_kmers(
+                            (c.sequence for c in emitted_constructs),
+                            peptide_lengths=construct_lengths,
+                        )
+                        construct_species = None
+                        if safety_genome is not None and not isinstance(safety_genome, str):
+                            construct_species = str(
+                                getattr(getattr(safety_genome, 'species', None), 'latin_name', '') or ''
+                            ) or None
+                        elif dataset is not None and getattr(dataset, 'host_reference', None) is not None:
+                            construct_species = str(
+                                getattr(getattr(dataset.host_reference, 'proteome', None), 'species', '') or ''
+                            ) or None
+                        construct_self_index = query_validated_essential_self_ligands(
+                            construct_kmers,
+                            patient_alleles=safety_alleles,
+                            peptide_lengths=construct_lengths,
+                            match_patient_alleles=safety_policy.match_patient_alleles,
+                            min_ms_observations=safety_policy.min_ms_observations,
+                            hitlist_path=safety_policy.hitlist_release_path,
+                            species=construct_species,
+                            min_essential_ntpm=safety_policy.min_essential_ntpm,
+                            tissue_tiers=safety_policy.essential_tissue_tiers,
+                            tissue_groups=safety_policy.tissue_groups,
+                            additional_tissues=safety_policy.additional_tissues,
+                            excluded_tissues=safety_policy.excluded_tissues,
+                            cta_set=safety_policy.cta_set,
+                            additional_cta_gene_ids=safety_policy.additional_cta_gene_ids,
+                            force_negative_gene_ids=safety_policy.force_negative_gene_ids,
+                        )
+                        if construct_self_index.status == "captured":
+                            final_scans = scan_constructs_for_validated_essential_self_ligands(
+                                emitted_constructs,
+                                construct_self_index,
+                            )
+                elif safety_predictor is not None:
+                    final_scans = rescan_final_constructs(
+                        emitted_constructs,
+                        mhc_predictor=safety_predictor,
+                        genome=safety_genome if not isinstance(safety_genome, str) else None,
+                        host_reference=(dataset.host_reference if dataset is not None else None),
+                        risk_index=safety_risk_index,
+                        policy=safety_policy,
+                    )
         if final_scans:
             safety_result = summarize_enforcement_result(
                 safety_result.mode,
@@ -3273,14 +3325,27 @@ def _run_parsed_cli(args, args_list):
                 provenance=safety_result.provenance,
             )
         out_dir = getattr(args, 'output_dir', '') or ''
+        avoid_has_notable_events = (
+            safety_policy.mode == "avoid"
+            and (
+                any(
+                    o.action in ("shifted", "trimmed", "retained_with_warning")
+                    for o in safety_result.outcomes
+                )
+                or any(not scan.safe for scan in safety_result.final_construct_scans)
+            )
+        )
+        auto_write_in_out_dir = bool(out_dir) and (
+            safety_policy.mode in ("audit", "enforce") or avoid_has_notable_events
+        )
         html_dest = getattr(args, 'output_safety_exclusions_html', None) or (
-            os.path.join(out_dir, 'safety-exclusions.html') if out_dir else None
+            os.path.join(out_dir, 'safety-exclusions.html') if auto_write_in_out_dir else None
         )
         csv_dest = getattr(args, 'output_safety_exclusions_csv', None) or (
-            os.path.join(out_dir, 'safety-exclusions.csv') if out_dir else None
+            os.path.join(out_dir, 'safety-exclusions.csv') if auto_write_in_out_dir else None
         )
         json_dest = getattr(args, 'output_safety_audit_json', None) or (
-            os.path.join(out_dir, 'safety-audit.json') if out_dir else None
+            os.path.join(out_dir, 'safety-audit.json') if auto_write_in_out_dir else None
         )
         if html_dest:
             args.output_safety_exclusions_html = html_dest

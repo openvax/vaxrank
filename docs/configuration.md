@@ -62,10 +62,12 @@ historical 2017 10-rule tie-breaker. See the
 failure-risk curves, all 6 presets, the 30-rule registry, and why SPPS rules do
 not apply to mRNA constructs.
 
-For opt-in complete-window safety auditing, deterministic shift-then-trim
-window repair, vital-organ near-self gating, and post-assembly construct
-rescanning (`vaccine_peptides.safety:` and `--safety-*`), see the
-[Safety enforcement guide](safety-enforcement.md).
+For default conservative self-epitope avoidance (using OncoRef essential-tissue
+highly expressed genes and Hitlist MS-validated MHC ligands under
+`vaccine_peptides.safety.mode: "avoid"`) as well as opt-in counterfactual
+auditing (`audit`) and strict predicted near-self enforcement (`enforce`,
+configured via `vaccine_peptides.safety:` and `--safety-*`), see the
+[Safety screening guide](safety-enforcement.md).
 
 To start from the shipped, commented YAML of supported keys and current
 defaults:

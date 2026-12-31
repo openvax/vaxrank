@@ -80,7 +80,7 @@ HELP_TOPICS = {
     "cta": "patient cancer-testis antigen expression input",
     "predict": "MHC / T-cell epitope prediction and scoring",
     "design": "what goes in the vaccine: limits, antigen types, LENS labels",
-    "safety": "safety enforcement, window repair, near-self gate and exclusion reports",
+    "safety": "validated essential-tissue self avoidance, near-self enforcement and safety reports",
     "peptide": "peptide construct options",
     "mrna": "mRNA construct options",
     "annotation": "processing-aware and MS evidence annotation",

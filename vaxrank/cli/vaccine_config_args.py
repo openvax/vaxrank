@@ -368,6 +368,11 @@ def safety_policy_config_from_args(
 
     cli_scalar_map = (
         ("safety_mode", "mode"),
+        ("safety_min_essential_ntpm", "min_essential_ntpm"),
+        ("safety_min_ms_observations", "min_ms_observations"),
+        ("safety_match_patient_alleles", "match_patient_alleles"),
+        ("safety_min_target_score_fraction", "min_target_score_fraction"),
+        ("safety_hitlist_release_path", "hitlist_release_path"),
         ("safety_binding_percentile_max", "binding_percentile_max"),
         ("safety_presentation_percentile_max", "presentation_percentile_max"),
         ("safety_model_combination", "model_combination"),
@@ -387,6 +392,7 @@ def safety_policy_config_from_args(
             kwargs[field_name] = val
 
     cli_list_map = (
+        ("safety_essential_tissue_tiers", "essential_tissue_tiers"),
         ("safety_additional_conservative_pairs", "additional_conservative_pairs"),
         ("safety_tissue_groups", "tissue_groups"),
         ("safety_additional_tissues", "additional_tissues"),

@@ -82,8 +82,14 @@ class SafetyPolicyConfigSchema(
     kw_only=True,
     forbid_unknown_fields=True,
 ):
-    """Vaccine safety enforcement, window repair, and near-self gate policy."""
+    """Vaccine safety avoidance, auditing, window repair, and near-self gate policy."""
     mode: Optional[Union[str, bool]] = None
+    essential_tissue_tiers: Optional[list[str]] = None
+    min_essential_ntpm: Optional[float] = None
+    min_ms_observations: Optional[int] = None
+    match_patient_alleles: Optional[bool] = None
+    min_target_score_fraction: Optional[float] = None
+    hitlist_release_path: Optional[str] = None
     binding_percentile_max: Optional[float] = None
     presentation_percentile_max: Optional[float] = None
     model_combination: Optional[str] = None
