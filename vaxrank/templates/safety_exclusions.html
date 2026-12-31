@@ -30,11 +30,12 @@
     <strong>Mode:</strong> <code>{{ result.mode }}</code> |
     {% if result.mode == 'avoid' %}
     <strong>Strategy:</strong> OncoRef essential tissues (tiers: <code>{{ result.policy.essential_tissue_tiers|join(', ') }}</code>, nTPM &ge; {{ result.policy.min_essential_ntpm }}) + Hitlist MS-validated MHC ligands (min obs &ge; {{ result.policy.min_ms_observations }}, match patient alleles: <code>{{ result.policy.match_patient_alleles }}</code>) |
+    <strong>CTA exemption:</strong> none
     {% else %}
     <strong>Distance gate:</strong> Hamming &lt; {{ result.policy.min_distance }} fails; Hamming &lt; {{ result.policy.conservative_min_distance }} fails on conservative substitution (BLOSUM62 &ge; {{ result.policy.conservative_blosum62_min_score }}) |
     <strong>Thresholds:</strong> binding &le; {{ result.policy.binding_percentile_max }}%, presentation &le; {{ result.policy.presentation_percentile_max }}% ({{ result.policy.model_combination }}) |
-    {% endif %}
     <strong>CTA set:</strong> <code>{{ result.policy.cta_set }}</code>
+    {% endif %}
   </div>
 
   <div class="cards">

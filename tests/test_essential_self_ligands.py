@@ -46,11 +46,13 @@ from vaxrank.safety_enforcement import (
 )
 from vaxrank.tissue_risk import PRAME_GENE_ID
 from vaxrank.vaccine_antigen import (
+    ANTIGEN_KIND_CTA,
     ANTIGEN_KIND_MUTATION,
     ATTESTATION_ADMITTED,
     AminoAcidInterval,
     TargetableMask,
     TumorSpecificityAttestation,
+    TumorSpecificityEvidence,
     VaccineAntigen,
 )
 from vaxrank.vaccine_peptide import VaccinePeptide
@@ -235,10 +237,25 @@ def test_resolve_essential_tissues_and_highly_expressed_genes_from_real_oncoref(
         assert symbol in by_symbol, f"Expected {symbol} to be highly expressed in vital tissues"
         assert by_symbol[symbol].max_ntpm >= 50.0
 
-    # Canonical CTAs and low-expression normal genes must NOT qualify.
+    # Canonical CTAs and low-expression normal genes are absent purely by expression (<50 nTPM).
     assert PRAME_GENE_ID not in by_id
     for symbol in ("PRAME", "MAGEA3", "CTAG1B", "TP53", "KRAS"):
         assert symbol not in by_symbol, f"Did not expect {symbol} in >=50 nTPM vital-tissue gene set"
+
+    # No CTA exemption is applied: if a CTA gene IS expressed >= min_ntpm in a safety-list
+    # tissue, it MUST be included on the safety list so its peptides are treated as unsafe.
+    cta_in_vital_frame = pd.DataFrame([
+        [PRAME_GENE_ID, "PRAME", "heart muscle", 120.0],
+        [PRAME_GENE_ID, "PRAME", "testis", 450.0],
+        ["ENSG00000197616", "MYH6", "heart muscle", 4840.4],
+    ], columns=["Gene", "Gene name", "Tissue", "nTPM"])
+    cta_in_vital = resolve_highly_expressed_essential_genes(
+        min_ntpm=50.0,
+        hpa_rna_frame=cta_in_vital_frame,
+    )
+    assert PRAME_GENE_ID in cta_in_vital.gene_map()
+    assert cta_in_vital.gene_map()[PRAME_GENE_ID].max_tissue == "heart muscle"
+    assert cta_in_vital.gene_map()[PRAME_GENE_ID].max_ntpm == 120.0
 
     # Raising min_ntpm to 100 excludes NAXD (87.7 nTPM) while retaining OSTC (181.1 nTPM).
     genes_100 = resolve_highly_expressed_essential_genes(min_ntpm=100.0)
@@ -510,6 +527,105 @@ def test_avoid_mode_shifts_colo829_naxd_trims_hcc1395_ostc_and_retains_unavoidab
     assert "QQPALIHGY" not in repaired_vp.amino_acids
     assert naxd_target.sequence in repaired_vp.amino_acids
     assert avoid_res.summary_by_action == {"shifted": 1}
+
+
+def test_cta_peptide_in_safety_list_tissue_is_unsafe_and_avoided():
+    """Even when a peptide is inside a CTA, that peptide is unsafe if encoded in a safety-list tissue."""
+    unsafe_pep = "ALVSHLVAL"  # [2:11)
+    safe_pep = "SLLQHLIGL"    # [14:23)
+    cta_seq = f"KK{unsafe_pep}GGG{safe_pep}GGGGGGGGGGGG"
+    assert len(cta_seq) == 35
+    assert cta_seq[2:11] == unsafe_pep
+    assert cta_seq[14:23] == safe_pep
+
+    cta_antigen = VaccineAntigen(
+        kind=ANTIGEN_KIND_CTA,
+        amino_acids=cta_seq,
+        targetable_mask=TargetableMask((AminoAcidInterval(0, len(cta_seq)),)),
+        tumor_specificity=TumorSpecificityAttestation(
+            status=ATTESTATION_ADMITTED,
+            evidence_kind="cta_expression",
+            evidence_source="test",
+            patient_specific=True,
+            rationale_code="cta_admitted",
+            evidence_records=(
+                TumorSpecificityEvidence(
+                    evidence_kind="cta_expression",
+                    evidence_source="test",
+                    subject_id="PRAME_1",
+                    patient_specific=True,
+                ),
+                TumorSpecificityEvidence(
+                    evidence_kind="self_reference_exclusion",
+                    evidence_source="test",
+                    subject_id=PRAME_GENE_ID,
+                    patient_specific=True,
+                ),
+            ),
+        ),
+        self_reference_excluded_gene_ids=(PRAME_GENE_ID,),
+        gene_name="PRAME",
+        gene_id=PRAME_GENE_ID,
+        source_identifier="PRAME_1",
+    )
+    ep_unsafe = _target_epitope(unsafe_pep, cta_seq, 2, allele="HLA-A*02:01", score=0.95)
+    ep_safe = _target_epitope(safe_pep, cta_seq, 14, allele="HLA-A*02:01", score=0.85)
+    self_idx = ValidatedEssentialSelfIndex(
+        status=HITLIST_STATUS_CAPTURED,
+        ligands=(
+            ValidatedEssentialSelfLigand(
+                peptide=unsafe_pep,
+                gene_ids=("ENSG00000197616",),
+                gene_names=("MYH6",),
+                max_essential_ntpm=4840.4,
+                essential_tissues=("heart muscle",),
+                essential_tissue_groups=("heart",),
+                n_ms_observations=4,
+                observed_alleles=("HLA-A*02:01",),
+                matched_patient_alleles=("HLA-A*02:01",),
+            ),
+        ),
+        patient_alleles=("HLA-A*02:01",),
+        hitlist_source=HITLIST_SOURCE_V2_RELEASE,
+    )
+
+    policy = SafetyPolicyConfig(mode="avoid", min_repaired_length_aa=15)
+    outcome = avoid_validated_essential_self_in_window(
+        cta_antigen,
+        baseline_start=0,
+        baseline_end=25,
+        self_index=self_idx,
+        policy=policy,
+        epitopes=[ep_unsafe, ep_safe],
+    )
+    # Unsafe CTA peptide is flagged and excluded from safe target score, so shifting
+    # off ALVSHLVAL while retaining SLLQHLIGL preserves 100% of safe target score.
+    assert outcome.baseline_decision.safe is False
+    assert [f.peptide for f in outcome.baseline_decision.unsafe_target_findings] == [unsafe_pep]
+    assert outcome.baseline_decision.safe_target_peptides == (safe_pep,)
+    assert outcome.baseline_target_score == pytest.approx(0.85)
+    assert outcome.action == "shifted"
+    assert outcome.final_sequence is not None
+    assert len(outcome.final_sequence) == 25
+    assert unsafe_pep not in outcome.final_sequence
+    assert safe_pep in outcome.final_sequence
+    assert outcome.removed_unsafe_ligands == (unsafe_pep,)
+    assert outcome.final_decision is not None and outcome.final_decision.safe
+
+    # When the unsafe safety-list peptide is the CTA window's ONLY epitope, it is still
+    # explicitly flagged as unsafe and retained with a warning (never silently marked safe).
+    only_unsafe_outcome = avoid_validated_essential_self_in_window(
+        cta_antigen,
+        baseline_start=0,
+        baseline_end=20,
+        self_index=self_idx,
+        policy=policy,
+        epitopes=[ep_unsafe],
+    )
+    assert only_unsafe_outcome.baseline_decision.safe is False
+    assert [f.peptide for f in only_unsafe_outcome.baseline_decision.unsafe_target_findings] == [unsafe_pep]
+    assert only_unsafe_outcome.action == "retained_with_warning"
+    assert "unavoidable_validated_essential_self" in only_unsafe_outcome.reason_codes
 
 
 def test_avoid_mode_construct_scan_reports_and_config_symmetry(tmp_path):
