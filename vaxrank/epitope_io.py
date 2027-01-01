@@ -1549,18 +1549,72 @@ def _neoepitope_column_number_format(column_name):
     return None
 
 
+def dataframe_to_arrow_csv_table(frame):
+    """Convert ``frame`` to a PyArrow Table formatted for C++ CSV/TSV export.
+
+    Formats boolean columns as ``"True"`` / ``"False"`` to match Pandas CSV
+    spelling for both Pandas and :mod:`csv` readers, and stringifies any mixed-
+    type ``object`` columns that Arrow cannot infer directly.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    arrays = []
+    names = [str(col) for col in frame.columns]
+    for col in frame.columns:
+        series = frame[col]
+        if pd.api.types.is_bool_dtype(series.dtype):
+            if series.isna().any():
+                vals = [
+                    None if pd.isna(v) else ("True" if bool(v) else "False")
+                    for v in series.tolist()
+                ]
+                arrays.append(pa.array(vals, type=pa.string()))
+            else:
+                arrays.append(
+                    pa.array(
+                        np.where(series.to_numpy(dtype=bool), "True", "False"),
+                        type=pa.string(),
+                    )
+                )
+        else:
+            try:
+                arrays.append(pa.Array.from_pandas(series))
+            except (pa.ArrowTypeError, pa.ArrowInvalid):
+                vals = [
+                    None if pd.isna(v) else str(v)
+                    for v in series.tolist()
+                ]
+                arrays.append(pa.array(vals, type=pa.string()))
+    return pa.Table.from_arrays(arrays, names=names)
+
+
 def write_neoepitope_table(frame, path):
     """Write a prediction table, including its empty schema, by file extension."""
     ensure_parent_dir(path)
-    if str(path).lower().endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
-        lower_path = str(path).lower()
-        compression = {"method": "gzip", "compresslevel": 1} if lower_path.endswith(".gz") else "infer"
-        frame.to_csv(
-            path,
-            sep="\t" if is_tsv_path(path) else ",",
-            index=False,
-            compression=compression,
+    lower_path = str(path).lower()
+    if lower_path.endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
+        import pyarrow as pa
+        import pyarrow.csv as pa_csv
+
+        sep = "\t" if is_tsv_path(path) else ","
+        table = dataframe_to_arrow_csv_table(frame)
+        needs_quoted_header = any(
+            sep in name or '"' in name or "\n" in name or "\r" in name
+            for name in table.column_names
         )
+        write_options = pa_csv.WriteOptions(
+            delimiter=sep,
+            quoting_style="needed",
+            quoting_header="needed" if needs_quoted_header else "none",
+            batch_size=16384,
+        )
+        if lower_path.endswith(".gz"):
+            with pa.CompressedOutputStream(str(path), "gzip") as stream:
+                pa_csv.write_csv(table, stream, write_options=write_options)
+        else:
+            with pa.OSFile(str(path), "wb") as stream:
+                pa_csv.write_csv(table, stream, write_options=write_options)
     else:
         excel_frame = frame.copy()
         for col in excel_frame.columns:

@@ -1281,3 +1281,38 @@ def test_clonality_report_filters_to_ranked_candidates_and_caps_rows():
     capped_txt = io.StringIO()
     render_report({**base_data, "clonality_summary": capped_view}, capped_txt, "templates/template.txt")
     assert f"top {DEFAULT_MAX_CLONALITY_REPORT_ROWS} of 650" in capped_txt.getvalue()
+
+
+def test_read_clonality_columns_and_canonical_loader_handle_gzip_and_numeric_ids(tmp_path):
+    """Regression for #1419: PyArrow columnar clonality reader handles .tsv.gz and string IDs."""
+    import gzip
+    from vaxrank.clonality import load_canonical_clonality_table, read_clonality_columns
+
+    gz_path = tmp_path / "clonality.tsv.gz"
+    content = (
+        "antigen_id\tsample_id\tcluster_id\tcontig\tdna_ccf\tdepth\talt_reads\tpresent\n"
+        "1:1000:A:G\t001\t0\t1\t0.95\t100\t45\ttrue\n"
+        "MT:500:C:T\t001\t1\tMT\t\t200\t80\ttrue\n"
+    )
+    gz_path.write_bytes(gzip.compress(content.encode("utf-8")))
+
+    n_rows, cols = read_clonality_columns(
+        gz_path,
+        string_columns=("antigen_id", "sample_id", "cluster_id", "contig", "present"),
+    )
+    assert n_rows == 2
+    assert cols["sample_id"] == ["001", "001"]
+    assert cols["cluster_id"] == ["0", "1"]
+    assert cols["contig"] == ["1", "MT"]
+
+    records = load_canonical_clonality_table(gz_path)
+    assert set(records) == {"1:1000:A:G", "MT:500:C:T"}
+    assert records["1:1000:A:G"].genomic is not None
+    assert records["1:1000:A:G"].genomic.cluster_id == "0"
+    assert records["1:1000:A:G"].genomic.caller_estimates[0].sample_id == "001"
+    assert records["MT:500:C:T"].genomic is not None
+    assert records["MT:500:C:T"].genomic.compartment == "mitochondrial"
+
+    empty_tsv = tmp_path / "empty.tsv"
+    empty_tsv.write_text("", encoding="utf-8")
+    assert load_canonical_clonality_table(empty_tsv) == {}

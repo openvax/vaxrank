@@ -76,6 +76,7 @@ forcing an SNV-centric definition:
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import csv
 from dataclasses import asdict, dataclass, field, replace
 import gzip
@@ -84,6 +85,8 @@ import math
 from numbers import Real
 from pathlib import Path
 from typing import Any
+
+from .longitudinal_observations import all_positive_sites_reassessed, sample_observations
 
 DEFAULT_CALLER_PRECEDENCE: tuple[str, ...] = (
     "pyclone_vi",
@@ -127,8 +130,13 @@ def _open_text(path: str | Path):
 
 
 def _safe_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
+    val_type = type(val)
+    if val is None or val_type is bool:
         return None
+    if val_type is float:
+        return val if math.isfinite(val) else None
+    if val_type is int:
+        return float(val)
     if isinstance(val, Real):
         f = float(val)
         return f if math.isfinite(f) else None
@@ -143,6 +151,8 @@ def _safe_float(val: Any) -> float | None:
 
 
 def _safe_int(val: Any) -> int | None:
+    if type(val) is int:
+        return val
     f = _safe_float(val)
     if f is None:
         return None
@@ -1697,6 +1707,8 @@ def combine_spatial_and_longitudinal(
     antigen_kind: str,
     observations: list[SampleClonalityObservation] | tuple[SampleClonalityObservation, ...],
     policy: ClonalityPolicy | None = None,
+    *,
+    precombined_genomic: bool = False,
 ) -> AntigenClonality:
     """Aggregate spatial regions within each timepoint, then directed timepoints.
 
@@ -1716,7 +1728,6 @@ def combine_spatial_and_longitudinal(
     if not observations:
         return AntigenClonality(antigen_id=antigen_id, antigen_kind=antigen_kind)
 
-    from .longitudinal_observations import all_positive_sites_reassessed, sample_observations
     measurements = [row for obs in observations for row in sample_observations(antigen_id, obs, pol)]
     provenance = {"assay_observations": measurements}
 
@@ -1803,6 +1814,8 @@ def combine_spatial_and_longitudinal(
             region_alt_reads = max(alt_read_counts) if alt_read_counts else None
             if mt_genomic is not None:
                 merged_genomic: GenomicClonality | None = mt_genomic
+            elif precombined_genomic and len(reg_obs) == 1 and reg_obs[0].genomic is not None:
+                merged_genomic = reg_obs[0].genomic
             elif all_dna_callers:
                 merged_genomic = combine_genomic_callers(all_dna_callers, policy=pol)
             elif region_alt_reads is not None and region_alt_reads > 0:
@@ -2131,31 +2144,115 @@ def _variant_key(contig: str, pos: int, ref: str, alt: str) -> str:
     return f"{normalize_contig(contig)}:{int(pos)}:{str(ref).upper()}:{str(alt).upper()}"
 
 
+_CANONICAL_CLONALITY_STRING_COLUMNS = (
+    "antigen_id",
+    "mutation_id",
+    "antigen_kind",
+    "sample_id",
+    "timepoint_label",
+    "region_label",
+    "source_tool",
+    "cluster_id",
+    "contig",
+    "compartment",
+    "present",
+    "scrna_platform",
+    "scrna_level",
+    "patient_id",
+    "aliquot_id",
+    "sorted_fraction",
+    "library_id",
+    "pipeline_group",
+    "target_resolution",
+    "uncertainty_notes",
+    "source_receipt",
+    "specimen_id",
+)
+
+
+def read_clonality_columns(
+    path: str | Path,
+    *,
+    delimiter: str | None = None,
+    string_columns: Sequence[str] = (),
+) -> tuple[int, dict[str, list[Any]]]:
+    """Read a delimited clonality TSV/CSV (optionally gzipped) into columnar lists via PyArrow.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Input ``.tsv``, ``.csv``, ``.tsv.gz``, or ``.csv.gz`` file.
+    delimiter : str, optional
+        Explicit field separator; auto-detected from the header line when omitted.
+    string_columns : sequence of str, optional
+        Column names forced to Arrow string type so numeric-looking identifiers
+        (such as contig ``"1"`` or cluster ``"0"``) preserve exact text.
+
+    Returns
+    -------
+    tuple[int, dict[str, list[Any]]]
+        ``(num_rows, {column_name: column_values})``.
+    """
+    import pyarrow as pa
+    import pyarrow.csv as pa_csv
+
+    p = Path(path)
+    with _open_text(p) as handle:
+        header_line = handle.readline()
+    if not header_line or not header_line.strip():
+        return 0, {}
+    delim = delimiter if delimiter is not None else ("\t" if "\t" in header_line else ",")
+    parse_options = pa_csv.ParseOptions(delimiter=delim)
+    convert_options = pa_csv.ConvertOptions(
+        column_types={col: pa.string() for col in string_columns} if string_columns else None,
+        strings_can_be_null=True,
+    )
+    table = pa_csv.read_csv(
+        str(p),
+        parse_options=parse_options,
+        convert_options=convert_options,
+    )
+    return table.num_rows, {name: table[name].to_pylist() for name in table.column_names}
+
+
 def load_pyclone_vi(path: str | Path) -> dict[str, list[CallerClonalityEstimate]]:
     """Parse PyClone-VI output TSV (``mutation_id``, ``sample_id``, ``cluster_id``,
     ``cellular_prevalence``, ``cellular_prevalence_std``, ``cluster_assignment_prob``).
     """
+    n_rows, cols = read_clonality_columns(
+        path,
+        delimiter="\t",
+        string_columns=("mutation_id", "sample_id", "cluster_id"),
+    )
+    if n_rows == 0 or "mutation_id" not in cols:
+        return {}
+    mut_col = cols["mutation_id"]
+    ccf_col = cols.get("cellular_prevalence")
+    std_col = cols.get("cellular_prevalence_std")
+    cluster_col = cols.get("cluster_id")
+    sample_col = cols.get("sample_id")
     out: dict[str, list[CallerClonalityEstimate]] = {}
-    with _open_text(path) as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        for row in reader:
-            mut_id = str(row.get("mutation_id") or "").strip()
-            if not mut_id:
-                continue
-            ccf = _safe_float(row.get("cellular_prevalence"))
-            std = _safe_float(row.get("cellular_prevalence_std"))
-            ci_lo = _clamp01(ccf - 1.96 * std) if (ccf is not None and std is not None) else None
-            ci_hi = _clamp01(ccf + 1.96 * std) if (ccf is not None and std is not None) else None
-            cluster_id = str(row.get("cluster_id") or "").strip() or None
-            sample_id = str(row.get("sample_id") or "").strip()
-            out.setdefault(mut_id, []).append(CallerClonalityEstimate(
-                source_tool="pyclone_vi",
-                ccf=round(_clamp01(ccf), 4) if ccf is not None else None,
-                ci_lower=round(ci_lo, 4) if ci_lo is not None else None,
-                ci_upper=round(ci_hi, 4) if ci_hi is not None else None,
-                cluster_id=cluster_id,
-                sample_id=sample_id,
-            ))
+    for idx in range(n_rows):
+        raw_mut = mut_col[idx]
+        mut_id = str(raw_mut).strip() if raw_mut is not None else ""
+        if not mut_id:
+            continue
+        ccf = _safe_float(ccf_col[idx]) if ccf_col is not None else None
+        std = _safe_float(std_col[idx]) if std_col is not None else None
+        ci_lo = _clamp01(ccf - 1.96 * std) if (ccf is not None and std is not None) else None
+        ci_hi = _clamp01(ccf + 1.96 * std) if (ccf is not None and std is not None) else None
+        raw_cluster = cluster_col[idx] if cluster_col is not None else None
+        cluster_id = str(raw_cluster).strip() or None if raw_cluster is not None else None
+        raw_sample = sample_col[idx] if sample_col is not None else None
+        sample_id = str(raw_sample).strip() if raw_sample is not None else ""
+        out.setdefault(mut_id, []).append(CallerClonalityEstimate(
+            source_tool="pyclone_vi",
+            ccf=round(_clamp01(ccf), 4) if ccf is not None else None,
+            ci_lower=round(ci_lo, 4) if ci_lo is not None else None,
+            ci_upper=round(ci_hi, 4) if ci_hi is not None else None,
+            cluster_id=cluster_id,
+            sample_id=sample_id,
+        ))
     return out
 
 
@@ -2799,6 +2896,194 @@ def load_flames_transcript_counts(
     return result
 
 
+def _canonical_clonality_from_columns(
+    n_rows: int,
+    cols: Mapping[str, Sequence[Any]],
+    source_label: str,
+    policy: ClonalityPolicy,
+) -> dict[str, AntigenClonality]:
+    from . import cells
+
+    if n_rows == 0:
+        return {}
+    aid_col = cols.get("antigen_id")
+    mid_col = cols.get("mutation_id")
+    if aid_col is None and mid_col is None:
+        return {}
+
+    akind_col = cols.get("antigen_kind")
+    sample_col = cols.get("sample_id")
+    tp_idx_col = cols.get("timepoint_index")
+    tp_label_col = cols.get("timepoint_label")
+    region_col = cols.get("region_label")
+    contig_col = cols.get("contig")
+    compartment_col = cols.get("compartment")
+    depth_col = cols.get("depth")
+    alt_reads_col = cols.get("alt_reads")
+    ccf_col = cols["dna_ccf"] if "dna_ccf" in cols else cols.get("ccf")
+    source_tool_col = cols.get("source_tool")
+    ci_lo_col = cols.get("ci_lower")
+    ci_hi_col = cols.get("ci_upper")
+    cprob_col = cols.get("clonal_probability")
+    mult_col = cols.get("multiplicity")
+    cn_tot_col = cols.get("local_cn_total")
+    cn_min_col = cols.get("local_cn_minor")
+    cluster_col = cols.get("cluster_id")
+    purity_col = cols.get("tumor_purity")
+    mt_tum_col = cols.get("mt_heteroplasmy_tumor")
+    mt_norm_col = cols.get("mt_heteroplasmy_normal")
+    scrna_val_col = cols.get("scrna_clonality")
+    scrna_pow_col = cols.get("scrna_power")
+    scrna_plat_col = cols.get("scrna_platform")
+    scrna_lvl_col = cols.get("scrna_level")
+    present_col = cols.get("present")
+    source_receipt_col = cols.get("source_receipt")
+    pipeline_group_col = cols.get("pipeline_group")
+    specimen_id_col = cols.get("specimen_id")
+    optional_prov_cols = [
+        (k, cols[k])
+        for k in (
+            "patient_id",
+            "aliquot_id",
+            "sorted_fraction",
+            "library_id",
+            "pipeline_group",
+            "target_resolution",
+            "uncertainty_notes",
+        )
+        if k in cols
+    ]
+
+    grouped: dict[str, tuple[str, list[SampleClonalityObservation]]] = {}
+    for idx in range(n_rows):
+        raw_aid = aid_col[idx] if aid_col is not None else None
+        if not raw_aid and mid_col is not None:
+            raw_aid = mid_col[idx]
+        antigen_id = str(raw_aid).strip() if raw_aid is not None else ""
+        if not antigen_id:
+            continue
+
+        raw_kind = akind_col[idx] if akind_col is not None else None
+        antigen_kind = (str(raw_kind).strip() or "mutation") if raw_kind is not None else "mutation"
+
+        raw_sample = sample_col[idx] if sample_col is not None else None
+        sample_id = (str(raw_sample).strip() or "sample_0") if raw_sample is not None else "sample_0"
+
+        raw_tp_idx = _safe_int(tp_idx_col[idx]) if tp_idx_col is not None else None
+        tp_idx = 0 if raw_tp_idx is None else raw_tp_idx
+
+        raw_tp_lbl = tp_label_col[idx] if tp_label_col is not None else None
+        tp_label = (str(raw_tp_lbl).strip() or f"T{tp_idx}") if raw_tp_lbl is not None else f"T{tp_idx}"
+
+        raw_reg = region_col[idx] if region_col is not None else None
+        region_label = (str(raw_reg).strip() or "primary") if raw_reg is not None else "primary"
+
+        raw_contig = contig_col[idx] if contig_col is not None else None
+        contig = str(raw_contig).strip() if raw_contig is not None else ""
+
+        raw_comp = compartment_col[idx] if compartment_col is not None else None
+        if raw_comp:
+            compartment = str(raw_comp).strip().lower()
+        else:
+            compartment = "mitochondrial" if (contig and is_mitochondrial_contig(contig)) else "nuclear"
+
+        depth = _safe_int(depth_col[idx]) if depth_col is not None else None
+        alt_reads = _safe_int(alt_reads_col[idx]) if alt_reads_col is not None else None
+        ccf = _safe_float(ccf_col[idx]) if ccf_col is not None else None
+        raw_tool = source_tool_col[idx] if source_tool_col is not None else None
+
+        genomic: GenomicClonality | None = None
+        if compartment == "mitochondrial":
+            genomic = GenomicClonality(
+                dna_ccf=None,
+                compartment="mitochondrial",
+                mt_heteroplasmy_tumor=_safe_float(mt_tum_col[idx]) if mt_tum_col is not None else None,
+                mt_heteroplasmy_normal=_safe_float(mt_norm_col[idx]) if mt_norm_col is not None else None,
+                depth=depth,
+                primary_source=str(raw_tool or "canonical"),
+                caveats=("mitochondrial_non_diploid_ccf_not_applicable",),
+            )
+        elif ccf is not None:
+            raw_cluster = cluster_col[idx] if cluster_col is not None else None
+            est = CallerClonalityEstimate(
+                source_tool=str(raw_tool or "canonical").strip().lower(),
+                ccf=_clamp01(ccf),
+                ci_lower=_safe_float(ci_lo_col[idx]) if ci_lo_col is not None else None,
+                ci_upper=_safe_float(ci_hi_col[idx]) if ci_hi_col is not None else None,
+                clonal_probability=_safe_float(cprob_col[idx]) if cprob_col is not None else None,
+                multiplicity=_safe_float(mult_col[idx]) if mult_col is not None else None,
+                local_cn_total=_safe_float(cn_tot_col[idx]) if cn_tot_col is not None else None,
+                local_cn_minor=_safe_float(cn_min_col[idx]) if cn_min_col is not None else None,
+                cluster_id=(str(raw_cluster).strip() or None) if raw_cluster is not None else None,
+                tumor_purity=_safe_float(purity_col[idx]) if purity_col is not None else None,
+                depth=depth,
+                alt_reads=alt_reads,
+                sample_id=sample_id,
+            )
+            genomic = combine_genomic_callers([est], policy=policy)
+
+        expressional: ExpressionalClonality | None = None
+        if scrna_val_col is not None:
+            expr_val = _safe_float(scrna_val_col[idx])
+            if expr_val is not None:
+                power = _safe_float(scrna_pow_col[idx]) if scrna_pow_col is not None else None
+                raw_plat = scrna_plat_col[idx] if scrna_plat_col is not None else None
+                raw_lvl = scrna_lvl_col[idx] if scrna_lvl_col is not None else None
+                expressional = ExpressionalClonality(
+                    assay_platform=str(raw_plat or "scrna_generic").strip().lower(),
+                    measurement_level=str(raw_lvl or "allele_or_junction").strip().lower(),
+                    detection_power=power,
+                    dropout_adjusted_clonality=_clamp01(expr_val),
+                    selected_clonality=_clamp01(expr_val),
+                    selected_scale="per_cell",
+                    abundance_confounded=bool(power is not None and power < policy.min_scrna_detection_power),
+                )
+
+        present: bool | None = None
+        if present_col is not None:
+            raw_pres = present_col[idx]
+            if not cells.missing(raw_pres):
+                present = cells.strict_boolean(raw_pres, name="present")
+
+        prov: dict[str, Any] = {}
+        for k, col_vals in optional_prov_cols:
+            v = col_vals[idx]
+            if v:
+                prov[k] = v
+        raw_receipt = source_receipt_col[idx] if source_receipt_col is not None else None
+        raw_pg = pipeline_group_col[idx] if pipeline_group_col is not None else None
+        raw_spec = specimen_id_col[idx] if specimen_id_col is not None else None
+        prov["source_receipt"] = raw_receipt or source_label
+        prov["pipeline_group"] = raw_pg or raw_tool or ""
+        prov["specimen_id"] = raw_spec or raw_sample or ""
+        prov["region_id"] = raw_reg or ""
+        prov["timepoint"] = raw_tp_lbl or (tp_label if raw_tp_idx is not None else "")
+        prov["timepoint_order"] = raw_tp_idx
+
+        obs = SampleClonalityObservation(
+            sample_id=sample_id,
+            timepoint_index=tp_idx,
+            timepoint_label=tp_label,
+            region_label=region_label,
+            genomic=genomic,
+            expressional=expressional,
+            depth=depth,
+            alt_reads=alt_reads,
+            present=present,
+            provenance=prov,
+        )
+        if antigen_id not in grouped:
+            grouped[antigen_id] = (antigen_kind, [])
+        grouped[antigen_id][1].append(obs)
+
+    return {
+        aid: combine_spatial_and_longitudinal(
+            aid, akind, obs_list, policy=policy, precombined_genomic=True
+        )
+        for aid, (akind, obs_list) in grouped.items()
+    }
+
+
 def load_canonical_clonality_table(
     path: str | Path,
     policy: ClonalityPolicy | None = None,
@@ -2815,114 +3100,27 @@ def load_canonical_clonality_table(
     ``scrna_clonality``, ``scrna_power``, ``scrna_platform``, ``scrna_level``.
     """
     p = Path(path)
+    pol = policy or ClonalityPolicy()
     if p.suffix.lower() == ".json":
         payload = json.loads(p.read_text(encoding="utf-8"))
         rows = payload if isinstance(payload, list) else payload.get("records", [])
-    else:
-        with _open_text(p) as handle:
-            sample_line = handle.readline()
-            handle.seek(0)
-            delim = "\t" if "\t" in sample_line else ","
-            rows = list(csv.DictReader(handle, delimiter=delim))
+        if not rows:
+            return {}
+        all_keys: list[str] = []
+        seen_keys: set[str] = set()
+        for row in rows:
+            for k in row:
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    all_keys.append(k)
+        cols = {k: [row.get(k) for row in rows] for k in all_keys}
+        return _canonical_clonality_from_columns(len(rows), cols, str(p), pol)
 
-    pol = policy or ClonalityPolicy()
-    grouped: dict[str, tuple[str, list[SampleClonalityObservation]]] = {}
-    for row in rows:
-        antigen_id = str(row.get("antigen_id") or row.get("mutation_id") or "").strip()
-        if not antigen_id:
-            continue
-        antigen_kind = str(row.get("antigen_kind") or "mutation").strip()
-        sample_id = str(row.get("sample_id") or "sample_0").strip()
-        tp_idx = _safe_int(row.get("timepoint_index"))
-        if tp_idx is None:
-            tp_idx = 0
-        tp_label = str(row.get("timepoint_label") or f"T{tp_idx}").strip()
-        region_label = str(row.get("region_label") or "primary").strip()
-        contig = str(row.get("contig") or "").strip()
-        compartment = str(row.get("compartment") or ("mitochondrial" if is_mitochondrial_contig(contig) else "nuclear")).strip().lower()
-        depth = _safe_int(row.get("depth"))
-        alt_reads = _safe_int(row.get("alt_reads"))
-        ccf = _safe_float(row.get("dna_ccf") if "dna_ccf" in row else row.get("ccf"))
-        genomic: GenomicClonality | None = None
-        if compartment == "mitochondrial":
-            genomic = GenomicClonality(
-                dna_ccf=None,
-                compartment="mitochondrial",
-                mt_heteroplasmy_tumor=_safe_float(row.get("mt_heteroplasmy_tumor")),
-                mt_heteroplasmy_normal=_safe_float(row.get("mt_heteroplasmy_normal")),
-                depth=depth,
-                primary_source=str(row.get("source_tool") or "canonical"),
-                caveats=("mitochondrial_non_diploid_ccf_not_applicable",),
-            )
-        elif ccf is not None:
-            est = CallerClonalityEstimate(
-                source_tool=str(row.get("source_tool") or "canonical").strip().lower(),
-                ccf=_clamp01(ccf),
-                ci_lower=_safe_float(row.get("ci_lower")),
-                ci_upper=_safe_float(row.get("ci_upper")),
-                clonal_probability=_safe_float(row.get("clonal_probability")),
-                multiplicity=_safe_float(row.get("multiplicity")),
-                local_cn_total=_safe_float(row.get("local_cn_total")),
-                local_cn_minor=_safe_float(row.get("local_cn_minor")),
-                cluster_id=str(row.get("cluster_id") or "").strip() or None,
-                tumor_purity=_safe_float(row.get("tumor_purity")),
-                depth=depth,
-                alt_reads=alt_reads,
-                sample_id=sample_id,
-            )
-            genomic = combine_genomic_callers([est], policy=pol)
-
-        expr_val = _safe_float(row.get("scrna_clonality"))
-        expressional: ExpressionalClonality | None = None
-        if expr_val is not None:
-            power = _safe_float(row.get("scrna_power"))
-            expressional = ExpressionalClonality(
-                assay_platform=str(row.get("scrna_platform") or "scrna_generic").strip().lower(),
-                measurement_level=str(row.get("scrna_level") or "allele_or_junction").strip().lower(),
-                detection_power=power,
-                dropout_adjusted_clonality=_clamp01(expr_val),
-                selected_clonality=_clamp01(expr_val),
-                selected_scale="per_cell",
-                abundance_confounded=bool(power is not None and power < pol.min_scrna_detection_power),
-            )
-
-        from . import cells
-
-        raw_pres = row.get("present")
-        present: bool | None = None
-        if not cells.missing(raw_pres):
-            present = cells.strict_boolean(raw_pres, name="present")
-
-        obs = SampleClonalityObservation(
-            sample_id=sample_id,
-            timepoint_index=tp_idx,
-            timepoint_label=tp_label,
-            region_label=region_label,
-            genomic=genomic,
-            expressional=expressional,
-            depth=depth,
-            alt_reads=alt_reads,
-            present=present,
-            provenance={
-                **{k: row[k] for k in ("patient_id", "aliquot_id", "sorted_fraction", "library_id",
-                                       "pipeline_group", "target_resolution", "uncertainty_notes")
-                   if row.get(k)},
-                "source_receipt": row.get("source_receipt") or str(p),
-                "pipeline_group": row.get("pipeline_group") or row.get("source_tool") or "",
-                "specimen_id": row.get("specimen_id") or row.get("sample_id") or "",
-                "region_id": row.get("region_label") or "",
-                "timepoint": row.get("timepoint_label") or (tp_label if _safe_int(row.get("timepoint_index")) is not None else ""),
-                "timepoint_order": _safe_int(row.get("timepoint_index")),
-            },
-        )
-        if antigen_id not in grouped:
-            grouped[antigen_id] = (antigen_kind, [])
-        grouped[antigen_id][1].append(obs)
-
-    return {
-        aid: combine_spatial_and_longitudinal(aid, akind, obs_list, policy=pol)
-        for aid, (akind, obs_list) in grouped.items()
-    }
+    n_rows, cols = read_clonality_columns(
+        p,
+        string_columns=_CANONICAL_CLONALITY_STRING_COLUMNS,
+    )
+    return _canonical_clonality_from_columns(n_rows, cols, str(p), pol)
 
 
 def detect_and_load_clonality_file(
