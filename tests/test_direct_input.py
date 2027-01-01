@@ -541,3 +541,153 @@ def test_direct_without_predictions_retains_outcomes_for_replay(direct, tmp_path
     assert not ranked and patient.num_somatic_variants == 1
     assert patient.num_variants_with_vaccine_peptides == 0
     assert len(patient.input_coverage['sources']) == 1
+
+
+def test_filter_unannotatable_variants_uses_o1_contig_set_without_gene_queries():
+    """O(1) contig check drops unknown contigs without firing per-variant gene_names queries (#1418)."""
+    from vaxrank.direct_input import filter_unannotatable_variants
+
+    class FakeGenome:
+        reference_name = "GRCh38"
+
+        def __init__(self):
+            self.contig_calls = 0
+
+        def contigs(self):
+            self.contig_calls += 1
+            return ["1", "2", "X"]
+
+    class FakeVariant:
+        def __init__(self, contig, start, genome):
+            self.contig = contig
+            self.start = start
+            self.genome = genome
+
+        @property
+        def gene_names(self):
+            raise AssertionError("Should not query gene_names when genome.contigs() is available")
+
+    genome = FakeGenome()
+    v1 = FakeVariant("1", 100, genome)
+    v2 = FakeVariant("chr14_GL000194v1_random", 200, genome)
+    v3 = FakeVariant("X", 300, genome)
+
+    kept = list(filter_unannotatable_variants([v1, v2, v3]))
+    assert kept == [v1, v3]
+    # genome.contigs() is consulted once per distinct genome, not once per variant.
+    assert genome.contig_calls == 1
+
+    # Fallback when custom mock genome lacks .contigs() still filters via ValueError cleanly.
+    class LegacyGenome:
+        reference_name = "legacy"
+
+    class LegacyVariant:
+        def __init__(self, contig, start, ok):
+            self.contig = contig
+            self.start = start
+            self.genome = LegacyGenome()
+            self._ok = ok
+
+        @property
+        def gene_names(self):
+            if not self._ok:
+                raise ValueError("bad contig")
+            return ["G1"]
+
+    lv1 = LegacyVariant("1", 10, True)
+    lv2 = LegacyVariant("bad", 20, False)
+    assert list(filter_unannotatable_variants([lv1, lv2])) == [lv1]
+
+
+def test_hash_files_parallel_and_manifest_direct_file_sha256_skip_rehashing(tmp_path, monkeypatch):
+    """Manifest direct.file_sha256 and hash_files_parallel avoid re-reading pre-hashed files (#1418)."""
+    import hashlib
+    from pathlib import Path
+    from vaxrank.direct_input import direct_content_identity
+    from vaxrank.file_digest import file_sha256, hash_files_parallel
+    from vaxrank.input_scope import read_input_manifest
+
+    f_bam = tmp_path / "tumor.bam"
+    f_vcf = tmp_path / "somatic.vcf"
+    f_bam.write_bytes(b"simulated multi-GB pacbio bam payload")
+    f_vcf.write_bytes(b"##fileformat=VCFv4.2\n")
+    bam_sha = hashlib.sha256(f_bam.read_bytes()).hexdigest()
+    vcf_sha = hashlib.sha256(f_vcf.read_bytes()).hexdigest()
+
+    assert file_sha256(f_bam) == bam_sha
+    assert hash_files_parallel([f_bam, f_vcf]) == {
+        str(f_bam.resolve()): bam_sha,
+        str(f_vcf.resolve()): vcf_sha,
+    }
+
+    # Manifest with direct.file_sha256 resolves relative paths and rejects malformed digests.
+    fusions_file = tmp_path / "fusions.tsv"
+    fusions_file.write_text("gene1\tgene2\n", encoding="utf-8")
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "schema: vaxrank.input_manifest.v1\n"
+        "patient_id: P1\n"
+        "reference_assembly: GRCh38\n"
+        "annotation: ensembl:114\n"
+        "mhc_alleles: [HLA-A*02:01]\n"
+        "direct:\n"
+        "  file_sha256:\n"
+        f"    tumor.bam: {bam_sha}\n"
+        "inputs:\n"
+        "  - format: fusions\n"
+        "    path: fusions.tsv\n",
+        encoding="utf-8",
+    )
+    _specs, decls = read_input_manifest(manifest, include_direct=True)
+    assert decls["file_sha256"] == {str(f_bam.resolve()): bam_sha}
+
+    bad_manifest = tmp_path / "bad_manifest.yaml"
+    bad_manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(bam_sha, "not-a-sha256"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="64-character lowercase hex SHA-256"):
+        read_input_manifest(bad_manifest, include_direct=True)
+
+    # Passing precomputed_hashes skips reading tumor.bam from disk while hashing somatic.vcf.
+    hashed_paths: list[str] = []
+    real_file_sha256 = file_sha256
+
+    def spying_sha256(p, chunk_size=1024 * 1024):
+        hashed_paths.append(str(Path(p).resolve()))
+        return real_file_sha256(p, chunk_size=chunk_size)
+
+    monkeypatch.setattr("vaxrank.file_digest.file_sha256", spying_sha256)
+    args = SimpleNamespace(vcf=[str(f_vcf)], bam=str(f_bam))
+    digest, hashes = direct_content_identity(args, [], precomputed_hashes=decls["file_sha256"])
+    assert len(digest) == 64
+    assert hashes == {
+        str(f_vcf.resolve()): vcf_sha,
+        str(f_bam.resolve()): bam_sha,
+    }
+    assert hashed_paths == [str(f_vcf.resolve())]
+
+
+def test_direct_variant_fingerprint_payload_factors_shared_genome_once():
+    import pyensembl
+    from varcode import Variant
+    from vaxrank.direct_input import (
+        direct_content_identity,
+        direct_variant_fingerprint_payload,
+    )
+
+    genome = pyensembl.ensembl_grch37
+    v1 = Variant("1", 1000, "A", "G", genome=genome)
+    v2 = Variant("1", 2000, "C", "T", genome=genome)
+    v3 = Variant("1", 2000, "C", "A", genome=genome)
+
+    genomes_json, entries = direct_variant_fingerprint_payload([v1, v2])
+    assert len(genomes_json) == 1
+    assert len(entries) == 2
+    assert isinstance(entries[0], list) and entries[0][0] == 0
+    assert isinstance(entries[1], list) and entries[1][0] == 0
+
+    args = SimpleNamespace()
+    d12, _ = direct_content_identity(args, [v1, v2])
+    d13, _ = direct_content_identity(args, [v1, v3])
+    assert d12 != d13

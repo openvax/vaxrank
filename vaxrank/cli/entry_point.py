@@ -3194,12 +3194,13 @@ def _run_parsed_cli(args, args_list):
     safety_policy = safety_policy_config_from_args(args)
     safety_result = None
     safety_risk_index = None
+    safety_validated_self_index = None
     safety_predictor = None
     safety_genome = None
     safety_alleles: tuple[str, ...] = ()
     safety_lengths: tuple[int, ...] = (8, 9, 10, 11)
     if safety_policy.is_active:
-        from ..safety_enforcement import apply_safety_policy_to_ranked_variants
+        from ..safety_enforcement import run_safety_policy
         safety_alleles = tuple(getattr(patient_info, 'mhc_alleles', None) or ())
         if not safety_alleles and (
             getattr(args, 'mhc_alleles', None) or getattr(args, 'mhc_alleles_file', None)
@@ -3224,18 +3225,20 @@ def _run_parsed_cli(args, args_list):
                 break
         if safety_genome is None:
             safety_genome = getattr(args, 'genome', None)
-        ranked_variants_with_vaccine_peptides, safety_result, safety_risk_index = (
-            apply_safety_policy_to_ranked_variants(
-                ranked_variants_with_vaccine_peptides,
-                policy=safety_policy,
-                mhc_predictor=safety_predictor,
-                genome=safety_genome,
-                host_reference=(dataset.host_reference if dataset is not None else None),
-                dataset=dataset,
-                mhc_alleles=safety_alleles,
-                peptide_lengths=safety_lengths,
-            )
+        safety_run = run_safety_policy(
+            ranked_variants_with_vaccine_peptides,
+            policy=safety_policy,
+            mhc_predictor=safety_predictor,
+            genome=safety_genome,
+            host_reference=(dataset.host_reference if dataset is not None else None),
+            dataset=dataset,
+            mhc_alleles=safety_alleles,
+            peptide_lengths=safety_lengths,
         )
+        ranked_variants_with_vaccine_peptides = safety_run.ranked
+        safety_result = safety_run.result
+        safety_risk_index = safety_run.risk_index
+        safety_validated_self_index = safety_run.validated_self_index
         sync_selected_candidate_counts(patient_info, ranked_variants_with_vaccine_peptides)
 
     data['variants'] = ranked_variants_with_vaccine_peptides
@@ -3275,6 +3278,7 @@ def _run_parsed_cli(args, args_list):
                     genome=safety_genome if not isinstance(safety_genome, str) else None,
                     host_reference=(dataset.host_reference if dataset is not None else None),
                     risk_index=safety_risk_index,
+                    validated_self_index=safety_validated_self_index,
                     mhc_alleles=safety_alleles,
                     peptide_lengths=safety_lengths,
                     policy=safety_policy,

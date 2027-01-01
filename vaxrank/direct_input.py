@@ -11,7 +11,7 @@ from topiary import combine_sources
 from .epitope_dataset import EpitopeDataset
 from .epitope_dsl import epitopes_to_topiary_df
 from .epitope_io import normalize_hla_allele
-from .file_digest import file_sha256
+from .file_digest import hash_files_parallel
 from .external_report import ExternalReport
 from .input_scope import (
     InputProvenance, InputScope, combine_scopes, normalize_alleles, provenance_columns,
@@ -37,22 +37,107 @@ def direct_input_paths(args):
     return list(dict.fromkeys(paths))
 
 
-def direct_content_identity(args, variants):
-    from .selection_policy import canonical_digest
+def direct_variant_fingerprint_payload(variants):
+    """Build a compact canonical payload for ``variants`` without repeating genome JSON per locus.
+
+    Captures the exact serialization fields of :meth:`varcode.Variant.to_dict`
+    while indexing each distinct ``variant.genome`` object once instead of
+    re-serializing genome metadata for every variant locus.
+    """
+    from varcode import Variant
     from .native_serialization import to_native_json
-    hashes = {str(Path(path).resolve()): file_sha256(path) for path in direct_input_paths(args)}
-    # File bytes include metadata; normalized variants also identify inline input
-    # and the actual alleles/reference used by every direct input format.
-    content = dict(file_sha256=list(hashes.values()), variants=[to_native_json(v) for v in variants])
+
+    genome_index_by_id: dict[int, int] = {}
+    genomes_json: list[str] = []
+    entries: list[Any] = []
+    for variant in variants:
+        if type(variant) is Variant and not getattr(variant, "source_variants", None):
+            genome = variant.genome
+            gid = id(genome)
+            g_idx = genome_index_by_id.get(gid)
+            if g_idx is None:
+                g_idx = len(genomes_json)
+                genome_index_by_id[gid] = g_idx
+                genomes_json.append(to_native_json(genome))
+            orig_genome = variant.original_genome
+            entries.append([
+                g_idx,
+                variant.original_contig,
+                variant.original_start,
+                variant.original_ref,
+                variant.original_alt,
+                variant.original_reference_name,
+                bool(variant.original_genome_was_ucsc),
+                orig_genome if isinstance(orig_genome, (str, int)) else None,
+                bool(variant.allow_extended_nucleotides),
+                bool(variant.normalize_contig_names),
+                bool(variant.convert_ucsc_contig_names),
+                bool(variant.chrm_is_rcrs),
+            ])
+        else:
+            entries.append(to_native_json(variant))
+    return genomes_json, entries
+
+
+def direct_content_identity(args, variants, *, precomputed_hashes=None):
+    """Compute canonical content digest and per-file SHA-256 map for direct inputs.
+
+    Honors verified ``precomputed_hashes`` (such as Wave-1/2 file digests supplied
+    via ``--input-manifest`` ``direct.file_sha256``), hashes remaining files
+    concurrently via C-level :func:`hashlib.file_digest`, and serializes each
+    distinct genome once instead of repeating genome metadata for every variant.
+    """
+    from .selection_policy import canonical_digest
+
+    hashes = hash_files_parallel(direct_input_paths(args), precomputed=precomputed_hashes)
+    genomes_json, variant_entries = direct_variant_fingerprint_payload(variants)
+    content = dict(
+        file_sha256=list(hashes.values()),
+        genomes=genomes_json,
+        variants=variant_entries,
+    )
     return canonical_digest(content), hashes
+
+
+def build_direct_input_provenance(
+    args,
+    variants,
+    *,
+    scope,
+    paths=None,
+    report_declarations=None,
+    manifest_path=None,
+    manifest_declarations=None,
+    precomputed_hashes=None,
+    default_empty_path='inline variants',
+):
+    """Build a canonical ``InputProvenance`` for direct VCF/BAM inputs."""
+    from .selection_policy import canonical_digest
+
+    resolved_paths = list(direct_input_paths(args) if paths is None else paths)
+    content_hash, hashes = direct_content_identity(
+        args, variants, precomputed_hashes=precomputed_hashes
+    )
+    merged_declarations = dict(report_declarations or {}, file_sha256=hashes)
+    return InputProvenance(
+        input_id='vcf_bam:' + content_hash + ':' + canonical_digest(scope_dict(scope)),
+        source_format='vcf_bam',
+        path='; '.join(resolved_paths) or default_empty_path,
+        content_sha256=content_hash,
+        scope=scope,
+        manifest_path=manifest_path,
+        manifest_declarations=dict(manifest_declarations or {}),
+        report_declarations=merged_declarations,
+    )
 
 
 def filter_unannotatable_variants(variants):
     """Filter out variants whose contigs cannot be resolved by varcode/pyensembl.
 
-    Some VCF files include variants on alt/decoy contigs (e.g.
-    ``chr14_GL000194v1_random``) that varcode cannot normalize to a contig in
-    the pyensembl annotation database.
+    Checks ``variant.contig`` against each distinct genome's cached ``contigs()``
+    set in O(1) per variant (avoiding one PyEnsembl SQLite locus query per call),
+    falling back to ``variant.gene_names`` only for custom mock genomes without
+    ``.contigs()``.
 
     See: https://github.com/openvax/vaxrank/issues/193
     """
@@ -61,14 +146,44 @@ def filter_unannotatable_variants(variants):
 
     from varcode import VariantCollection
 
+    contigs_by_genome: dict[int, frozenset[str] | None] = {}
     valid = []
-    skipped_contigs = set()
+    skipped_contigs: set[str] = set()
     for v in variants:
-        try:
-            v.gene_names
-            valid.append(v)
-        except ValueError:
-            skipped_contigs.add(v.contig)
+        genome = getattr(v, "genome", None)
+        contig = getattr(v, "contig", None)
+        known_contigs = None
+        if genome is not None and isinstance(contig, str):
+            gid = id(genome)
+            if gid not in contigs_by_genome:
+                contigs_fn = getattr(genome, "contigs", None)
+                if callable(contigs_fn):
+                    try:
+                        raw_contigs = contigs_fn()
+                        if (
+                            isinstance(raw_contigs, (list, tuple, set, frozenset))
+                            and raw_contigs
+                            and all(isinstance(c, str) for c in raw_contigs)
+                        ):
+                            contigs_by_genome[gid] = frozenset(raw_contigs)
+                        else:
+                            contigs_by_genome[gid] = None
+                    except Exception:
+                        contigs_by_genome[gid] = None
+                else:
+                    contigs_by_genome[gid] = None
+            known_contigs = contigs_by_genome[gid]
+        if known_contigs is not None:
+            if contig in known_contigs:
+                valid.append(v)
+            else:
+                skipped_contigs.add(str(contig))
+        else:
+            try:
+                v.gene_names
+                valid.append(v)
+            except ValueError:
+                skipped_contigs.add(str(v.contig))
 
     if skipped_contigs:
         logger.warning(
@@ -1448,6 +1563,7 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
                          'to declare their shared patient, reference_assembly and mhc_alleles')
     declarations = read_input_manifest(manifest, include_direct=True)[1] if manifest else {
         'patient_id': getattr(args, 'output_patient_id', None) or None}
+    precomputed_hashes = declarations.pop('file_sha256', None)
     declarations = with_species_declarations(declarations, species_scope_from_args(args), 'Direct variant/RNA input')
     scope = scope_from_mapping(declarations, 'Direct variant/RNA input')
     from .patient_background import direct_patient_background, direct_rna_scope
@@ -1474,18 +1590,23 @@ def direct_input_scope(args, epitope_config, *, pooled=False):
             'host_taxon_id': context.taxon_id, 'reference_assembly': context.genome_build,
             'annotation': f'{context.annotation_name}:{context.annotation_version}',
         }, 'Direct reference_context'), 'Direct reference_context')
-    for variant in variants:
-        genome = variant.genome
+    distinct_genomes = tuple({id(v.genome): v.genome for v in variants}.values())
+    for genome in distinct_genomes:
         scope = combine_scopes(scope, scope_from_mapping({
             'reference_assembly': resolved_reference_assembly(genome),
             'annotation': 'ensembl:' + str(genome.release) if hasattr(genome, 'release') else None,
         }, 'Direct variant reference'), 'Direct variant reference')
     paths = direct_input_paths(args)
+    provisional_declarations: dict[str, Any] = {}
+    if context is not None:
+        provisional_declarations['reference_context'] = context.to_dict()
+    if precomputed_hashes:
+        provisional_declarations['file_sha256'] = dict(precomputed_hashes)
     provisional = InputProvenance(
         input_id='direct', source_format='vcf_bam', path='; '.join(paths) or 'inline variants', scope=scope,
-        content_sha256='', report_declarations={'reference_context': context.to_dict()} if context else {})
+        content_sha256='', report_declarations=provisional_declarations)
     validate_input_scopes([provisional], prediction_alleles=alleles,
-        retained_genomes={'direct': tuple({id(v.genome): v.genome for v in variants}.values())},
+        retained_genomes={'direct': distinct_genomes},
         reference_context=context)
     return provisional, variants, context, declarations, paths, alleles
 
@@ -1527,9 +1648,10 @@ def prepare_direct_report(
                           retained_genomes={'direct': tuple({id(v.genome): v.genome for v in variants}.values())},
                           reference_context=context)
     state.input_species_scope = scope_dict(shared)
-    from .selection_policy import canonical_digest
-    content_hash, hashes = direct_content_identity(args, variants)
-    report_declarations = dict(provisional.report_declarations, file_sha256=hashes)
+    precomputed_hashes = provisional.report_declarations.get('file_sha256')
+    report_declarations = {
+        k: v for k, v in provisional.report_declarations.items() if k != 'file_sha256'
+    }
     if getattr(args, 'normal_bam', None):
         from isovar.cli.rna_args import normal_rna_kwargs_from_args
         report_declarations['normal_rna'] = normal_rna_kwargs_from_args(args)
@@ -1537,11 +1659,16 @@ def prepare_direct_report(
     if sample is not None:
         report_declarations['rna_libraries'] = {
             lib.library_id: str(lib.path) for lib in sample.libraries}
-    provenance = replace(
-        provisional, input_id='vcf_bam:' + content_hash + ':' + canonical_digest(scope_dict(scope)),
-        content_sha256=content_hash, manifest_path=str(Path(manifest).resolve()) if manifest else None,
+    provenance = build_direct_input_provenance(
+        args,
+        variants,
+        scope=scope,
+        paths=paths,
+        report_declarations=report_declarations,
+        manifest_path=str(Path(manifest).resolve()) if manifest else None,
         manifest_declarations=declarations,
-        report_declarations=report_declarations)
+        precomputed_hashes=precomputed_hashes,
+    )
     dataset = EpitopeDataset.from_predictions((), config=epitope_config)
     dataset.provenance = (provenance,)
     run_kwargs: dict[str, Any] = dict(

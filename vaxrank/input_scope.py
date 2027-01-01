@@ -380,13 +380,35 @@ def read_input_manifest(path, *, include_direct=False):
     direct = document.get("direct", {})
     if not isinstance(direct, dict):
         raise ValueError(f"{path}: direct must be a scope object")
-    direct_scope = scope_from_mapping(direct, f"{path}, direct input")
+    direct_scope_fields = {k: v for k, v in direct.items() if k != "file_sha256"}
+    direct_scope = scope_from_mapping(direct_scope_fields, f"{path}, direct input")
     combine_scopes(shared_scope, direct_scope, str(path), SHARED_FIELDS)
+    direct_file_sha256 = None
+    if "file_sha256" in direct:
+        raw_hashes = direct["file_sha256"]
+        if not isinstance(raw_hashes, dict):
+            raise ValueError(
+                f"{path}, direct input: file_sha256 must be a mapping of file path to SHA-256"
+            )
+        direct_file_sha256 = {}
+        for raw_p, raw_digest in raw_hashes.items():
+            if not isinstance(raw_p, str) or not raw_p.strip():
+                raise ValueError(
+                    f"{path}, direct input: file_sha256 keys must be nonempty path strings"
+                )
+            if not is_sha256_digest(raw_digest):
+                raise ValueError(
+                    f"{path}, direct input: file_sha256 for {raw_p!r} must be a 64-character lowercase hex SHA-256"
+                )
+            resolved_p = str((path.parent / raw_p).resolve())
+            direct_file_sha256[resolved_p] = raw_digest
     if include_direct:
         if 'host_reference' in shared:
             raise ValueError('host_reference requires saved native VCF/BAM evidence as an epitopes input')
-        declarations = {**shared, **{k: v for k, v in direct.items()
+        declarations = {**shared, **{k: v for k, v in direct_scope_fields.items()
                                     if v is not None or k not in shared}}
+        if direct_file_sha256 is not None:
+            declarations['file_sha256'] = direct_file_sha256
         return specs, declarations
     return specs
 

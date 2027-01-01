@@ -1,8 +1,13 @@
 """SHA-256 identity and validation helpers shared by every provenance record."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+from typing import Optional
 
 
 _HEX64 = frozenset("0123456789abcdef")
@@ -164,15 +169,16 @@ class _CycleDetected(Exception):
 def file_sha256(path, chunk_size=1024 * 1024):
     """Return the hexadecimal SHA-256 digest of a file's bytes.
 
-    The file is read in chunks, so large BAM or reference files are never held
-    in memory.
+    Uses Python 3.11+'s C-level :func:`hashlib.file_digest` for the default
+    chunk size (releasing the GIL during I/O and hashing) so large BAM, CRAM,
+    or reference FASTA files are digested without Python chunk-loop overhead.
 
     Parameters
     ----------
     path : str or os.PathLike
         File to digest.
     chunk_size : int, optional
-        Number of bytes read per iteration.
+        Number of bytes read per iteration when a custom chunk size is passed.
 
     Returns
     -------
@@ -188,8 +194,73 @@ def file_sha256(path, chunk_size=1024 * 1024):
     """
     if type(chunk_size) is not int or chunk_size <= 0:
         raise ValueError('chunk_size must be a positive integer')
-    digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
+        if chunk_size == 1024 * 1024:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
         while chunk := stream.read(chunk_size):
             digest.update(chunk)
-    return digest.hexdigest()
+        return digest.hexdigest()
+
+
+def hash_files_parallel(
+    paths: Iterable[str | Path],
+    *,
+    precomputed: Optional[Mapping[str, str]] = None,
+    max_workers: int = 4,
+) -> dict[str, str]:
+    """Return ``{resolved_path: sha256}`` for ``paths``, honoring precomputed digests.
+
+    Any path absent from ``precomputed`` is hashed via :func:`file_sha256`.
+    When multiple files need hashing, reads and OpenSSL SHA-256 run concurrently
+    across a bounded thread pool while preserving input path order.
+
+    Parameters
+    ----------
+    paths : iterable of str or pathlib.Path
+        Input file paths to digest.
+    precomputed : mapping of str to str, optional
+        Optional verified ``{resolved_path: sha256}`` map (for example from
+        ``--input-manifest`` ``direct.file_sha256``). Every consumed value is
+        validated as a 64-character lowercase hexadecimal SHA-256 digest.
+    max_workers : int, default 4
+        Maximum number of concurrent hashing threads.
+
+    Returns
+    -------
+    dict[str, str]
+        Ordered mapping from resolved absolute path string to SHA-256 hex digest.
+    """
+    if type(max_workers) is not int or max_workers < 1:
+        raise ValueError(f"max_workers must be a positive integer; got {max_workers!r}")
+    resolved_paths: list[str] = []
+    seen: set[str] = set()
+    for raw in paths:
+        resolved = str(Path(raw).resolve())
+        if resolved not in seen:
+            seen.add(resolved)
+            resolved_paths.append(resolved)
+    if not resolved_paths:
+        return {}
+
+    pre_map: dict[str, str] = {}
+    if precomputed:
+        for raw_key, raw_val in precomputed.items():
+            resolved_key = str(Path(raw_key).resolve())
+            if not is_sha256_digest(raw_val):
+                raise ValueError(
+                    f"Precomputed file_sha256 for {raw_key!r} must be a 64-character lowercase hex SHA-256"
+                )
+            pre_map[resolved_key] = raw_val
+
+    to_hash = [p for p in resolved_paths if p not in pre_map]
+    computed: dict[str, str] = {}
+    if len(to_hash) == 1:
+        computed[to_hash[0]] = file_sha256(to_hash[0])
+    elif len(to_hash) > 1:
+        workers = min(max_workers, len(to_hash))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for p, digest in zip(to_hash, pool.map(file_sha256, to_hash)):
+                computed[p] = digest
+
+    return {p: pre_map[p] if p in pre_map else computed[p] for p in resolved_paths}

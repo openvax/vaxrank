@@ -71,6 +71,7 @@ from .essential_self_ligands import (
     VALID_ESSENTIAL_TISSUE_TIERS,
     ValidatedEssentialSelfIndex,
     ValidatedEssentialSelfLigand,
+    extend_validated_essential_self_index,
     extract_candidate_kmers,
     query_validated_essential_self_ligands,
     resolve_host_species,
@@ -1419,21 +1420,30 @@ def rescan_final_constructs(
         return ()
 
     if resolved.mode == "avoid":
-        resolved_self_index = validated_self_index
-        if resolved_self_index is None:
-            query_lengths = tuple(sorted(
-                set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
-                | {int(x) for x in peptide_lengths if int(x) > 0}
-            ))
-            kmers = extract_candidate_kmers(
-                (c.sequence for c in constructs),
+        query_lengths = tuple(sorted(
+            set(DEFAULT_VALIDATED_LIGAND_LENGTHS)
+            | {int(x) for x in peptide_lengths if int(x) > 0}
+        ))
+        kmers = extract_candidate_kmers(
+            (c.sequence for c in constructs),
+            peptide_lengths=query_lengths,
+        )
+        host_species = resolve_host_species(genome=genome, host_reference=host_reference)
+        if validated_self_index is not None:
+            resolved_self_index = extend_validated_essential_self_index(
+                validated_self_index,
+                kmers,
+                patient_alleles=mhc_alleles,
                 peptide_lengths=query_lengths,
+                species=host_species,
+                **resolved.validated_self_query_kwargs(),
             )
+        else:
             resolved_self_index = query_validated_essential_self_ligands(
                 kmers,
                 patient_alleles=mhc_alleles,
                 peptide_lengths=query_lengths,
-                species=resolve_host_species(genome=genome, host_reference=host_reference),
+                species=host_species,
                 **resolved.validated_self_query_kwargs(),
             )
         if resolved_self_index.status != HITLIST_STATUS_CAPTURED:
@@ -2198,7 +2208,23 @@ def _rebuild_repaired_vaccine_peptide(
     )
 
 
-def apply_safety_policy_to_ranked_variants(
+@dataclass(frozen=True)
+class SafetyRunState:
+    """Typed outcome of evaluating a vaccine safety policy on ranked candidates.
+
+    Retains both the predicted near-self ``risk_index`` (``audit`` / ``enforce``
+    modes) and the Hitlist ``validated_self_index`` (``avoid`` mode) so
+    downstream final-construct rescanning can reuse them without duplicate disk
+    scans.
+    """
+
+    ranked: list[tuple[Any, list[Any]]]
+    result: SafetyEnforcementResult
+    risk_index: Optional[PatientHLARiskLigandIndex] = None
+    validated_self_index: Optional[ValidatedEssentialSelfIndex] = None
+
+
+def run_safety_policy(
     ranked_variants_with_vaccine_peptides: Sequence[tuple[Any, list[Any]]],
     *,
     policy: SafetyPolicyConfig,
@@ -2212,14 +2238,15 @@ def apply_safety_policy_to_ranked_variants(
     mhc_alleles: Sequence[str] = (),
     peptide_lengths: Sequence[int] = (),
     prediction_requests: tuple[MHCRequest, ...] = (),
-) -> tuple[list[tuple[Any, list[Any]]], SafetyEnforcementResult, Optional[PatientHLARiskLigandIndex]]:
+) -> SafetyRunState:
     """Run safety avoidance, counterfactual auditing, or strict enforcement over ranked variants."""
     baseline_ranked = list(ranked_variants_with_vaccine_peptides)
     if not policy.is_active:
-        return (
-            baseline_ranked,
-            summarize_enforcement_result("off", policy, (), ()),
-            risk_index,
+        return SafetyRunState(
+            ranked=baseline_ranked,
+            result=summarize_enforcement_result("off", policy, (), ()),
+            risk_index=risk_index,
+            validated_self_index=validated_self_index,
         )
 
     resolved_genome = genome
@@ -2284,10 +2311,10 @@ def apply_safety_policy_to_ranked_variants(
             **resolved_self_index.provenance,
         }
         if resolved_self_index.status != HITLIST_STATUS_CAPTURED:
-            return (
-                baseline_ranked,
-                summarize_enforcement_result("avoid", policy, (), (), provenance=avoid_prov),
-                None,
+            return SafetyRunState(
+                ranked=baseline_ranked,
+                result=summarize_enforcement_result("avoid", policy, (), (), provenance=avoid_prov),
+                validated_self_index=resolved_self_index,
             )
 
         outcomes: list[WindowRepairOutcome] = []
@@ -2349,39 +2376,41 @@ def apply_safety_policy_to_ranked_variants(
             updated_ranked.append((variant, new_vps))
 
         result = summarize_enforcement_result("avoid", policy, outcomes, (), provenance=avoid_prov)
-        return updated_ranked, result, None
+        return SafetyRunState(
+            ranked=updated_ranked,
+            result=result,
+            validated_self_index=resolved_self_index,
+        )
 
     if mhc_predictor is None:
         if policy.mode == "enforce":
             raise SafetyEnforcementError(
                 "Safety mode 'enforce' requires an active MHC predictor for complete-window scanning."
             )
-        return (
-            baseline_ranked,
-            summarize_enforcement_result(
+        return SafetyRunState(
+            ranked=baseline_ranked,
+            result=summarize_enforcement_result(
                 "audit",
                 policy,
                 (),
                 (),
                 provenance={"safety_status": "unassessed_no_mhc_predictor"},
             ),
-            None,
         )
     if resolved_genome is None and host_reference is None and reference_proteome is None:
         if policy.mode == "enforce":
             raise SafetyEnforcementError(
                 "Safety mode 'enforce' requires a genome, host reference, or reference proteome."
             )
-        return (
-            baseline_ranked,
-            summarize_enforcement_result(
+        return SafetyRunState(
+            ranked=baseline_ranked,
+            result=summarize_enforcement_result(
                 "audit",
                 policy,
                 (),
                 (),
                 provenance={"safety_status": "unassessed_no_host_reference"},
             ),
-            None,
         )
 
     candidates = [
@@ -2446,7 +2475,11 @@ def apply_safety_policy_to_ranked_variants(
     )
 
     if policy.mode != "enforce":
-        return baseline_ranked, result, resolved_risk_index
+        return SafetyRunState(
+            ranked=baseline_ranked,
+            result=result,
+            risk_index=resolved_risk_index,
+        )
 
     enforce_outcome_by_key = {
         (window_contexts[i][0], window_contexts[i][1]): (
@@ -2488,7 +2521,44 @@ def apply_safety_policy_to_ranked_variants(
         if new_vps:
             enforced_ranked.append((variant, new_vps))
 
-    return enforced_ranked, result, resolved_risk_index
+    return SafetyRunState(
+        ranked=enforced_ranked,
+        result=result,
+        risk_index=resolved_risk_index,
+    )
+
+
+def apply_safety_policy_to_ranked_variants(
+    ranked_variants_with_vaccine_peptides: Sequence[tuple[Any, list[Any]]],
+    *,
+    policy: SafetyPolicyConfig,
+    mhc_predictor=None,
+    genome=None,
+    host_reference=None,
+    reference_proteome: Optional[ReferenceProteome] = None,
+    risk_index: Optional[PatientHLARiskLigandIndex] = None,
+    validated_self_index: Optional[ValidatedEssentialSelfIndex] = None,
+    dataset: Any = None,
+    mhc_alleles: Sequence[str] = (),
+    peptide_lengths: Sequence[int] = (),
+    prediction_requests: tuple[MHCRequest, ...] = (),
+) -> tuple[list[tuple[Any, list[Any]]], SafetyEnforcementResult, Optional[PatientHLARiskLigandIndex]]:
+    """Run safety policy and return the legacy 3-tuple ``(ranked, result, risk_index)``."""
+    state = run_safety_policy(
+        ranked_variants_with_vaccine_peptides,
+        policy=policy,
+        mhc_predictor=mhc_predictor,
+        genome=genome,
+        host_reference=host_reference,
+        reference_proteome=reference_proteome,
+        risk_index=risk_index,
+        validated_self_index=validated_self_index,
+        dataset=dataset,
+        mhc_alleles=mhc_alleles,
+        peptide_lengths=peptide_lengths,
+        prediction_requests=prediction_requests,
+    )
+    return state.ranked, state.result, state.risk_index
 
 
 def write_safety_exclusion_reports(
