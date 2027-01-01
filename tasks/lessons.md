@@ -1,5 +1,15 @@
 # Engineering lessons
 
+## 2027-01-01 · Direct RNA input · Accepted flags stopped at the parent BAM
+
+The shared CLI parsed the RNA fetch policy, but the direct runner omitted it
+from reconstruction and export. Opening the parent BAM with the requested
+thread count also left reopened worker handles at the default. Pass the
+same settings to both execution paths and the saved run configuration.
+The [B16 regression](../tests/test_upstream_exports_1192.py) checks the
+Isovar call and reads the exported events for single and pooled inputs
+([#1432](https://github.com/openvax/vaxrank/issues/1432)).
+
 ## 2027-01-01 · Source windows · Required targets lost their parent offset
 
 Replacing the selection audit before computing positioned target content changed a retained epitope from its source position to its local offset. Sequence and score comparisons alone missed the error. Keep the parent interval available throughout selection and compare required target positions on windows beginning after residue zero. The [regression test](../tests/test_perf_1420.py) and [paired results](../experiments/2027-01-01_1014_codex_wave3-windows/README.md) cover this case.

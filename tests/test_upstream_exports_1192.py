@@ -330,6 +330,46 @@ def test_unannotatable_contig_failure_and_mixed_sv_preserved_in_dna_export(
     assert len(cand_set.candidates) >= 1  # Phip SNV still reconstructed cleanly
 
 
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("export_candidates", [False, True])
+def test_direct_rna_fetch_and_worker_settings(tmp_path, monkeypatch, pooled, export_candidates):
+    """Direct and replayable runs pass single and pooled BAM settings to Isovar (#1432)."""
+    import isovar.main
+
+    calls = []
+    execute = isovar.main.execute_isovar_run
+
+    def record_execution(**kwargs):
+        calls.append((kwargs.get("num_workers"), kwargs.get("decompression_threads")))
+        return execute(**kwargs)
+
+    monkeypatch.setattr(isovar.main, "execute_isovar_run", record_execution)
+    inputs = ["--bam", str(B16_BAM)]
+    if pooled:
+        inputs += [
+            "--bam", str(B16_DIR / "b16.combined.sorted.bam"),
+            "--rna-combine-alignment-files", "--pooled-sample-id", "B16",
+        ]
+    table = tmp_path / "isovar.csv"
+    candidates = tmp_path / "rna.json"
+    threads = "auto" if pooled else 3
+    run_cli([
+        "--genome", "GRCm38:102", "--variant", "4", "101", "A", "T", *inputs,
+        "--rna-sample-id", "B16",
+        "--mhc-predictor", "random", "--mhc-alleles", "H2-Kb",
+        "--no-processing-aware-annotation", "--skip-non-coding-bam-fetch",
+        "--num-workers", "2", "--num-rna-decompression-threads", str(threads),
+        "--output-isovar-csv", str(table), "--output-csv", str(tmp_path / "ranked.csv"),
+        *(["--output-rna-candidates", str(candidates)] if export_candidates else []),
+    ])
+    assert calls == [(2, threads)]
+    assert pd.read_csv(table)["rna_fetch_skip_reason"].tolist() == ["non_coding"]
+    if export_candidates:
+        saved = load_rna_candidates(candidates)
+        assert saved.metadata["run_settings"]["skip_non_coding_bam_fetch"] is True
+        assert saved.unresolved[0]["rna_fetch_skip_reason"] == "non_coding"
+
+
 def test_zero_support_rna_candidates_round_trip_and_somatic_envelope(
     tmp_path, monkeypatch
 ):

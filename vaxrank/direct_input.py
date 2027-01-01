@@ -470,6 +470,7 @@ def build_direct_isovar_run_config(
     sv_options,
     num_workers,
     decompression_threads,
+    skip_non_coding_bam_fetch=False,
     dna_annotation_options=None,
 ):
     """Build an :class:`isovar.IsovarRunConfig` mirroring the exact resolved Vaxrank run (#1192)."""
@@ -491,6 +492,7 @@ def build_direct_isovar_run_config(
         "phasing_error_rates": (phasing_params or {}).get("phasing_error_rates"),
         "sv_options": sv_options,
         "decompression_threads": decompression_threads,
+        "skip_non_coding_bam_fetch": skip_non_coding_bam_fetch,
         "num_workers": num_workers,
         "germline_window_bp": germline_window,
         "germline_overlap": getattr(args, "germline_overlap", DEFAULT_GERMLINE_OVERLAP),
@@ -873,7 +875,12 @@ def run_direct_variants(
     from .epitope_io import ensure_parent_dir
     from .vaf import extract_dna_allele_depths_by_variant, extract_dna_vaf_by_variant
 
-    from isovar import DEFAULT_NUM_WORKERS, isovar_results_to_dataframe, run_isovar
+    from isovar import (
+        DEFAULT_NUM_WORKERS,
+        NUM_RNA_DECOMPRESSION_THREADS,
+        isovar_results_to_dataframe,
+        run_isovar,
+    )
     from isovar.cli import (
         nc_orf_catalog_from_args,
         phasing_parameters_from_args,
@@ -1218,7 +1225,6 @@ def run_direct_variants(
             rna_sample = getattr(args, 'rna_sample', None)
             if rna_sample is not None:
                 alignment_file = rna_sample
-                isovar_kwargs['decompression_threads'] = args.num_rna_decompression_threads
                 effective_library_ids = tuple(getattr(rna_sample, 'library_ids', ()) or ()) or None
             elif hook_alignment_file is isovar_alignment_file_from_args:
                 alignment_file = hook_alignment_file(args, genome=variant_genome)
@@ -1228,6 +1234,13 @@ def run_direct_variants(
             num_workers = getattr(args, "num_workers", DEFAULT_NUM_WORKERS)
             if num_workers != DEFAULT_NUM_WORKERS:
                 isovar_kwargs["num_workers"] = num_workers
+            # Workers reopen the alignment even when the parent already has a BAM handle.
+            threads = getattr(args, "num_rna_decompression_threads", NUM_RNA_DECOMPRESSION_THREADS)
+            if threads != NUM_RNA_DECOMPRESSION_THREADS:
+                isovar_kwargs["decompression_threads"] = threads
+            skip_non_coding = getattr(args, "skip_non_coding_bam_fetch", False)
+            if skip_non_coding is not False:
+                isovar_kwargs["skip_non_coding_bam_fetch"] = skip_non_coding
             direct_sample_id = getattr(args, "rna_sample_id", None) or (
                 epitope_dataset.provenance[0].scope.sample_id
                 if epitope_dataset is not None and epitope_dataset.provenance
@@ -1264,10 +1277,8 @@ def run_direct_variants(
                     phasing_params=resolved_phasing_params,
                     sv_options=isovar_kwargs.get("sv_options"),
                     num_workers=num_workers,
-                    decompression_threads=getattr(
-                        args, "num_rna_decompression_threads",
-                        isovar_kwargs.get("decompression_threads", 1),
-                    ),
+                    decompression_threads=threads,
+                    skip_non_coding_bam_fetch=skip_non_coding,
                     dna_annotation_options=dna_options if has_dna_override else None,
                 )
 

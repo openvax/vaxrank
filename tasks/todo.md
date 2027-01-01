@@ -1,3 +1,12 @@
+## Forward RNA fetch and worker options in direct runs (#1432)
+
+Codex owns [#1432](https://github.com/openvax/vaxrank/issues/1432). Forward
+the requested skip policy and per-handle decompression setting to both Isovar
+execution paths and the saved configuration for single and pooled libraries.
+Use Isovar 2.47.1 for the validated policy and per-event skip provenance.
+Verify both paths on B16, check the default run, then run the release checks
+against the published Isovar package before merging.
+
 ## Offline predictor discovery and shared options (openvax/mhctools#961)
 
 - Codex owns the Vaxrank CLI update. Use the shared MHCTools registry and keep Isovar and predictor workers independent.
