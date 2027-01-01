@@ -484,7 +484,7 @@ def test_run_summary_lists_combined_sources_and_configured_genotype(tmp_path):
         external_predictions='fresh', output_dir=str(tmp_path),
         mhc_alleles=','.join(ALLELES), vaccine_type=['peptide', 'mrna'],
         _inferred_mhc_alleles_from_lens=ALLELES)
-    write_run_summary(args, None, source='external')
+    write_run_summary(args, None)
     summary = (tmp_path / 'run_summary.txt').read_text()
     assert all(path in summary for _, path in INPUTS)
     assert 'Prediction evidence: fresh' in summary

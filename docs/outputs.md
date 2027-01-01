@@ -87,9 +87,14 @@ Migration from earlier output bundles:
   `peptide_rank` column names. The workbook no longer repeats rank in an unnamed column.
 - Default runs no longer write `input_provenance.json`, a sibling `.policy/`
   directory or legacy ranked JSON. Explicit `--output-json-file` still works.
-- Legacy `--input-json-file` supports reports/products but cannot reconstruct a
-  complete native prediction dataset. It does not auto-export native evidence;
-  an explicit `--output-epitopes` request with that input raises an explanatory error.
+- `--input-json-file` reads a ranked report, including gzip-compressed JSON.
+  It preserves patient information and saved design settings. Explicit command-line
+  choices take precedence. The per-allele table includes only affinity measurements
+  saved on ranked windows. Replay uses no new predictors by default.
+- Ranked JSON lacks the complete prediction dataset and selection policy.
+  Use `--external-input` with a native dataset for `--output-epitopes`,
+  `--output-epitopes-max-rank` or `--output-policy-dir`. A native rank limit
+  selects the same occurrences with or without `--output-neoepitope-report`.
 
 ## Joint protein collections
 

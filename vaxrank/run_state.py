@@ -75,6 +75,19 @@ class RunState:
         return rows
 
 
+def sync_selected_candidate_counts(patient_info, ranked):
+    """Synchronize selected-candidate counts on *patient_info* with *ranked*."""
+    if patient_info is None:
+        return
+    selected_count = sum(bool(peptides) for _, peptides in ranked)
+    patient_info.num_variants_with_vaccine_peptides = selected_count
+    if isinstance(getattr(patient_info, 'antigen_summary', None), dict):
+        patient_info.antigen_summary = {
+            **patient_info.antigen_summary,
+            'ranked_sources': selected_count,
+        }
+
+
 @dataclass
 class RankedRun:
     """Explicit result of loading and ranking direct, external, or saved evidence.
@@ -94,6 +107,69 @@ class RankedRun:
     vaccine_config: Any = None
     manufacturability_config: Any = None
     state: RunState = field(default_factory=RunState)
+    report_metadata: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_report_json(cls, path: str | Path, *, max_sources: int | None = None) -> RankedRun:
+        """Read saved rankings without creating missing native evidence.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            A ranked report written by Vaxrank, optionally gzip compressed.
+        max_sources : int, optional
+            Retain this many nonempty sources in saved order after validation.
+
+        Returns
+        -------
+        RankedRun
+            Saved rankings and patient metadata. The dataset and complete
+            predictions are unavailable. Individual windows can still carry
+            saved predictions for the per-allele report.
+        """
+        import serializable
+
+        from .allele_validation import validate_peptide_alleles
+        from .text_io import open_text_auto
+
+        with open_text_auto(path) as stream:
+            data = serializable.from_json(stream.read())
+        if not isinstance(data, dict) or not isinstance(data.get("variants"), (list, tuple)):
+            raise ValueError(f"{path}: expected a ranked JSON report with a variants list")
+        ranked = list(data.pop("variants"))
+        for i, (_, windows) in enumerate(ranked, 1):
+            for j, window in enumerate(windows, 1):
+                for epitope in window.epitopes:
+                    validate_peptide_alleles(epitope, f"{path}, variant {i}, vaccine peptide {j}")
+        if max_sources is not None:
+            if isinstance(max_sources, bool) or not isinstance(max_sources, int) or max_sources < 0:
+                raise ValueError(f"--max-sources must be a non-negative integer, got {max_sources!r}")
+            ranked = [(source, windows) for source, windows in ranked if windows][:max_sources]
+        if "patient_info" not in data:
+            raise ValueError(f"{path}: missing patient_info in ranked JSON report")
+        patient = data.pop("patient_info")
+        sync_selected_candidate_counts(patient, ranked)
+        return cls(
+            ranked=ranked, patient_info=patient, dataset=None, predictions=None,
+            dna_vaf_by_variant=data.pop("dna_vaf_by_variant", {}) or {},
+            report_metadata=data,
+        )
+
+    def report_data(self, default_args: dict[str, Any]) -> dict[str, Any]:
+        """Return report fields with saved arguments when available.
+
+        Parameters
+        ----------
+        default_args : dict
+            Current public arguments for runs without saved report settings.
+
+        Returns
+        -------
+        dict
+            Current ranking, patient metadata and arguments for report writers.
+        """
+        return dict(self.report_metadata, variants=self.ranked, patient_info=self.patient_info,
+                    args=self.report_metadata.get('args', default_args), dna_vaf_by_variant=self.dna_vaf_by_variant)
 
     def restore_products(
         self,
