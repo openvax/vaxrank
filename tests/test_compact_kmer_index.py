@@ -155,9 +155,6 @@ def test_compact_index_has_zero_per_kmer_gc_objects():
     alphabet = list("ACDEFGHIKLMNPQRSTVWY")
     proteins = ["".join(rng.choice(alphabet, size=400)) for _ in range(250)]
 
-    # Exclude the one-time compiler import from per-index object counts.
-    warmed = CompactKmerIndex(b"ABCD" * 16384, 8, 11)
-    assert "ABCDABCD" in warmed
     gc.collect()
     before_objects = len(gc.get_objects())
     index = CompactKmerIndex.from_proteins(proteins, 8, 11)
