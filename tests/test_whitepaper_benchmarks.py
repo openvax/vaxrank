@@ -184,6 +184,10 @@ def test_technical_report_html_renderer():
     mod = _load_module("vaxrank_build_technical_report", TECH_REPORT_BUILDER)
     html = mod.render_report_html(TECHNICAL_REPORT_MD.read_text(encoding="utf-8"))
     assert "Vaxrank: Designing personalized cancer vaccines" in html
+    dated = mod.render_report_html(
+        "# Vaxrank\nSubtitle\nAuthors\nAffiliations\n**March 12, 2028** · **Vaxrank v5.0**\n### Abstract"
+    )
+    assert "Living Technical Report · March 2028" in dated
     assert "abstract-box" in html
     assert "part-break" in html
     assert 'href="https://openvax.github.io/vaxrank/unified-antigen-workflow/#erv-and-splice-evidence"' in html

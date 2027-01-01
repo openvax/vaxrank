@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**January 1, 2027** · **Vaxrank v4.9.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**January 1, 2027** · **Vaxrank v4.10.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 The T1K genotype importer now uses the quality of each allele before computing RNA abundance ratios. It rejects nonpositive or missing quality and reports unresolved allele alternatives. See the [T1K output specification](https://github.com/mourisl/T1K#inputoutput).
 
@@ -386,6 +386,8 @@ Separate from the empirical cohort benchmarks above, Vaxrank's CI test suite enf
 - **Matched-normal coverage:** Normal DNA with `0/45x` coverage is admitted without warning, underpowered `0/4x` is flagged as low coverage, and `4/50x` alt support is automatically held out.
 - **Longitudinal biopsies:** Persistent targets (`T0=0.88 → T2=0.81`) and adequately powered loss (`0.42 → 0.0` at `60x`) are separated from qualitative detection followed by an underpowered `0/3x` biopsy, which remains unassessed rather than acquiring a cancer cell fraction of `0.0`.
 - **Input validation:** Incompatible CLI combinations (such as requesting sibling epitopes on a `--external-input` export that has no flanking sequence) raise an immediate error, and FASTA construct identifiers omit spaces and parentheses.
+
+- **Window selection** checks epitope coordinates before constructing candidate windows. For each source region, Vaxrank applies the configured score fraction and window policy before evaluating synthesis tie-breaks. The audit records a null `ordering_key` when a window never reached that comparison. Selected windows retain their ranking keys and target positions in the parent sequence.
 
 - **Native archive replay** preserves the order, scores and source coordinates of every candidate window. Storing shared window evidence once per file reduced a two-source CTA test archive with 10,000 measurement rows from 429.25 MB to 59.90 MB. The decoded epitope, antigen and selection records matched the original archive.
 

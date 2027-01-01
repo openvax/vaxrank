@@ -1,7 +1,10 @@
 """Report recorded selection policy and calculations without running selectors."""
 
+import heapq
 import json
 from types import SimpleNamespace
+
+import msgspec
 
 from .combined_score_dsl import combined_score_binding_names, combined_score_bindings
 from .epitope_dsl import default_score_expr
@@ -155,14 +158,23 @@ def window_view(audit, sequence):
     alternatives = audit.get('alternatives', ())
     # New records have exact ranks. Historical records retain producer order;
     # without ordering keys we cannot call that order a tie-break decision.
-    ordered = sorted(alternatives, key=lambda a: (
-        a.get('selection_rank') is None, a.get('selection_rank') or 0))
     decision = audit.get('decision')
-    others = [a for a in ordered if (a.get('input_order') != decision.get('input_order')
-              if decision else a.get('sequence') != sequence)]
-    # Show nearest ranked alternatives and one rejected window if available.
-    preview = others[:3]
-    rejected = next((a for a in others if not a.get('eligible')), None)
+    def other_windows():
+        for alternative in alternatives:
+            if decision:
+                if alternative.get('input_order') == decision.get('input_order'):
+                    continue
+            elif alternative.get('sequence') == sequence:
+                continue
+            yield alternative
+
+    def rank_key(alternative):
+        rank = alternative.get('selection_rank')
+        return rank is None, rank or 0
+
+    # Preserve the old stable rank order, including the first rejected window.
+    preview = heapq.nsmallest(3, other_windows(), key=rank_key)
+    rejected = min((a for a in other_windows() if not a.get('eligible')), key=rank_key, default=None)
     if rejected is not None and rejected not in preview:
         preview.append(rejected)
     fields = ('sequence', 'eligible', 'ineligibility_reason', 'target_score', 'utility', 'combined_score',
@@ -233,7 +245,7 @@ def junction_view(product):
 def attach_selection_decisions(data, selection, ranked, products):
     """Link compact decision summaries to existing report sources and products."""
     from .assembly_antigens import source_matches_candidate
-    from .file_digest import canonical_json_sha256
+    from .file_digest import msgpack_sha256
     from .input_coverage import report_source_key
     from .native_serialization import WindowAuditArchive, from_native_repr, to_native_repr
     source_ids = {row['source_key']: row['source_id'] for row in data['ranked_candidates']}
@@ -241,7 +253,7 @@ def attach_selection_decisions(data, selection, ranked, products):
                   for source, peptides in ranked if peptides for peptide in peptides]
     assembly_records = selection.get('construct_assembly', {})
     graphs = {
-        modality: WindowAuditArchive.restore(json.loads(record['source_graph']))
+        modality: WindowAuditArchive.restore(msgspec.json.decode(record['source_graph']))
         for modality, record in assembly_records.items()
         if 'source_graph' in record
     }
@@ -250,7 +262,7 @@ def attach_selection_decisions(data, selection, ranked, products):
     for graph in graphs.values():
         for source in graph['inputs']:
             for candidate in source['candidates']:
-                key = (canonical_json_sha256(candidate['antigen']), candidate['amino_acids'])
+                key = (msgpack_sha256(candidate['antigen']), candidate['amino_acids'])
                 audit = candidate.get('window_selection', {})
                 if isinstance(audit, dict) and isinstance(audit.get('alternatives'), list):
                     alts = audit['alternatives']
@@ -258,11 +270,11 @@ def attach_selection_decisions(data, selection, ranked, products):
                     if cached_alt is not None and cached_alt[0] is alts:
                         alt_sha = cached_alt[1]
                     else:
-                        alt_sha = canonical_json_sha256(alts)
+                        alt_sha = msgpack_sha256(alts)
                         alt_digest_cache[id(alts)] = (alts, alt_sha)
-                    serialized = canonical_json_sha256({**audit, 'alternatives': alt_sha})
+                    serialized = msgpack_sha256({**audit, 'alternatives': alt_sha})
                 else:
-                    serialized = canonical_json_sha256(audit)
+                    serialized = msgpack_sha256(audit)
                 recorded_windows.setdefault(key, {})[serialized] = audit
     groups, by_value = [], {}
 
@@ -302,7 +314,7 @@ def attach_selection_decisions(data, selection, ranked, products):
         for source, peptide in candidates:
             if source != row['source_id']:
                 continue
-            key = (canonical_json_sha256(to_native_repr(peptide.antigen)), peptide.amino_acids)
+            key = (msgpack_sha256(to_native_repr(peptide.antigen)), peptide.amino_acids)
             # A current reranking can produce new audit details. Historical
             # product reports use only decisions stored with those products.
             audits = ([decode_recorded_audit(audit)

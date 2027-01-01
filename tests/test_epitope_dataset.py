@@ -485,12 +485,14 @@ def test_typed_prediction_producers_survive_native_replay(producer, kind, allele
         assert (leaf.predictor_name, leaf.predictor_version) == ('test', '1')
 
 
-def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path):
+@pytest.mark.parametrize("bundle", [False, True])
+def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path, bundle):
     source = tmp_path / 'table.tsv'
     evidence().to_tsv(source)
     native = tmp_path / 'subset.tsv.gz'
     report = tmp_path / 'subset.csv.gz'
-    run_cli(['--external-input', str(source), '--output-epitopes', str(native),
+    outputs = ['--output-dir', str(tmp_path / 'bundle')] if bundle else []
+    run_cli([*outputs, '--external-input', str(source), '--output-epitopes', str(native),
              '--output-neoepitope-report', str(report), '--output-epitopes-max-rank', '1',
              '--no-processing-aware-annotation',
              '--config-value', 'epitopes.score_expr=new_feature / affinity.value'])

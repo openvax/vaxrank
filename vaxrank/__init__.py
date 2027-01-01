@@ -43,6 +43,10 @@ if TYPE_CHECKING:
         DEFAULT_CLASS1_PEPTIDE_LENGTHS as DEFAULT_CLASS1_PEPTIDE_LENGTHS,
         DEFAULT_PREFERRED_PEPTIDE_LENGTH as DEFAULT_PREFERRED_PEPTIDE_LENGTH,
     )
+    from .combined_score_dsl import (
+        selected_combined_score_bindings as selected_combined_score_bindings,
+    )
+    from .window_selection import candidate_window_coordinates as candidate_window_coordinates
     from .core_logic import (
         run_vaxrank as run_vaxrank,
         select_vaccine_peptides_by_reading_frame as select_vaccine_peptides_by_reading_frame,
@@ -186,6 +190,11 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS = {
     "DEFAULT_PREFERRED_PEPTIDE_LENGTH": (".config.defaults", "DEFAULT_PREFERRED_PEPTIDE_LENGTH"),
     "DEFAULT_CLASS1_PEPTIDE_LENGTHS": (".config.defaults", "DEFAULT_CLASS1_PEPTIDE_LENGTHS"),
+    "candidate_window_coordinates": (".window_selection", "candidate_window_coordinates"),
+    "selected_combined_score_bindings": (
+        ".combined_score_dsl",
+        "selected_combined_score_bindings",
+    ),
     "run_vaxrank": (".core_logic", "run_vaxrank"),
     "select_vaccine_peptides_by_reading_frame": (
         ".core_logic",

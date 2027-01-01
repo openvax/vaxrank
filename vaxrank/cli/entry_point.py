@@ -13,7 +13,8 @@
 
 
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from contextlib import ExitStack, contextmanager, nullcontext
 from importlib import import_module
 import json
@@ -265,10 +266,11 @@ def vaccine_target_dir(output_dir, vaccine_type, all_active_types):
 
 
 def emit_external_neoepitope_report(
-        args, report_df, epitopes, epitope_config, *, state=None):
-    """LENS / pVACseq specific report path: writes the per-(peptide,
-    allele) neoepitope CSV / XLSX. Independent from the modality
-    dispatch — these are *report* outputs, not vaccine-design outputs.
+        args, report_df, epitopes, epitope_config, *, state=None, report_pool=None):
+    """Update evidence on the caller thread, then write the per-allele table.
+
+    With a pool, the returned future supplies the prediction keys needed for
+    a rank-limited native export. The caller must wait before subsetting it.
     """
     dataset = report_df.attrs.get('epitope_dataset') if report_df is not None else None
     if dataset is not None:
@@ -284,15 +286,18 @@ def emit_external_neoepitope_report(
         _lazy("save_predictions")(epitopes, args.output_epitopes, dataset=dataset)
     if report_df is None:
         return
-    return _lazy("write_neoepitope_report")(
+    write_table = partial(
+        _lazy("write_neoepitope_report"),
         report_df=report_df,
         max_rank=getattr(args, 'output_epitopes_max_rank', None),
-        epitopes=epitopes,
-        excel_report_path=(
-            getattr(args, 'output_neoepitope_report', '') or None),
+        epitopes=tuple(epitopes) if report_pool is not None else epitopes,
+        excel_report_path=getattr(args, 'output_neoepitope_report', '') or None,
         csv_report_path=None,
         epitope_config=epitope_config,
     )
+    if report_pool is not None and getattr(args, 'output_neoepitope_report', ''):
+        return report_pool.submit(write_table)
+    return write_table()
 
 
 def _resolve_axis(args, per_type_attr, shared_attr, fallback):
@@ -1001,7 +1006,7 @@ if tuple(_VACCINE_TYPE_DISPATCH) != known_modalities():
     )
 
 
-def emit_outputs(args, ranked, source, *, state=None):
+def emit_outputs(args, ranked, source, *, state=None, report_pool=None):
     """Single fan-out point for everything downstream of ranking.
 
     ``ranked`` is the shared ``[(Variant, [VaccinePeptide])]``
@@ -1023,13 +1028,19 @@ def emit_outputs(args, ranked, source, *, state=None):
         else getattr(args, '_design_dataset', None)
     )
 
+    csv_future = None
     if args.output_csv or args.output_xlsx_report:
-        _lazy("make_csv_report")(ranked, excel_report_path=args.output_xlsx_report,
-                        csv_report_path=args.output_csv,
-                        source_evidence=(dataset.selection.get('source_evidence', {})
-                            if dataset is not None else None),
-                        mhc_allele_status=(dataset.selection.get('mhc_allele_status')
-                            if dataset is not None else None))
+        write_candidates = partial(
+            _lazy("make_csv_report"), ranked,
+            excel_report_path=args.output_xlsx_report,
+            csv_report_path=args.output_csv,
+            source_evidence=dataset.selection.get('source_evidence', {}) if dataset is not None else None,
+            mhc_allele_status=dataset.selection.get('mhc_allele_status') if dataset is not None else None,
+        )
+        if report_pool is None:
+            write_candidates()
+        else:
+            csv_future = report_pool.submit(write_candidates)
 
     if args.output_neoepitope_report and source == 'pipeline':
         num_epitopes = getattr(args, 'num_epitopes_per_vaccine_peptide', None)
@@ -1085,6 +1096,8 @@ def emit_outputs(args, ranked, source, *, state=None):
             raise
         fired.append(vtype)
 
+    if csv_future is not None:
+        csv_future.result()
     if source == 'external':
         from ..direct_input import has_direct_input
         from ..external_rescoring import external_inputs
@@ -2880,6 +2893,13 @@ def run_parsed_cli(args, args_list, *, cleanup):
     report_df = None
     predictions = None
     export_keys = None
+    # Assembly shares replay state across modalities. Only the independent
+    # report writers run concurrently, and ExitStack joins them on errors.
+    report_pool = None
+    if getattr(args, 'output_dir', ''):
+        report_pool = cleanup.enter_context(
+            ThreadPoolExecutor(max_workers=3, thread_name_prefix="vaxrank-reports")
+        )
     data = {}
 
     if not getattr(args, 'input_json_file', None):
@@ -2930,7 +2950,7 @@ def run_parsed_cli(args, args_list, *, cleanup):
                 state.topiary_result, args.output_topiary_tsv
             )
         export_keys = emit_external_neoepitope_report(
-            args, report_df, predictions, epitope_config, state=state)
+            args, report_df, predictions, epitope_config, state=state, report_pool=report_pool)
         # Template reports want a dict here, not a Namespace —
         # ``public_serializable_args(args)`` matches the pipeline path's
         # ``data['args']`` shape without leaking private runtime fields.
@@ -3460,9 +3480,23 @@ def run_parsed_cli(args, args_list, *, cleanup):
     if dataset is not None:
         dataset.selection['oncovirus_classification'] = oncovirus_classification
     data.setdefault('selection', {})['oncovirus_classification'] = oncovirus_classification
-    write_ranked_json_report(args, data)
+    json_future = None
+    if report_pool is not None and getattr(args, 'output_json_file', None):
+        # Assembly adds replay data to the selection mapping. The ranked JSON
+        # captures the pre-assembly state, as in sequential report-only runs.
+        snapshot = dict(data)
+        if isinstance(snapshot.get('selection'), dict):
+            snapshot['selection'] = dict(snapshot['selection'])
+        json_future = report_pool.submit(write_ranked_json_report, args, snapshot)
+    else:
+        write_ranked_json_report(args, data)
 
-    products = emit_outputs(args, ranked_variants_with_vaccine_peptides, source, state=state)
+    products = emit_outputs(
+        args, ranked_variants_with_vaccine_peptides, source, state=state, report_pool=report_pool)
+    if json_future is not None:
+        json_future.result()
+    if isinstance(export_keys, Future):
+        export_keys = export_keys.result()
     if safety_policy.is_active and safety_result is not None:
         from ..safety_enforcement import (
             construct_sequences_from_emitted_products,

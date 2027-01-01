@@ -10,10 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
+import math
 from typing import Any, Optional
 
-import numpy as np
 from serializable import DataclassSerializable
 
 from .combined_score_dsl import (
@@ -132,7 +133,6 @@ class VaccinePeptide(DataclassSerializable):
     non_target_epitopes: list = field(default_factory=list, init=False, repr=False)
     self_epitope_score: float = field(default=0.0, init=False, repr=False)
     target_epitope_score: float = field(default=0.0, init=False, repr=False)
-    manufacturability_scores: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         fragment = self.mutant_protein_fragment
@@ -260,26 +260,31 @@ class VaccinePeptide(DataclassSerializable):
         # Legacy rows have ``overlaps_targetable=None`` and retain their old
         # eligibility; ``occurs_in_self_reference`` falls back to the raw
         # reference boolean when no explicit result was serialized.
-        self.target_epitopes = sorted(
-            [
-                e for e in self.epitopes
-                if e.is_targetable and not e.occurs_in_self_reference
-            ],
-            key=_epitope_sort_key,
-        )
+        target_list = []
+        self_list = []
+        non_target_list = []
+        for e in self.epitopes:
+            is_self = e.occurs_in_self_reference
+            is_target = e.is_targetable
+            if is_target and not is_self:
+                target_list.append(e)
+            if is_self:
+                self_list.append(e)
+            if not is_target:
+                non_target_list.append(e)
+        if len(target_list) > 1:
+            target_list.sort(key=_epitope_sort_key)
         if self.num_target_epitopes_to_keep:
-            self.target_epitopes = (
-                self.target_epitopes[: self.num_target_epitopes_to_keep]
-            )
+            target_list = target_list[: self.num_target_epitopes_to_keep]
+        self.target_epitopes = target_list
 
-        self.self_epitopes = sorted(
-            [e for e in self.epitopes if e.occurs_in_self_reference],
-            key=_epitope_sort_key,
-        )
-        self.non_target_epitopes = sorted(
-            [e for e in self.epitopes if not e.is_targetable],
-            key=_epitope_sort_key,
-        )
+        if len(self_list) > 1:
+            self_list.sort(key=_epitope_sort_key)
+        self.self_epitopes = self_list
+
+        if len(non_target_list) > 1:
+            non_target_list.sort(key=_epitope_sort_key)
+        self.non_target_epitopes = non_target_list
 
         # The per-epitope total score lives on ``CandidateEpitope`` as
         # ``epitope_score`` (sum of its ``per_allele_scores`` populated
@@ -298,9 +303,20 @@ class VaccinePeptide(DataclassSerializable):
         self.self_epitope_score = presentation_score(self.self_epitopes)
         self.target_epitope_score = presentation_score(self.target_epitopes)
 
-        self.manufacturability_scores = ManufacturabilityScores.from_amino_acids(
-            self.amino_acids
-        )
+    @cached_property
+    def manufacturability_scores(self) -> ManufacturabilityScores:
+        """Compute Topiary properties on first use unless the caller supplied scores."""
+        return ManufacturabilityScores.from_amino_acids(self.amino_acids)
+
+    def with_isolated_epitopes(self):
+        """Detach retained windows from mutable prediction and evidence mappings."""
+        epitopes = []
+        for epitope in self.epitopes:
+            isolated = epitope.sliced(0, len(epitope.source_sequence))
+            if isolated is None:
+                raise ValueError("Retained epitope falls outside its source window")
+            epitopes.append(isolated)
+        return replace(self, epitopes=epitopes)
 
     @property
     def amino_acids(self):
@@ -389,7 +405,7 @@ class VaccinePeptide(DataclassSerializable):
         # public API. Fall back for callers built against the older shape;
         # current MutantProteinFragment instances always expose n_rna_alt.
         n_rna_alt = getattr(fragment, "n_rna_alt", fragment.n_alt_reads)
-        return np.sqrt(n_rna_alt or 0)
+        return math.sqrt(n_rna_alt or 0)
 
     @property
     def combined_score(self):

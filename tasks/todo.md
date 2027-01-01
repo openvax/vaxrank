@@ -32,4 +32,13 @@
 
 - Owner: Antigravity (`4.6.0+`).
 - Goal: Simplify critical-path code and remove duplicate scans/hashing/legacy branches across 4 focused PRs (`#1418` direct-input provenance + `SafetyRunState` + PyArrow Hitlist v2; `#1417` `construct_replay` single `msgspec` snapshot; `#1419` `entry_point` DAG concurrency + PyArrow CSV/clonality; `#1416` single-pass exon-filtered `--germline-vcf` + Parakeet `SelfProteome` consolidation).
-- Status: Shipped PR 1 (`#1418`, `vaxrank 4.6.0`, PR #1421), PR 2 (`#1417`, `vaxrank 4.7.0`, PR #1422), and PR 3 (`#1419`, `vaxrank 4.8.0`, PR #1423). Implementing PR 4 (`#1416`, `vaxrank 4.9.0`): extracted `vaxrank/germline_proteome.py` with public `CodingExonIndex` (vectorized batch overlap + `parakeet.Intervals`), `GermlineProteomeOverlay`, and single-pass exon-filtered `load_scoped_germline_contexts` eliminating the double `--germline-vcf` parse; unified `compact_kmer_index.py` onto C-level `file_sha256`. Next: PR 5 (`#1420`, `vaxrank 4.10.0`) for Wave 3 CPU window-enumeration and JSON/report serialization bottlenecks.
+- Status: Shipped PR 1 (`#1418`, `vaxrank 4.6.0`, PR #1421), PR 2 (`#1417`, `vaxrank 4.7.0`, PR #1422), PR 3 (`#1419`, `vaxrank 4.8.0`, PR #1423), and PR 4 (`#1416`, `vaxrank 4.9.0`, PR #1424).
+
+## [#1420 · Wave 3 CPU bottlenecks after batched MHC prediction](https://github.com/openvax/vaxrank/issues/1420)
+
+Codex is completing Vaxrank 4.10.0 on top of 4.9.0 and the existing Topiary and mhctools interfaces.
+Prune windows by coordinate before building objects, reuse compiled score expressions, batch serum evaluations and overlap independent report writes with assembly.
+Preserve selection, evidence, source coordinates, JSON encoding and writer failures. Record a null ordering key for alternatives that never entered a tie-break.
+Verify against [paired fixtures](../experiments/2027-01-01_1014_codex_wave3-windows/README.md), lint, the test suite, B16 exports and GitHub CI before merging and deploying.
+[PR #1426](https://github.com/openvax/vaxrank/pull/1426) also fixes [#1425](https://github.com/openvax/vaxrank/issues/1425) in the report header.
+All six paired decision digests matched, including parent positions after the [offset fix](lessons.md). Lint, types, the version check, 238 focused tests and the B16 report and construct exports passed. The bundled run produced 3 ranked windows, 26 prediction rows in both formats, 3 peptide constructs and 1 mRNA construct. Check the [PR results](https://github.com/openvax/vaxrank/pull/1426/checks) before merging and publishing 4.10.0.
