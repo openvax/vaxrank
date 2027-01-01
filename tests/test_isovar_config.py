@@ -286,7 +286,7 @@ def test_normal_scope_preserves_complete_patient_baseline(run_config, monkeypatc
     from varcode import Variant, VariantCollection
     from vaxrank.cli import entry_point
 
-    genome = cached_release(87)
+    genome = cached_release(93)
     somatic = Variant("1", 20000, "A", "C", genome)
     monkeypatch.setattr(entry_point, "variant_collection_from_args", lambda args: VariantCollection([somatic]))
     # 1:69511 is inside OR4F5 coding exon ENSE00002319515 (49.5 kb from 1:20000),

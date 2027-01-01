@@ -19,7 +19,7 @@ from vaxrank.germline_proteome import (
 
 
 def test_coding_exon_index_scalar_batch_and_parakeet_intervals():
-    genome = cached_release(87)
+    genome = cached_release(93)
     index = CodingExonIndex.for_genome(genome)
     assert index is not None
     assert index is CodingExonIndex.for_genome(genome)
@@ -27,12 +27,12 @@ def test_coding_exon_index_scalar_batch_and_parakeet_intervals():
     assert index.has_contig("1")
     assert not index.has_contig("NOT_A_CONTIG")
 
-    # OR4F5 exon ENSE00002319515 spans 1:69091-70008; 1:50000 is deep intergenic.
+    # OR4F5 exons span 1:69037-71585 in Ensembl 93; 1:50000 is deep intergenic.
     assert index.overlaps("1", 69511, 69511)
-    assert index.overlaps("1", 69091 - 20, 69091 - 20)
+    assert index.overlaps("1", 69037 - 20, 69037 - 20)
     assert not index.overlaps("1", 50000, 50000)
 
-    q_starts = np.array([50000, 69511, 69071, 69050, 70028, 70050], dtype=np.int64)
+    q_starts = np.array([50000, 69511, 69017, 68990, 71605, 71650], dtype=np.int64)
     q_ends = q_starts.copy()
     batch_hits = index.overlaps_batch("1", q_starts, q_ends)
     expected_hits = np.array(
@@ -49,6 +49,13 @@ def test_coding_exon_index_scalar_batch_and_parakeet_intervals():
     assert np.array_equal(pk.end, e_arr)
 
     assert CodingExonIndex.for_genome(SimpleNamespace()) is None
+
+    class _UninstalledDB:
+        @property
+        def connection(self):
+            raise ValueError("GTF database needs to be created")
+
+    assert CodingExonIndex.for_genome(SimpleNamespace(db=_UninstalledDB())) is None
 
 
 def test_load_scoped_germline_contexts_reads_vcf_once_and_matches_overlay(
@@ -121,7 +128,7 @@ def test_load_scoped_germline_contexts_reads_vcf_once_and_matches_overlay(
 def test_load_scoped_germline_contexts_window_all_keeps_intergenic_in_one_pass(
     monkeypatch, tmp_path
 ):
-    genome = cached_release(87)
+    genome = cached_release(93)
     somatic = Variant("1", 20000, "A", "C", genome=genome)
     vcf_path = tmp_path / "all.vcf"
     vcf_path.write_text(
@@ -154,7 +161,7 @@ def test_load_scoped_germline_contexts_window_all_keeps_intergenic_in_one_pass(
 
 
 def test_load_scoped_germline_contexts_rejects_invalid_window_and_overlap_errors(tmp_path):
-    genome = cached_release(87)
+    genome = cached_release(93)
     somatic = Variant("1", 20000, "A", "C", genome=genome)
     vcf_path = tmp_path / "overlap.vcf"
     vcf_path.write_text(

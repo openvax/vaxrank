@@ -128,8 +128,11 @@ class CodingExonIndex:
         """Return a cached :class:`CodingExonIndex` for ``genome``, or ``None`` if unsupported."""
         if isinstance(margin, bool) or not isinstance(margin, int) or margin < 0:
             raise ValueError(f"Exon interval margin must be a non-negative integer; got {margin!r}")
-        db = getattr(genome, "db", None)
-        con = getattr(db, "connection", None)
+        try:
+            db = getattr(genome, "db", None)
+            con = getattr(db, "connection", None)
+        except Exception:
+            return None
         if con is None:
             return None
         with _EXON_INDEX_CACHE_LOCK:
