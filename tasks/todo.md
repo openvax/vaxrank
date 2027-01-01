@@ -42,3 +42,12 @@ Preserve selection, evidence, source coordinates, JSON encoding and writer failu
 Verify against [paired fixtures](../experiments/2027-01-01_1014_codex_wave3-windows/README.md), lint, the test suite, B16 exports and GitHub CI before merging and deploying.
 [PR #1426](https://github.com/openvax/vaxrank/pull/1426) also fixes [#1425](https://github.com/openvax/vaxrank/issues/1425) in the report header.
 All six paired decision digests matched, including parent positions after the [offset fix](lessons.md). Lint, types, the version check, 238 focused tests and the B16 report and construct exports passed. The bundled run produced 3 ranked windows, 26 prediction rows in both formats, 3 peptide constructs and 1 mRNA construct. Check the [PR results](https://github.com/openvax/vaxrank/pull/1426/checks) before merging and publishing 4.10.0.
+
+## [#1427 · Share reference-proteome indexing with Topiary](https://github.com/openvax/vaxrank/issues/1427)
+
+Codex owns the cross-repository change. Recover all matching source records, in the original coordinate system, without materializing a table for each query length.
+[Topiary #1055](https://github.com/openvax/topiary/issues/1055) supplies exact lookup over bytes or mapped arrays. Vaxrank keeps its length policy and cache formats. Topiary #1054 fixed the configured backend probe in the upstream tree.
+Compare both engines on the [same Ensembl reference](../experiments/2027-01-01_1104_codex_protein-index/README.md), replay an existing cache, check repeats and exclusions, and exercise reference and germline tests.
+The upstream checkout is isolated at 821a474. Verify the new API against both SelfProteome and exhaustive search, then release Topiary before updating the downstream dependency.
+
+[Topiary PR #1057](https://github.com/openvax/topiary/pull/1057) provides the index. All three initial full-reference pairs matched after batching source lookup. Cross-version reads of the compressed and mapped formats passed in both directions on 512 records. Ordered cache reuse now covers [#1430](https://github.com/openvax/vaxrank/issues/1430), and an Ensembl 93 germline overlay retained its sources through serialization. Recheck the final code, publish Topiary and validate the Vaxrank release with the published package.

@@ -56,8 +56,8 @@ from .test_reference_proteome import (
 )
 
 
-def test_compact_kmer_index_packed_uint64_sort_matches_naive():
-    """Packed uint64 4-mer bucket sort produces exact membership on >64 KB haystacks."""
+def test_compact_kmer_index_prefix_matches_naive():
+    """Indexed four-letter prefix lookup produces exact membership on >64 KB haystacks."""
     rng = np.random.default_rng(19)
     alphabet = list("ACDEFGHIKLMNPQRSTVWY")
     proteins = ["".join(rng.choice(alphabet, size=350)) for _ in range(250)]
@@ -146,6 +146,8 @@ def test_germline_overlay_indexed_matching_sources():
     matches = overlay.matching_sources(["GTVCHSPVS", "ZZZZZZZZZ"])
     assert "GTVCHSPVS" in matches
     assert "ZZZZZZZZZ" not in matches
+    restored = pickle.loads(pickle.dumps(overlay))
+    assert restored.matching_sources(["GTVCHSPVS", "ZZZZZZZZZ"]) == matches
     prc1_gene = germ.transcripts[0].gene_id
     assert overlay.matching_sources(["GTVCHSPVS"], exclude_gene_ids=frozenset({prc1_gene})) == {}
 
@@ -237,21 +239,14 @@ def test_cli_forwards_num_workers_to_run_isovar(monkeypatch):
     _ = ReferenceProteome(None)
 
 
-def test_compact_kmer_index_parallel_build_tail_filter_and_bool():
-    """26-way parallel 4-mer index build matches serial build bit-for-bit,
-    tail-byte bucket filtering stays exact, and bool() never triggers __len__."""
-    rng = np.random.default_rng(123)
+def test_compact_kmer_index_dense_prefix_and_bool():
+    """A large group of prefix hits still requires complete sequence equality."""
     alphabet = list("ACDEFGHIKLMNPQRSTVWY")
-    # Build >1 MB haystack (triggers parallel 26-way path) plus repeated 4-mer prefix
-    # to guarantee buckets with >32 entries exercising the vectorized tail-byte filter.
-    proteins = ["".join(rng.choice(alphabet, size=500)) for _ in range(2100)]
-    for i in range(60):
-        proteins.append(f"AAAA{alphabet[i % 20]}DEFG{alphabet[(i * 3) % 20]}")
-    # Include a near-end-of-haystack entry to exercise the max_start bounds guard.
-    proteins.append("AAAATESTEND")
+    proteins = [f"AAAA{symbol}DEFG{other}" for symbol in alphabet for other in alphabet]
+    proteins.extend(["AAAA" * 18000, "AAAATESTEND"])
 
     idx = CompactKmerIndex.from_proteins(proteins, 8, 11)
-    assert idx.haystack_bytes >= 1_000_000
+    assert idx.haystack_bytes >= 65_536
 
     # bool() must not materialize __len__
     assert bool(idx) is True
@@ -259,14 +254,7 @@ def test_compact_kmer_index_parallel_build_tail_filter_and_bool():
     assert bool(CompactKmerIndex.from_proteins(["SHORT"], 8, 11)) is False
     assert bool(CompactKmerIndex(b"", 8, 11)) is False
 
-    # Parallel and serial 4-mer builds must be bit-for-bit identical
-    arr = idx._haystack_view()
-    off_par, pos_par = idx._build_4mer_index_parallel(arr, np.uint32)
-    off_ser, pos_ser = idx._build_4mer_index_serial(arr, np.uint32)
-    assert np.array_equal(off_par, off_ser)
-    assert np.array_equal(pos_par, pos_ser)
-
-    # Exercise vectorized tail-byte filter on dense "AAAA" bucket (>32 entries)
+    # Compare against the original records, including a long homopolymer.
     for i in (0, 17, 59):
         hit = f"AAAA{alphabet[i % 20]}DEFG{alphabet[(i * 3) % 20]}"
         assert hit in idx
@@ -292,9 +280,11 @@ def test_compact_kmer_index_mmap_persistence_and_corruption_rejection(tmp_path):
         mmap_dir, expected_min_len=8, expected_max_len=11, verify_checksum=True
     )
     assert restored == original
-    assert restored._offsets is not None
-    assert restored._positions is not None
-    assert restored._entry_starts is not None
+    table = restored.sequences.prefix_table
+    assert table is not None
+    for values in (*table, restored.sequences.entry_starts):
+        assert isinstance(values, np.memmap)
+        assert not values.flags.writeable
     assert "SIINFEKL" in restored
     assert "WWWWWWWW" not in restored
     assert restored.matching_entry_indices("SIINFEKL") == original.matching_entry_indices("SIINFEKL")

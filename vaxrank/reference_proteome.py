@@ -43,6 +43,7 @@ from pyensembl.transcript import format_versioned_id
 from .compact_kmer_index import (
     COMPACT_INDEX_MAGIC,
     MMAP_INDEX_FORMAT,
+    SOURCE_MAX_LENGTH,
     CompactKmerIndex,
     _fsync_file,
     _open_readonly_mmap,
@@ -1039,7 +1040,7 @@ def load_source_proteome_cache(
     source_index = CompactKmerIndex.load_mmap_dir(
         root / "index",
         expected_min_len=1,
-        expected_max_len=1 << 30,
+        expected_max_len=SOURCE_MAX_LENGTH,
         verify_checksum=verify_checksum,
     )
     if source_index.num_entries() != n_entries:
@@ -1080,7 +1081,7 @@ class SnapshotKmerIndex(AbstractSet):
         if not self._snapshot or self.min_len > self.max_len or self.max_len <= 0:
             return False
         effective_min = max(1, self.min_len)
-        starts = self._source_index._ensure_entry_starts()
+        starts = self._source_index.sequences.entry_starts
         n_entries = len(starts)
         if n_entries == 0:
             return False
@@ -1106,11 +1107,9 @@ class SnapshotKmerIndex(AbstractSet):
         plen = len(item)
         if plen < self.min_len or plen > self.max_len or plen == 0 or "\x00" in item:
             return False
-        indices = self._source_index.matching_entry_indices(item)
-        if not indices:
-            return False
         if not self._exclude_gene_ids:
-            return True
+            return item in self._source_index.sequences
+        indices = self._source_index.matching_entry_indices(item)
         snapshot = self._snapshot
         excluded = self._exclude_gene_ids
         use_fast_sources = isinstance(snapshot, DiskProteinSourceSnapshot)
@@ -1218,11 +1217,7 @@ def _protein_source_snapshot(genome, *, force_rebuild: bool = False):
                     return disk_snapshot
 
         snapshot: Any = _build_in_memory_protein_source_snapshot(genome)
-        for sequence, _ in snapshot:
-            if "\x00" in sequence:
-                raise ValueError("Protein sequence contains NUL byte")
-        haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
-        index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+        index = CompactKmerIndex.from_source_sequences(seq for seq, _ in snapshot)
         disk_dir = Path(get_cache_dir()) / f"source_proteome_v1_{REFERENCE_TRANSLATION_POLICY}_{shared_key}"
         try:
             save_source_proteome_cache(
@@ -1308,11 +1303,7 @@ def _protein_source_index(genome, snapshot) -> CompactKmerIndex:
             entry = _custom_protein_source_index_cache.get(genome)
         if entry is not None and entry[0] == custom_key and entry[1] == id(snapshot):
             return entry[2]
-    for sequence, _ in snapshot:
-        if "\x00" in sequence:
-            raise ValueError("Protein sequence contains NUL byte")
-    haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in snapshot)
-    index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+    index = CompactKmerIndex.from_source_sequences(seq for seq, _ in snapshot)
     if shared_key is not None:
         with _protein_source_index_cache_lock:
             _protein_source_index_cache[shared_key] = index
