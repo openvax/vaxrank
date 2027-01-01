@@ -11,6 +11,7 @@
 # limitations under the License.
 
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import math
 from typing import Any, Optional
 
@@ -302,9 +303,9 @@ class VaccinePeptide(DataclassSerializable):
         self.self_epitope_score = presentation_score(self.self_epitopes)
         self.target_epitope_score = presentation_score(self.target_epitopes)
 
-    @property
+    @cached_property
     def manufacturability_scores(self) -> ManufacturabilityScores:
-        """Compute cached Topiary properties only for compared or reported windows."""
+        """Compute Topiary properties on first use unless the caller supplied scores."""
         return ManufacturabilityScores.from_amino_acids(self.amino_acids)
 
     def with_isolated_epitopes(self):
