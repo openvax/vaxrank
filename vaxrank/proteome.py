@@ -33,12 +33,24 @@ SCHEMA = "vaxrank.results.v1"
 def normalize_json_value(value):
     """Convert to serializable JSON data, rendering non-finite floats as None."""
     def normalize(item):
-        if isinstance(item, float) and not math.isfinite(item):
-            return None
-        if isinstance(item, dict):
-            return {key: normalize(child) for key, child in item.items()}
-        if isinstance(item, (list, tuple)):
+        if type(item) in (str, int, bool, type(None)):
+            return item
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if isinstance(item, tuple):
             return [normalize(child) for child in item]
+        if isinstance(item, (dict, list)):
+            # The serializer already built a JSON tree. Only copy containers
+            # on paths to a value that needs changing.
+            pairs = item.items() if isinstance(item, dict) else enumerate(item)
+            result = item
+            for key, child in pairs:
+                normalized = normalize(child)
+                if normalized is not child:
+                    if result is item:
+                        result = item.copy()
+                    result[key] = normalized
+            return result
         return item
 
     return normalize(to_serializable_repr(value))

@@ -1629,6 +1629,22 @@ def _vaccine_args(output_dir, vaccine_type='mrna'):
 _mrna_args = _vaccine_args
 
 
+def test_concurrent_ranked_table_writer_propagates_failure(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from vaxrank.cli import entry_point
+
+    args = _vaccine_args(str(tmp_path), vaccine_type=['peptide'])
+    args.output_csv = str(tmp_path / 'ranked_candidates.csv')
+
+    def fail_write(*args, **kwargs):
+        raise OSError("ranked candidates write failed")
+
+    monkeypatch.setattr(entry_point, 'make_csv_report', fail_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(OSError, match="ranked candidates write failed"):
+            entry_point.emit_outputs(args, [], source='external', report_pool=pool)
+
+
 def test_emit_outputs_logs_active_and_fired_dispatch(caplog, tmp_path):
     """The dispatch summary log line is part of the contract — pins
     the active vaccine type(s) and which writers fired."""

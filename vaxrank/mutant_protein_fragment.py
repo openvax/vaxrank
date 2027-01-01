@@ -1315,46 +1315,31 @@ class MutantProteinFragment(DataclassSerializable):
             start_offset < self.mutant_amino_acid_end_offset and
             end_offset > self.mutant_amino_acid_start_offset)
 
+    def sliced(self, start: int, end: int) -> "MutantProteinFragment":
+        """Slice the fragment and its RNA support using half-open residue offsets."""
+        if start < 0 or end < start or end > len(self):
+            raise ValueError("Fragment slice is outside the source sequence")
+        if start == 0 and end == len(self):
+            return self
+        length = end - start
+        fragment = replace(
+            self,
+            amino_acids=self.amino_acids[start:end],
+            rna_support=slice_rna_support(self.rna_support, start, end),
+            protein_start_offset=(None if self.protein_start_offset is None
+                                  else self.protein_start_offset + start),
+            mutant_amino_acid_start_offset=min(length, max(0, self.mutant_amino_acid_start_offset - start)),
+            mutant_amino_acid_end_offset=min(length, max(0, self.mutant_amino_acid_end_offset - start)),
+        )
+        fragment._predicted_effect_cache = self._predicted_effect_cache
+        fragment._global_start_pos_cache = self._global_start_pos_cache
+        return fragment
+
     def generate_subsequences(self, subsequence_length):
-        """
-        Yields (int, MutantProteinFragment) pairs, where the integer
-        indicates the offset into the amino acid sequences.
-        """
-        n_total_amino_acids = len(self.amino_acids)
-        if n_total_amino_acids <= subsequence_length:
-            yield (0, self)
-        else:
-            for subsequence_start_offset in range(
-                    0,
-                    n_total_amino_acids - subsequence_length + 1):
-                subsequence_end_offset = subsequence_start_offset + subsequence_length
-                amino_acids = self.amino_acids[
-                    subsequence_start_offset:subsequence_end_offset]
-                mutant_amino_acid_start_offset = min(
-                    len(amino_acids),
-                    max(
-                        0,
-                        self.mutant_amino_acid_start_offset - subsequence_start_offset))
-                mutant_amino_acid_end_offset = min(
-                    len(amino_acids),
-                    max(
-                        0,
-                        self.mutant_amino_acid_end_offset - subsequence_start_offset))
-                subsequence_mutant_protein_fragment = replace(
-                    self,
-                    amino_acids=amino_acids,
-                    rna_support=slice_rna_support(self.rna_support, subsequence_start_offset, subsequence_end_offset),
-                    protein_start_offset=(None if self.protein_start_offset is None
-                                          else self.protein_start_offset + subsequence_start_offset),
-                    mutant_amino_acid_start_offset=mutant_amino_acid_start_offset,
-                    mutant_amino_acid_end_offset=mutant_amino_acid_end_offset)
-                subsequence_mutant_protein_fragment._predicted_effect_cache = (
-                    self._predicted_effect_cache
-                )
-                subsequence_mutant_protein_fragment._global_start_pos_cache = (
-                    self._global_start_pos_cache
-                )
-                yield subsequence_start_offset, subsequence_mutant_protein_fragment
+        """Yield each offset and its corresponding protein fragment."""
+        length = min(len(self), subsequence_length)
+        for start in range(len(self) - length + 1):
+            yield start, self.sliced(start, start + length)
 
     def sorted_subsequences(
             self,

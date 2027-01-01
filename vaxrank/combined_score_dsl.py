@@ -109,6 +109,7 @@ The current default is ``expression_score * target_epitope_score``, where
 import ast
 import logging
 import math
+from functools import lru_cache
 
 from .rna_support import RNA_BINDINGS, rna_support_bindings, applicable_rna_support
 from .shared_sequence_rna import (
@@ -258,26 +259,20 @@ def parse_combined_score_expr(expr):
     return tree
 
 
-_COMBINED_SCORE_BINDINGS_CACHE: dict[ast.AST, frozenset[str]] = {}
+@lru_cache(maxsize=256)
+def compiled_combined_score_expr(tree: ast.Expression):
+    """Compile a validated expression once, independently of window values."""
+    return compile(tree, '<combined_score_expr>', 'eval')
 
 
+@lru_cache(maxsize=256)
 def combined_score_binding_names(expr_or_tree):
     """Return data-binding identifiers referenced by a score expression."""
-    tree = (
-        parse_combined_score_expr(expr_or_tree)
-        if isinstance(expr_or_tree, str)
-        else expr_or_tree
-    )
-    cached = _COMBINED_SCORE_BINDINGS_CACHE.get(tree)
-    if cached is not None:
-        return cached
-    names = frozenset(
+    tree = parse_combined_score_expr(expr_or_tree) if isinstance(expr_or_tree, str) else expr_or_tree
+    return frozenset(
         node.id for node in ast.walk(tree)
         if isinstance(node, ast.Name) and node.id not in _FUNCTIONS
     )
-    if len(_COMBINED_SCORE_BINDINGS_CACHE) < 256:
-        _COMBINED_SCORE_BINDINGS_CACHE[tree] = names
-    return names
 
 
 def _count(fragment, name):
@@ -311,76 +306,91 @@ def _abundance_bindings(vp):
     return out
 
 
-def combined_score_bindings(vp):
-    """Read-only namespace of the scalars exposed to the DSL.
+# RNA counts use the independent evidence unit of the source. Read counts
+# remain separate for expressions explicitly weighting read observations.
+COUNT_BINDINGS = frozenset({
+    'n_alt_reads', 'n_ref_reads', 'n_overlapping_reads',
+    'n_alt_reads_supporting_protein_sequence',
+    'n_rna_alt', 'n_rna_ref', 'n_rna_overlapping', 'n_rna_supporting_protein_sequence',
+    'n_dna_alt', 'n_dna_ref', 'n_dna_overlapping',
+})
+ALL_BINDINGS = SOURCE_AGNOSTIC_BINDINGS | COUNT_BINDINGS | PROXY_EXPRESSION_BINDINGS | {
+    'expression_score', 'n_mutant_amino_acids', 'effective_expression',
+}
 
-    Pulls from both the ``VaccinePeptide`` and its
-    ``MutantProteinFragment`` so the user writes flat names
-    (``n_alt_reads``) without needing to know which struct holds
-    each value.
+
+def combined_score_bindings(vp):
+    """Return the complete scalar namespace for reports and error messages."""
+    return selected_combined_score_bindings(vp, ALL_BINDINGS)
+
+
+def selected_combined_score_bindings(vp, needed_names):
+    """Read only score inputs used by the expression.
+
+    Parameters
+    ----------
+    vp : VaccinePeptide
+        Candidate carrying the current evidence and window utility.
+    needed_names : iterable of str
+        Binding names referenced by the score expression.
+
+    Returns
+    -------
+    dict
+        Requested values available for this candidate type. Missing optional
+        measurements remain None.
     """
-    bindings = {
-        'target_epitope_score': float(vp.target_epitope_score),
-        'self_epitope_score': float(getattr(
-            vp, 'self_epitope_score', 0.0) or 0.0),
-    }
-    utility = getattr(vp, 'window_selection_audit', {}).get('utility', vp.target_epitope_score)
-    bindings['window_epitope_score'] = float(utility)
-    bindings['window_selection_factor'] = float(utility / vp.target_epitope_score
-                                              if vp.target_epitope_score > 0 else 0.)
-    bindings.update(rna_support_bindings(getattr(vp, "antigen", None)))
-    bindings.update(shared_sequence_rna_bindings(vp))
-    bindings.update(_abundance_bindings(vp))
+    needed_names = frozenset(needed_names)
+    bindings = {}
+    if 'target_epitope_score' in needed_names:
+        bindings['target_epitope_score'] = float(vp.target_epitope_score)
+    if 'self_epitope_score' in needed_names:
+        bindings['self_epitope_score'] = float(getattr(vp, 'self_epitope_score', 0.0) or 0.0)
+    if 'window_epitope_score' in needed_names or 'window_selection_factor' in needed_names:
+        target_score = vp.target_epitope_score
+        utility = getattr(vp, 'window_selection_audit', {}).get('utility', target_score)
+        if 'window_epitope_score' in needed_names:
+            bindings['window_epitope_score'] = float(utility)
+        if 'window_selection_factor' in needed_names:
+            bindings['window_selection_factor'] = float(
+                utility / target_score if target_score > 0 else 0.0
+            )
+    if needed_names & RNA_BINDINGS:
+        values = rna_support_bindings(getattr(vp, "antigen", None))
+        bindings.update((k, v) for k, v in values.items() if k in needed_names)
+    if needed_names & SHARED_RNA_BINDINGS:
+        values = shared_sequence_rna_bindings(vp)
+        bindings.update((k, v) for k, v in values.items() if k in needed_names)
+    if needed_names & ABUNDANCE_BINDINGS:
+        bindings.update((k, v) for k, v in _abundance_bindings(vp).items() if k in needed_names)
     frag = vp.mutant_protein_fragment
     if frag is None:
         return bindings
-    bindings.update({
-        'expression_score': float(vp.expression_score),
-        # Unit-specific. Kept because existing configs name them and some
-        # users may intentionally want to weight read observations.
-        'n_alt_reads': float(frag.n_alt_reads or 0),
-        'n_ref_reads': float(frag.n_ref_reads or 0),
-        'n_overlapping_reads': float(frag.n_overlapping_reads or 0),
-        'n_alt_reads_supporting_protein_sequence': float(
-            frag.n_alt_reads_supporting_protein_sequence or 0),
-        # Portable. n_rna_alt is the independent-evidence unit -- fragments
-        # where the source has them, reads otherwise -- so paired mates do
-        # not receive double weight on the native Isovar path (#394).
-        #
-        # The unit itself is not bound here: this grammar is arithmetic
-        # only, so a string would be a name no expression could use.
-        # rna_evidence_subject is on the fragment and in the report, which
-        # is where a config author reads which bar their threshold cleared.
-        # getattr because callers pass stand-ins for the fragment as well
-        # as the real dataclass, and these names are newer than some of
-        # them. A missing one binds 0 rather than raising, which matches
-        # how a real fragment with no RNA behaves.
-        'n_rna_alt': _count(frag, 'n_rna_alt'),
-        'n_rna_ref': _count(frag, 'n_rna_ref'),
-        'n_rna_overlapping': _count(frag, 'n_rna_overlapping'),
-        'n_rna_supporting_protein_sequence': _count(
-            frag, 'n_rna_supporting_protein_sequence'),
-        'n_dna_alt': _count(frag, 'n_dna_alt'),
-        'n_dna_ref': _count(frag, 'n_dna_ref'),
-        'n_dna_overlapping': _count(frag, 'n_dna_overlapping'),
-        'n_mutant_amino_acids': float(
-            frag.mutant_amino_acid_end_offset
-            - frag.mutant_amino_acid_start_offset),
-        'proxy_expression_tpm': (
+    if 'expression_score' in needed_names:
+        bindings['expression_score'] = float(vp.expression_score)
+    for name in needed_names & COUNT_BINDINGS:
+        bindings[name] = _count(frag, name)
+    if 'n_mutant_amino_acids' in needed_names:
+        bindings['n_mutant_amino_acids'] = float(
+            frag.mutant_amino_acid_end_offset - frag.mutant_amino_acid_start_offset
+        )
+    if 'proxy_expression_tpm' in needed_names:
+        bindings['proxy_expression_tpm'] = (
             float(frag.proxy_expression_tpm)
             if getattr(frag, 'proxy_expression_tpm', None) is not None
             else None
-        ),
-        'effective_expression': (
-            _count(frag, 'n_rna_alt')
-            if _count(frag, 'n_rna_alt') > 0.0
+        )
+    if 'effective_expression' in needed_names:
+        n_rna_alt = _count(frag, 'n_rna_alt')
+        bindings['effective_expression'] = (
+            n_rna_alt
+            if n_rna_alt > 0.0
             else (
                 float(frag.proxy_expression_tpm)
                 if getattr(frag, 'proxy_expression_tpm', None) is not None
                 else 0.0
             )
-        ),
-    })
+        )
     return bindings
 
 
@@ -400,110 +410,92 @@ def evaluate_combined_score(expr_or_tree, vaccine_peptide):
     """
     if isinstance(expr_or_tree, str):
         tree = parse_combined_score_expr(expr_or_tree)
-        expr_text = expr_or_tree
+        raw_expr_text = expr_or_tree
     else:
         tree = expr_or_tree
-        # Re-render for error messages; stays cheap because this
-        # only runs on failure.
-        expr_text = ast.unparse(tree)
-    bindings = combined_score_bindings(vaccine_peptide)
-    missing_rna = [name for name in combined_score_binding_names(tree) & RNA_BINDINGS
-                   if bindings[name] is None]
-    if missing_rna:
-        count = len(applicable_rna_support(getattr(vaccine_peptide, "antigen", None)))
-        raise ValueError("Unavailable RNA score bindings %s (%d applicable measurements). "
-                         "Supply one explicit feature/library measurement for this window, "
-                         "with the required geometry and whole-library denominators; "
-                         "choose longitudinal aggregation separately." % (sorted(missing_rna), count))
-    missing_shared = [
-        name for name in combined_score_binding_names(tree) & SHARED_RNA_BINDINGS
-        if bindings[name] is None
-    ]
-    if missing_shared:
-        undefined_length = sorted(set(missing_shared) & SHARED_RNA_UNDEFINED_LENGTH_BINDINGS)
-        if undefined_length:
+        raw_expr_text = None
+
+    code = compiled_combined_score_expr(tree)
+    needed_names = combined_score_binding_names(tree)
+    bindings = selected_combined_score_bindings(vaccine_peptide, needed_names)
+
+    rna_needed = needed_names & RNA_BINDINGS
+    if rna_needed:
+        missing_rna = [name for name in rna_needed if bindings.get(name) is None]
+        if missing_rna:
+            count = len(applicable_rna_support(getattr(vaccine_peptide, "antigen", None)))
             raise ValueError(
-                "Unavailable RNA score bindings %s: shared_sequence_effective_length_undefined "
-                "(a within-library read-set union across alternative transcript paths does not "
-                "define a shared effective sampling length)." % undefined_length
+                "Unavailable RNA score bindings %s (%d applicable measurements). "
+                "Supply one explicit feature/library measurement for this window, "
+                "with the required geometry and whole-library denominators; "
+                "choose longitudinal aggregation separately." % (sorted(missing_rna), count)
             )
-        shared_records = getattr(vaccine_peptide, "shared_sequence_rna_support", ()) or ()
-        if not shared_records:
+    shared_needed = needed_names & SHARED_RNA_BINDINGS
+    if shared_needed:
+        missing_shared = [name for name in shared_needed if bindings.get(name) is None]
+        if missing_shared:
+            undefined_length = sorted(set(missing_shared) & SHARED_RNA_UNDEFINED_LENGTH_BINDINGS)
+            if undefined_length:
+                raise ValueError(
+                    "Unavailable RNA score bindings %s: shared_sequence_effective_length_undefined "
+                    "(a within-library read-set union across alternative transcript paths does not "
+                    "define a shared effective sampling length)." % undefined_length
+                )
+            shared_records = getattr(vaccine_peptide, "shared_sequence_rna_support", ()) or ()
+            if not shared_records:
+                raise ValueError(
+                    "Unavailable RNA score bindings %s (0 shared-sequence union records; "
+                    "opt in via shared_sequence_rna_policy='within_library_union' or "
+                    "--shared-sequence-rna-policy within_library_union and supply applicable "
+                    "RNAFeatureEvidence)." % sorted(missing_shared)
+                )
             raise ValueError(
-                "Unavailable RNA score bindings %s (0 shared-sequence union records; "
-                "opt in via shared_sequence_rna_policy='within_library_union' or "
-                "--shared-sequence-rna-policy within_library_union and supply applicable "
-                "RNAFeatureEvidence)." % sorted(missing_shared)
+                "Unavailable RNA score bindings %s (%d shared-sequence union scopes). "
+                "Supply a single library scope with required whole-library denominators; "
+                "choose longitudinal aggregation separately."
+                % (sorted(missing_shared), len(shared_records))
             )
-        raise ValueError(
-            "Unavailable RNA score bindings %s (%d shared-sequence union scopes). "
-            "Supply a single library scope with required whole-library denominators; "
-            "choose longitudinal aggregation separately."
-            % (sorted(missing_shared), len(shared_records))
-        )
-    missing_proxy = [
-        name for name in combined_score_binding_names(tree) & PROXY_EXPRESSION_BINDINGS
-        if bindings.get(name) is None
-    ]
-    if missing_proxy:
-        raise ValueError(
-            "Unavailable proxy/fallback expression binding(s) %s. Supply "
-            "--cancer-type (e.g. SKCM, melanoma, BRCA) or "
-            "--gene-expression PATH to attach whole-gene expression." % sorted(missing_proxy)
-        )
-    missing_abundance = [
-        name for name in combined_score_binding_names(tree) & ABUNDANCE_BINDINGS
-        if bindings.get(name) is None
-    ]
-    if missing_abundance:
-        raise ValueError(
-            "Unavailable canonical abundance binding(s) %s. Attach the requested "
-            "peptide/antigen abundance metadata or score per-epitope protein_synthesis_rate "
-            "through epitopes.score_expr with combined_score_expr='target_epitope_score'."
-            % sorted(missing_abundance)
-        )
-    namespace = dict(_FUNCTIONS)
-    namespace.update(bindings)
+    proxy_needed = needed_names & PROXY_EXPRESSION_BINDINGS
+    if proxy_needed:
+        missing_proxy = [name for name in proxy_needed if bindings.get(name) is None]
+        if missing_proxy:
+            raise ValueError(
+                "Unavailable proxy/fallback expression binding(s) %s. Supply "
+                "--cancer-type (e.g. SKCM, melanoma, BRCA) or "
+                "--gene-expression PATH to attach whole-gene expression." % sorted(missing_proxy)
+            )
+    abundance_needed = needed_names & ABUNDANCE_BINDINGS
+    if abundance_needed:
+        missing_abundance = [name for name in abundance_needed if bindings.get(name) is None]
+        if missing_abundance:
+            raise ValueError(
+                "Unavailable canonical abundance binding(s) %s. Attach the requested "
+                "peptide/antigen abundance metadata or score per-epitope protein_synthesis_rate "
+                "through epitopes.score_expr with combined_score_expr='target_epitope_score'."
+                % sorted(missing_abundance)
+            )
+    namespace = _FUNCTIONS | bindings
     try:
-        # Compile the AST and eval against the locked-down
-        # namespace. ``__builtins__`` is set to {} so even if a
-        # validator bug let an attribute access through, the
-        # surface area is empty.
-        return float(eval(
-            compile(tree, '<combined_score_expr>', 'eval'),
-            {'__builtins__': {}},
-            namespace,
-        ))
+        return float(eval(code, {'__builtins__': {}}, namespace))
     except Exception as e:
-        # Opinionated preview: surface the per-VP *score* axes
-        # (target / self / mutation expression when available) since those are what
-        # users actually look at when a score expression goes
-        # sideways. Read counts and mutant-AA count live in the
-        # DEBUG dump; per-VP exceptions can fan out across the
-        # whole ranked list and a tight preview keeps the stack
-        # readable.
+        expr_text = raw_expr_text if raw_expr_text is not None else ast.unparse(tree)
+        full_bindings = combined_score_bindings(vaccine_peptide)
         preview = {
-            k: bindings[k] for k in HEADLINE_BINDINGS if k in bindings
+            k: full_bindings[k] for k in HEADLINE_BINDINGS if k in full_bindings
         }
-        missing = [k for k in _REQUIRED_HEADLINE_BINDINGS if k not in bindings]
+        missing = [k for k in _REQUIRED_HEADLINE_BINDINGS if k not in full_bindings]
         if missing:
-            # Soft contract: ``combined_score_bindings`` is
-            # supposed to populate every source-agnostic headline binding. If a
-            # future refactor renames or drops one, the preview will
-            # silently shrink — surface that through a warning so
-            # the maintainer notices instead of users wondering why
-            # their error message lost a field.
             logger.warning(
                 "combined_score_expr error preview is missing "
                 "expected headline binding(s) %s; the bindings "
                 "contract from combined_score_bindings may "
                 "have changed.", missing)
-        other_count = len(bindings) - len(preview)
+        other_count = len(full_bindings) - len(preview)
         suffix = (
             ", ... (%d more)" % other_count if other_count > 0 else "")
         logger.debug(
             "combined_score_expr %r evaluation failure; full "
-            "bindings: %s", expr_text, bindings)
+            "bindings: %s", expr_text, full_bindings)
         raise ValueError(
             "combined_score_expr %r failed during evaluation: %s. "
             "Bindings preview: %s%s (set vaxrank logging to DEBUG "

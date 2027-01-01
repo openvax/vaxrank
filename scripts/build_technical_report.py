@@ -45,7 +45,7 @@ PRINT_CSS = """
     margin-bottom: 8pt;
   }
   @top-right {
-    content: "Living Technical Report · December 2026";
+    content: "Living Technical Report__REPORT_MONTH__";
     font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
     font-size: 7.5pt;
     color: #525860;
@@ -308,6 +308,7 @@ def render_report_html(md_text: str) -> str:
 
     # Extract structured header block: H1, subtitle, authors, affiliation, meta bar
     title_html = ""
+    report_month = ""
     if i < len(lines) and lines[i].startswith("# "):
         h1 = lines[i][2:].strip()
         i += 1
@@ -320,6 +321,9 @@ def render_report_html(md_text: str) -> str:
         authors = header_paras[1] if len(header_paras) > 1 else ""
         affil = header_paras[2] if len(header_paras) > 2 else ""
         meta = header_paras[3] if len(header_paras) > 3 else ""
+        date = re.match(r"\*\*([A-Za-z]+) [0-9]{1,2}, ([0-9]{4})\*\*", meta)
+        if date:
+            report_month = f" · {date[1]} {date[2]}"
         md_conv = markdown.Markdown(extensions=["tables", "fenced_code"])
         def _inline(s: str) -> str:
             html = md_conv.reset().convert(s).strip()
@@ -391,9 +395,10 @@ def render_report_html(md_text: str) -> str:
         "\n".join(out_md),
         extensions=["tables", "fenced_code", "toc"],
     )
+    css = PRINT_CSS.replace("__REPORT_MONTH__", report_month)
     html = (
         "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-        f"<style>{PRINT_CSS}</style></head><body>"
+        f"<style>{css}</style></head><body>"
         f"{title_html}{abstract_html}{body_html}</body></html>"
     )
     # Keep figure sources local for rendering, but send readers of the
