@@ -549,3 +549,77 @@ def test_transgenic_mouse_codon_choice_survives_offline_replay(source, tmp_path,
     monkeypatch.setattr('vaxrank.cli.entry_point.assemble_mrna_constructs', forbidden)
     replay(native, second)
     assert (first / 'cds.fasta').read_bytes() == (second / 'cds.fasta').read_bytes()
+
+
+def test_contract_v2_shared_assembly_snapshot_reuses_serialization_across_modalities(
+    tmp_path, monkeypatch
+):
+    """Regression for #1417: contract v2 shares AssemblyInputSnapshot across peptide and mRNA."""
+    from types import SimpleNamespace
+    from .test_essential_self_ligands import _mutation_antigen, _target_epitope
+    from vaxrank import construct_replay as cr
+    from vaxrank.construct_replay import (
+        CONSTRUCT_REPLAY_CONTRACT,
+        AssemblyInputSnapshot,
+        initialize_construct_replay,
+        record_products,
+        restore_products,
+    )
+    from vaxrank.epitope_config import EpitopeConfig
+    from vaxrank.mrna import RNAConstructConfig
+    from vaxrank.peptide import PeptideConstruct, PeptideConstructConfig
+    from vaxrank.vaccine_config import VaccineConfig
+    from vaxrank.vaccine_peptide import VaccinePeptide
+
+    seq = 'M' + 'ACDEFGHIKLMNPQRSTVWY' + 'ACDEFGHIKL'
+    ant = _mutation_antigen(seq, 10, 11, gene_name='GENE1', source_identifier='var_1')
+    ep = _target_epitope(seq[5:14], seq, 5, allele='HLA-A*02:01', score=0.9)
+    vp = VaccinePeptide(
+        antigen=ant,
+        epitopes=[ep],
+        window_selection_audit={'algorithm': 'ranking', 'decision': 'selected'},
+    )
+    ranked = [('var_1', [vp])]
+
+    args = SimpleNamespace(output_dir=str(tmp_path), output_epitopes=None)
+    ds = EpitopeDataset.from_predictions((), config=EpitopeConfig())
+    state = initialize_construct_replay(args, ds, VaccineConfig())
+    p_opts = PeptideConstructConfig()
+    m_opts = RNAConstructConfig()
+    products = [
+        PeptideConstruct(name='GENE1_1', sequence=vp.amino_acids, antigen_names=('GENE1_1',))
+    ]
+
+    serialize_calls = 0
+    real_to_native_repr = cr.to_native_repr
+
+    def counting_to_native_repr(value, *a, **kw):
+        nonlocal serialize_calls
+        if value is ant:
+            serialize_calls += 1
+        return real_to_native_repr(value, *a, **kw)
+
+    monkeypatch.setattr(cr, 'to_native_repr', counting_to_native_repr)
+
+    record_products(args, ranked, 'peptide', p_opts, products, state=state)
+    snap_after_peptide = state.assembly_input_snapshot
+    assert isinstance(snap_after_peptide, AssemblyInputSnapshot)
+    assert serialize_calls == 1
+
+    record_products(args, ranked, 'mrna', m_opts, products, state=state)
+    assert state.assembly_input_snapshot is snap_after_peptide
+    assert serialize_calls == 1  # mRNA reuses peptide's serialized candidate snapshot!
+
+    for modality in ('peptide', 'mrna'):
+        saved = state.construct_assembly[modality]
+        assert saved['contract'] == CONSTRUCT_REPLAY_CONTRACT == 2
+        assert len(saved['identity']) == 64
+        assert len(saved['payload_sha256']) == 64
+
+    assert restore_products(args, ranked, 'peptide', p_opts, state=state) == products
+    assert restore_products(args, ranked, 'mrna', m_opts, state=state) == products
+
+    # Corrupted checksum must fail loudly on contract v2 as well.
+    state.construct_assembly['peptide']['payload_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='checksum'):
+        restore_products(args, ranked, 'peptide', p_opts, state=state)

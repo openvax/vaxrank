@@ -177,3 +177,14 @@ def test_format_fixed_width_table_matches_two_line_ascii_format():
     assert _format_fixed_width_table([{"z": 1, "a": 2}, {"m": 3, "z": 4}]) == (
         "z   a   m\n-   -   -\n1   2    \n4       3\n"
     )
+
+
+def test_msgpack_sha256_is_key_order_independent_and_sensitive_to_values():
+    from vaxrank.file_digest import is_sha256_digest, msgpack_sha256
+
+    d1 = msgpack_sha256({"b": [1, {"y": 2.5, "x": True}], "a": "ok"})
+    d2 = msgpack_sha256({"a": "ok", "b": [1, {"x": True, "y": 2.5}]})
+    d3 = msgpack_sha256({"a": "changed", "b": [1, {"x": True, "y": 2.5}]})
+    assert is_sha256_digest(d1)
+    assert d1 == d2
+    assert d1 != d3
