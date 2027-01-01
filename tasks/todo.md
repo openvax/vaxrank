@@ -40,4 +40,5 @@ Codex is completing Vaxrank 4.10.0 on top of 4.9.0 and the existing Topiary and 
 Prune windows by coordinate before building objects, reuse compiled score expressions, batch serum evaluations and overlap independent report writes with assembly.
 Preserve selection, evidence, source coordinates, JSON encoding and writer failures. Record a null ordering key for alternatives that never entered a tie-break.
 Verify against [paired fixtures](../experiments/2027-01-01_1014_codex_wave3-windows/README.md), lint, the test suite, B16 exports and GitHub CI before merging and deploying.
-The six initial regression tests pass after correcting the config import. Next, verify parity and failure handling.
+[PR #1426](https://github.com/openvax/vaxrank/pull/1426) also fixes [#1425](https://github.com/openvax/vaxrank/issues/1425) in the report header.
+All six paired decision digests matched, including parent positions after the [offset fix](lessons.md). Lint, types, the version check, 238 focused tests and the B16 report and construct exports passed. The bundled run produced 3 ranked windows, 26 prediction rows in both formats, 3 peptide constructs and 1 mRNA construct. Check the [PR results](https://github.com/openvax/vaxrank/pull/1426/checks) before merging and publishing 4.10.0.

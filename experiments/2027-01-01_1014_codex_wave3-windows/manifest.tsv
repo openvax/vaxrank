@@ -1,0 +1,3 @@
+fixture	source	seed	release	split	length_aa	step_aa	epitopes	retained_windows	input_sha256
+dense	test_perf_1420.py	7	synthetic	selection	707	1	679	14238	85a946d519b6b63a4b2bc6a78248675fb5ae778e41098f13ae55b960602f5474
+sparse	test_perf_1420.py	7	synthetic	selection	707	97	7	2478	4d77c5451502a4492dcd02433590c66915781edd44c3a4154b831b32b5ee198e
