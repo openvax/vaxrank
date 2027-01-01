@@ -1096,12 +1096,21 @@ def run_direct_variants(
         epitope_dataset = pipeline_native_dataset(args, variants, epitope_config,
                                                  patient_background=prepared_background)
     nominated = [*variants, *sv_variants_from_vcf] if getattr(args, "bam", None) else variants
-    germline_variants = hook_germline_variants(args, nominated)
-    patient_normal = germline_variants
-    if germline_variants is not None and getattr(args, "germline_window_bp", None) != "all":
-        full_args = copy(args)
-        full_args.germline_window_bp = "all"
-        patient_normal = hook_germline_variants(full_args, nominated)
+    if hook_germline_variants is germline_variants_from_args:
+        from .germline_proteome import load_scoped_germline_contexts
+
+        germline_variants, patient_normal = load_scoped_germline_contexts(
+            args,
+            nominated,
+            genome=resolved_host_genome,
+        )
+    else:
+        germline_variants = hook_germline_variants(args, nominated)
+        patient_normal = germline_variants
+        if germline_variants is not None and getattr(args, "germline_window_bp", None) != "all":
+            full_args = copy(args)
+            full_args.germline_window_bp = "all"
+            patient_normal = hook_germline_variants(full_args, nominated)
     has_bam = bool(getattr(args, 'bam', None))
     output_isovar_csv = getattr(args, 'output_isovar_csv', None) or None
     output_rna_candidates = getattr(args, 'output_rna_candidates', None) or None

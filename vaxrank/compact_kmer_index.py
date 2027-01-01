@@ -44,6 +44,8 @@ import threading
 
 import numpy as np
 
+from .file_digest import file_sha256
+
 COMPACT_INDEX_MAGIC = b"VXKMER01"
 MMAP_INDEX_FORMAT = "vaxrank.compact_kmer_mmap.v1"
 _HEADER_STRUCT = struct.Struct("<8sIIQ32s")  # magic, min_len, max_len, haystack_len, sha256
@@ -74,14 +76,6 @@ def _open_readonly_mmap(path: Path) -> bytes | mmap.mmap:
     finally:
         # POSIX keeps the mapping alive after closing the descriptor.
         os.close(fd)
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 class CompactKmerIndex(Set):
@@ -689,7 +683,7 @@ class CompactKmerIndex(Set):
         if not hay_path.is_file() or hay_path.stat().st_size != expected_hay_len:
             raise ValueError(f"Truncated or missing mmap haystack: {hay_path}")
         if verify_checksum:
-            actual = _sha256_file(hay_path)
+            actual = file_sha256(str(hay_path))
             if actual != manifest.get("haystack_sha256"):
                 raise ValueError(f"Corrupt mmap haystack SHA-256 mismatch: {hay_path}")
 
