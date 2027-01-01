@@ -28,6 +28,7 @@ them by complete ``ExternalPredictionKey`` identity.
 
 import json
 import logging
+import math
 import os
 from typing import Any, Optional
 
@@ -1549,18 +1550,97 @@ def _neoepitope_column_number_format(column_name):
     return None
 
 
+def _csv_cell_to_string(value):
+    if value is None:
+        return None
+    if isinstance(value, (dict, list, tuple, set)):
+        return str(value)
+    if isinstance(value, float):
+        return None if math.isnan(value) else str(value)
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return str(value)
+
+
+def dataframe_to_arrow_csv_table(frame):
+    """Convert ``frame`` to a PyArrow Table formatted for C++ CSV/TSV export.
+
+    Formats boolean columns as ``"True"`` / ``"False"`` to match Pandas CSV
+    spelling for both Pandas and :mod:`csv` readers, and stringifies nested
+    (dict/list/struct) or mixed-type ``object`` columns that Arrow's CSV writer
+    cannot emit directly.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    arrays = []
+    names = [str(col) for col in frame.columns]
+    for col in frame.columns:
+        series = frame[col]
+        if pd.api.types.is_bool_dtype(series.dtype):
+            if series.isna().any():
+                vals = [
+                    None if pd.isna(v) else ("True" if bool(v) else "False")
+                    for v in series.tolist()
+                ]
+                arrays.append(pa.array(vals, type=pa.string()))
+            else:
+                arrays.append(
+                    pa.array(
+                        np.where(series.to_numpy(dtype=bool), "True", "False"),
+                        type=pa.string(),
+                    )
+                )
+        else:
+            try:
+                arr = pa.Array.from_pandas(series)
+                if pa.types.is_null(arr.type):
+                    arr = pa.nulls(len(series), type=pa.string())
+                elif pa.types.is_nested(arr.type):
+                    arr = pa.array(
+                        [_csv_cell_to_string(v) for v in series.tolist()],
+                        type=pa.string(),
+                    )
+                arrays.append(arr)
+            except (pa.ArrowTypeError, pa.ArrowInvalid):
+                arrays.append(
+                    pa.array(
+                        [_csv_cell_to_string(v) for v in series.tolist()],
+                        type=pa.string(),
+                    )
+                )
+    return pa.Table.from_arrays(arrays, names=names)
+
+
 def write_neoepitope_table(frame, path):
     """Write a prediction table, including its empty schema, by file extension."""
     ensure_parent_dir(path)
-    if str(path).lower().endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
-        lower_path = str(path).lower()
-        compression = {"method": "gzip", "compresslevel": 1} if lower_path.endswith(".gz") else "infer"
-        frame.to_csv(
-            path,
-            sep="\t" if is_tsv_path(path) else ",",
-            index=False,
-            compression=compression,
+    lower_path = str(path).lower()
+    if lower_path.endswith(('.csv', '.csv.gz', '.tsv', '.tsv.gz')):
+        import pyarrow as pa
+        import pyarrow.csv as pa_csv
+
+        sep = "\t" if is_tsv_path(path) else ","
+        table = dataframe_to_arrow_csv_table(frame)
+        needs_quoted_header = any(
+            sep in name or '"' in name or "\n" in name or "\r" in name
+            for name in table.column_names
         )
+        write_options = pa_csv.WriteOptions(
+            delimiter=sep,
+            quoting_style="needed",
+            quoting_header="needed" if needs_quoted_header else "none",
+            batch_size=16384,
+        )
+        if lower_path.endswith(".gz"):
+            with pa.CompressedOutputStream(str(path), "gzip") as stream:
+                pa_csv.write_csv(table, stream, write_options=write_options)
+        else:
+            with pa.OSFile(str(path), "wb") as stream:
+                pa_csv.write_csv(table, stream, write_options=write_options)
     else:
         excel_frame = frame.copy()
         for col in excel_frame.columns:

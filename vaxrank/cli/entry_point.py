@@ -13,7 +13,8 @@
 
 
 
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, nullcontext
 from importlib import import_module
 import json
 import logging
@@ -2557,7 +2558,200 @@ def _invoke_entry_direct_runner(args, *, state=None, **kwargs):
     return fn(args, **kwargs)
 
 
+def export_post_assembly_artifacts(
+    args,
+    *,
+    ranked_variants_with_vaccine_peptides,
+    patient_info,
+    source,
+    products,
+    dataset,
+    export_keys,
+    args_for_report,
+    data,
+    processing_predictions_by_key,
+    mhc_status_audit,
+    tumor_board_dossier,
+    dossier_path,
+    tumor_board_overrides_audit,
+    interactive_review,
+    oncovirus_classification,
+    state,
+):
+    """Persist post-assembly datasets, summaries, dossiers, and reports concurrently.
+
+    Prepares all read-only structures on the calling thread, overlaps
+    independent I/O writes (Parquet dataset, AntigenDataset, run summary, tumor
+    board dossier, ASCII and HTML reports) across a bounded thread pool, and
+    runs WeasyPrint PDF layout on the calling thread so macOS CoreText/Pango
+    stays main-thread-safe while overlapping with disk serialization.
+    """
+    export_dataset = None
+    if dataset is not None and args.output_epitopes:
+        from ..report import recorded_source_ranking
+
+        export_dataset = dataset
+        export_dataset.selection['source_ranking'] = recorded_source_ranking(
+            ranked_variants_with_vaccine_peptides,
+            export_dataset.selection.get('source_evidence', {}),
+        )
+        if export_keys is not None:
+            logger.info(
+                "Writing a ranked prediction subset without full design replay to %s",
+                args.output_epitopes,
+            )
+            export_dataset = export_dataset.prediction_subset(export_keys)
+
+    antigen_dataset = None
+    if getattr(args, 'output_antigens', None):
+        from ..antigen_input import AntigenDataset
+
+        if dataset is None:
+            raise ValueError('Antigen export requires resolved native input evidence')
+        antigen_dataset = AntigenDataset.from_epitope_dataset(dataset)
+
+    need_templates = bool(
+        args.output_ascii_report or args.output_html_report or args.output_pdf_report
+    )
+    template_data = None
+    if need_templates:
+        product_files = {}
+        output_dir = getattr(args, 'output_dir', None)
+        if output_dir:
+            types = resolve_vaccine_types(args)
+            for modality in products:
+                directory = vaccine_target_dir(output_dir, modality, types)
+                names = (
+                    ('vaccine.fasta', 'manifest.json', 'order_form.csv')
+                    if modality == 'peptide'
+                    else (
+                        'full.fasta',
+                        'cds.fasta',
+                        'no_polyA.fasta',
+                        'manifest.json',
+                        'mrna-sequence-parts.csv',
+                    )
+                )
+                product_files[modality] = [
+                    os.path.relpath(os.path.join(directory, name), output_dir)
+                    for name in names
+                ]
+        template_data = _lazy("TemplateDataCreator")(
+            ranked_variants_with_vaccine_peptides=ranked_variants_with_vaccine_peptides,
+            patient_info=patient_info,
+            final_review=getattr(args, 'output_final_review', '') or '',
+            reviewers=getattr(args, 'output_reviewed_by', '') or '',
+            args_for_report=args_for_report,
+            input_json_file=getattr(args, 'input_json_file', None),
+            dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
+            processing_predictions_by_key=processing_predictions_by_key,
+            products=products,
+            product_files=product_files,
+            candidate_details=getattr(args, 'report_candidate_details', False),
+            source_evidence=(
+                dataset.selection.get('source_evidence', {}) if dataset is not None else {}
+            ),
+            selection=(dataset.selection if dataset is not None else {}),
+            host_reference=getattr(dataset, 'host_reference', None),
+            mhc_allele_status=mhc_status_audit,
+            tumor_board_dossier=tumor_board_dossier,
+            tumor_board_overrides_audit=tumor_board_overrides_audit,
+            interactive_review_html=interactive_review,
+            prediction_configuration=state.effective_prediction_configuration,
+            proxy_expression_summary=state.proxy_expression_summary,
+            run_provenance=state.provenance_arguments(),
+        ).compute_template_data()
+
+    bg_tasks = []
+    if dossier_path and tumor_board_dossier is not None:
+        from ..tumor_board import write_tumor_board_dossier
+
+        def _write_dossier():
+            write_tumor_board_dossier(tumor_board_dossier, dossier_path)
+            logger.info("Wrote tumor board report to %s", dossier_path)
+
+        bg_tasks.append(_write_dossier)
+    if export_dataset is not None:
+        bg_tasks.append(lambda: export_dataset.save(args.output_epitopes))
+    if antigen_dataset is not None:
+        bg_tasks.append(lambda: antigen_dataset.save(args.output_antigens))
+    bg_tasks.append(
+        lambda: write_run_summary(
+            args,
+            patient_info,
+            source,
+            products=products,
+            oncovirus_classification=oncovirus_classification,
+            state=state,
+        )
+    )
+    if template_data is not None and args.output_ascii_report:
+        bg_tasks.append(
+            lambda: _lazy("make_ascii_report")(
+                template_data=template_data,
+                ascii_report_path=args.output_ascii_report,
+            )
+        )
+    if template_data is not None and args.output_html_report:
+        bg_tasks.append(
+            lambda: _lazy("make_html_report")(
+                template_data=template_data,
+                html_report_path=args.output_html_report,
+            )
+        )
+
+    run_pdf_on_main = bool(template_data is not None and args.output_pdf_report)
+    if len(bg_tasks) > 1 or (bg_tasks and run_pdf_on_main):
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(bg_tasks)),
+            thread_name_prefix="vaxrank-export",
+        ) as pool:
+            futures = [pool.submit(task) for task in bg_tasks]
+            pdf_error = None
+            if run_pdf_on_main:
+                try:
+                    _lazy("make_pdf_report")(
+                        template_data=template_data,
+                        pdf_report_path=args.output_pdf_report,
+                        backend=args.pdf_backend,
+                    )
+                except BaseException as exc:
+                    pdf_error = exc
+            bg_error = None
+            for future in futures:
+                try:
+                    future.result()
+                except BaseException as exc:
+                    if bg_error is None:
+                        bg_error = exc
+            if pdf_error is not None:
+                raise pdf_error
+            if bg_error is not None:
+                raise bg_error
+    else:
+        for task in bg_tasks:
+            task()
+        if run_pdf_on_main:
+            _lazy("make_pdf_report")(
+                template_data=template_data,
+                pdf_report_path=args.output_pdf_report,
+                backend=args.pdf_backend,
+            )
+
+    warn_if_no_vaccine_peptides(
+        patient_info,
+        source_evidence=(
+            dataset.selection.get('source_evidence') if dataset is not None else None
+        ),
+    )
+
+
 def _run_parsed_cli(args, args_list):
+    with ExitStack() as cleanup:
+        return run_parsed_cli(args, args_list, cleanup=cleanup)
+
+
+def run_parsed_cli(args, args_list, *, cleanup):
     if getattr(args, 'reference_context', None):
         from ..external_rescoring import cta_gene_expression_path
         direct = any(getattr(args, name, None) for name in ('vcf', 'maf', 'variant', 'json_variants'))
@@ -2762,11 +2956,25 @@ def _run_parsed_cli(args, args_list):
     from ..input_scope import validate_processing_host
     validate_processing_host(args, [getattr(source, 'genome', None)
                                     for source, _ in ranked_variants_with_vaccine_peptides], state=state)
+    pepsickle_future = None
     if getattr(args, 'processing_aware_annotation', True):
-        _, processing_predictions_by_key = annotate_predictions_with_processing(
-            ranked_variants_with_vaccine_peptides, predictions,
+        # Snapshot the immutable epitope lists and overlap the Pepsickle
+        # subprocess with post-ranking policies and construct assembly (#1419).
+        pepsickle_ranked = [
+            (src, list(vps)) for src, vps in ranked_variants_with_vaccine_peptides
+        ]
+        pepsickle_preds = list(predictions or ())
+        pepsickle_pool = cleanup.enter_context(
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="vaxrank-pepsickle")
+        )
+        pepsickle_future = pepsickle_pool.submit(
+            annotate_predictions_with_processing,
+            pepsickle_ranked,
+            pepsickle_preds,
             human_only=getattr(args, 'pepsickle_human_only', False),
-            threshold=getattr(args, 'pepsickle_threshold', 0.5), runtime_status=processing_runtime)
+            threshold=getattr(args, 'pepsickle_threshold', 0.5),
+            runtime_status=processing_runtime,
+        )
 
     # Cross-species MHC allele status / expression masking (#921, #932, #935)
     mhc_status_audit = None
@@ -3117,7 +3325,6 @@ def _run_parsed_cli(args, args_list):
             load_tumor_board_overrides,
             overrides_from_dict,
             validate_and_apply_overrides,
-            write_tumor_board_dossier,
         )
         tb_cfg = (
             _lazy("load_vaxrank_config")(args).get('tumor_board')
@@ -3139,20 +3346,20 @@ def _run_parsed_cli(args, args_list):
             getattr(patient_info, 'patient_id', '')
             if patient_info is not None else ''
         )
-        tumor_board_dossier = build_tumor_board_dossier(
-            ranked_variants_with_vaccine_peptides,
-            patient_id=tb_patient_id,
-            cancer_type=args_for_report.get('cancer_type'),
-            cancer_lineage=args_for_report.get('cancer_lineage'),
-            mhc_alleles=tb_alleles,
-            mhc_allele_status=mhc_status_audit,
-            dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
-            clonality_bundle=clonality_bundle,
-            longitudinal_observations=observations,
-            oncovirus_classification=pre_override_oncovirus,
-            policy=tb_cfg,
-        )
         if overrides_path or saved_overrides_dict is not None:
+            tumor_board_dossier = build_tumor_board_dossier(
+                ranked_variants_with_vaccine_peptides,
+                patient_id=tb_patient_id,
+                cancer_type=args_for_report.get('cancer_type'),
+                cancer_lineage=args_for_report.get('cancer_lineage'),
+                mhc_alleles=tb_alleles,
+                mhc_allele_status=mhc_status_audit,
+                dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
+                clonality_bundle=clonality_bundle,
+                longitudinal_observations=observations,
+                oncovirus_classification=pre_override_oncovirus,
+                policy=tb_cfg,
+            )
             if overrides_path:
                 loaded_overrides = load_tumor_board_overrides(overrides_path)
             else:
@@ -3338,28 +3545,26 @@ def _run_parsed_cli(args, args_list):
         data.setdefault('selection', {})['safety_enforcement'] = safety_summary
         if dataset is not None:
             dataset.selection['safety_enforcement'] = safety_summary
-    if need_dossier:
-        from ..tumor_board import build_tumor_board_dossier, write_tumor_board_dossier
-        if not (overrides_path or saved_overrides_dict):
-            # Enrich review dossier with emitted products and pool assignments
-            # without altering dossier_sha256 (which excludes post-assembly fields).
-            tumor_board_dossier = build_tumor_board_dossier(
-                ranked_variants_with_vaccine_peptides,
-                patient_id=tb_patient_id,
-                cancer_type=args_for_report.get('cancer_type'),
-                cancer_lineage=args_for_report.get('cancer_lineage'),
-                mhc_alleles=tb_alleles,
-                mhc_allele_status=mhc_status_audit,
-                dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
-                products=products,
-                clonality_bundle=clonality_bundle,
-                longitudinal_observations=observations,
-                oncovirus_classification=oncovirus_classification,
-                policy=tb_cfg,
-            )
-        if dossier_path and tumor_board_dossier is not None:
-            write_tumor_board_dossier(tumor_board_dossier, dossier_path)
-            logger.info("Wrote tumor board report to %s", dossier_path)
+    if need_dossier and not (overrides_path or saved_overrides_dict):
+        from ..tumor_board import build_tumor_board_dossier
+        # Build review dossier once with emitted products and pool assignments
+        # (dossier_sha256 excludes post-assembly fields).
+        tumor_board_dossier = build_tumor_board_dossier(
+            ranked_variants_with_vaccine_peptides,
+            patient_id=tb_patient_id,
+            cancer_type=args_for_report.get('cancer_type'),
+            cancer_lineage=args_for_report.get('cancer_lineage'),
+            mhc_alleles=tb_alleles,
+            mhc_allele_status=mhc_status_audit,
+            dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
+            products=products,
+            clonality_bundle=clonality_bundle,
+            longitudinal_observations=observations,
+            oncovirus_classification=oncovirus_classification,
+            policy=tb_cfg,
+        )
+    if pepsickle_future is not None:
+        _, processing_predictions_by_key = pepsickle_future.result()
     prediction_configuration = effective_prediction_configuration(
         args, ranked_variants_with_vaccine_peptides, predictions, products,
         processing_predictions_by_key, state=state)
@@ -3371,92 +3576,25 @@ def _run_parsed_cli(args, args_list):
         write_cta_design(args, ranked_variants_with_vaccine_peptides,
                          report_df.attrs['epitope_dataset'], products,
                          predictor=report_df.attrs.get('cta_predictor'), state=state)
-    if dataset is not None and args.output_epitopes:
-        from ..report import recorded_source_ranking
-        export_dataset = dataset
-        export_dataset.selection['source_ranking'] = recorded_source_ranking(
-            ranked_variants_with_vaccine_peptides, export_dataset.selection.get('source_evidence', {}))
-        if export_keys is not None:
-            logger.info("Writing a ranked prediction subset without full design replay to %s",
-                        args.output_epitopes)
-            export_dataset = export_dataset.prediction_subset(export_keys)
-        export_dataset.save(args.output_epitopes)
-    if getattr(args, 'output_antigens', None):
-        from ..antigen_input import AntigenDataset
-        if dataset is None:
-            raise ValueError('Antigen export requires resolved native input evidence')
-        AntigenDataset.from_epitope_dataset(dataset).save(args.output_antigens)
-    write_run_summary(
+    export_post_assembly_artifacts(
         args,
-        patient_info,
-        source,
+        ranked_variants_with_vaccine_peptides=ranked_variants_with_vaccine_peptides,
+        patient_info=patient_info,
+        source=source,
         products=products,
+        dataset=dataset,
+        export_keys=export_keys,
+        args_for_report=args_for_report,
+        data=data,
+        processing_predictions_by_key=processing_predictions_by_key,
+        mhc_status_audit=mhc_status_audit,
+        tumor_board_dossier=tumor_board_dossier,
+        dossier_path=dossier_path,
+        tumor_board_overrides_audit=tumor_board_overrides_audit,
+        interactive_review=interactive_review,
         oncovirus_classification=oncovirus_classification,
         state=state,
     )
-    warn_if_no_vaccine_peptides(
-        patient_info,
-        source_evidence=(
-            dataset.selection.get('source_evidence') if dataset is not None else None
-        ),
-    )
-
-    ########################
-    # Template-based reports (PDF / HTML / ASCII)
-    ########################
-    # Run on both pipeline and external (LENS / pVACseq) paths.
-    # ``external_input.load_ranked_run`` resolves transcript IDs
-    # to pyensembl ``Transcript`` objects and synthesizes a
-    # ``PatientInfo`` with proxy variant counts so the template
-    # builder has the same shape inputs either way. Antigens whose
-    # transcript IDs can't be resolved (release mismatch, ERV, …)
-    # render with "—" placeholders rather than crashing — see
-    # ``TemplateDataCreator.effect_data``.
-    if not (args.output_ascii_report or args.output_html_report or args.output_pdf_report):
-        return
-
-    # Reports consume the products emitted above. Re-running a selector here
-    # would guess at packing, deduplication, refined windows and saved replay.
-    product_files = {}
-    output_dir = getattr(args, 'output_dir', None)
-    if output_dir:
-        types = resolve_vaccine_types(args)
-        for modality in products:
-            directory = vaccine_target_dir(output_dir, modality, types)
-            names = ('vaccine.fasta', 'manifest.json', 'order_form.csv') if modality == 'peptide' else (
-                'full.fasta', 'cds.fasta', 'no_polyA.fasta', 'manifest.json', 'mrna-sequence-parts.csv')
-            product_files[modality] = [os.path.relpath(os.path.join(directory, name), output_dir) for name in names]
-    template_data = _lazy("TemplateDataCreator")(
-        ranked_variants_with_vaccine_peptides=ranked_variants_with_vaccine_peptides,
-        patient_info=patient_info,
-        final_review=getattr(args, 'output_final_review', '') or '',
-        reviewers=getattr(args, 'output_reviewed_by', '') or '',
-        args_for_report=args_for_report,
-        input_json_file=getattr(args, 'input_json_file', None),
-        dna_vaf_by_variant=data.get('dna_vaf_by_variant') or {},
-        processing_predictions_by_key=processing_predictions_by_key,
-        products=products, product_files=product_files,
-        candidate_details=getattr(args, 'report_candidate_details', False),
-        source_evidence=(dataset.selection.get('source_evidence', {})
-                         if dataset is not None else {}),
-        selection=(dataset.selection
-                   if dataset is not None else {}),
-        host_reference=getattr(dataset, 'host_reference', None),
-        mhc_allele_status=mhc_status_audit,
-        tumor_board_dossier=tumor_board_dossier,
-        tumor_board_overrides_audit=tumor_board_overrides_audit,
-        interactive_review_html=interactive_review,
-        prediction_configuration=state.effective_prediction_configuration,
-        proxy_expression_summary=state.proxy_expression_summary,
-        run_provenance=state.provenance_arguments(),
-    ).compute_template_data()
-    if args.output_ascii_report:
-        _lazy("make_ascii_report")(template_data=template_data, ascii_report_path=args.output_ascii_report)
-    if args.output_html_report:
-        _lazy("make_html_report")(template_data=template_data, html_report_path=args.output_html_report)
-    if args.output_pdf_report:
-        _lazy("make_pdf_report")(template_data=template_data, pdf_report_path=args.output_pdf_report,
-                        backend=args.pdf_backend)
 
 
 def main(args_list=None):

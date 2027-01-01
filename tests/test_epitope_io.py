@@ -3142,3 +3142,46 @@ def test_legacy_csv_parses_blank_and_negative_reference_flags(tmp_path):
     assert (loaded["CCCCCCCCC"].occurs_in_reference, loaded["CCCCCCCCC"].occurs_in_non_CTA_reference) == (False, True)
     assert loaded["CCCCCCCCC"].overlaps_mutation is True
     assert (loaded["GGGGGGGGG"].occurs_in_reference, loaded["GGGGGGGGG"].occurs_in_non_CTA_reference) == (True, True)
+
+
+def test_write_neoepitope_table_pyarrow_csv_tsv_gzip_and_edge_cases(tmp_path):
+    """Regression for #1419: PyArrow CSV/TSV/gzip export handles empty, mixed, bool, and quoted data."""
+    import csv
+    import gzip
+    import pandas as pd
+    from vaxrank.epitope_io import write_neoepitope_table
+
+    df = pd.DataFrame({
+        "Gene": ["TP53", "KRAS", "BRCA1"],
+        "Note, with comma": ['hello, "world"', None, "plain"],
+        "Score": [0.9125, float("nan"), 0.5],
+        "Contains mutation": [True, False, True],
+        "Mixed": ["12.3 nM", 45.6, None],
+        "StructMeta": [{"names": ["A"], "count": 1}, None, {"names": ["B"], "count": 2}],
+        "ListMeta": [["x", "y"], [], None],
+        "AllNull": [None, None, None],
+    })
+    for name in ("out.csv", "out.csv.gz", "out.tsv", "out.tsv.gz"):
+        dest = tmp_path / name
+        write_neoepitope_table(df, str(dest))
+        sep = "\t" if ".tsv" in name else ","
+        loaded_df = pd.read_csv(dest, sep=sep)
+        assert list(loaded_df.columns) == list(df.columns)
+        assert len(loaded_df) == 3
+        assert loaded_df["Contains mutation"].tolist() == [True, False, True]
+        assert loaded_df["Note, with comma"].iloc[0] == 'hello, "world"'
+        assert pd.isna(loaded_df["Score"].iloc[1])
+
+        opener = gzip.open if name.endswith(".gz") else open
+        with opener(dest, "rt", encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh, delimiter=sep))
+        assert [r["Contains mutation"] for r in rows] == ["True", "False", "True"]
+        assert rows[0]["Mixed"] == "12.3 nM"
+        assert rows[1]["Mixed"] == "45.6"
+
+    # Empty DataFrame preserves its header schema cleanly.
+    empty_dest = tmp_path / "empty.csv.gz"
+    write_neoepitope_table(pd.DataFrame(columns=["Gene", "Peptide", "Score"]), str(empty_dest))
+    empty_df = pd.read_csv(empty_dest)
+    assert list(empty_df.columns) == ["Gene", "Peptide", "Score"]
+    assert len(empty_df) == 0

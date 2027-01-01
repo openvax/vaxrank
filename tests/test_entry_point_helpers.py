@@ -616,4 +616,120 @@ def test_lazy_imports_do_not_leak_upstream_or_local_monkeypatches():
     assert entry_point._lazy("variant_collection_from_args") is real_fn
 
 
+def test_export_post_assembly_artifacts_runs_pdf_on_main_thread_and_surfaces_errors(
+    tmp_path, monkeypatch
+):
+    """Regression for #1419: concurrent post-assembly exports keep PDF on main thread and propagate errors."""
+    import threading
+    from types import SimpleNamespace
+    from vaxrank.cli import entry_point
+    from vaxrank.run_state import RunState
+
+    main_tid = threading.get_ident()
+    recorded: dict[str, int] = {}
+
+    class FakeDataset:
+        def __init__(self):
+            self.selection = {}
+            self.host_reference = None
+
+        def save(self, path):
+            recorded["dataset_save"] = threading.get_ident()
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("ok")
+
+    class FakeTemplateCreator:
+        def __init__(self, **_kwargs):
+            pass
+
+        def compute_template_data(self):
+            return {"ok": True}
+
+    def fake_ascii(*, template_data, ascii_report_path):
+        recorded["ascii"] = threading.get_ident()
+        with open(ascii_report_path, "w", encoding="utf-8") as fh:
+            fh.write("ascii")
+
+    def fake_html(*, template_data, html_report_path):
+        recorded["html"] = threading.get_ident()
+        with open(html_report_path, "w", encoding="utf-8") as fh:
+            fh.write("<html></html>")
+
+    def fake_pdf(*, template_data, pdf_report_path, backend):
+        recorded["pdf"] = threading.get_ident()
+        with open(pdf_report_path, "wb") as fh:
+            fh.write(b"%PDF-1.4")
+
+    monkeypatch.setattr(entry_point, "TemplateDataCreator", FakeTemplateCreator)
+    monkeypatch.setattr(entry_point, "make_ascii_report", fake_ascii)
+    monkeypatch.setattr(entry_point, "make_html_report", fake_html)
+    monkeypatch.setattr(entry_point, "make_pdf_report", fake_pdf)
+    monkeypatch.setattr(entry_point, "write_run_summary", lambda *_a, **_kw: None)
+    monkeypatch.setattr(entry_point, "warn_if_no_vaccine_peptides", lambda *_a, **_kw: None)
+
+    args = SimpleNamespace(
+        output_dir=str(tmp_path),
+        output_epitopes=str(tmp_path / "preds.parquet"),
+        output_antigens=None,
+        output_ascii_report=str(tmp_path / "report.txt"),
+        output_html_report=str(tmp_path / "report.html"),
+        output_pdf_report=str(tmp_path / "report.pdf"),
+        pdf_backend="weasyprint",
+        output_final_review="",
+        output_reviewed_by="",
+        input_json_file=None,
+        report_candidate_details=False,
+        vaccine_type=["peptide"],
+    )
+    entry_point.export_post_assembly_artifacts(
+        args,
+        ranked_variants_with_vaccine_peptides=[],
+        patient_info=SimpleNamespace(num_variants_with_vaccine_peptides=0),
+        source="external",
+        products={},
+        dataset=FakeDataset(),
+        export_keys=None,
+        args_for_report={},
+        data={},
+        processing_predictions_by_key={},
+        mhc_status_audit=None,
+        tumor_board_dossier=None,
+        dossier_path=None,
+        tumor_board_overrides_audit=None,
+        interactive_review=False,
+        oncovirus_classification=None,
+        state=RunState(),
+    )
+    assert recorded["pdf"] == main_tid
+    assert set(recorded) == {"dataset_save", "ascii", "html", "pdf"}
+    assert (tmp_path / "preds.parquet").exists()
+    assert (tmp_path / "report.pdf").exists()
+
+    # Errors in a background save task must propagate loudly.
+    class FailingDataset(FakeDataset):
+        def save(self, path):
+            raise RuntimeError("disk full during parquet save")
+
+    with pytest.raises(RuntimeError, match="disk full during parquet save"):
+        entry_point.export_post_assembly_artifacts(
+            args,
+            ranked_variants_with_vaccine_peptides=[],
+            patient_info=SimpleNamespace(num_variants_with_vaccine_peptides=0),
+            source="external",
+            products={},
+            dataset=FailingDataset(),
+            export_keys=None,
+            args_for_report={},
+            data={},
+            processing_predictions_by_key={},
+            mhc_status_audit=None,
+            tumor_board_dossier=None,
+            dossier_path=None,
+            tumor_board_overrides_audit=None,
+            interactive_review=False,
+            oncovirus_classification=None,
+            state=RunState(),
+        )
+
+
 
