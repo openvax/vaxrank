@@ -1,0 +1,7 @@
+source	release	file	sha256	split	filter	records	queries	seed
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	smoke	first 512 nonempty records	512	3588	1427
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	full	all nonempty records in file order	107844	3588	1427
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	prefix	first 512 nonempty records	512	0	none
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	prefix	first 2048 nonempty records	2048	0	none
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	prefix	first 8192 nonempty records	8192	0	none
+Ensembl Homo sapiens GRCh38 protein FASTA	93	Homo_sapiens.GRCh38.pep.all.fa.gz	aa89aa1232d8b356cfbecaabc820a3b1edf925e6363b14b6ec0c638504810874	prefix	first 16384 nonempty records	16384	0	none

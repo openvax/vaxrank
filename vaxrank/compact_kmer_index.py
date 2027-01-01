@@ -19,8 +19,8 @@ minutes.
 
 :class:`CompactKmerIndex` keeps the complete annotated protein inventory in one
 contiguous ``bytes`` buffer (separated by ``b"\\x00"``, ~46 MB for human) and
-lazily builds a vectorized 4-mer bucket index (two flat NumPy integer arrays,
-zero Python objects per k-mer) for exact sub-millisecond membership checks.
+delegates exact substring lookup and source positions to Topiary's
+ProteinSequenceIndex. The set view adds peptide length bounds and cache I/O.
 On disk, files use a self-identifying gzip-compressed binary format
 (``VXKMER01``) with an embedded SHA-256 checksum and atomic ``os.replace``
 publication.
@@ -28,9 +28,7 @@ publication.
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Set
-from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
@@ -40,25 +38,17 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
-import threading
 
 import numpy as np
+from topiary import ProteinSequenceIndex
 
 from .file_digest import file_sha256
 
 COMPACT_INDEX_MAGIC = b"VXKMER01"
+# The v1 source snapshot spans all lengths. Query policies supply narrower bounds.
+SOURCE_MAX_LENGTH = 1 << 30
 MMAP_INDEX_FORMAT = "vaxrank.compact_kmer_mmap.v1"
 _HEADER_STRUCT = struct.Struct("<8sIIQ32s")  # magic, min_len, max_len, haystack_len, sha256
-_INDEX_MIN_HAYSTACK_BYTES = 65_536
-_PARALLEL_INDEX_MIN_BYTES = 1_000_000
-_TAIL_FILTER_MIN_BUCKET = 32
-_N_BUCKETS = 1 << 20  # 4 ASCII uppercase letters x 5 bits each
-_SUB_BUCKETS = 1 << 15  # 3 trailing letters per first-letter shard
-
-# Precomputed ASCII uppercase lookup table: A..Z -> 0..25, everything else -> 26.
-_ASCII_LUT = np.full(256, 26, dtype=np.uint8)
-for _i in range(26):
-    _ASCII_LUT[ord("A") + _i] = _i
 
 
 def _fsync_file(path: Path) -> None:
@@ -81,21 +71,11 @@ def _open_readonly_mmap(path: Path) -> bytes | mmap.mmap:
 class CompactKmerIndex(Set):
     """Exact read-only ``collections.abc.Set`` of all k-mers in ``[min_len, max_len]``."""
 
-    __slots__ = (
-        "_haystack",
-        "_haystack_u8",
-        "min_len",
-        "max_len",
-        "_offsets",
-        "_positions",
-        "_entry_starts",
-        "_index_lock",
-        "_cached_len",
-    )
+    __slots__ = ("sequences", "min_len", "max_len", "_cached_len")
 
     def __init__(
         self,
-        haystack: bytes | mmap.mmap,
+        haystack: bytes | mmap.mmap | ProteinSequenceIndex,
         min_len: int,
         max_len: int,
         *,
@@ -105,15 +85,36 @@ class CompactKmerIndex(Set):
     ):
         if min_len < 0 or max_len < 0:
             raise ValueError(f"k-mer lengths must be non-negative: {min_len}..{max_len}")
-        self._haystack: bytes | mmap.mmap = haystack
-        self._haystack_u8: np.ndarray | None = None
+        if (offsets is None) != (positions is None):
+            raise ValueError("Prefix offsets and positions must be supplied together")
+        if isinstance(haystack, ProteinSequenceIndex):
+            if entry_starts is not None or offsets is not None:
+                raise ValueError("A protein index already supplies the position arrays")
+            self.sequences = haystack
+        else:
+            self.sequences = ProteinSequenceIndex(
+                haystack, entry_starts=entry_starts,
+                prefix_table=(offsets, positions) if offsets is not None and positions is not None else None,
+            )
         self.min_len = int(min_len)
         self.max_len = int(max_len)
-        self._offsets: np.ndarray | None = offsets
-        self._positions: np.ndarray | None = positions
-        self._entry_starts: np.ndarray | None = entry_starts
-        self._index_lock = threading.Lock()
         self._cached_len: int | None = None
+
+    @classmethod
+    def from_source_sequences(cls, proteins: Iterable[str]) -> "CompactKmerIndex":
+        """Keep source ordinals and repeats aligned with the original records.
+
+        Parameters
+        ----------
+        proteins : iterable of str
+            Protein sequences in the same order as their source metadata.
+
+        Returns
+        -------
+        CompactKmerIndex
+            A source index with no query-specific length restrictions.
+        """
+        return cls(ProteinSequenceIndex.from_sequences(proteins), 1, SOURCE_MAX_LENGTH)
 
     @classmethod
     def from_proteins(
@@ -130,252 +131,27 @@ class CompactKmerIndex(Set):
             seq for seq in proteins
             if seq and len(seq) >= effective_min
         })
-        for seq in retained:
-            if "\x00" in seq:
-                raise ValueError("Protein sequence contains NUL byte")
-        haystack = b"\x00".join(seq.encode("utf-8") for seq in retained)
-        return cls(haystack, min_len, max_len)
+        return cls(ProteinSequenceIndex.from_sequences(retained), min_len, max_len)
 
     @property
     def haystack_bytes(self) -> int:
-        return len(self._haystack)
-
-    def _haystack_view(self) -> np.ndarray:
-        view = self._haystack_u8
-        if view is None:
-            view = np.frombuffer(self._haystack, dtype=np.uint8)
-            self._haystack_u8 = view
-        return view
-
-    def _build_4mer_index_serial(
-        self,
-        arr: np.ndarray,
-        pos_dtype: type[np.uint32] | type[np.uint64],
-    ) -> tuple[np.ndarray, np.ndarray]:
-        mapped = _ASCII_LUT[arr]
-        ok = mapped < 26
-        valid = ok[:-3].copy()
-        valid &= ok[1:-2]
-        valid &= ok[2:-1]
-        valid &= ok[3:]
-        del ok
-        pos = np.flatnonzero(valid).astype(pos_dtype, copy=False)
-        del valid
-        if len(pos) == 0:
-            return np.zeros(_N_BUCKETS + 1, dtype=pos_dtype), pos
-        codes = (
-            (mapped[pos].astype(np.uint32) << 15)
-            | (mapped[pos + 1].astype(np.uint32) << 10)
-            | (mapped[pos + 2].astype(np.uint32) << 5)
-            | mapped[pos + 3].astype(np.uint32)
-        )
-        counts = np.bincount(codes, minlength=_N_BUCKETS)
-        offsets = np.empty(_N_BUCKETS + 1, dtype=pos_dtype)
-        offsets[0] = 0
-        np.cumsum(counts, out=offsets[1:])
-        if pos_dtype is np.uint32:
-            packed = (codes.astype(np.uint64) << 32) | pos
-            packed.sort(kind="quicksort")
-            positions = packed.astype(np.uint32)
-        else:
-            order = np.argsort(codes, kind="quicksort")
-            positions = pos[order]
-        return offsets, positions
-
-    def _build_4mer_index_parallel(
-        self,
-        arr: np.ndarray,
-        pos_dtype: type[np.uint32] | type[np.uint64],
-    ) -> tuple[np.ndarray, np.ndarray]:
-        # Partition by first amino acid (26 independent shards of ~1-2M entries)
-        # so each uint64 sort stays in L3 cache and releases the GIL across cores.
-        mapped = _ASCII_LUT[arr]
-        ok = mapped < 26
-        valid = ok[:-3].copy()
-        valid &= ok[1:-2]
-        valid &= ok[2:-1]
-        valid &= ok[3:]
-        del ok
-        c0 = np.where(valid, mapped[:-3], np.uint8(26))
-        del valid
-        c0_counts = np.bincount(c0, minlength=27)[:26]
-        total_valid = int(c0_counts.sum())
-        if total_valid == 0:
-            return (
-                np.zeros(_N_BUCKETS + 1, dtype=pos_dtype),
-                np.empty(0, dtype=pos_dtype),
-            )
-        c0_offsets = np.empty(27, dtype=np.uint64)
-        c0_offsets[0] = 0
-        np.cumsum(c0_counts, out=c0_offsets[1:])
-        positions = np.empty(total_valid, dtype=pos_dtype)
-        bucket_counts = np.zeros(_N_BUCKETS, dtype=np.uint64)
-
-        def _sort_letter_shard(letter: int) -> None:
-            if int(c0_counts[letter]) == 0:
-                return
-            p = np.flatnonzero(c0 == letter).astype(pos_dtype, copy=False)
-            sub_codes = (
-                (mapped[p + 1].astype(np.uint32) << 10)
-                | (mapped[p + 2].astype(np.uint32) << 5)
-                | mapped[p + 3].astype(np.uint32)
-            )
-            bucket_counts[letter << 15 : (letter + 1) << 15] = np.bincount(
-                sub_codes, minlength=_SUB_BUCKETS
-            )
-            lo = int(c0_offsets[letter])
-            hi = int(c0_offsets[letter + 1])
-            if pos_dtype is np.uint32:
-                packed = (sub_codes.astype(np.uint64) << 32) | p
-                del sub_codes, p
-                packed.sort(kind="quicksort")
-                positions[lo:hi] = packed.astype(np.uint32)
-            else:
-                order = np.argsort(sub_codes, kind="quicksort")
-                positions[lo:hi] = p[order]
-
-        n_workers = min(8, os.cpu_count() or 1)
-        if n_workers <= 1:
-            for letter in range(26):
-                _sort_letter_shard(letter)
-        else:
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
-                list(pool.map(_sort_letter_shard, range(26)))
-
-        offsets = np.empty(_N_BUCKETS + 1, dtype=pos_dtype)
-        offsets[0] = 0
-        np.cumsum(bucket_counts, out=offsets[1:])
-        return offsets, positions
-
-    def _ensure_4mer_index(self) -> tuple[np.ndarray, np.ndarray]:
-        if self._offsets is not None and self._positions is not None:
-            return self._offsets, self._positions
-        with self._index_lock:
-            if self._offsets is not None and self._positions is not None:
-                return self._offsets, self._positions
-            arr = self._haystack_view()
-            if len(arr) < 4:
-                offsets = np.zeros(_N_BUCKETS + 1, dtype=np.uint32)
-                positions = np.empty(0, dtype=np.uint32)
-            else:
-                pos_dtype = np.uint64 if len(arr) >= (1 << 32) else np.uint32
-                if len(arr) >= _PARALLEL_INDEX_MIN_BYTES:
-                    offsets, positions = self._build_4mer_index_parallel(arr, pos_dtype)
-                else:
-                    offsets, positions = self._build_4mer_index_serial(arr, pos_dtype)
-            self._offsets = offsets
-            self._positions = positions
-            return offsets, positions
-
-    def _ensure_entry_starts(self) -> np.ndarray:
-        if self._entry_starts is not None:
-            return self._entry_starts
-        with self._index_lock:
-            if self._entry_starts is not None:
-                return self._entry_starts
-            if not self._haystack:
-                starts = np.empty(0, dtype=np.uint32)
-            else:
-                arr = self._haystack_view()
-                pos_dtype = np.uint64 if len(arr) >= (1 << 32) else np.uint32
-                nuls = np.flatnonzero(arr == 0).astype(pos_dtype, copy=False)
-                starts = np.empty(len(nuls) + 1, dtype=pos_dtype)
-                starts[0] = 0
-                if len(nuls):
-                    starts[1:] = nuls + 1
-            self._entry_starts = starts
-            return starts
+        return len(self.sequences.buffer)
 
     def num_entries(self) -> int:
-        """Return the number of NUL-delimited protein entries in the haystack."""
-        return int(len(self._ensure_entry_starts()))
+        """Number of records in source order, including repeated sequences."""
+        return len(self.sequences)
 
     def entry_sequence_bytes(self, entry_idx: int) -> bytes:
-        """Return raw UTF-8 bytes for 0-based protein entry ``entry_idx``."""
-        starts = self._ensure_entry_starts()
-        n_entries = len(starts)
-        if entry_idx < 0:
-            entry_idx += n_entries
-        if entry_idx < 0 or entry_idx >= n_entries:
-            raise IndexError(entry_idx)
-        start = int(starts[entry_idx])
-        end = int(starts[entry_idx + 1]) - 1 if entry_idx + 1 < n_entries else len(self._haystack)
-        return self._haystack[start:end]
+        """Return the UTF-8 protein bytes at a source index."""
+        return self.sequences.entry_sequence(entry_idx).encode()
 
     def entry_sequence(self, entry_idx: int) -> str:
-        """Return the decoded protein sequence for 0-based entry ``entry_idx``."""
-        return self.entry_sequence_bytes(entry_idx).decode("utf-8")
-
-    def _filter_bucket_candidates(
-        self,
-        positions: np.ndarray,
-        lo: int,
-        hi: int,
-        needle: bytes,
-    ) -> list[int]:
-        if hi - lo <= _TAIL_FILTER_MIN_BUCKET:
-            return positions[lo:hi].tolist()
-        plen = len(needle)
-        hay_u8 = self._haystack_view()
-        max_start = len(hay_u8) - plen
-        if max_start < 0:
-            return []
-        cand = positions[lo:hi]
-        cand = cand[cand <= max_start]
-        if len(cand) == 0:
-            return []
-        idx_type = cand.dtype.type
-        cand = cand[hay_u8[cand + idx_type(plen - 1)] == needle[plen - 1]]
-        if len(cand) > 8 and plen > 5:
-            cand = cand[hay_u8[cand + idx_type(plen - 2)] == needle[plen - 2]]
-        if len(cand) > 8 and plen > 6:
-            cand = cand[hay_u8[cand + idx_type(plen - 3)] == needle[plen - 3]]
-        if len(cand) > 8 and plen > 7:
-            cand = cand[hay_u8[cand + idx_type(4)] == needle[4]]
-        return cand.tolist()
+        """Return a protein from the source snapshot by record number."""
+        return self.sequences.entry_sequence(entry_idx)
 
     def matching_entry_indices(self, item: str) -> set[int]:
-        """Return 0-based sequence entry indices in ``_haystack`` containing ``item``."""
-        if not isinstance(item, str) or not item or "\x00" in item:
-            return set()
-        haystack = self._haystack
-        if not haystack:
-            return set()
-        needle = item.encode("utf-8")
-        plen = len(needle)
-        matched_positions: list[int] = []
-        use_4mer = False
-        if len(haystack) >= _INDEX_MIN_HAYSTACK_BYTES and plen >= 4 and plen == len(item):
-            c0 = int(_ASCII_LUT[needle[0]])
-            c1 = int(_ASCII_LUT[needle[1]])
-            c2 = int(_ASCII_LUT[needle[2]])
-            c3 = int(_ASCII_LUT[needle[3]])
-            if c0 < 26 and c1 < 26 and c2 < 26 and c3 < 26:
-                use_4mer = True
-                offsets, positions = self._ensure_4mer_index()
-                bucket = (c0 << 15) | (c1 << 10) | (c2 << 5) | c3
-                lo = int(offsets[bucket])
-                hi = int(offsets[bucket + 1])
-                if lo == hi:
-                    return set()
-                for idx in self._filter_bucket_candidates(positions, lo, hi, needle):
-                    if haystack[idx : idx + plen] == needle:
-                        matched_positions.append(idx)
-        if not use_4mer:
-            start = 0
-            while True:
-                idx = haystack.find(needle, start)
-                if idx == -1:
-                    break
-                matched_positions.append(idx)
-                start = idx + 1
-        if not matched_positions:
-            return set()
-        entry_starts = self._ensure_entry_starts()
-        if len(matched_positions) == 1:
-            return {int(bisect_right(entry_starts, matched_positions[0]) - 1)}
-        indices = np.searchsorted(entry_starts, matched_positions, side="right") - 1
-        return {int(i) for i in indices.tolist()}
+        """Return exact source matches independently of set length bounds."""
+        return self.sequences.matching_entry_indices(item)
 
     @classmethod
     def _from_iterable(cls, values):
@@ -384,64 +160,32 @@ class CompactKmerIndex(Set):
 
     def __bool__(self) -> bool:
         """Fast truthiness check without materializing all k-mers via ``__len__``."""
-        if not self._haystack or self.min_len > self.max_len or self.max_len <= 0:
+        if not self.sequences.buffer or self.min_len > self.max_len or self.max_len <= 0:
             return False
         effective_min = max(1, self.min_len)
-        starts = self._ensure_entry_starts()
+        starts = self.sequences.entry_starts
         n_entries = len(starts)
         if n_entries == 0:
             return False
         if n_entries == 1:
-            return len(self._haystack) - int(starts[0]) >= effective_min
+            return len(self.sequences.buffer) - int(starts[0]) >= effective_min
         ends = np.empty(n_entries, dtype=np.uint64)
         ends[:-1] = starts[1:].astype(np.uint64) - 1
-        ends[-1] = len(self._haystack)
+        ends[-1] = len(self.sequences.buffer)
         lengths = ends - starts.astype(np.uint64)
         return bool(np.any(lengths >= effective_min))
 
     def __contains__(self, item: object) -> bool:
-        if not isinstance(item, str):
-            return False
-        plen = len(item)
-        if plen < self.min_len or plen > self.max_len or plen == 0 or "\x00" in item:
-            return False
-        haystack = self._haystack
-        if not haystack:
-            return False
-        needle = item.encode("utf-8")
-        if len(haystack) < _INDEX_MIN_HAYSTACK_BYTES or plen < 4 or len(needle) != plen:
-            return haystack.find(needle) != -1
-        b0, b1, b2, b3 = needle[0], needle[1], needle[2], needle[3]
-        c0 = int(_ASCII_LUT[b0])
-        c1 = int(_ASCII_LUT[b1])
-        c2 = int(_ASCII_LUT[b2])
-        c3 = int(_ASCII_LUT[b3])
-        if c0 >= 26 or c1 >= 26 or c2 >= 26 or c3 >= 26:
-            return haystack.find(needle) != -1
-        offsets, positions = self._ensure_4mer_index()
-        bucket = (c0 << 15) | (c1 << 10) | (c2 << 5) | c3
-        lo = int(offsets[bucket])
-        hi = int(offsets[bucket + 1])
-        if lo == hi:
-            return False
-        for idx in self._filter_bucket_candidates(positions, lo, hi, needle):
-            if haystack[idx : idx + plen] == needle:
-                return True
-        return False
+        return (isinstance(item, str) and self.min_len <= len(item) <= self.max_len
+                and item in self.sequences)
 
     def __iter__(self) -> Iterator[str]:
-        if not self._haystack or self.min_len > self.max_len or self.max_len <= 0:
+        if not self.sequences.buffer or self.min_len > self.max_len or self.max_len <= 0:
             return
         seen: set[str] = set()
         effective_min = max(1, self.min_len)
-        starts = self._ensure_entry_starts()
-        n_entries = len(starts)
-        haystack = self._haystack
-        total_len = len(haystack)
-        for entry_idx in range(n_entries):
-            start = int(starts[entry_idx])
-            end = int(starts[entry_idx + 1]) - 1 if entry_idx + 1 < n_entries else total_len
-            seq = haystack[start:end].decode("utf-8")
+        for entry_idx in range(len(self.sequences)):
+            seq = self.sequences.entry_sequence(entry_idx)
             seq_len = len(seq)
             for k in range(effective_min, min(self.max_len, seq_len) + 1):
                 for j in range(seq_len - k + 1):
@@ -453,7 +197,7 @@ class CompactKmerIndex(Set):
     def __len__(self) -> int:
         if self._cached_len is not None:
             return self._cached_len
-        if not self._haystack or self.min_len > self.max_len or self.max_len <= 0:
+        if not self.sequences.buffer or self.min_len > self.max_len or self.max_len <= 0:
             self._cached_len = 0
             return 0
         count = sum(1 for _ in self)
@@ -465,43 +209,29 @@ class CompactKmerIndex(Set):
             if (
                 self.min_len == other.min_len
                 and self.max_len == other.max_len
-                and len(self._haystack) == len(other._haystack)
-                and memoryview(self._haystack) == memoryview(other._haystack)
+                and len(self.sequences.buffer) == len(other.sequences.buffer)
+                and memoryview(self.sequences.buffer) == memoryview(other.sequences.buffer)
             ):
                 return True
         return super().__eq__(other)
 
     def __getstate__(self):
-        haystack = (
-            self._haystack
-            if isinstance(self._haystack, bytes)
-            else bytes(self._haystack)
-        )
-        return (haystack, self.min_len, self.max_len)
+        return (bytes(self.sequences.buffer), self.min_len, self.max_len)
 
     def __setstate__(self, state):
-        haystack, min_len, max_len = state
-        self._haystack = haystack
-        self._haystack_u8 = None
-        self.min_len = int(min_len)
-        self.max_len = int(max_len)
-        self._offsets = None
-        self._positions = None
-        self._entry_starts = None
-        self._index_lock = threading.Lock()
-        self._cached_len = None
+        self.__init__(*state)
 
     def save_atomic(self, path: str | os.PathLike[str], *, compresslevel: int = 1) -> None:
         """Write index atomically with an embedded SHA-256 digest (#697)."""
         target = os.fspath(path)
         parent = os.path.dirname(os.path.abspath(target))
         os.makedirs(parent, exist_ok=True)
-        digest = hashlib.sha256(self._haystack).digest()
+        digest = hashlib.sha256(self.sequences.buffer).digest()
         header = _HEADER_STRUCT.pack(
             COMPACT_INDEX_MAGIC,
             self.min_len,
             self.max_len,
-            len(self._haystack),
+            len(self.sequences.buffer),
             digest,
         )
         tmp_path = None
@@ -515,7 +245,7 @@ class CompactKmerIndex(Set):
                 tmp_path = tmp_file.name
                 with gzip.GzipFile(fileobj=tmp_file, mode="wb", compresslevel=compresslevel) as gz:
                     gz.write(header)
-                    gz.write(self._haystack)
+                    gz.write(self.sequences.buffer)
                 tmp_file.flush()
                 os.fsync(tmp_file.fileno())
             os.replace(tmp_path, target)
@@ -537,63 +267,55 @@ class CompactKmerIndex(Set):
         target = Path(directory)
         parent = target.parent
         parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() and not force:
+
+        def same_snapshot() -> bool:
+            if not target.exists():
+                return False
             try:
-                self.load_mmap_dir(
+                saved = self.load_mmap_dir(
                     target,
                     expected_min_len=self.min_len,
                     expected_max_len=self.max_len,
+                    verify_checksum=True,
                 )
-                return target
             except (OSError, ValueError):
-                pass
+                return False
+            # Set equality would lose both record order and duplicate origins.
+            return memoryview(saved.sequences.buffer) == memoryview(self.sequences.buffer)
 
-        entry_starts = self._ensure_entry_starts()
-        has_4mer = len(self._haystack) >= _INDEX_MIN_HAYSTACK_BYTES
-        offsets: np.ndarray | None = None
-        positions: np.ndarray | None = None
-        if has_4mer:
-            offsets, positions = self._ensure_4mer_index()
+        if not force and same_snapshot():
+            return target
+
+        entry_starts = self.sequences.entry_starts
+        table = self.sequences.prefix_table
 
         tmp_dir = Path(tempfile.mkdtemp(prefix=".tmp-kmer-mmap-", dir=str(parent)))
         try:
             hay_path = tmp_dir / "haystack.bin"
             with open(hay_path, "wb") as handle:
-                if self._haystack:
-                    handle.write(self._haystack)
+                if self.sequences.buffer:
+                    handle.write(self.sequences.buffer)
                 handle.flush()
                 os.fsync(handle.fileno())
-
-            entry_starts_path = tmp_dir / "entry_starts.npy"
-            np.save(entry_starts_path, entry_starts, allow_pickle=False)
-            _fsync_file(entry_starts_path)
 
             manifest: dict[str, object] = {
                 "format": MMAP_INDEX_FORMAT,
                 "min_len": self.min_len,
                 "max_len": self.max_len,
-                "haystack_len": len(self._haystack),
-                "haystack_sha256": hashlib.sha256(self._haystack).hexdigest(),
-                "has_4mer_index": has_4mer,
-                "entry_starts_len": int(len(entry_starts)),
-                "entry_starts_dtype": str(entry_starts.dtype),
-                "entry_starts_file_bytes": entry_starts_path.stat().st_size,
+                "haystack_len": self.haystack_bytes,
+                "haystack_sha256": hashlib.sha256(self.sequences.buffer).hexdigest(),
+                "has_4mer_index": table is not None,
             }
-            if has_4mer and offsets is not None and positions is not None:
-                offsets_path = tmp_dir / "offsets.npy"
-                positions_path = tmp_dir / "positions.npy"
-                np.save(offsets_path, offsets, allow_pickle=False)
-                np.save(positions_path, positions, allow_pickle=False)
-                _fsync_file(offsets_path)
-                _fsync_file(positions_path)
-                manifest.update({
-                    "offsets_len": int(len(offsets)),
-                    "offsets_dtype": str(offsets.dtype),
-                    "offsets_file_bytes": offsets_path.stat().st_size,
-                    "positions_len": int(len(positions)),
-                    "positions_dtype": str(positions.dtype),
-                    "positions_file_bytes": positions_path.stat().st_size,
-                })
+            arrays = {"entry_starts": entry_starts}
+            if table is not None:
+                arrays["offsets"], arrays["positions"] = table
+            for name, array in arrays.items():
+                path = tmp_dir / f"{name}.npy"
+                np.save(path, array, allow_pickle=False)
+                _fsync_file(path)
+                manifest[f"{name}_len"] = len(array)
+                manifest[f"{name}_dtype"] = str(array.dtype)
+                manifest[f"{name}_file_bytes"] = path.stat().st_size
 
             manifest_path = tmp_dir / "manifest.json"
             manifest_bytes = json.dumps(manifest, sort_keys=True, indent=2).encode("utf-8")
@@ -603,17 +325,9 @@ class CompactKmerIndex(Set):
                 os.fsync(handle.fileno())
 
             if target.exists():
-                if not force:
-                    try:
-                        self.load_mmap_dir(
-                            target,
-                            expected_min_len=self.min_len,
-                            expected_max_len=self.max_len,
-                        )
-                        shutil.rmtree(tmp_dir, ignore_errors=True)
-                        return target
-                    except (OSError, ValueError):
-                        pass
+                if not force and same_snapshot():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return target
                 backup = Path(tempfile.mkdtemp(prefix=".old-kmer-mmap-", dir=str(parent)))
                 backup.rmdir()
                 try:
@@ -632,12 +346,7 @@ class CompactKmerIndex(Set):
                 try:
                     os.rename(tmp_dir, target)
                 except OSError:
-                    if target.exists():
-                        self.load_mmap_dir(
-                            target,
-                            expected_min_len=self.min_len,
-                            expected_max_len=self.max_len,
-                        )
+                    if same_snapshot():
                         shutil.rmtree(tmp_dir, ignore_errors=True)
                         return target
                     raise
@@ -687,50 +396,19 @@ class CompactKmerIndex(Set):
             if actual != manifest.get("haystack_sha256"):
                 raise ValueError(f"Corrupt mmap haystack SHA-256 mismatch: {hay_path}")
 
-        starts_path = root / "entry_starts.npy"
-        if not starts_path.is_file() or starts_path.stat().st_size != int(
-            manifest["entry_starts_file_bytes"]
-        ):
-            raise ValueError(f"Truncated or missing entry_starts array: {starts_path}")
-        entry_starts = np.load(starts_path, mmap_mode="r", allow_pickle=False)
-        if entry_starts.ndim != 1 or len(entry_starts) != int(manifest["entry_starts_len"]):
-            raise ValueError(f"Corrupt entry_starts shape in {starts_path}")
-
-        offsets: np.ndarray | None = None
-        positions: np.ndarray | None = None
+        names = ["entry_starts"]
         if manifest.get("has_4mer_index"):
-            offsets_path = root / "offsets.npy"
-            positions_path = root / "positions.npy"
-            if not offsets_path.is_file() or offsets_path.stat().st_size != int(
-                manifest["offsets_file_bytes"]
-            ):
-                raise ValueError(f"Truncated or missing offsets array: {offsets_path}")
-            if not positions_path.is_file() or positions_path.stat().st_size != int(
-                manifest["positions_file_bytes"]
-            ):
-                raise ValueError(f"Truncated or missing positions array: {positions_path}")
-            offsets = np.load(offsets_path, mmap_mode="r", allow_pickle=False)
-            positions = np.load(positions_path, mmap_mode="r", allow_pickle=False)
-            if (
-                offsets.ndim != 1
-                or len(offsets) != int(manifest["offsets_len"])
-                or len(offsets) != _N_BUCKETS + 1
-            ):
-                raise ValueError(f"Corrupt offsets array shape in {offsets_path}")
-            if positions.ndim != 1 or len(positions) != int(manifest["positions_len"]):
-                raise ValueError(f"Corrupt positions array shape in {positions_path}")
-            if int(offsets[0]) != 0 or int(offsets[-1]) != len(positions):
-                raise ValueError(f"Inconsistent 4-mer offsets bounds in {offsets_path}")
-
-        haystack = _open_readonly_mmap(hay_path)
-        return cls(
-            haystack,
-            min_len,
-            max_len,
-            offsets=offsets,
-            positions=positions,
-            entry_starts=entry_starts,
-        )
+            names.extend(("offsets", "positions"))
+        arrays = {}
+        for name in names:
+            path = root / f"{name}.npy"
+            if not path.is_file() or path.stat().st_size != manifest.get(f"{name}_file_bytes"):
+                raise ValueError(f"Truncated or missing {name} array: {path}")
+            array = np.load(path, mmap_mode="r", allow_pickle=False)
+            if array.ndim != 1 or len(array) != manifest.get(f"{name}_len"):
+                raise ValueError(f"Corrupt {name} array shape in {path}")
+            arrays[name] = array
+        return cls(_open_readonly_mmap(hay_path), min_len, max_len, **arrays)
 
     @classmethod
     def from_bytes_payload(

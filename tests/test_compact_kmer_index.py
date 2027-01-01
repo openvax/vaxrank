@@ -74,8 +74,6 @@ def test_compact_index_matches_naive_set_below_and_above_4mer_threshold():
     ]
     for peptide in sample_hits:
         assert peptide in large_compact
-    assert large_compact._offsets is not None
-    assert large_compact._positions is not None
     assert "SIINFEKLA*U" in large_compact
     assert "WWWWWWWW" not in large_compact
     assert "YYYYYYYYY" not in large_compact
@@ -168,3 +166,38 @@ def test_compact_index_has_zero_per_kmer_gc_objects():
     # A Python set[str] for ~390k k-mers would add hundreds of thousands of objects;
     # CompactKmerIndex adds only a handful of wrapper/array objects.
     assert after_objects - before_objects < 1_000
+
+
+def test_mapped_reuse_compares_ordered_sequences_even_when_kmer_sets_match(tmp_path):
+    directory = tmp_path / "mapped"
+    original = CompactKmerIndex(b"ABCDE\x00FEDCB\x00ABCDE", 3, 5)
+    replacement = CompactKmerIndex(b"FEDCB\x00ABCDE\x00ABCDE", 3, 5)
+    assert set(original) == set(replacement)
+    original.save_mmap_dir(directory)
+    first = CompactKmerIndex.load_mmap_dir(directory)
+    manifest = directory / "manifest.json"
+    old_inode = manifest.stat().st_ino
+    original.save_mmap_dir(directory)
+    assert manifest.stat().st_ino == old_inode
+
+    replacement.save_mmap_dir(directory)
+    second = CompactKmerIndex.load_mmap_dir(directory, verify_checksum=True)
+    assert second.matching_entry_indices("ABCDE") == {1, 2}
+    assert second.entry_sequence_bytes(-1) == b"ABCDE"
+    assert first.matching_entry_indices("ABCDE") == {0, 2}
+    assert second.matching_entry_indices("CBAB") == set()
+    assert "CBAB" not in second
+
+
+def test_source_sequences_preserve_order_duplicates_and_set_bounds():
+    proteins = ["MASIINFEKL", "SIINFEKM", "MASIINFEKL"]
+    source = CompactKmerIndex.from_source_sequences(proteins)
+    assert [source.entry_sequence(i) for i in range(source.num_entries())] == proteins
+    assert source.matching_entry_indices("SIINFEKL") == {0, 2}
+    bounded = CompactKmerIndex(source.sequences, 8, 9)
+    assert "SIINFEK" not in bounded
+    assert bounded.matching_entry_indices("SIINFEK") == {0, 1, 2}
+    assert set(bounded) == _naive_kmer_set(proteins, 8, 9)
+    assert "FEKLSIIN" not in bounded
+    with pytest.raises(ValueError, match="NUL"):
+        CompactKmerIndex.from_source_sequences(["A\x00B"])

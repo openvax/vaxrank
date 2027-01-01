@@ -572,11 +572,9 @@ class GermlineProteomeOverlay:
         if not self._entries:
             return None
         if self._entry_index is None:
-            for sequence, _ in self._entries:
-                if "\x00" in sequence:
-                    raise ValueError("Germline protein sequence contains NUL byte")
-            haystack = b"\x00".join(sequence.encode("utf-8") for sequence, _ in self._entries)
-            self._entry_index = CompactKmerIndex(haystack, min_len=1, max_len=1 << 30)
+            self._entry_index = CompactKmerIndex.from_source_sequences(
+                sequence for sequence, _ in self._entries
+            )
         return self._entry_index
 
     def matching_sources(

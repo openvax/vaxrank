@@ -27,6 +27,7 @@ mhcgnomes>=3.104.1,<4.0.0
 # Class1Processing, Class1Presentation, DeepTAP, ERAMER, TAPSMM (human/mouse),
 # MHCflurry_Processing, and verified Pepsickle cleavage batches.
 mhctools>=4.55.0,<5
+# ProteinSequenceIndex for exact source lookup across peptide lengths.
 # Standardized 4-quantity abundance vocabulary (protein_synthesis_rate /
 # relative_protein_synthesis_rate with explicit ln_/log2_/linear_ translation
 # efficiency scales), orfdata RiboNN / CPU translation tables, mhc_gene/where,
@@ -34,7 +35,7 @@ mhctools>=4.55.0,<5
 # processing composites, native Parquet + streaming I/O, and 164 Parakeet-accelerated
 # peptide properties including corrected Robinson deamidation kinetics and
 # pepsynth v0.5.0 (model schema 2.0) SPPS/recovery/stability probability models.
-topiary>=6.70.0,<7.0.0
+topiary>=6.74.0,<7.0.0
 # 1.67.18+ supplies oncoref.antigens multi-species catalogs (human/mouse/dog) and AA21 sequence bundles.
 oncoref>=1.67.18,<2.0.0
 # Transcript-level RiboNN / CPU translation tables (load_translation_table),
