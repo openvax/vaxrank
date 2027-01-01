@@ -110,9 +110,14 @@ if TYPE_CHECKING:
         resolve_highly_expressed_essential_genes as resolve_highly_expressed_essential_genes,
         resolve_host_species as resolve_host_species,
     )
+    from .construct_replay import (
+        AssemblyInputSnapshot as AssemblyInputSnapshot,
+        CONSTRUCT_REPLAY_CONTRACT as CONSTRUCT_REPLAY_CONTRACT,
+    )
     from .file_digest import (
         file_sha256 as file_sha256,
         hash_files_parallel as hash_files_parallel,
+        msgpack_sha256 as msgpack_sha256,
     )
     from .safety_enforcement import (
         DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
@@ -268,8 +273,11 @@ _LAZY_EXPORTS = {
         "resolve_highly_expressed_essential_genes",
     ),
     "resolve_host_species": (".essential_self_ligands", "resolve_host_species"),
+    "AssemblyInputSnapshot": (".construct_replay", "AssemblyInputSnapshot"),
+    "CONSTRUCT_REPLAY_CONTRACT": (".construct_replay", "CONSTRUCT_REPLAY_CONTRACT"),
     "file_sha256": (".file_digest", "file_sha256"),
     "hash_files_parallel": (".file_digest", "hash_files_parallel"),
+    "msgpack_sha256": (".file_digest", "msgpack_sha256"),
     "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
     "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
     "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),

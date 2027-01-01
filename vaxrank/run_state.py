@@ -35,6 +35,7 @@ class RunState:
     dataset: Any = None
     construct_assembly: dict[str, Any] | None = None
     construct_policy: dict[str, Any] | None = None
+    assembly_input_snapshot: Any = None
     saved_modality_config: dict[str, dict[str, Any]] = field(default_factory=dict)
     saved_construct_config: dict[str, Any] | None = None
     inherited_modality_config: dict[str, dict[str, Any]] = field(default_factory=dict)

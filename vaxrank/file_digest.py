@@ -264,3 +264,30 @@ def hash_files_parallel(
                 computed[p] = digest
 
     return {p: pre_map[p] if p in pre_map else computed[p] for p in resolved_paths}
+
+
+def msgpack_sha256(value) -> str:
+    """Return the SHA-256 digest of deterministic MessagePack bytes.
+
+    Uses C-level :func:`msgspec.msgpack.encode` with ``order="deterministic"``
+    (canonically sorting mapping keys) for fast structural hashing of native
+    replay snapshots without Python-level JSON formatting overhead.
+
+    Parameters
+    ----------
+    value : Any
+        JSON/MessagePack-compatible structure (dicts, lists, tuples, strings,
+        booleans, integers, floats, and ``None``).
+
+    Returns
+    -------
+    str
+        64-character lowercase hexadecimal SHA-256 digest.
+    """
+    import msgspec
+
+    try:
+        encoded = msgspec.msgpack.encode(value, order="deterministic")
+    except OverflowError:
+        return canonical_json_sha256(value)
+    return hashlib.sha256(encoded).hexdigest()

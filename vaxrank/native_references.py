@@ -15,7 +15,17 @@ from .native_serialization import _json_loads
 REFERENCE_FIELD = "__vaxrank_reference__"
 REFERENCE_SCHEMA = "vaxrank.native_reference.v1"
 SHARED_RECORD_FIELD = "__vaxrank_shared__"
-_CLASS_PREDICTION = {"__module__": "mhctools.pred", "__name__": "Prediction"}
+_GENOME_FREE_CLASS_KEYS = frozenset({
+    ("mhctools.pred", "Prediction"),
+    ("vaxrank.candidate_epitope", "CandidateEpitope"),
+    ("vaxrank.candidate_epitope", "Peptide"),
+    ("vaxrank.allele_evidence", "AlleleAttribution"),
+    ("vaxrank.vaccine_antigen", "VaccineAntigen"),
+    ("vaxrank.vaccine_antigen", "SelfReferenceMatch"),
+    ("vaxrank.vaccine_antigen", "SelfReferenceSource"),
+    ("vaxrank.input_scope", "InputScope"),
+    ("vaxrank.input_scope", "InputProvenance"),
+})
 
 
 def is_shared_record_ref(serialized) -> bool:
@@ -248,15 +258,20 @@ class NativeReferences:
                 return cached[1]
         original = value
         metadata = value.get("__class__")
-        if metadata is not None:
-            if metadata == _CLASS_PREDICTION:
+        if isinstance(metadata, dict):
+            class_key = (metadata.get("__module__"), metadata.get("__name__"))
+            if class_key in _GENOME_FREE_CLASS_KEYS:
                 return value
-            if isinstance(metadata, dict) and (metadata.get("__module__"), metadata.get("__name__")) in {
-                    ("pyensembl.genome", "Genome"), ("pyensembl.ensembl_release", "EnsemblRelease")}:
+            if class_key in {
+                ("pyensembl.genome", "Genome"),
+                ("pyensembl.ensembl_release", "EnsemblRelease"),
+            }:
                 value = operation(value)
         out_dict = None
         for key, item in value.items():
             if key == "__class__":
+                continue
+            if key == "window_selection" and isinstance(item, dict) and "__class__" not in item:
                 continue
             if isinstance(item, (dict, list)):
                 new_item = self._walk(item, operation, memo)

@@ -15,6 +15,7 @@
 import dataclasses
 from enum import Enum
 import json
+import math
 import os
 import threading
 import weakref
@@ -22,6 +23,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from typing import Any
 
+import msgspec
 from serializable.helpers import to_serializable_repr
 
 from .file_digest import canonical_json_sha256
@@ -750,7 +752,9 @@ def _decode_native_repr(value, registry, graph_registry=None, memo=None):
     return class_object(**state)
 
 
-def validate_native_repr(value, registry, graph_registry=None, memo=None):
+def validate_native_repr(
+    value, registry, graph_registry=None, memo=None, *, strict_floats: bool = False
+):
     """Validate one parsed native JSON graph and return its resolved root type.
 
     Enforces the exact same class allowlist, standalone graph-node registry,
@@ -758,21 +762,34 @@ def validate_native_repr(value, registry, graph_registry=None, memo=None):
     without re-instantiating every object or opening external resources (such as
     ``pyfaidx.Fasta`` handles inside ``varcode.genome.Genome``) on write.
     """
-    if value is None or type(value) in _EXACT_PRIMITIVE_TYPES:
-        return type(value)
+    val_type = type(value)
+    if value is None or val_type in (str, int, bool):
+        return val_type
+    if val_type is float:
+        if strict_floats and not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return float
     if isinstance(value, list):
         if memo is not None and len(value) >= 8:
             cached = memo.get(id(value))
             if cached is not None and cached[0] is value:
                 return list
         for item in value:
-            if item is not None and type(item) not in _EXACT_PRIMITIVE_TYPES:
-                validate_native_repr(item, registry, graph_registry, memo)
+            item_type = type(item)
+            if item is None or item_type in (str, int, bool):
+                continue
+            if item_type is float:
+                if strict_floats and not math.isfinite(item):
+                    raise ValueError("Out of range float values are not JSON compliant")
+                continue
+            validate_native_repr(item, registry, graph_registry, memo, strict_floats=strict_floats)
         if memo is not None and len(value) >= 8:
             memo[id(value)] = (value, list)
         return list
     if not isinstance(value, dict):
         if isinstance(value, (bool, float, int, str)):
+            if isinstance(value, float) and strict_floats and not math.isfinite(value):
+                raise ValueError("Out of range float values are not JSON compliant")
             return type(value)
         raise TypeError("Invalid native serialized value %r" % (value,))
     if memo is not None and len(value) >= 4:
@@ -803,13 +820,17 @@ def validate_native_repr(value, registry, graph_registry=None, memo=None):
                     )
                 return class_object
             if len(value) == 2 and _VALUE_FIELD in value:
-                validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
+                validate_native_repr(
+                    value[_VALUE_FIELD], registry, graph_registry, strict_floats=strict_floats
+                )
                 return class_object
             raise ValueError("Malformed native serialized enum %s" % class_object.__qualname__)
         if class_object in (frozenset, set, tuple):
             if len(value) != 2 or _VALUE_FIELD not in value or not isinstance(value[_VALUE_FIELD], list):
                 raise ValueError("Malformed native serialized collection")
-            validate_native_repr(value[_VALUE_FIELD], registry, graph_registry)
+            validate_native_repr(
+                value[_VALUE_FIELD], registry, graph_registry, strict_floats=strict_floats
+            )
             return class_object
         if class_object in (dict, OrderedDict):
             if len(value) != 2 or _VALUE_FIELD not in value or not isinstance(value[_VALUE_FIELD], list):
@@ -817,8 +838,8 @@ def validate_native_repr(value, registry, graph_registry=None, memo=None):
             for entry in value[_VALUE_FIELD]:
                 if not isinstance(entry, list) or len(entry) != 2:
                     raise ValueError("Malformed native serialized mapping item")
-                validate_native_repr(entry[0], registry, graph_registry)
-                validate_native_repr(entry[1], registry, graph_registry)
+                validate_native_repr(entry[0], registry, graph_registry, strict_floats=strict_floats)
+                validate_native_repr(entry[1], registry, graph_registry, strict_floats=strict_floats)
             return class_object
         if class_object is not None and _VALUE_FIELD in value:
             raise ValueError("Unexpected value wrapper for native serialized class")
@@ -830,8 +851,14 @@ def validate_native_repr(value, registry, graph_registry=None, memo=None):
                 continue
             if key.startswith(_SERIALIZED_KEY_PREFIX):
                 raise ValueError("Invalid native serialized dictionary key reference %r" % key)
-            if item is not None and type(item) not in _EXACT_PRIMITIVE_TYPES:
-                validate_native_repr(item, registry, graph_registry, memo)
+            item_type = type(item)
+            if item is None or item_type in (str, int, bool):
+                continue
+            if item_type is float:
+                if strict_floats and not math.isfinite(item):
+                    raise ValueError("Out of range float values are not JSON compliant")
+                continue
+            validate_native_repr(item, registry, graph_registry, memo, strict_floats=strict_floats)
         resolved = dict if class_object is None else class_object
         if memo is not None and len(value) >= 4:
             memo[id(value)] = (value, resolved)
@@ -1025,53 +1052,125 @@ def _serialize_prediction_fast(prediction, registry, graph_registry, *, compact:
     return result
 
 
-def _serialize_native_value(value, registry, graph_registry, *, compact: bool = False, memo=None):
+_MEMOIZABLE_IMMUTABLE_CLASSES = frozenset({
+    ("mhctools.pred", "Prediction"),
+    ("vaxrank.candidate_epitope", "CandidateEpitope"),
+    ("vaxrank.candidate_epitope", "Peptide"),
+    ("vaxrank.allele_evidence", "AlleleAttribution"),
+    ("vaxrank.vaccine_antigen", "VaccineAntigen"),
+    ("vaxrank.vaccine_antigen", "SelfReferenceMatch"),
+    ("vaxrank.vaccine_antigen", "SelfReferenceSource"),
+    ("vaxrank.mutant_protein_fragment", "MutantProteinFragment"),
+    ("vaxrank.input_scope", "InputScope"),
+    ("vaxrank.input_scope", "InputProvenance"),
+    ("varcode.variant", "Variant"),
+    ("varcode.structural_variant", "StructuralVariant"),
+    ("pyensembl.ensembl_release", "EnsemblRelease"),
+    ("pyensembl.genome", "Genome"),
+})
+
+
+def _serialize_native_value(
+    value,
+    registry,
+    graph_registry,
+    *,
+    compact: bool = False,
+    memo=None,
+    strict_floats: bool = False,
+):
     """Single-pass validated native serialization with fast paths for hot epitope graphs."""
     val_type = type(value)
-    if value is None or val_type in (str, int, float, bool):
+    if value is None or val_type in (str, int, bool):
+        return value
+    if val_type is float:
+        if strict_floats and not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
         return value
     pred_cls, _ = _prediction_serialization_schema()
     if val_type is pred_cls:
-        return _serialize_prediction_fast(value, registry, graph_registry, compact=compact)
+        if memo is not None:
+            cached = memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return cached[1]
+        out_pred = _serialize_prediction_fast(value, registry, graph_registry, compact=compact)
+        if strict_floats:
+            for v in out_pred.values():
+                if type(v) is float and not math.isfinite(v):
+                    raise ValueError("Out of range float values are not JSON compliant")
+        if memo is not None:
+            memo[id(value)] = (value, out_pred)
+        return out_pred
     if val_type is list:
         if memo is not None and len(value) >= 8:
             cached = memo.get(id(value))
             if cached is not None and cached[0] is value:
                 return cached[1]
         out_list = [
-            item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-            else _serialize_native_value(item, registry, graph_registry, compact=compact, memo=memo)
+            item
+            if item is None
+            or type(item) in (str, int, bool)
+            or (type(item) is float and (not strict_floats or math.isfinite(item)))
+            else _serialize_native_value(
+                item,
+                registry,
+                graph_registry,
+                compact=compact,
+                memo=memo,
+                strict_floats=strict_floats,
+            )
             for item in value
         ]
         if memo is not None and len(value) >= 8:
             memo[id(value)] = (value, out_list)
         return out_list
     if val_type is tuple:
-        return {
+        if memo is not None and len(value) >= 2:
+            cached = memo.get(id(value))
+            if cached is not None and cached[0] is value:
+                return cached[1]
+        out_tuple = {
             _CLASS_FIELD: _TUPLE_CLASS_META,
             _VALUE_FIELD: [
-                item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-                else _serialize_native_value(item, registry, graph_registry, compact=compact, memo=memo)
+                item
+                if item is None
+                or type(item) in (str, int, bool)
+                or (type(item) is float and (not strict_floats or math.isfinite(item)))
+                else _serialize_native_value(
+                    item,
+                    registry,
+                    graph_registry,
+                    compact=compact,
+                    memo=memo,
+                    strict_floats=strict_floats,
+                )
                 for item in value
             ],
         }
-    if val_type is set:
+        if memo is not None and len(value) >= 2:
+            memo[id(value)] = (value, out_tuple)
+        return out_tuple
+    if val_type is set or val_type is frozenset:
+        items = [
+            item
+            if item is None
+            or type(item) in (str, int, bool)
+            or (type(item) is float and (not strict_floats or math.isfinite(item)))
+            else _serialize_native_value(
+                item,
+                registry,
+                graph_registry,
+                compact=compact,
+                memo=memo,
+                strict_floats=strict_floats,
+            )
+            for item in value
+        ]
+        if len(items) > 1:
+            items.sort(key=lambda item: msgspec.msgpack.encode(item, order="deterministic"))
         return {
-            _CLASS_FIELD: _SET_CLASS_META,
-            _VALUE_FIELD: [
-                item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-                else _serialize_native_value(item, registry, graph_registry, compact=compact, memo=memo)
-                for item in value
-            ],
-        }
-    if val_type is frozenset:
-        return {
-            _CLASS_FIELD: _FROZENSET_CLASS_META,
-            _VALUE_FIELD: [
-                item if item is None or type(item) in _EXACT_PRIMITIVE_TYPES
-                else _serialize_native_value(item, registry, graph_registry, compact=compact, memo=memo)
-                for item in value
-            ],
+            _CLASS_FIELD: _SET_CLASS_META if val_type is set else _FROZENSET_CLASS_META,
+            _VALUE_FIELD: items,
         }
     if val_type is dict:
         if "__module__" in value or "__name__" in value:
@@ -1097,8 +1196,18 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
                     return cached[1]
             out_dict = {
                 k: (
-                    v if v is None or type(v) in _EXACT_PRIMITIVE_TYPES
-                    else _serialize_native_value(v, registry, graph_registry, compact=compact, memo=memo)
+                    v
+                    if v is None
+                    or type(v) in (str, int, bool)
+                    or (type(v) is float and (not strict_floats or math.isfinite(v)))
+                    else _serialize_native_value(
+                        v,
+                        registry,
+                        graph_registry,
+                        compact=compact,
+                        memo=memo,
+                        strict_floats=strict_floats,
+                    )
                 )
                 for k, v in value.items()
             }
@@ -1106,9 +1215,14 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
                 memo[id(value)] = (value, out_dict)
             return out_dict
         repr_obj = to_serializable_repr(value)
-        validate_native_repr(repr_obj, registry, graph_registry)
+        validate_native_repr(repr_obj, registry, graph_registry, strict_floats=strict_floats)
         return repr_obj
     class_key = (val_type.__module__, val_type.__name__)
+    is_memoizable_obj = memo is not None and class_key in _MEMOIZABLE_IMMUTABLE_CLASSES
+    if is_memoizable_obj:
+        cached = memo.get(id(value))
+        if cached is not None and cached[0] is value:
+            return cached[1]
     if class_key in registry and class_key in {
         ("vaxrank.peptide", "PeptideConstruct"),
         ("vaxrank.mrna", "RNAConstruct"),
@@ -1120,9 +1234,17 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
             if compact and _is_dataclass_default(v, default):
                 continue
             serialized[name] = (
-                v if v is None or type(v) in _EXACT_PRIMITIVE_TYPES
+                v
+                if v is None
+                or type(v) in (str, int, bool)
+                or (type(v) is float and (not strict_floats or math.isfinite(v)))
                 else _serialize_native_value(
-                    v, registry, graph_registry, compact=compact, memo=memo
+                    v,
+                    registry,
+                    graph_registry,
+                    compact=compact,
+                    memo=memo,
+                    strict_floats=strict_floats,
                 )
             )
         serialized[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
@@ -1139,21 +1261,34 @@ def _serialize_native_value(value, registry, graph_registry, *, compact: bool = 
             if compact and _is_dataclass_default(v, field_defaults.get(k, _NO_DEFAULT)):
                 continue
             serialized[k] = _serialize_native_value(
-                v, registry, graph_registry, compact=compact, memo=memo
+                v,
+                registry,
+                graph_registry,
+                compact=compact,
+                memo=memo,
+                strict_floats=strict_floats,
             )
         serialized[_CLASS_FIELD] = {"__module__": val_type.__module__, "__name__": val_type.__name__}
+        if is_memoizable_obj:
+            memo[id(value)] = (value, serialized)
         return serialized
     repr_obj = to_serializable_repr(value)
-    validate_native_repr(repr_obj, registry, graph_registry)
+    validate_native_repr(repr_obj, registry, graph_registry, strict_floats=strict_floats)
+    if is_memoizable_obj:
+        memo[id(value)] = (value, repr_obj)
     return repr_obj
 
 
-def to_native_repr(value, *, _memo=None):
+def to_native_repr(value, *, _memo=None, _strict_floats: bool = False):
     """Encode one native object into a validated serializable dict/list tree."""
     registry = _native_serializable_classes()
     graph_registry = native_graph_node_classes()
     repr_obj = _serialize_native_value(
-        value, registry, graph_registry, memo={} if _memo is None else _memo
+        value,
+        registry,
+        graph_registry,
+        memo={} if _memo is None else _memo,
+        strict_floats=_strict_floats,
     )
     # Enforce exact root type semantics (e.g. NamedTuple/OrderedDict subclasses).
     val_type = type(value)
