@@ -3075,9 +3075,8 @@ def run_parsed_cli(args, args_list, *, cleanup):
             ClonalityPolicy,
             apply_clonality_to_ranked,
             build_direct_dna_clonality_records,
-            detect_and_load_clonality_file,
+            load_candidate_clonality,
             load_sequenza_segments,
-            merge_clonality_records,
         )
         if not (clonality_inputs or direct_dna_requested or saved_clonality_dict):
             raise ValueError(
@@ -3089,21 +3088,13 @@ def run_parsed_cli(args, args_list, *, cleanup):
                 f"--tumor-purity must be in (0.0, 1.0], got {tumor_purity_arg!r}"
             )
         raw_clonality_cfg = dict(_lazy("load_vaxrank_config")(args).get('clonality') or {})
+        restore_clonality = bool(saved_clonality_dict and not (clonality_inputs or direct_dna_requested))
+        if restore_clonality:
+            raw_clonality_cfg = dict(saved_clonality_dict.get('policy') or raw_clonality_cfg)
         if clonality_mode_override:
             raw_clonality_cfg['mode'] = clonality_mode_override
-        elif saved_clonality_dict and not (clonality_inputs or direct_dna_requested):
-            raw_clonality_cfg = dict(saved_clonality_dict.get('policy') or raw_clonality_cfg)
         clonality_policy = ClonalityPolicy.from_dict(raw_clonality_cfg)
-
-        loaded_maps = []
-        if saved_clonality_dict and not (clonality_inputs or direct_dna_requested):
-            restored_bundle = ClonalityBundle.from_dict(saved_clonality_dict)
-            loaded_maps.append(restored_bundle.records)
-            clonality_audit = dict((dataset.selection.get('clonality_audit') if dataset is not None else None) or {})
-        else:
-            for cpath in clonality_inputs:
-                loaded_maps.append(detect_and_load_clonality_file(cpath, policy=clonality_policy))
-
+        direct_records = None
         direct_summary = None
         if direct_dna_requested:
             cn_segments = None
@@ -3180,27 +3171,22 @@ def run_parsed_cli(args, args_list, *, cleanup):
                     'warnings': list(resolved_purity_evidence.warnings),
                     'evidence_path': resolved_purity_evidence.source_path,
                 })
-            loaded_maps.append(direct_records)
 
-        if saved_clonality_dict and not (clonality_inputs or direct_dna_requested or clonality_mode_override):
+        if restore_clonality:
             clonality_bundle = ClonalityBundle.from_dict(saved_clonality_dict)
-            if not clonality_audit:
-                _, clonality_audit = apply_clonality_to_ranked(
-                    ranked_variants_with_vaccine_peptides,
-                    clonality_bundle,
-                )
-                if dataset is not None:
-                    dataset.selection['clonality_audit'] = clonality_audit
+            clonality_bundle.policy = clonality_policy
         else:
-            merged_clonality_records = merge_clonality_records(loaded_maps, policy=clonality_policy)
-            clonality_bundle = ClonalityBundle(
-                policy=clonality_policy,
-                records=merged_clonality_records,
+            clonality_bundle = load_candidate_clonality(
+                clonality_inputs, ranked_variants_with_vaccine_peptides, dataset=dataset,
+                direct_records=direct_records, policy=clonality_policy,
             )
-            ranked_variants_with_vaccine_peptides, clonality_audit = apply_clonality_to_ranked(
-                ranked_variants_with_vaccine_peptides,
-                clonality_bundle,
-            )
+        ranked_variants_with_vaccine_peptides, clonality_audit = apply_clonality_to_ranked(
+            ranked_variants_with_vaccine_peptides, clonality_bundle,
+        )
+        if restore_clonality and dataset is not None:
+            # Preserve input provenance but recompute decisions for this selection.
+            clonality_audit = {**(dataset.selection.get('clonality_audit') or {}), **clonality_audit}
+        else:
             if clonality_inputs and direct_dna_requested:
                 clonality_audit['precedence_rule'] = 'imported_caller_over_direct_dna'
             elif direct_dna_requested:
@@ -3211,16 +3197,14 @@ def run_parsed_cli(args, args_list, *, cleanup):
                 clonality_audit['input_paths'] = [str(p) for p in clonality_inputs]
             if direct_summary is not None:
                 clonality_audit['direct_dna_provenance'] = direct_summary
-            data['variants'] = ranked_variants_with_vaccine_peptides
-            if dataset is not None:
-                dataset.selection['clonality'] = clonality_bundle.to_dict()
-                dataset.selection['clonality_audit'] = clonality_audit
-            logger.info(
-                "Applied AntigenClonality (%s mode, %d record(s), %d dropped).",
-                clonality_policy.mode,
-                len(merged_clonality_records),
-                len(clonality_audit.get('dropped', ())),
-            )
+        data['variants'] = ranked_variants_with_vaccine_peptides
+        if dataset is not None:
+            dataset.selection['clonality'] = clonality_bundle.to_dict()
+            dataset.selection['clonality_audit'] = clonality_audit
+        logger.info(
+            "Applied AntigenClonality (%s mode, %d candidate records, %d dropped).",
+            clonality_policy.mode, len(clonality_bundle.records), len(clonality_audit['dropped']),
+        )
 
     from ..longitudinal_observations import (
         AssayObservation,
@@ -3290,6 +3274,7 @@ def run_parsed_cli(args, args_list, *, cleanup):
             observations = observation_report(
                 existing_obs,
                 patient_id=getattr(patient_info, 'patient_id', None),
+                sampling_visits=(observations or {}).get('sampling_visits', ()),
             )
     if observations:
         if dataset is not None:

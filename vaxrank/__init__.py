@@ -114,7 +114,10 @@ if TYPE_CHECKING:
         resolve_highly_expressed_essential_genes as resolve_highly_expressed_essential_genes,
         resolve_host_species as resolve_host_species,
     )
-    from .clonality import read_clonality_columns as read_clonality_columns
+    from .clonality import (
+        load_candidate_clonality as load_candidate_clonality,
+        read_clonality_columns as read_clonality_columns,
+    )
     from .construct_replay import (
         AssemblyInputSnapshot as AssemblyInputSnapshot,
         CONSTRUCT_REPLAY_CONTRACT as CONSTRUCT_REPLAY_CONTRACT,
@@ -292,6 +295,7 @@ _LAZY_EXPORTS = {
         "resolve_highly_expressed_essential_genes",
     ),
     "resolve_host_species": (".essential_self_ligands", "resolve_host_species"),
+    "load_candidate_clonality": (".clonality", "load_candidate_clonality"),
     "read_clonality_columns": (".clonality", "read_clonality_columns"),
     "dataframe_to_arrow_csv_table": (".epitope_io", "dataframe_to_arrow_csv_table"),
     "AssemblyInputSnapshot": (".construct_replay", "AssemblyInputSnapshot"),

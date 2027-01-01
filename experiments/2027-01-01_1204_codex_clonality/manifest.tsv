@@ -1,0 +1,3 @@
+source	release	sha256	split	filter	rows	candidates
+synthetic canonical TSV	measure.py at 35fad4a	57ee00a68e65de26fe4a2534941508940df1e5c00e87481ec457bfe5963b85c5	smoke	every row	512	181
+synthetic canonical TSV	measure.py at 35fad4a	f1e6b7d93e2c331e80ab6cb681d68e6e393007feeefa9722c7215ae0c4da4635	full	every row	42000	181

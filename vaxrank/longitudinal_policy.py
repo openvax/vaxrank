@@ -65,7 +65,10 @@ def policy_from_args(args, saved, observations):
     if power_args:
         used = True
         limits = {}
-        assays = options.get("required_assays") or sorted({row["assay"] for row in (observations or {}).get("observations", ())})
+        assays = options.get("required_assays") or sorted({
+            row["assay"] for group in ("observations", "sampling_visits")
+            for row in (observations or {}).get(group, ())
+        })
         for token in power_args:
             assay, sep, value = token.partition("=")
             if not sep:
@@ -212,7 +215,9 @@ def apply_longitudinal_policy(ranked, observations, policy, args, *, state=None)
     raw = report["observations"]
     if policy.min_power:
         samples = [AssayObservation.from_dict(row) for row in raw]
-        report = {"summary": summarize_observations(samples, min_power=policy.min_power)}
+        report = {"summary": summarize_observations(
+            samples, min_power=policy.min_power, sampling_visits=report.get("sampling_visits", ()),
+        )}
     decisions, accepted = [], []
     for rank, (source, windows) in enumerate(ranked, 1):
         if not windows:

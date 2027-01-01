@@ -7,3 +7,7 @@ Replacing the selection audit before computing positioned target content changed
 ## 2027-01-01 · Reference cache · Equal k-mer sets had different source indices
 
 An existing memory-mapped directory passed reuse checks when length bounds matched, even for different protein sequences. Set equality also misses reordered duplicates. Compare ordered sequence bytes, including separators, before reusing a target. The [regression test](../tests/test_compact_kmer_index.py) checks the old reader, replacement, and unchanged input for [#1430](https://github.com/openvax/vaxrank/issues/1430).
+
+## 2027-01-01 · Native replay · Saved gate decisions disagreed with ranked sources
+
+The native reader restored a clonality audit without applying the saved policy to the newly ranked sources. A B16 replay returned three sources after the original gate retained two. Preserve policy and provenance, then regenerate decisions against the current selection. The [regression test](../tests/test_candidate_clonality.py) replays with the original file removed and checks both the default and an explicit override ([#1433](https://github.com/openvax/vaxrank/issues/1433)).

@@ -218,28 +218,33 @@ def _region(region, indexed, min_power):
     )
 
 
-def summarize_observations(observations, *, min_power=None, patient_id=None):
-    """Summarize one patient's visits. Each measurement keeps its resolution and units."""
+def summarize_observations(observations, *, min_power=None, patient_id=None, sampling_visits=()):
+    """Summarize one patient's visits, including sites sampled for other targets."""
     observations = list(observations)
-    patients = {o.patient_id for o in observations if o.patient_id}
-    if len(patients) > 1 or (patient_id and patients and patient_id not in patients):
-        raise ValueError(
-            "Longitudinal observations must belong to the patient being ranked"
-        )
+    patients = set()
     order = {}
     visits = set()
     sampled = defaultdict(set)
     series = defaultdict(lambda: defaultdict(list))
+
+    def add_visit(patient_id, timepoint, timepoint_order, region_id):
+        if patient_id:
+            patients.add(patient_id)
+        if timepoint:
+            visits.add(timepoint)
+            if timepoint_order is not None and order.setdefault(timepoint, timepoint_order) != timepoint_order:
+                raise ValueError(f"Conflicting order for visit {timepoint!r}")
+        if region_id:
+            sampled[timepoint].add(region_id)
+
+    for visit in sampling_visits:
+        add_visit(visit["patient_id"], visit["timepoint"], visit["timepoint_order"], visit["region_id"])
     for i, o in enumerate(observations):
-        if o.timepoint:
-            visits.add(o.timepoint)
-        if o.timepoint_order is not None and o.timepoint:
-            if order.setdefault(o.timepoint, o.timepoint_order) != o.timepoint_order:
-                raise ValueError(f"Conflicting order for visit {o.timepoint!r}")
-        if o.region_id:
-            sampled[o.timepoint].add(o.region_id)
+        add_visit(o.patient_id, o.timepoint, o.timepoint_order, o.region_id)
         key = o.target_id, o.target_resolution, o.assay, o.measurement_type, o.unit, o.threshold
         series[key][o.timepoint, o.region_id].append((i, o))
+    if len(patients) > 1 or (patient_id and patients and patient_id not in patients):
+        raise ValueError("Longitudinal observations must belong to the patient being ranked")
     ordered = sorted(
         visits, key=lambda t: (order.get(t, float("inf")), _timepoint_sort_key(t))
     )
@@ -372,7 +377,7 @@ def summarize_observations(observations, *, min_power=None, patient_id=None):
     )
 
 
-def observation_report(observations, *, patient_id=None, min_power=None):
+def observation_report(observations, *, patient_id=None, min_power=None, sampling_visits=()):
     observations = list(observations)
     return dict(
         observations=[
@@ -380,8 +385,9 @@ def observation_report(observations, *, patient_id=None, min_power=None):
             for o in observations
         ],
         summary=summarize_observations(
-            observations, patient_id=patient_id, min_power=min_power
+            observations, patient_id=patient_id, min_power=min_power, sampling_visits=sampling_visits
         ),
+        **({"sampling_visits": list(sampling_visits)} if sampling_visits else {}),
     )
 
 
@@ -443,9 +449,10 @@ def collect_observations(paths, saved, clonality, patient_id):
     for record in clonality.records.values() if clonality else ():
         observations.extend(AssayObservation.from_dict(raw)
                             for raw in record.provenance.get("assay_observations", ()))
+    visits = clonality.sampling_visits if clonality else ()
     return (
-        observation_report(observations, patient_id=patient_id)
-        if observations
+        observation_report(observations, patient_id=patient_id, sampling_visits=visits)
+        if observations or visits
         else None
     )
 
