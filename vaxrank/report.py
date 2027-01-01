@@ -1983,28 +1983,9 @@ def lookup_clonality_record(records, *, antigen_id=None, variant=None, gene_name
     tuple[str or None, dict or None]
         Matched ``(record_key, record_dict)`` pair, or ``(None, None)``.
     """
-    from .clonality import normalize_contig
+    from .clonality import clonality_keys
 
-    candidates = []
-    if antigen_id:
-        candidates.append(str(antigen_id))
-    if variant is not None:
-        contig = getattr(variant, 'contig', None)
-        start = getattr(variant, 'start', None)
-        ref = getattr(variant, 'ref', None)
-        alt = getattr(variant, 'alt', None)
-        if contig and start is not None and ref is not None and alt is not None:
-            norm_contig = normalize_contig(contig)
-            candidates.append(f'{norm_contig}:{int(start)}:{str(ref).upper()}:{str(alt).upper()}')
-            candidates.append(f'{contig}:{start}:{ref}:{alt}')
-            candidates.append(f'chr{norm_contig}:{start}:{ref}:{alt}')
-        short = getattr(variant, 'short_description', None)
-        if short:
-            candidates.append(str(short))
-    if gene_name:
-        candidates.append(str(gene_name))
-        candidates.append(str(gene_name).upper())
-    for key in candidates:
+    for key in clonality_keys(antigen_id, variant, gene_name):
         rec = records.get(key)
         if isinstance(rec, dict):
             return key, rec
@@ -2135,8 +2116,12 @@ def build_clonality_report_view(
             if isinstance(rec, dict)
         ]
 
-    cohort_status_counts, cluster_counts = summarize_clonality_cohort(records, source_entries)
-    status_counts = dict(summary.get('status_counts') or {}) or cohort_status_counts
+    if 'cluster_counts' in summary and 'status_counts' in summary:
+        status_counts = dict(summary['status_counts'])
+        cluster_counts = dict(summary['cluster_counts'])
+    else:
+        cohort_status_counts, cluster_counts = summarize_clonality_cohort(records, source_entries)
+        status_counts = dict(summary.get('status_counts') or {}) or cohort_status_counts
     if summary.get('n_antigens') is not None:
         total_records = int(summary['n_antigens'])
     elif records:

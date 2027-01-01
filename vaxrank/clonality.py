@@ -76,6 +76,7 @@ forcing an SNV-centric definition:
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 import csv
 from dataclasses import asdict, dataclass, field, replace
@@ -2897,19 +2898,15 @@ def load_flames_transcript_counts(
 
 
 def _canonical_clonality_from_columns(
-    n_rows: int,
+    ids: list[str],
     cols: Mapping[str, Sequence[Any]],
     source_label: str,
     policy: ClonalityPolicy,
+    *,
+    details: set[str] | None = None,
+    cohort: ClonalityCohort | None = None,
 ) -> dict[str, AntigenClonality]:
     from . import cells
-
-    if n_rows == 0:
-        return {}
-    aid_col = cols.get("antigen_id")
-    mid_col = cols.get("mutation_id")
-    if aid_col is None and mid_col is None:
-        return {}
 
     akind_col = cols.get("antigen_kind")
     sample_col = cols.get("sample_id")
@@ -2955,11 +2952,7 @@ def _canonical_clonality_from_columns(
     ]
 
     grouped: dict[str, tuple[str, list[SampleClonalityObservation]]] = {}
-    for idx in range(n_rows):
-        raw_aid = aid_col[idx] if aid_col is not None else None
-        if not raw_aid and mid_col is not None:
-            raw_aid = mid_col[idx]
-        antigen_id = str(raw_aid).strip() if raw_aid is not None else ""
+    for idx, antigen_id in enumerate(ids):
         if not antigen_id:
             continue
 
@@ -2991,6 +2984,36 @@ def _canonical_clonality_from_columns(
         alt_reads = _safe_int(alt_reads_col[idx]) if alt_reads_col is not None else None
         ccf = _safe_float(ccf_col[idx]) if ccf_col is not None else None
         raw_tool = source_tool_col[idx] if source_tool_col is not None else None
+
+        present: bool | None = None
+        if present_col is not None:
+            raw_pres = present_col[idx]
+            if not cells.missing(raw_pres):
+                present = cells.strict_boolean(raw_pres, name="present")
+
+        # Only an unshared, single DNA observation can use the scalar classifier.
+        # All other cases go through the same regional and caller reconciliation
+        # as the full reader, including repeated samples and longitudinal evidence.
+        if (details is not None and cohort is not None and antigen_id not in details
+                and ccf is not None and compartment != "mitochondrial"
+                and (scrna_val_col is None or _safe_float(scrna_val_col[idx]) is None)):
+            if cells.missing(antigen_id):
+                raise ValueError("An assay observation needs a target_id")
+            cohort.statuses[_classify_status(
+                round(_clamp01(ccf), 4),
+                _safe_float(ci_lo_col[idx]) if ci_lo_col is not None else None,
+                _safe_float(ci_hi_col[idx]) if ci_hi_col is not None else None,
+                clonal_probability=_safe_float(cprob_col[idx]) if cprob_col is not None else None,
+                policy=policy,
+            )] += 1
+            if cluster_col is not None:
+                cohort.add_cluster(cluster_col[idx])
+            cohort.add_visit(
+                cols["patient_id"][idx] if "patient_id" in cols else None,
+                raw_tp_lbl or (tp_label if raw_tp_idx is not None else ""),
+                raw_tp_idx, raw_reg,
+            )
+            continue
 
         genomic: GenomicClonality | None = None
         if compartment == "mitochondrial":
@@ -3038,12 +3061,6 @@ def _canonical_clonality_from_columns(
                     selected_scale="per_cell",
                     abundance_confounded=bool(power is not None and power < policy.min_scrna_detection_power),
                 )
-
-        present: bool | None = None
-        if present_col is not None:
-            raw_pres = present_col[idx]
-            if not cells.missing(raw_pres):
-                present = cells.strict_boolean(raw_pres, name="present")
 
         prov: dict[str, Any] = {}
         for k, col_vals in optional_prov_cols:
@@ -3099,28 +3116,43 @@ def load_canonical_clonality_table(
     ``mt_heteroplasmy_tumor``, ``mt_heteroplasmy_normal``, ``present``,
     ``scrna_clonality``, ``scrna_power``, ``scrna_platform``, ``scrna_level``.
     """
-    p = Path(path)
-    pol = policy or ClonalityPolicy()
-    if p.suffix.lower() == ".json":
-        payload = json.loads(p.read_text(encoding="utf-8"))
-        rows = payload if isinstance(payload, list) else payload.get("records", [])
-        if not rows:
-            return {}
-        all_keys: list[str] = []
-        seen_keys: set[str] = set()
-        for row in rows:
-            for k in row:
-                if k not in seen_keys:
-                    seen_keys.add(k)
-                    all_keys.append(k)
-        cols = {k: [row.get(k) for row in rows] for k in all_keys}
-        return _canonical_clonality_from_columns(len(rows), cols, str(p), pol)
+    table = CanonicalClonalityTable.read(path)
+    return table.records(policy or ClonalityPolicy())
 
-    n_rows, cols = read_clonality_columns(
-        p,
-        string_columns=_CANONICAL_CLONALITY_STRING_COLUMNS,
-    )
-    return _canonical_clonality_from_columns(n_rows, cols, str(p), pol)
+
+@dataclass(frozen=True, slots=True)
+class CanonicalClonalityTable:
+    """Column values with the exact identifiers used by the full record reader."""
+
+    source: str
+    ids: list[str]
+    columns: dict[str, list[Any]]
+
+    @classmethod
+    def read(cls, path):
+        p = Path(path)
+        if p.suffix.lower() == ".json":
+            payload = json.loads(p.read_text(encoding="utf-8"))
+            rows = payload if isinstance(payload, list) else payload.get("records", [])
+            names = dict.fromkeys(k for row in rows for k in row)
+            cols = {k: [row.get(k) for row in rows] for k in names}
+            n = len(rows)
+        else:
+            n, cols = read_clonality_columns(p, string_columns=_CANONICAL_CLONALITY_STRING_COLUMNS)
+        antigen = cols.get("antigen_id")
+        mutation = cols.get("mutation_id")
+        ids = []
+        for i in range(n):
+            value = antigen[i] if antigen is not None else None
+            if not value and mutation is not None:
+                value = mutation[i]
+            ids.append(str(value).strip() if value is not None else "")
+        return cls(str(p), ids, cols)
+
+    def records(self, policy, *, details=None, cohort=None):
+        return _canonical_clonality_from_columns(
+            self.ids, self.columns, self.source, policy, details=details, cohort=cohort,
+        )
 
 
 def detect_and_load_clonality_file(
@@ -3132,44 +3164,58 @@ def detect_and_load_clonality_file(
     """Auto-detect upstream clonality format (PyClone-VI, PURPLE VCF, FACETS MAF,
     PureCN CSV, or canonical Vaxrank JSON/TSV) and return ``antigen_id -> AntigenClonality``.
     """
-    p = Path(path)
     pol = policy or ClonalityPolicy()
+    source = read_clonality_source(path, pol, purity_tsv_path=purity_tsv_path)
+    return source.records(pol) if isinstance(source, CanonicalClonalityTable) else source
+
+
+def read_clonality_source(path, pol, *, purity_tsv_path=None):
+    """Defer hydration of canonical columns until all input identifiers are known."""
+    p = Path(path)
     name_lower = p.name.lower()
     if name_lower.endswith(".json"):
-        return load_canonical_clonality_table(p, policy=pol)
-    if name_lower.endswith(".vcf") or name_lower.endswith(".vcf.gz"):
+        return CanonicalClonalityTable.read(p)
+    if name_lower.endswith((".vcf", ".vcf.gz")):
         by_key = load_purple_vcf(p, purity_tsv_path=purity_tsv_path)
-        return {
-            k: combine_sample_clonality(k, "mutation", genomic=combine_genomic_callers(v, pol), policy=pol)
-            for k, v in by_key.items()
-        }
+    else:
+        with _open_text(p) as handle:
+            header = next((line.strip() for line in handle if line.strip() and not line.startswith("#")), "")
+        cols = {c.strip() for c in header.split("\t" if "\t" in header else ",")}
+        if {"mutation_id", "cellular_prevalence"} <= cols:
+            by_key = load_pyclone_vi(p)
+        elif {"ccf_expected_copies", "ccf_Mcopies"} & cols:
+            by_key = load_facets_maf(p)
+        elif {"CELLFRACTION", "ML.C", "POSTERIOR.SOMATIC"} & cols:
+            by_key = load_purecn_variants(p)
+        else:
+            return CanonicalClonalityTable.read(p)
+    return {
+        k: combine_sample_clonality(k, "mutation", genomic=combine_genomic_callers(v, pol), policy=pol)
+        for k, v in by_key.items()
+    }
 
-    with _open_text(p) as handle:
-        header_line = ""
-        for line in handle:
-            if line.strip() and not line.startswith("#"):
-                header_line = line.strip()
-                break
-    cols = {c.strip() for c in (header_line.split("\t") if "\t" in header_line else header_line.split(","))}
-    if {"mutation_id", "cellular_prevalence"} <= cols:
-        by_key = load_pyclone_vi(p)
-        return {
-            k: combine_sample_clonality(k, "mutation", genomic=combine_genomic_callers(v, pol), policy=pol)
-            for k, v in by_key.items()
-        }
-    if "ccf_expected_copies" in cols or "ccf_Mcopies" in cols:
-        by_key = load_facets_maf(p)
-        return {
-            k: combine_sample_clonality(k, "mutation", genomic=combine_genomic_callers(v, pol), policy=pol)
-            for k, v in by_key.items()
-        }
-    if "CELLFRACTION" in cols or "ML.C" in cols or "POSTERIOR.SOMATIC" in cols:
-        by_key = load_purecn_variants(p)
-        return {
-            k: combine_sample_clonality(k, "mutation", genomic=combine_genomic_callers(v, pol), policy=pol)
-            for k, v in by_key.items()
-        }
-    return load_canonical_clonality_table(p, policy=pol)
+
+def clonality_keys(antigen_id=None, variant=None, gene_name=None) -> list[str]:
+    """Return lookup aliases in order of precedence for ranking and reporting."""
+    candidates: list[str] = []
+    if antigen_id:
+        candidates.append(str(antigen_id))
+    if variant is not None:
+        contig = getattr(variant, "contig", None)
+        start = getattr(variant, "start", None)
+        ref = getattr(variant, "ref", None)
+        alt = getattr(variant, "alt", None)
+        if contig and start is not None and ref is not None and alt is not None:
+            candidates.append(_variant_key(contig, start, ref, alt))
+            candidates.append(f"{contig}:{start}:{ref}:{alt}")
+            candidates.append(f"chr{normalize_contig(contig)}:{start}:{ref}:{alt}")
+        short = getattr(variant, "short_description", None)
+        if short:
+            candidates.append(str(short))
+    if gene_name:
+        candidates.append(str(gene_name))
+        candidates.append(str(gene_name).upper())
+    return candidates
 
 
 @dataclass
@@ -3178,6 +3224,8 @@ class ClonalityBundle:
 
     policy: ClonalityPolicy = field(default_factory=ClonalityPolicy)
     records: dict[str, AntigenClonality] = field(default_factory=dict)
+    cohort_summary: dict[str, Any] | None = None
+    sampling_visits: list[dict[str, Any]] = field(default_factory=list)
 
     def lookup(
         self,
@@ -3186,30 +3234,15 @@ class ClonalityBundle:
         variant: Any = None,
         gene_name: str | None = None,
     ) -> AntigenClonality | None:
-        candidates: list[str] = []
-        if antigen_id:
-            candidates.append(str(antigen_id))
-        if variant is not None:
-            contig = getattr(variant, "contig", None)
-            start = getattr(variant, "start", None)
-            ref = getattr(variant, "ref", None)
-            alt = getattr(variant, "alt", None)
-            if contig and start is not None and ref is not None and alt is not None:
-                candidates.append(_variant_key(contig, start, ref, alt))
-                candidates.append(f"{contig}:{start}:{ref}:{alt}")
-                candidates.append(f"chr{normalize_contig(contig)}:{start}:{ref}:{alt}")
-            short = getattr(variant, "short_description", None)
-            if short:
-                candidates.append(str(short))
-        if gene_name:
-            candidates.append(str(gene_name))
-            candidates.append(str(gene_name).upper())
+        candidates = clonality_keys(antigen_id, variant, gene_name)
         for key in candidates:
             if key in self.records:
                 return self.records[key]
         return None
 
     def summary(self) -> dict[str, Any]:
+        if self.cohort_summary is not None:
+            return {**self.cohort_summary, "policy_mode": self.policy.mode}
         counts: dict[str, int] = {}
         trajectories: dict[str, int] = {}
         for rec in self.records.values():
@@ -3228,6 +3261,8 @@ class ClonalityBundle:
         return {
             "policy": self.policy.to_dict(),
             "summary": self.summary(),
+            **({"record_scope": "candidates", "sampling_visits": self.sampling_visits}
+               if self.cohort_summary is not None else {}),
             "records": {k: v.to_dict() for k, v in sorted(self.records.items())},
         }
 
@@ -3374,6 +3409,9 @@ class ClonalityBundle:
                     provenance={**rec.provenance, "archived_trajectory": "lost_in_latest",
                                 "archived_effective_clonality": rec.effective_clonality},
                 )
+        if raw.get("record_scope") == "candidates":
+            return cls(pol, records, cohort_summary=dict(raw["summary"]),
+                       sampling_visits=list(raw.get("sampling_visits", ())))
         return cls(policy=pol, records=records)
 
 
@@ -3705,6 +3743,154 @@ def merge_clonality_records(
             combined = replace(combined, provenance={**combined.provenance, "assay_observations": measurements})
         merged[aid] = combined
     return merged
+
+
+
+@dataclass
+class ClonalityCohort:
+    """Count each merged antigen once, retaining the sampling design across targets."""
+
+    statuses: Counter[str] = field(default_factory=Counter)
+    clusters: Counter[str] = field(default_factory=Counter)
+    trajectories: Counter[str] = field(default_factory=Counter)
+    visits: dict[tuple, None] = field(default_factory=dict)
+
+    def add_cluster(self, cluster):
+        if cluster is not None and (label := str(cluster).strip()):
+            self.clusters[label] += 1
+
+    def add_visit(self, patient, label, order, region, assay="bulk_dna"):
+        self.visits[(patient, label, order, region, assay)] = None
+
+    def add_record(self, record):
+        self.statuses[record.clonality_status] += 1
+        if record.genomic is not None:
+            self.add_cluster(record.genomic.cluster_id)
+        if record.longitudinal is not None:
+            self.trajectories[record.longitudinal.trajectory] += 1
+        for observation in record.provenance.get("assay_observations", ()):
+            self.add_visit(observation.get("patient_id"), observation.get("timepoint"),
+                           observation.get("timepoint_order"), observation.get("region_id"),
+                           observation["assay"])
+
+    def summary(self):
+        return {
+            "n_antigens": self.statuses.total(),
+            "status_counts": dict(sorted(self.statuses.items())),
+            "cluster_counts": dict(sorted(self.clusters.items())),
+            "longitudinal_trajectories": dict(sorted(self.trajectories.items())),
+        }
+
+    def sampling_visits(self):
+        from . import cells
+
+        return [dict(patient_id=cells.text(patient), timepoint=cells.text(label),
+                     timepoint_order=order, region_id=cells.text(region), assay=assay)
+                for patient, label, order, region, assay in self.visits]
+
+
+def candidate_clonality_keys(ranked, dataset=None) -> set[str]:
+    """Include native sources eligible for a later change of selection."""
+    keys: set[str] = set()
+    seen = set()
+
+    def include_antigen(antigen):
+        if antigen is None or id(antigen) in seen:
+            return
+        seen.add(id(antigen))
+        keys.update(clonality_keys(getattr(antigen, "display_identifier", None),
+                                  gene_name=getattr(antigen, "gene_name", None)))
+        keys.update(getattr(antigen, "transcript_ids", ()))
+        for name in ("gene_id", "source_identifier", "amino_acids"):
+            if value := getattr(antigen, name, None):
+                keys.add(value)
+
+    for source, windows in ranked:
+        sid = getattr(source, "short_description", None) or str(source)
+        keys.update(clonality_keys(sid, source, getattr(source, "gene_name", None)))
+        for window in windows:
+            include_antigen(getattr(window, "antigen", None))
+            fragment = getattr(window, "mutant_protein_fragment", None)
+            keys.update(clonality_keys(gene_name=getattr(fragment, "gene_name", None)))
+    if dataset is not None:
+        for antigen in dataset.antigens.values():
+            include_antigen(antigen)
+        for fragment in dataset.mutation_fragments.values():
+            if id(fragment) not in seen:
+                seen.add(id(fragment))
+                keys.update(clonality_keys(variant=fragment.variant, gene_name=fragment.gene_name))
+        for report in dataset.construction_reports:
+            from .external_input import pvacseq_genomic_variant, variant_from_lens_row
+            from .external_report import ExternalRecord
+            from .native_serialization import from_native_json
+
+            for payload in report["records"]:
+                record = from_native_json(payload, ExternalRecord)
+                key = record.key
+                keys.update((*key.gene_ids, *key.gene_names, *key.transcript_ids,
+                             key.source_sequence, key.variant_id))
+                variant = (variant_from_lens_row(record.row) if report["source_format"] == "lens"
+                           else pvacseq_genomic_variant(key.variant_id, [record.row]))
+                keys.update(clonality_keys(variant=variant, gene_name=key.primary_gene_name))
+    keys.discard("")
+    return keys
+
+
+def load_candidate_clonality(
+    paths: Sequence[str | Path],
+    ranked: Sequence[tuple[Any, Sequence[Any]]],
+    *,
+    dataset=None,
+    direct_records: dict[str, AntigenClonality] | None = None,
+    policy: ClonalityPolicy | None = None,
+) -> ClonalityBundle:
+    """Load candidate evidence and summarize all imported and direct records.
+
+    Parameters
+    ----------
+    paths : sequence of paths
+        Canonical tables or upstream caller files, in input order.
+    ranked : sequence of pairs
+        Ranked sources and vaccine windows before applying clonality.
+    dataset : EpitopeDataset, optional
+        Retain evidence for other sources eligible for native replay.
+    direct_records : dict, optional
+        Additional DNA estimates from the current run.
+    policy : ClonalityPolicy, optional
+        The same aggregation and ranking policy as the full-table readers.
+
+    Returns
+    -------
+    ClonalityBundle
+        Candidate records, merged cohort counts and the sampled visits.
+    """
+    pol = policy or ClonalityPolicy()
+    candidates = candidate_clonality_keys(ranked, dataset)
+    sources = [read_clonality_source(path, pol) for path in paths]
+    if direct_records:
+        sources.append(direct_records)
+        candidates.update(direct_records)
+    occurrences: Counter[str] = Counter()
+    for source in sources:
+        occurrences.update(source.ids if isinstance(source, CanonicalClonalityTable) else source.keys())
+    details = candidates.union(k for k, count in occurrences.items() if count > 1)
+    cohort = ClonalityCohort()
+    maps = [
+        source.records(pol, details=details, cohort=cohort)
+        if isinstance(source, CanonicalClonalityTable) else source
+        for source in sources
+    ]
+    records = {}
+    for aid, rec in merge_clonality_records(maps, policy=pol).items():
+        cohort.add_record(rec)
+        if aid in candidates:
+            records[aid] = rec
+        else:
+            # Validate measurements that will no longer pass through collect_observations.
+            from .longitudinal_observations import AssayObservation
+            for row in rec.provenance.get("assay_observations", ()):
+                AssayObservation.from_dict(row)
+    return ClonalityBundle(pol, records, cohort.summary(), cohort.sampling_visits())
 
 
 def apply_clonality_to_ranked(
