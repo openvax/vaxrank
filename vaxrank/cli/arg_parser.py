@@ -1511,6 +1511,8 @@ def check_args(args):
 
     validate_output_path_collisions(args)
     policy_dir = getattr(args, 'output_policy_dir', None)
+    if policy_dir and getattr(args, 'input_json_file', None):
+        raise ValueError('--output-policy-dir requires a native selection policy, unavailable in ranked JSON')
     if policy_dir and os.path.isfile(policy_dir):
         raise ValueError('--output-policy-dir must be a directory, not an existing file')
 

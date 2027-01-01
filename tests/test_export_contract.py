@@ -1,5 +1,6 @@
 """Table flags and replay bundles have the same meaning across input routes."""
 
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from vaxrank import RankedRun
 from vaxrank.cli.entry_point import run_cli
 from vaxrank.epitope_dataset import EpitopeDataset
 from vaxrank.peptide import PeptideConstructConfig
@@ -211,12 +213,13 @@ def test_legacy_json_export_and_replay_roundtrip(tmp_path, monkeypatch):
     raw_json = json.loads(ranked_json.read_text())
     assert not any(k.startswith('_') for k in raw_json.get('args', {}))
 
-    # Replay into ranked CSV and prediction report
+    # Replaying a ranked report must not instantiate new predictors.
+    monkeypatch.setattr('vaxrank.cli.entry_point.annotate_predictions_with_processing', forbidden)
+    monkeypatch.setattr('vaxrank.external_input.load_ranked_run', forbidden)
     run_cli([
         '--input-json-file', str(ranked_json),
         '--output-csv', str(replay_csv),
         '--output-neoepitope-report', str(replay_pred),
-        '--no-processing-aware-annotation',
         '--log-path', str(tmp_path / 'replay.log'),
     ])
     first_df = pd.read_csv(first_csv)
@@ -224,7 +227,38 @@ def test_legacy_json_export_and_replay_roundtrip(tmp_path, monkeypatch):
     assert list(replay_df['source_identifier']) == list(first_df['source_identifier'])
     assert list(replay_df['amino_acids']) == list(first_df['amino_acids'])
     assert replay_pred.is_file()
-    assert not pd.read_csv(replay_pred).empty
+    saved = RankedRun.from_report_json(ranked_json)
+    assert saved.dataset is None and saved.predictions is None and saved.report_df is None
+    expected = [
+        (p.allele, epitope.sequence)
+        for _, windows in saved.ranked for window in windows
+        for epitope in window.target_epitopes for p in epitope.predictions_flat()
+        if p.kind == 'pMHC_affinity'
+    ]
+    per_allele = pd.read_csv(replay_pred)
+    assert expected and list(zip(per_allele['Allele'], per_allele['Mutant peptide sequence'])) == expected
+
+    compressed = tmp_path / 'ranked.json.gz'
+    compressed.write_bytes(gzip.compress(ranked_json.read_bytes()))
+    empty = RankedRun.from_report_json(compressed, max_sources=0)
+    assert empty.ranked == []
+    assert empty.patient_info.num_variants_with_vaccine_peptides == 0
+    assert empty.patient_info.patient_id == saved.patient_info.patient_id
+    assert empty.report_metadata.get('selection') == saved.report_metadata.get('selection')
+    run_cli(['--input-json-file', str(compressed), '--max-sources', '0',
+             '--output-csv', str(tmp_path / 'empty.csv'),
+             '--output-neoepitope-report', str(tmp_path / 'empty-alleles.csv')])
+    assert list(pd.read_csv(tmp_path / 'empty.csv')) == list(new_columns())
+    empty_rows = pd.read_csv(tmp_path / 'empty-alleles.csv')
+    assert empty_rows.empty and 'Allele' in empty_rows
+    bundle = tmp_path / 'bundle'
+    run_cli(['--input-json-file', str(compressed), '--vaccine-type', 'peptide',
+             '--output-dir', str(bundle), '--output-neoepitope-report', str(bundle / 'rows.csv.gz'),
+             '--log-path', str(tmp_path / 'bundle.log')])
+    pd.testing.assert_frame_equal(pd.read_csv(bundle / 'rows.csv.gz'), per_allele)
+    pd.testing.assert_frame_equal(pd.read_csv(bundle / 'ranked_candidates.csv'), replay_df)
+    assert not (bundle / 'candidate_predictions.parquet').exists()
+    assert 'Native predictions unavailable' in (bundle / 'run_summary.txt').read_text()
 
     # Replay with --max-sources 1 limits ranked sources without needing design args
     run_cli([
@@ -252,3 +286,18 @@ def test_legacy_json_export_and_replay_roundtrip(tmp_path, monkeypatch):
     ])
     older_df = pd.read_csv(older_csv)
     assert list(older_df['source_identifier']) == list(first_df['source_identifier'])
+
+
+@pytest.mark.parametrize('flags, message', [
+    (['--output-policy-dir', 'policy'], 'native selection policy'),
+    (['--output-epitopes', 'predictions.parquet'], 'no complete native prediction dataset'),
+    (['--output-epitopes-max-rank', '1'], 'requires prediction evidence'),
+    (['--output-topiary-tsv', 'raw.tsv'], '--output-topiary-tsv'),
+    (['--output-passing-variants-csv', 'passing.csv'], '--output-passing-variants-csv'),
+    (['--hitlist-local-evidence'], 'requires candidate predictions'),
+])
+def test_ranked_json_rejects_missing_evidence_before_writing(tmp_path, monkeypatch, flags, message):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        run_cli(['--input-json-file', 'unused.json', '--output-csv', 'ranked.csv', *flags])
+    assert not Path('ranked.csv').exists() and not Path('policy').exists()

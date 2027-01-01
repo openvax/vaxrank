@@ -592,7 +592,7 @@ def test_help_defaults_default_yaml_and_run_summary_accuracy(tmp_path):
         output_json_file=str(out_dir / "ranked.json"),
         vaccine_type=["peptide"],
     )
-    write_run_summary(args, patient_info=None, source="pipeline")
+    write_run_summary(args, patient_info=None)
     summary = (out_dir / "run_summary.txt").read_text()
     assert "vcf: /tmp/a.vcf, /tmp/b.vcf" in summary
     assert "['/tmp/a.vcf'" not in summary

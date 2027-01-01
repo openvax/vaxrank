@@ -388,7 +388,7 @@ def test_write_run_summary(tmp_path):
         num_somatic_variants=5, num_coding_effect_variants=5,
         num_variants_with_rna_support=4, num_variants_with_vaccine_peptides=5)
 
-    write_run_summary(args, patient, source='external')
+    write_run_summary(args, patient)
 
     text = (tmp_path / 'run_summary.txt').read_text()
     assert 'LENS report' in text and 'patient.lens.tsv' in text
@@ -405,7 +405,7 @@ def test_write_run_summary_noop_without_output_dir(tmp_path):
     """No --output-dir → no run summary written (ranking-only runs)."""
     from vaxrank.cli.entry_point import write_run_summary
     args = SimpleNamespace(output_dir='', input_lens=None, input_pvacseq=None)
-    write_run_summary(args, None, source='external')
+    write_run_summary(args, None)
     assert not list(tmp_path.iterdir())
 
 
@@ -685,7 +685,6 @@ def test_export_post_assembly_artifacts_runs_pdf_on_main_thread_and_surfaces_err
         args,
         ranked_variants_with_vaccine_peptides=[],
         patient_info=SimpleNamespace(num_variants_with_vaccine_peptides=0),
-        source="external",
         products={},
         dataset=FakeDataset(),
         export_keys=None,
@@ -715,7 +714,6 @@ def test_export_post_assembly_artifacts_runs_pdf_on_main_thread_and_surfaces_err
             args,
             ranked_variants_with_vaccine_peptides=[],
             patient_info=SimpleNamespace(num_variants_with_vaccine_peptides=0),
-            source="external",
             products={},
             dataset=FailingDataset(),
             export_keys=None,

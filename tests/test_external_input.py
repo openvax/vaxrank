@@ -637,9 +637,8 @@ def test_cli_applies_external_score_config_before_ranking(
     csv_path = tmp_path / "neoepitopes.csv"
     captured = {}
 
-    def capture_ranked(_args, ranked, source, **_kwargs):
+    def capture_ranked(_args, ranked, **_kwargs):
         captured["ranked"] = ranked
-        captured["source"] = source
         return {}
 
     monkeypatch.setattr(entry_point, "emit_outputs", capture_ranked)
@@ -650,7 +649,6 @@ def test_cli_applies_external_score_config_before_ranking(
         "--no-processing-aware-annotation",
     ])
 
-    assert captured["source"] == "external"
     vaccine_peptide = captured["ranked"][0][1][0]
     assert vaccine_peptide.target_epitope_score == pytest.approx(0.8)
     assert vaccine_peptide.target_epitopes[0].per_allele_scores == {
@@ -1642,7 +1640,7 @@ def test_concurrent_ranked_table_writer_propagates_failure(tmp_path, monkeypatch
     monkeypatch.setattr(entry_point, 'make_csv_report', fail_write)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with pytest.raises(OSError, match="ranked candidates write failed"):
-            entry_point.emit_outputs(args, [], source='external', report_pool=pool)
+            entry_point.emit_outputs(args, [], report_pool=pool)
 
 
 def test_emit_outputs_logs_active_and_fired_dispatch(caplog, tmp_path):
@@ -1661,7 +1659,7 @@ def test_emit_outputs_logs_active_and_fired_dispatch(caplog, tmp_path):
     args = _mrna_args(out_dir)
     args.external_input = ["lens=" + path]  # source-specific label derives from this
     with caplog.at_level(logging.INFO):
-        emit_outputs(args, ranked, source='external')
+        emit_outputs(args, ranked)
     dispatch = [r.message for r in caplog.records
                 if 'Vaccine-type dispatch' in r.message]
     assert len(dispatch) == 1
@@ -1732,7 +1730,7 @@ def test_lens_with_vaccine_type_mrna_writes_three_fastas(tmp_path):
 
     out_dir = str(tmp_path / "out")
     args = _mrna_args(out_dir)
-    emit_outputs(args, ranked, source='external')
+    emit_outputs(args, ranked)
     assert os.path.isfile(os.path.join(out_dir, "cds.fasta"))
     assert os.path.isfile(os.path.join(out_dir, "no_polyA.fasta"))
     assert os.path.isfile(os.path.join(out_dir, "full.fasta"))
@@ -1762,7 +1760,7 @@ def test_lens_with_multi_vaccine_type_uses_subdirs(tmp_path):
 
     out_dir = str(tmp_path / "out")
     args = _vaccine_args(out_dir, vaccine_type=['peptide', 'mrna'])
-    emit_outputs(args, ranked, source='external')
+    emit_outputs(args, ranked)
     # mRNA outputs in DIR/mrna/
     assert os.path.isfile(os.path.join(out_dir, "mrna", "cds.fasta"))
     assert os.path.isfile(os.path.join(out_dir, "mrna", "manifest.json"))
@@ -1785,7 +1783,7 @@ def test_emit_outputs_skips_writer_when_no_output_dir(tmp_path):
     out_dir = str(tmp_path / "out")
     args = _mrna_args(out_dir)
     args.output_dir = ''  # no destination → no writer fires
-    emit_outputs(args, ranked, source='external')
+    emit_outputs(args, ranked)
     assert not os.path.exists(out_dir), \
         "Without --output-dir, no writer should have fired"
 

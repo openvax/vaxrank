@@ -11,3 +11,7 @@ An existing memory-mapped directory passed reuse checks when length bounds match
 ## 2027-01-01 · Native replay · Saved gate decisions disagreed with ranked sources
 
 The native reader restored a clonality audit without applying the saved policy to the newly ranked sources. A B16 replay returned three sources after the original gate retained two. Preserve policy and provenance, then regenerate decisions against the current selection. The [regression test](../tests/test_candidate_clonality.py) replays with the original file removed and checks both the default and an explicit override ([#1433](https://github.com/openvax/vaxrank/issues/1433)).
+
+## 2027-01-01 · Report exports · Native subsets depended on an optional table
+
+The reader skipped the report frame when no per-allele file was requested. A native rank limit then received zero occurrence keys. Request the frame whenever either consumer needs its ordering. The [rank-limit test](../tests/test_epitope_dataset.py) checks the same saved prediction IDs with and without a companion table in individual and directory exports ([#1437](https://github.com/openvax/vaxrank/issues/1437)).

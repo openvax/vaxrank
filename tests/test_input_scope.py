@@ -336,7 +336,7 @@ def test_cli_reports_and_resolved_provenance_preserve_scope(tmp_path):
     assert set(frame['input_sample_id']) == {'tumor'}
     patient = load_ranked_run(args).patient_info
     args.output_dir = str(tmp_path)
-    write_run_summary(args, patient, 'external')
+    write_run_summary(args, patient)
     saved = recovered[0].input_provenance
     assert saved.scope.sample_id == 'tumor'
     assert saved.report_declarations == {}
@@ -353,7 +353,7 @@ def test_fresh_summary_distinguishes_prediction_targets_from_declared_genotype(t
         '--mhc-predictor', 'random', '--mhc-alleles', 'HLA-A*02:01'])
     args.output_dir = str(tmp_path)
     args._inferred_mhc_alleles_from_lens = patient.mhc_alleles
-    write_run_summary(args, patient, 'external')
+    write_run_summary(args, patient)
     summary = (tmp_path / 'run_summary.txt').read_text()
     assert 'Declared genotype: HLA-A*02:01, HLA-B*07:02;' in summary
     assert 'MHC alleles (fresh prediction targets): HLA-A*02:01\n' in summary
@@ -365,7 +365,7 @@ def test_run_summary_creates_directory_before_writing_provenance(tmp_path):
     patient = load_ranked_run(args).patient_info
     destination = tmp_path / 'new' / 'output'
     args.output_dir = str(destination)
-    write_run_summary(args, patient, 'external')
+    write_run_summary(args, patient)
     assert not (destination / 'input_provenance.json').exists()
     assert (destination / 'run_summary.txt').is_file()
 

@@ -486,19 +486,25 @@ def test_typed_prediction_producers_survive_native_replay(producer, kind, allele
 
 
 @pytest.mark.parametrize("bundle", [False, True])
-def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path, bundle):
+@pytest.mark.parametrize("write_report", [False, True])
+def test_rank_limit_uses_report_order_and_preserves_source_measurements(tmp_path, bundle, write_report):
     source = tmp_path / 'table.tsv'
     evidence().to_tsv(source)
     native = tmp_path / 'subset.tsv.gz'
     report = tmp_path / 'subset.csv.gz'
     outputs = ['--output-dir', str(tmp_path / 'bundle')] if bundle else []
+    if write_report:
+        outputs += ['--output-neoepitope-report', str(report)]
     run_cli([*outputs, '--external-input', str(source), '--output-epitopes', str(native),
-             '--output-neoepitope-report', str(report), '--output-epitopes-max-rank', '1',
+             '--output-epitopes-max-rank', '1',
              '--no-processing-aware-annotation',
              '--config-value', 'epitopes.score_expr=new_feature / affinity.value'])
-    first = pd.read_csv(report)
-    assert first['rank'].tolist() == [1]
-    assert first.vaxrank_score.tolist() == [0.2]
+    if write_report:
+        first = pd.read_csv(report)
+        assert first['rank'].tolist() == [1]
+        assert first.vaxrank_score.tolist() == [0.2]
+    else:
+        assert not report.exists()
     saved = EpitopeDataset.load(native)
     assert saved.result.df.prediction_id.tolist() == ['original-two']
     assert [e.sequence for e in saved.epitopes] == ['GILGFVFTL']

@@ -112,6 +112,9 @@ def test_legacy_json_replay_preserves_saved_design_args_1291(tmp_path):
             "wt_epitopes": True,
             "peptide_linker": "GGGGS",
             "mrna_linker": "AAY",
+            "mrna_optimize_linkers": True,
+            "mrna_junction_predictor": "saved-model",
+            "mrna_junction_predictor_path": "/former/run/model",
             "output_patient_id": "PT-42",
             "output_html_report": str(tmp_path / "old_report.html"),
         },
@@ -129,6 +132,11 @@ def test_legacy_json_replay_preserves_saved_design_args_1291(tmp_path):
     assert data["args"]["wt_epitopes"] is True
     assert data["args"]["peptide_linker"] == "GGGGS"
     assert data["args"]["mrna_linker"] == "AAY"
+    assert data["args"]["mrna_junction_predictor"] == "saved-model"
+    assert args.mrna_junction_predictor is None
+    assert args.mrna_junction_predictor_path is None
+    assert args.mrna_optimize_linkers is None
+    assert data["patient_info"].patient_id == "PT-42"
     assert data["args"]["output_patient_id"] == "PT-42"
     assert data["args"]["output_html_report"] == str(out_html)
     assert args.vaccine_type == ["mrna"]
