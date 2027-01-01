@@ -286,19 +286,27 @@ def test_normal_scope_preserves_complete_patient_baseline(run_config, monkeypatc
     from varcode import Variant, VariantCollection
     from vaxrank.cli import entry_point
 
-    genome = cached_release(87)
+    genome = cached_release(93)
     somatic = Variant("1", 20000, "A", "C", genome)
     monkeypatch.setattr(entry_point, "variant_collection_from_args", lambda args: VariantCollection([somatic]))
+    # 1:69511 is inside OR4F5 coding exon ENSE00002319515 (49.5 kb from 1:20000),
+    # whereas 1:50000 is deep intergenic (>14 kb from any annotated GRCh38 exon).
     path = tmp_path / "normal.vcf"
     path.write_text(
         "##fileformat=VCFv4.2\n##reference=GRCh38\n"
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
         "1\t20000\t.\tA\tC,G\t.\tPASS\t.\n"
-        "1\t50000\t.\tG\tT\t.\tPASS\t.\n")
+        "1\t50000\t.\tC\tA\t.\tPASS\t.\n"
+        "1\t69511\t.\tG\tT\t.\tPASS\t.\n")
     flags = ["--germline-vcf", str(path)]
     _, _, ranked = run_config(flags)
     assert {v.alt for v in run_config.germline_variants} == {"C", "G"}
     assert {v.alt for v in ranked["germline_variants"]} == {"C", "G", "T"}
+    assert ranked["germline_variants"].metadata.get("exon_filtered") is True
+    # Explicit --germline-window-bp all retains deep-intergenic calls as well.
+    _, _, ranked_all = run_config(flags + ["--germline-window-bp", "all"])
+    assert {v.alt for v in run_config.germline_variants} == {"C", "G", "A", "T"}
+    assert {v.alt for v in ranked_all["germline_variants"]} == {"C", "G", "A", "T"}
     with pytest.warns(UserWarning, match="Dropping"):
         _, _, ranked = run_config(flags + ["--germline-overlap", "drop"])
     assert [v.alt for v in run_config.germline_variants] == ["G"]

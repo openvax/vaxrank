@@ -121,6 +121,14 @@ if TYPE_CHECKING:
         hash_files_parallel as hash_files_parallel,
         msgpack_sha256 as msgpack_sha256,
     )
+    from .germline_proteome import (
+        CodingExonIndex as CodingExonIndex,
+        DEFAULT_GERMLINE_EXON_MARGIN_BP as DEFAULT_GERMLINE_EXON_MARGIN_BP,
+        GermlineProteomeOverlay as GermlineProteomeOverlay,
+        germline_altered_window as germline_altered_window,
+        iter_filtered_vcf_records as iter_filtered_vcf_records,
+        load_scoped_germline_contexts as load_scoped_germline_contexts,
+    )
     from .safety_enforcement import (
         DOCUMENTED_SAFETY_ASSUMPTIONS as DOCUMENTED_SAFETY_ASSUMPTIONS,
         FinalConstructSafetyScan as FinalConstructSafetyScan,
@@ -282,6 +290,12 @@ _LAZY_EXPORTS = {
     "file_sha256": (".file_digest", "file_sha256"),
     "hash_files_parallel": (".file_digest", "hash_files_parallel"),
     "msgpack_sha256": (".file_digest", "msgpack_sha256"),
+    "CodingExonIndex": (".germline_proteome", "CodingExonIndex"),
+    "DEFAULT_GERMLINE_EXON_MARGIN_BP": (".germline_proteome", "DEFAULT_GERMLINE_EXON_MARGIN_BP"),
+    "GermlineProteomeOverlay": (".germline_proteome", "GermlineProteomeOverlay"),
+    "germline_altered_window": (".germline_proteome", "germline_altered_window"),
+    "iter_filtered_vcf_records": (".germline_proteome", "iter_filtered_vcf_records"),
+    "load_scoped_germline_contexts": (".germline_proteome", "load_scoped_germline_contexts"),
     "build_targeted_risk_ligand_index": (".risk_ligand", "build_targeted_risk_ligand_index"),
     "DOCUMENTED_SAFETY_ASSUMPTIONS": (".safety_enforcement", "DOCUMENTED_SAFETY_ASSUMPTIONS"),
     "FinalConstructSafetyScan": (".safety_enforcement", "FinalConstructSafetyScan"),

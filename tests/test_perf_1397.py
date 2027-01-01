@@ -346,7 +346,7 @@ def test_germline_overlay_prefilter_matches_full_effects_and_skips_deep_introns(
     human_genome_grch37, monkeypatch
 ):
     """#1397(4): GermlineProteomeOverlay skips deep-intronic SQLite/Varcode work with exact parity."""
-    from vaxrank.reference_proteome import _germline_altered_window
+    from vaxrank.germline_proteome import germline_altered_window
 
     gene = human_genome_grch37.genes_by_name("CFTR")[0]
     tx = human_genome_grch37.transcript_by_id("ENST00000003084")
@@ -379,7 +379,7 @@ def test_germline_overlay_prefilter_matches_full_effects_and_skips_deep_introns(
                 eff.transcript, "protein_sequence", None
             )
             if mut and ref and mut != ref:
-                w = _germline_altered_window(eff, ref, mut, overlay.max_kmer_length)
+                w = germline_altered_window(eff, ref, mut, overlay.max_kmer_length)
                 if w:
                     expected_windows.add(w)
     assert {seq for seq, _ in overlay._entries} == expected_windows
