@@ -28,6 +28,7 @@ them by complete ``ExternalPredictionKey`` identity.
 
 import json
 import logging
+import math
 import os
 from typing import Any, Optional
 
@@ -1549,12 +1550,28 @@ def _neoepitope_column_number_format(column_name):
     return None
 
 
+def _csv_cell_to_string(value):
+    if value is None:
+        return None
+    if isinstance(value, (dict, list, tuple, set)):
+        return str(value)
+    if isinstance(value, float):
+        return None if math.isnan(value) else str(value)
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return str(value)
+
+
 def dataframe_to_arrow_csv_table(frame):
     """Convert ``frame`` to a PyArrow Table formatted for C++ CSV/TSV export.
 
     Formats boolean columns as ``"True"`` / ``"False"`` to match Pandas CSV
-    spelling for both Pandas and :mod:`csv` readers, and stringifies any mixed-
-    type ``object`` columns that Arrow cannot infer directly.
+    spelling for both Pandas and :mod:`csv` readers, and stringifies nested
+    (dict/list/struct) or mixed-type ``object`` columns that Arrow's CSV writer
+    cannot emit directly.
     """
     import numpy as np
     import pyarrow as pa
@@ -1579,13 +1596,22 @@ def dataframe_to_arrow_csv_table(frame):
                 )
         else:
             try:
-                arrays.append(pa.Array.from_pandas(series))
+                arr = pa.Array.from_pandas(series)
+                if pa.types.is_null(arr.type):
+                    arr = pa.nulls(len(series), type=pa.string())
+                elif pa.types.is_nested(arr.type):
+                    arr = pa.array(
+                        [_csv_cell_to_string(v) for v in series.tolist()],
+                        type=pa.string(),
+                    )
+                arrays.append(arr)
             except (pa.ArrowTypeError, pa.ArrowInvalid):
-                vals = [
-                    None if pd.isna(v) else str(v)
-                    for v in series.tolist()
-                ]
-                arrays.append(pa.array(vals, type=pa.string()))
+                arrays.append(
+                    pa.array(
+                        [_csv_cell_to_string(v) for v in series.tolist()],
+                        type=pa.string(),
+                    )
+                )
     return pa.Table.from_arrays(arrays, names=names)
 
 

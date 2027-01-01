@@ -3157,6 +3157,9 @@ def test_write_neoepitope_table_pyarrow_csv_tsv_gzip_and_edge_cases(tmp_path):
         "Score": [0.9125, float("nan"), 0.5],
         "Contains mutation": [True, False, True],
         "Mixed": ["12.3 nM", 45.6, None],
+        "StructMeta": [{"names": ["A"], "count": 1}, None, {"names": ["B"], "count": 2}],
+        "ListMeta": [["x", "y"], [], None],
+        "AllNull": [None, None, None],
     })
     for name in ("out.csv", "out.csv.gz", "out.tsv", "out.tsv.gz"):
         dest = tmp_path / name
