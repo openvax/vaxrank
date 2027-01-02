@@ -308,6 +308,96 @@ def test_native_direct_fragment_preserves_structural_variant(direct):
     assert loaded.n_rna_alt == 8
 
 
+def test_mixed_prediction_table_and_fusion_review_keep_source_evidence(direct, tmp_path, monkeypatch):
+    """Two direct occurrences share a peptide. The fusion comes from a translated TSV."""
+    import json
+    from dataclasses import replace
+
+    import pandas as pd
+    import pyarrow.parquet as pq
+    from mhctools import PeptideInput
+    from mhctools.pred import Prediction
+    from varcode import StructuralVariant
+
+    from vaxrank.candidate_epitope import Peptide
+    from vaxrank.cli import entry_point
+    from .test_external_rescoring import ALLELES, ContextPredictor
+
+    vcf, bam, fragment, _ = direct
+    original = entry_point.run_vaxrank_from_parsed_args
+
+    def predict(args, *, epitope_dataset, **kwargs):
+        result = original(args, epitope_dataset=epitope_dataset, **kwargs)
+        first, = epitope_dataset.epitopes
+        processing = Prediction(kind='antigen_processing', peptide=first.sequence, allele='',
+                                peptide_input=PeptideInput(first.sequence), cache_key='processing-key',
+                                score=0.2, predictor_name='test', predictor_version='1')
+        epitope_dataset.epitopes = (replace(
+            first, predictions=(*first.predictions_flat(), processing),
+            comparators={'wt': Peptide(sequence='SIISFEKL')}),)
+        sv = StructuralVariant('1', 100, 'DEL', end=200, genome=fragment.variant.genome)
+        epitope_dataset.add_mutation(replace(fragment, variant=sv, gene_name='DELETION',
+                                             dna_effect_selection={'effect_type': 'Deletion'}), [first])
+        return result
+
+    monkeypatch.setattr(entry_point, 'run_vaxrank_from_parsed_args', predict)
+    monkeypatch.setattr('mhctools.cli.predictors_from_args', lambda args: [ContextPredictor()])
+    monkeypatch.setattr('vaxrank.antigen_input.self_reference_matches',
+        lambda peptides, antigen, genome: {p: antigen.self_reference_match(p, False) for p in peptides})
+    fusion = tmp_path / 'translated.tsv'
+    fusion.write_text(
+        'gene1\tgene2\tpeptide_sequence\tjunction_position\tjunction_reads\tspanning_fragments\t'
+        'caller\tdna_reconciliation_status\tspecimen_id\tsequence_provenance\n'
+        'TMPRSS2\tERG\tQWERTYIPASDFGHKLMNVCAFWQERTYI\t14\t18\t0\tpbfusion\tRNA_ONLY\tS1\tcaller\n')
+    manifest = write_input_manifest(tmp_path / 'mixed.json', [('fusions', fusion)],
+        annotation='ensembl:110', direct={'timepoint': 'baseline', 'library_id': 'rna-1'})
+    native = tmp_path / 'native.parquet'
+    dossier = tmp_path / 'dossier.json'
+    run_cli(['--vcf', str(vcf), '--bam', str(bam), '--mhc-predictor', 'random',
+             '--mhc-alleles', ','.join(ALLELES), '--ensembl-release', '110', '--input-manifest', manifest,
+             '--output-epitopes', str(native), '--output-tumor-board-report', str(dossier),
+             '--vaccine-peptide-length', '10', '--no-processing-aware-annotation',
+             '--config-text', 'epitopes.score_expr=1.0',
+             '--config-text', 'vaccine_peptides.combined_score_expr=target_epitope_score'])
+    dataset = EpitopeDataset.load(native)
+    cached, = [p for e in dataset.epitopes for p in e.predictions_flat() if p.cache_key]
+    assert cached.peptide_input == PeptideInput('SIINFEKL') and cached.cache_key == 'processing-key'
+    tsv = tmp_path / 'saved.tsv'
+    dataset.save(tsv)
+    for frame in (pq.read_table(native).to_pandas(), EpitopeDataset.load(tsv).result.df):
+        small = frame[frame.gene_name == 'DIRECT']
+        deletion = frame[frame.gene_name == 'DELETION']
+        joined = frame[frame.gene_name == 'TMPRSS2--ERG']
+        assert len(small) == 2 and len(deletion) == 1 and len(joined) > 0
+        assert set(small.source_type) == {'variant:rna_assembled'}
+        assert set(small.variant) == {fragment.variant.short_description}
+        assert set(small.wt_peptide) == {'SIISFEKL'}
+        assert small.contains_mutant_residues.all()
+        assert set(small.input_timepoint) == {'baseline'} and set(small.input_library_id) == {'rna-1'}
+        allele, = small.loc[small.kind == 'antigen_processing', 'allele']
+        assert pd.isna(allele) or allele == ''
+        assert small.loc[small.kind == 'antigen_processing', 'cache_key'].item() == 'processing-key'
+        assert small.loc[small.kind == 'pMHC_affinity', 'cache_key'].isna().all()
+        assert set(deletion.source_type) == {'variant:sv_rna_assembled'}
+        assert set(deletion.effect_type) == {'Deletion'}
+        assert deletion.wt_peptide.isna().all()
+        assert set(joined.source_type) == {'fusion'} and joined.source_identifier.notna().all()
+        assert joined.contains_mutant_residues.isna().all()
+        assert joined.input_timepoint.isna().all() and joined.input_library_id.isna().all()
+    replay = tmp_path / 'replay.json'
+    run_cli(['--external-input', str(native), '--output-tumor-board-report', str(replay)])
+    for report in (dossier, replay):
+        record, = [r for r in json.loads(report.read_text())['candidates'] if r['source_kind'] == 'fusion']
+        evidence = record['transcriptomic_integrity']
+        assert evidence['junction_reads'] == 18 and evidence['spanning_fragments'] == 0
+        assert evidence['n_rna_alt_reads'] is None and record['expression_score'] is None
+        assert evidence['fusion_caller'] == 'pbfusion'
+        assert evidence['sequence_provenance'] == 'caller' and evidence['specimen_id'] == 'S1'
+        assert record['genomic_telemetry']['dna_reconciliation_status'] == 'RNA_ONLY'
+        assert record['default_recommendation'] == 'Review'
+        assert 'rna_only_fusion' in {f['flag'] for f in record['review_flags']}
+
+
 def test_b16_mixed_cli_assembly_and_reload(tmp_path, mouse_genome, monkeypatch):
     """Exercise real VCF/BAM reconstruction and random-model prediction."""
     import numpy as np

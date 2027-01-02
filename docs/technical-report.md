@@ -6,7 +6,7 @@ Selecting tumor antigens and designing peptide and mRNA vaccines from somatic va
 
 *OpenVax; Personalized Immunotherapy Research Lab (PIRL), Lineberger Comprehensive Cancer Center, University of North Carolina at Chapel Hill, Chapel Hill, NC, USA; Tisch Cancer Institute, Icahn School of Medicine at Mount Sinai, New York, NY, USA · \*Correspondence: alex.rubinsteyn@unc.edu*
 
-**January 1, 2027** · **Vaxrank v4.13.0** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
+**January 1, 2027** · **Vaxrank v4.13.2** · [Download Technical Report PDF](assets/technical-report/vaxrank-technical-report.pdf) · [WiP Preprint v4.2 PDF](https://github.com/openvax/vaxrank/blob/main/preprints/2026-12-30-vaxrank-4.2/vaxrank-preprint-main.pdf) · [Frozen v3.112 Preprint PDF](https://github.com/openvax/vaxrank/blob/main/preprint/vaxrank-preprint-main.pdf) · [Benchmark Data](https://github.com/openvax/vaxrank/blob/main/examples/whitepaper/benchmark_results.json)
 
 The T1K genotype importer now uses the quality of each allele before computing RNA abundance ratios. It rejects nonpositive or missing quality and reports unresolved allele alternatives. See the [T1K output specification](https://github.com/mourisl/T1K#inputoutput).
 
@@ -58,6 +58,8 @@ Vaxrank 4.x writes native evidence archives in compact Parquet v2 format (`candi
 Vaxrank 4.12.0 stores detailed clonality evidence for candidate sources, including those eligible for later selection. Cohort counts cover all merged antigen identifiers. Sampled visits and regions remain available even when a measurement concerns another target. Replaying native evidence reapplies the saved clonality policy unless the caller overrides it. The original input tables remain the source for full-cohort detail.
 
 In Vaxrank 4.13.0, `RankedRun.from_report_json` restores patient information and ranked windows for the same report writers used by native inputs. The per-allele table includes only saved affinity measurements. Replay runs no predictors by default. A complete prediction dataset and selection policy cannot be recovered from ranked JSON.
+
+Vaxrank 4.13.2 preserves [source metadata](outputs.md#native-source-fields) for each peptide occurrence in native exports. The review dossier reports fusion junction reads and spanning fragments separately. An explicit RNA-only call in the [DNA reconciliation record](outputs.md#fusion-evidence-in-the-review-dossier) prompts review unless a hard rejection applies. Missing counts and reconciliation status remain unknown.
 
 Vaxrank probes the WeasyPrint text renderer before prediction. Missing libraries stop an explicit PDF request and produce a warning for an automatic PDF. Both native evidence and ranked predictions support [gzip output](outputs.md#analysis-reports). A rank-limited export carries prediction evidence for a subset of occurrences and omits the original product design.
 

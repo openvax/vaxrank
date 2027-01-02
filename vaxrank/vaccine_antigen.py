@@ -751,7 +751,7 @@ class VaccineAntigen(DataclassSerializable):
                     ANTIGEN_KIND_ERV: "erv:reference",
                 }.get(self.kind, f"custom:{self.kind}")
 
-        variant_str: str | None = None
+        variant_str: str | None = metadata.get("fusion_variant")
         if protein_fragment is not None and getattr(protein_fragment, "variant", None) is not None:
             variant_obj = protein_fragment.variant
             variant_str = str(getattr(variant_obj, "short_description", "") or variant_obj or "") or None
@@ -773,8 +773,8 @@ class VaccineAntigen(DataclassSerializable):
                 contig = raw_contig if raw_contig.startswith("chr") else f"chr{raw_contig}"
                 variant_str = f"{contig}:g.{raw_v['start']}{raw_v['ref']}>{raw_v['alt']}"
 
-        effect_str: str | None = None
-        effect_type_str: str | None = None
+        effect_str: str | None = metadata.get("fusion_effect")
+        effect_type_str: str | None = metadata.get("fusion_effect_type")
         if protein_fragment is not None:
             annotated_eff = getattr(protein_fragment, "annotated_effect", None)
             if annotated_eff is not None:

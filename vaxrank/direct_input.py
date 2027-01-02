@@ -1541,6 +1541,7 @@ def run_direct_variants(
     if capture_native and epitope_dataset is not None:
         from .construct_replay import initialize_construct_replay, capture_direct_sources
         epitope_dataset.result = EpitopeDataset.from_predictions(epitope_dataset.epitopes).result
+        annotate_direct_sources(epitope_dataset.result.df, epitope_dataset)
         if hitlist_lookup is not None:
             hitlist_lookup.annotate_captured(epitope_dataset.result.df)
             epitope_dataset.selection['hitlist_local_queries'] = hitlist_lookup.queries
@@ -1642,6 +1643,80 @@ def _invoke_direct_runner(runner, args, run_kwargs, state):
         if accepts_state:
             return runner(args, **run_kwargs, state=state)
     return runner(args, **run_kwargs)
+
+
+def annotate_direct_sources(frame, dataset: EpitopeDataset) -> None:
+    """Attach source and comparator fields to direct measurements in place.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Long-form predictions before Topiary assigns observation identifiers.
+    dataset : EpitopeDataset
+        Captured direct occurrences, with one provenance record.
+
+    Returns
+    -------
+    None
+        All measurement rows of an occurrence receive its recorded fields.
+    """
+    import pandas as pd
+
+    if frame.empty:
+        return
+    provenance, = dataset.provenance
+    sources = []
+    source_index = {}
+    by_prediction = {}
+    fragment_fields = (
+        'n_rna_alt', 'n_rna_ref', 'n_rna_overlapping', 'n_rna_supporting_protein_sequence',
+        'rna_evidence_method', 'rna_evidence_subject', 'sequence_source', 'sequence_source_version', 'dna_vaf',
+    )
+    if any(f.proxy_expression_cancer_code for f in dataset.mutation_fragments.values()):
+        fragment_fields += ('proxy_expression_tpm', 'proxy_expression_cancer_code', 'proxy_expression_source')
+
+    for key, antigen in dataset.antigens.items():
+        fragment = dataset.mutation_fragments.get(key)
+        identity = (id(antigen), id(fragment))
+        if identity not in source_index:
+            protein = antigen.to_protein_fragment(protein_fragment=fragment)
+            fields = {name: getattr(fragment, name, None) for name in fragment_fields}
+            fields.update({name: getattr(antigen, name) for name in (
+                'gene_id', 'transcript_ids', 'protein_ids', 'species', 'source_identifier')})
+            fields.update({name: getattr(protein, name) for name in (
+                'source_type', 'variant', 'effect', 'effect_type', 'gene', 'transcript_id', 'transcript_name')})
+            fields['gene_name'] = fragment.gene_name if fragment is not None else antigen.display_gene_name
+            source_index[identity] = len(sources)
+            sources.append(fields)
+        by_prediction[key] = source_index[identity]
+
+    # Equal peptides and even equal offsets can have different source records.
+    # Do not key this join by sequence or allele (processing rows lack one).
+    ids = frame['prediction_id']
+    if sources:
+        metadata = pd.DataFrame.from_records(sources).reindex(ids.map(by_prediction))
+        metadata.index = frame.index
+        frame[metadata.columns] = metadata
+    epitopes = {e.prediction_group_source: e for e in dataset.epitopes}
+    names = {key: e.source_name for key, e in epitopes.items() if e.source_name}
+    if names:
+        mapped = ids.map(names)
+        frame['source_sequence_name'] = mapped.where(mapped.notna(), frame['source_sequence_name'])
+    for column in ('occurs_in_reference', 'occurs_in_non_CTA_reference'):
+        frame[column] = ids.map({key: getattr(e, column) for key, e in epitopes.items()})
+    frame['contains_mutant_residues'] = ids.map({
+        key: e.overlaps_mutation for key, e in epitopes.items()
+        if key in dataset.mutation_fragments
+    })
+    frame['wt_peptide'] = ids.map({
+        key: e.wt.sequence for key, e in epitopes.items() if e.wt and e.wt.sequence
+    }).astype('str')
+    frame['wt_peptide_length'] = frame['wt_peptide'].str.len().astype('Int64')
+    for name, value in provenance_columns(provenance).items():
+        frame[name] = value
+    frame['input_source'] = provenance.input_id
+    frame['input_format'] = provenance.source_format
+    frame['input_path'] = provenance.path
 
 
 def prepare_direct_report(
@@ -1757,72 +1832,7 @@ def prepare_direct_report(
     frame = epitopes_to_topiary_df(dataset.epitopes)
     if frame.empty:
         frame = dataset.result.df.copy()
-    if not frame.empty:
-        pred_ids = frame['prediction_id'].tolist()
-        mut_frags = dataset.mutation_fragments
-        antigens_map = dataset.antigens
-        fields = ('n_rna_alt', 'n_rna_ref', 'n_rna_overlapping',
-                  'n_rna_supporting_protein_sequence', 'rna_evidence_method',
-                  'rna_evidence_subject', 'sequence_source',
-                  'sequence_source_version', 'dna_vaf')
-        frag_cols: dict[str, list[Any]] = {f: [] for f in fields}
-        has_proxy = any(getattr(f, 'proxy_expression_cancer_code', '') for f in updated_fragments.values())
-        proxy_fields = ('proxy_expression_tpm', 'proxy_expression_cancer_code', 'proxy_expression_source')
-        if has_proxy:
-            for f in proxy_fields:
-                frag_cols[f] = []
-        gene_name_col: list[Any] = []
-        antigen_fields = ('gene_id', 'transcript_ids', 'protein_ids', 'species', 'source_identifier')
-        antigen_cols: dict[str, list[Any]] = {f: [] for f in antigen_fields}
-        for pid in pred_ids:
-            frag = mut_frags.get(pid)
-            ag = antigens_map.get(pid)
-            if frag is not None:
-                for f in fields:
-                    frag_cols[f].append(getattr(frag, f))
-                if has_proxy:
-                    for f in proxy_fields:
-                        frag_cols[f].append(getattr(frag, f))
-                gene_name_col.append(frag.gene_name)
-            else:
-                for f in fields:
-                    frag_cols[f].append(None)
-                if has_proxy:
-                    for f in proxy_fields:
-                        frag_cols[f].append(None)
-                gene_name_col.append(ag.display_gene_name if ag is not None else None)
-            if ag is not None:
-                for f in antigen_fields:
-                    antigen_cols[f].append(getattr(ag, f))
-            else:
-                for f in antigen_fields:
-                    antigen_cols[f].append(None)
-        for col_name, col_vals in frag_cols.items():
-            frame[col_name] = col_vals
-        frame['gene_name'] = gene_name_col
-        for name, value in provenance_columns(provenance).items():
-            frame[name] = value
-        for col_name, col_vals in antigen_cols.items():
-            frame[col_name] = col_vals
-        source_names = {
-            e.prediction_group_source: e.source_name
-            for e in dataset.epitopes
-            if e.source_name
-        }
-        if source_names:
-            mapped_sources = frame['prediction_id'].map(source_names)
-            frame['source_sequence_name'] = mapped_sources.where(
-                mapped_sources.notna(), frame['source_sequence_name']
-            )
-        ref_matches = {e.prediction_group_source: e.occurs_in_reference for e in dataset.epitopes}
-        non_cta_matches = {
-            e.prediction_group_source: e.occurs_in_non_CTA_reference for e in dataset.epitopes
-        }
-        frame['occurs_in_reference'] = [ref_matches.get(pid) for pid in pred_ids]
-        frame['occurs_in_non_CTA_reference'] = [non_cta_matches.get(pid) for pid in pred_ids]
-        frame['input_source'] = provenance.input_id
-        frame['input_format'] = 'vcf_bam'
-        frame['input_path'] = provenance.path
+    annotate_direct_sources(frame, dataset)
     from .epitope_dsl import result_with_kind_support
     dataset.result = combine_sources(
         {provenance.input_id: result_with_kind_support(frame)},

@@ -203,6 +203,8 @@ def epitopes_to_topiary_df(epitopes):
                 "measurement_context": (
                     p.measurement_context.to_dict()
                     if p.measurement_context is not None else None),
+                "peptide_input": p.peptide_input.to_dict() if p.peptide_input is not None else None,
+                "cache_key": p.cache_key,
             })
     return pd.DataFrame(rows)
 

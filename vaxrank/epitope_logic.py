@@ -21,7 +21,7 @@ from typing import Any, Optional
 from mhctools.pred import Prediction
 import pandas as pd
 from pyensembl import Genome
-from topiary import TopiaryPredictor
+from topiary import TopiaryPredictor, coerce_peptide_input
 from topiary.ranking import EvalContext, apply_filter
 
 from .epitope_config import EpitopeConfig
@@ -1376,6 +1376,8 @@ def assemble_candidate_epitopes(
         if "measurement_context" in df.columns
         else [None] * n_rows
     )
+    inputs = df["peptide_input"].tolist() if "peptide_input" in df else [None] * n_rows
+    cache_keys = df["cache_key"].tolist() if "cache_key" in df else [None] * n_rows
 
     from .epitope_dsl import effective_kind_support
 
@@ -1447,6 +1449,8 @@ def assemble_candidate_epitopes(
         raw_aff,
         raw_score_val,
         raw_ctx,
+        peptide_input,
+        cache_key,
         raw_src_dep,
         raw_mhc_dep,
     ) in zip(
@@ -1464,6 +1468,8 @@ def assemble_candidate_epitopes(
         aff_col,
         score_col,
         ctx_col,
+        inputs,
+        cache_keys,
         src_dep_col,
         mhc_dep_col,
     ):
@@ -1615,6 +1621,8 @@ def assemble_candidate_epitopes(
                 score=prediction_score,
                 percentile_rank=percentile_rank,
                 measurement_context=context,
+                peptide_input=coerce_peptide_input(peptide_input) if peptide_input is not None else None,
+                cache_key=stated_or_blank(cache_key) or None,
             )
         else:
             mutant_pred = None
