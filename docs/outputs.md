@@ -96,6 +96,25 @@ Migration from earlier output bundles:
   `--output-epitopes-max-rank` or `--output-policy-dir`. A native rank limit
   selects the same occurrences with or without `--output-neoepitope-report`.
 
+### Native source fields
+
+In native Parquet and TSV exports, each measurement belongs to a peptide
+occurrence. The same sequence can have distinct sources. Use the prediction
+identifier to group measurements for an occurrence, including processing
+measurements that have no allele.
+
+| Fields | When a value is available |
+| --- | --- |
+| `source_type`, `source_identifier` | The source record supplies a fragment classification and identifier. Direct variant and fusion inputs retain their [Topiary](https://github.com/openvax/topiary) classification. |
+| `variant`, `effect`, `effect_type` | The source supplies the corresponding variant description, effect description or effect class. A class alone need not have a description. |
+| `wt_peptide`, `wt_peptide_length` | An explicit wild-type comparator exists for the occurrence. |
+| `contains_mutant_residues` | The direct mutation fragment has an overlap result. For a fusion junction this field can be null. |
+| `input_timepoint`, `input_library_id` | The input declares a timepoint or library identifier. Other inputs in the same run can omit either. |
+| `cache_key` | The predictor supplied a cache key for this measurement. |
+
+A missing value means the field was unavailable or inapplicable. A measured
+zero stays zero. Replaying an older archive cannot recover fields the archive omitted.
+
 ## Joint protein collections
 
 The Python API exports retained source proteins, evidence and Vaxrank's
@@ -195,6 +214,19 @@ a missing matching value is reported as unavailable. Gene/antigen names lead
 product headings, with stable product IDs retained for manifest/order-form lookup.
 Report-only commands without `--output-dir` show candidate results and state
 that no construct files were emitted. HTML/PDF styling is bundled locally.
+
+### Fusion evidence in the review dossier
+
+For translated fusion tables, `transcriptomic_integrity` reports the caller,
+junction reads, spanning fragments, breakpoints, specimen and sequence provenance
+when available. The read and fragment counts stay separate. They do not supply
+an expression score or the variant-specific `n_rna_alt_reads`.
+
+`genomic_telemetry` records the [DNA reconciliation status from Magnetar](https://github.com/openvax/magnetar/blob/9bef83a14abcc3ab959db35ac15afbb7ef3735e5/magnetar/fusion_reconcile.py#L346-L379)
+and any matched structural variant identifier, type and distance in base pairs.
+An explicit `RNA_ONLY` status adds the `rna_only_fusion` flag and prompts
+`Review`. A hard rejection still takes precedence. An absent status remains
+unknown and does not trigger this flag.
 
 ### Selection explanations
 

@@ -12,7 +12,7 @@
 
 """Auto-detected RNA fusion inputs routed through Topiary's ``fragments_from_fusions``."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 import csv
 from dataclasses import dataclass, replace
 import gzip
@@ -100,7 +100,7 @@ def _json(value: Any) -> str:
 
 
 def _clean_text(value: Any) -> str:
-    if value is None:
+    if value is None or value is pd.NA:
         return ""
     if isinstance(value, float) and pd.isna(value):
         return ""
@@ -150,14 +150,6 @@ def _read_tabular_rows(path: Path) -> list[dict[str, Any]]:
         return [dict(row) for row in reader]
 
 
-def _is_isovar_source(source: Any, detected_format: str | None) -> bool:
-    if detected_format == "isovar":
-        return True
-    if type(source).__module__.startswith("isovar"):
-        return True
-    return isinstance(source, Mapping)
-
-
 def _is_isovar_fragment(fragment: Any) -> bool:
     annotations = getattr(fragment, "annotations", None) or {}
     return bool(
@@ -172,7 +164,7 @@ def _extract_embedded_isovar_sample_id(
     detected_format: str | None,
 ) -> str | None:
     """Read an embedded Isovar ``sample_id`` without fabricating a filename fallback."""
-    if not _is_isovar_source(source, detected_format):
+    if detected_format != "isovar":
         return None
     if isinstance(source, Mapping):
         raw = source.get("sample_id") or (source.get("provenance") or {}).get("sample_id")
@@ -271,91 +263,64 @@ def _parse_bool_flag(value: Any) -> bool | None:
     return None
 
 
-def _tabular_row_hints(
-    source: Any,
-    *,
-    resolved_format: str,
-) -> dict[tuple[str, str], dict[str, Any]]:
-    """Inspect raw tabular fusion rows for provenance Topiary does not carry.
+def fusion_row_metadata(source, *, resolved_format: str) -> dict[str, dict[str, str]]:
+    """Key caller-specific metadata by the original Topiary fragment ID.
 
-    Captures Arriba unknown-flank ``?`` markers and explicit row completeness
-    flags keyed by ``(fusion_name, cleaned_sequence)``.
+    Gene names and protein sequences alone cannot distinguish two calls with
+    different breakpoints. Use the same parser as the prediction input, before
+    cropping, filtering or collapsing duplicate calls.
+
+    Parameters
+    ----------
+    source : path, DataFrame, mapping or sequence of mappings
+        Translated fusion table.
+    resolved_format : str
+        Topiary tabular format.
+
+    Returns
+    -------
+    dict
+        Original fragment IDs mapped to completeness and declared provenance.
     """
-    rows: Sequence[Mapping[Any, Any]]
+    from topiary import fragments_from_fusions
+
     if isinstance(source, (str, Path)):
         rows = _read_tabular_rows(Path(source))
     elif isinstance(source, pd.DataFrame):
         rows = source.to_dict("records")
-    elif isinstance(source, list):
-        rows = [r for r in source if isinstance(r, Mapping)]
+    elif isinstance(source, Mapping):
+        rows = [source]
     else:
-        return {}
+        rows = source
 
-    hints: dict[tuple[str, str], dict[str, Any]] = {}
+    by_id: dict[str, dict[str, str]] = {}
     for row in rows:
-        lower = {str(k).lstrip("#").strip().lower(): v for k, v in row.items()}
-        if resolved_format == "arriba":
-            raw_seq = _clean_text(lower.get("peptide_sequence"))
-            g1 = _clean_text(lower.get("gene1"))
-            g2 = _clean_text(lower.get("gene2"))
-        elif resolved_format == "star_fusion":
-            raw_seq = _clean_text(lower.get("fusion_transl"))
-            fn = _clean_text(lower.get("fusionname"))
-            lg = _clean_text(lower.get("leftgene")).split("^", 1)[0]
-            rg = _clean_text(lower.get("rightgene")).split("^", 1)[0]
-            if (not lg or not rg) and "--" in fn:
-                p1, p2 = fn.split("--", 1)
-                lg = lg or _clean_text(p1)
-                rg = rg or _clean_text(p2)
-            g1, g2 = lg, rg
-        else:
-            raw_seq = ""
-            for col in _GENERIC_SEQUENCE_COLUMNS:
-                raw_seq = _clean_text(lower.get(col))
-                if raw_seq:
-                    break
-            fn = _clean_text(
-                lower.get("fusion_name")
-                or lower.get("fusionname")
-                or lower.get("fusion")
-            )
-            g1 = _clean_text(
-                lower.get("gene1") or lower.get("5p_gene") or lower.get("left_gene")
-            )
-            g2 = _clean_text(
-                lower.get("gene2") or lower.get("3p_gene") or lower.get("right_gene")
-            )
-            if (not g1 or not g2) and "--" in fn:
-                p1, p2 = fn.split("--", 1)
-                g1 = g1 or _clean_text(p1)
-                g2 = g2 or _clean_text(p2)
-
-        if not raw_seq:
+        fragments = fragments_from_fusions([row], format=resolved_format)
+        if not fragments:
             continue
-        norm_seq = raw_seq.replace("^", "|") if resolved_format == "star_fusion" else raw_seq
-        translated, stop, _ = norm_seq.partition("*")
-        if not translated or (stop and "|" in norm_seq and "|" not in translated):
-            continue
-        cleaned_seq = translated.replace("?", "X").replace("|", "").upper()
-        if not cleaned_seq:
-            continue
-        fusion_name = f"{g1}--{g2}" if g1 and g2 else (g1 or g2 or "fusion")
-        explicit_comp = _clean_text(
-            lower.get("source_protein_completeness") or lower.get("completeness")
-        ).lower()
-        partial_flag = _parse_bool_flag(lower.get("partial"))
-        has_unknown_flank = "?" in raw_seq
-        if has_unknown_flank or partial_flag is True or explicit_comp == "partial":
-            completeness = SOURCE_PROTEIN_PARTIAL
-        elif explicit_comp == "complete" and partial_flag is not True:
-            completeness = SOURCE_PROTEIN_COMPLETE
-        else:
-            completeness = SOURCE_PROTEIN_UNASSESSED
-        hints.setdefault(
-            (fusion_name, cleaned_seq),
-            {"completeness": completeness},
-        )
-    return hints
+        fragment, = fragments
+        lower = {str(k).strip().lstrip("#").lower(): _clean_text(v) for k, v in row.items()}
+        raw_seq = next((lower[k] for k in _GENERIC_SEQUENCE_COLUMNS if lower.get(k)), "")
+        declared = (lower.get("source_protein_completeness") or lower.get("completeness") or "").lower()
+        metadata = {
+            key: lower[key] for key in (
+                "dna_reconciliation_status", "dna_sv_id", "dna_sv_type",
+                "dna_distance_bp", "specimen_id", "sequence_provenance",
+            ) if lower.get(key)
+        }
+        # DataFrames with missing distances can represent integer values as floats.
+        if distance := metadata.get("dna_distance_bp"):
+            whole, _, fraction = distance.partition(".")
+            if not whole.isdecimal() or fraction.strip("0"):
+                raise ValueError(f"dna_distance_bp must be a nonnegative integer, got {distance!r}")
+            metadata["dna_distance_bp"] = str(int(whole))
+        if "?" in raw_seq or _parse_bool_flag(lower.get("partial")) or declared == "partial":
+            metadata["completeness"] = SOURCE_PROTEIN_PARTIAL
+        elif declared == "complete":
+            metadata["completeness"] = SOURCE_PROTEIN_COMPLETE
+        if by_id.setdefault(fragment.fragment_id, metadata) != metadata:
+            raise ValueError(f"Conflicting fusion provenance for {fragment.fragment_id}")
+    return by_id
 
 
 def _resolve_protein_completeness(
@@ -947,6 +912,7 @@ def _fusion_metadata(
     reads: int | None,
     frags: int | None,
     junction_position: int | None,
+    caller_metadata: Mapping[str, str],
 ) -> tuple[tuple[str, str], ...]:
     annotations = getattr(fragment, "annotations", None) or {}
     caller = _clean_text(annotations.get("fusion_caller")) or fusion_format
@@ -973,6 +939,19 @@ def _fusion_metadata(
         value = _clean_text(annotations.get(key))
         if value:
             items.append((key, value))
+    items.extend((k, v) for k, v in caller_metadata.items() if k != "completeness")
+    if not _is_isovar_fragment(fragment):
+        # Caller counts describe the junction, not a specific translation.
+        if fragment.n_rna_alt_reads is not None:
+            items.append(("junction_reads", str(fragment.n_rna_alt_reads)))
+        spanning = (fragment.n_rna_alt_fragments if fusion_format == "generic"
+                    else annotations.get("fusion_spanning_fragments"))
+        if spanning is not None:
+            items.append(("spanning_fragments", str(spanning)))
+        for field in ("variant", "effect", "effect_type"):
+            value = getattr(fragment, field, None)
+            if value:
+                items.append(("fusion_" + field, str(value)))
     existing_keys = {k for k, _ in items}
     if len(gene_names) >= 1 and "fusion_gene1" not in existing_keys:
         items.append(("fusion_gene1", gene_names[0]))
@@ -1036,18 +1015,15 @@ def _antigens_from_fusions_impl(
         scope.sample_id if scope is not None and scope.sample_id else None
     )
 
-    detected_format = format
-    if detected_format is None and isinstance(source, (str, Path)):
-        detected_format = detect_fusion_format(source)
-
-    is_isovar = _is_isovar_source(source, detected_format)
     source_for_topiary = source
-    if (
-        not is_isovar
-        and not isinstance(source, (str, Path, pd.DataFrame, Mapping, list))
-        and isinstance(source, Iterable)
-    ):
+    if (not isinstance(source, (str, Path, pd.DataFrame, Mapping, list))
+            and not type(source).__module__.startswith("isovar") and isinstance(source, Iterable)):
         source_for_topiary = list(source)
+    detected_format = format or (
+        "generic" if isinstance(source_for_topiary, list) and not source_for_topiary
+        else detect_fusion_format(source_for_topiary)
+    )
+    is_isovar = detected_format == "isovar"
 
     fragments = fragments_from_fusions(
         source_for_topiary,
@@ -1059,7 +1035,7 @@ def _antigens_from_fusions_impl(
         include_frameshifts=include_frameshifts,
         gene_expression=gene_expression,
     )
-    resolved_format = detected_format or ("isovar" if is_isovar else "fusion")
+    resolved_format = detected_format
 
     # Resolve embedded sample identity (e.g. Isovar RNACandidateSet) before any
     # filename fallback so embedded sample metadata is never overridden.
@@ -1118,35 +1094,9 @@ def _antigens_from_fusions_impl(
             source_label,
         )
 
-    # Inspect tabular row metadata (Arriba '?' unknown-flank markers, explicit
-    # completeness columns) and, when Topiary cropped fragments via
-    # window_around_targets, recover uncropped sequences by source_fragment_id
-    # so complete cropped source proteins preserve their true full-protein
-    # identity and window offsets.
-    row_hints: dict[tuple[str, str], dict[str, Any]] = {}
-    if not is_isovar:
-        effective_tabular_format = resolved_format
-        if effective_tabular_format == "fusion":
-            if isinstance(source_for_topiary, pd.DataFrame):
-                headers = {
-                    str(c).lstrip("#").strip().lower()
-                    for c in source_for_topiary.columns
-                }
-                if {"gene1", "gene2", "peptide_sequence"} <= headers and (
-                    "breakpoint1" in headers or "split_reads1" in headers
-                ):
-                    effective_tabular_format = "arriba"
-                elif {"fusionname", "fusion_transl"} <= headers:
-                    effective_tabular_format = "star_fusion"
-                else:
-                    effective_tabular_format = "generic"
-            else:
-                effective_tabular_format = "generic"
-        row_hints = _tabular_row_hints(
-            source_for_topiary,
-            resolved_format=effective_tabular_format,
-        )
-
+    row_metadata = {} if is_isovar else fusion_row_metadata(
+        source_for_topiary, resolved_format=resolved_format,
+    )
     uncropped_by_id: dict[str, Any] = {}
     has_cropped_fragments = any(
         "source_fragment_id" in (getattr(f, "annotations", None) or {})
@@ -1255,14 +1205,13 @@ def _antigens_from_fusions_impl(
                         )
                     is_cropped = True
 
-        hint = row_hints.get((fragment.gene or "", full_sequence))
-        row_completeness = hint["completeness"] if hint is not None else None
+        metadata = row_metadata.get(source_frag_id or key, {})
         completeness, source_sha256, source_length = _resolve_protein_completeness(
             fragment,
             full_sequence=full_sequence,
             window_offset=window_offset,
             is_cropped=is_cropped,
-            row_completeness=row_completeness,
+            row_completeness=metadata.get("completeness"),
         )
 
         raw_reads = getattr(
@@ -1333,6 +1282,7 @@ def _antigens_from_fusions_impl(
                 reads=reads,
                 frags=frags,
                 junction_position=junction_pos,
+                caller_metadata=metadata,
             ),
         )
         if admission_policy is not None or target_attestations is not None:

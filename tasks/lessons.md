@@ -25,3 +25,11 @@ The native reader restored a clonality audit without applying the saved policy t
 ## 2027-01-01 · Report exports · Native subsets depended on an optional table
 
 The reader skipped the report frame when no per-allele file was requested. A native rank limit then received zero occurrence keys. Request the frame whenever either consumer needs its ordering. The [rank-limit test](../tests/test_epitope_dataset.py) checks the same saved prediction IDs with and without a companion table in individual and directory exports ([#1437](https://github.com/openvax/vaxrank/issues/1437)).
+
+## 2027-01-01 · Fusion provenance · Identical sequences hid distinct junction evidence
+
+Gene pairs and translated sequences can match across distinct breakpoints. Associate caller metadata with the original Topiary fragment identifier before cropping. Keep caller counts separate from evidence for a particular translation. The [cropped fusion test](../tests/test_fusion_provenance.py) distinguishes missing support from zero and checks conflicting provenance ([#1436](https://github.com/openvax/vaxrank/issues/1436)).
+
+## 2027-01-01 · Native archives · A prediction with peptide input failed to reload
+
+The compact decoder requested a generic object where the reader requires the declared type. Decode the saved input as `PeptideInput`. Exercise optional predictor fields through write, read and review replay in the [mixed export test](../tests/test_direct_input.py) ([#1441](https://github.com/openvax/vaxrank/issues/1441)).

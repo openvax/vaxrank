@@ -15,7 +15,7 @@ from .epitope_dataset import EpitopeDataset
 from .file_digest import file_sha256
 from .input_scope import (
     InputProvenance, InputScope, SHARED_FIELDS, combine_scopes,
-    scope_from_mapping, scope_dict, provenance_dict, validate_input_scopes, validate_host_taxon,
+    scope_from_mapping, scope_dict, provenance_columns, provenance_dict, validate_input_scopes, validate_host_taxon,
 )
 from .native_serialization import _json_loads, to_native_json
 from .reference_proteome import self_reference_matches
@@ -537,6 +537,11 @@ def predict_antigens(antigens, predictor, *, genome, provenance, config=None,
     candidates = tuple(replace(e, prediction_id=occurrence_id(e.source_name, e.sequence, e.offset))
                        for e in adapted.epitopes)
     dataset = EpitopeDataset.from_predictions(candidates, result=TopiaryResult(frame))
+    for name, value in provenance_columns(provenance).items():
+        dataset.result.df[name] = value
+    dataset.result.df['input_source'] = provenance.input_id
+    dataset.result.df['input_format'] = provenance.source_format
+    dataset.result.df['input_path'] = provenance.path
     if ms_lookup is not None:
         dataset.selection['hitlist_local_queries'] = ms_lookup.queries
     dataset.antigens = {e.prediction_id: antigens[e.source_name] for e in candidates}

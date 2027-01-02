@@ -29,6 +29,7 @@ from typing import Any
 import msgspec
 import numpy as np
 import pyarrow as pa
+from mhctools import PeptideInput
 from mhctools.pred import Prediction
 from topiary import TopiaryResult, normalize_python_types
 
@@ -543,7 +544,7 @@ def _decode_epitopes(block: dict[str, Any], location: str | None = None) -> tupl
                     weights_sha256=w_sha,
                     measurement_context=mc,
                     peptide_input=(
-                        from_native_repr(extras["pi"], object) if "pi" in extras else None
+                        from_native_repr(extras["pi"], PeptideInput) if "pi" in extras else None
                     ),
                     cache_key=extras.get("ck"),
                 )

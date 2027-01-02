@@ -277,6 +277,42 @@ def test_complete_unknown_partial_and_cropped_fusions_at_assembly_boundary():
 # ---------------------------------------------------------------------------
 
 
+def test_fusion_review_preserves_zero_unknown_and_concordant_calls_after_cropping():
+    from vaxrank.tumor_board import build_tumor_board_dossier
+    from vaxrank.vaccine_peptide import VaccinePeptide
+
+    common = dict(gene1="A", gene2="B", peptide_sequence="KLAEMLGDLS|AGLKTRVFL",
+                  spanning_fragments=2, caller="pbfusion", breakpoint2="2:300")
+    rows = [
+        dict(common, breakpoint1="1:100", junction_reads=0, dna_reconciliation_status="RNA_ONLY"),
+        dict(common, breakpoint1="1:200", dna_reconciliation_status="DNA_RNA_CONCORDANT",
+             dna_sv_id="SV2", dna_sv_type="BND", dna_distance_bp=0.0),
+        dict(common, breakpoint1="1:400", junction_reads=5),
+    ]
+    dataset = antigens_from_fusions(rows, padding_around_junction=5)
+    ranked = [(a, [VaccinePeptide(antigen=a)]) for a in dataset.antigens.values()]
+    candidates = build_tumor_board_dossier(
+        ranked, dna_vaf_by_variant={ranked[0][0].display_identifier: {"normal_alt_vaf": 0.8}},
+    )["candidates"]
+    first, second, third = sorted(candidates, key=lambda r: r["transcriptomic_integrity"]["fusion_breakpoint1"])
+    assert first["transcriptomic_integrity"]["junction_reads"] == 0
+    assert first["genomic_telemetry"]["dna_reconciliation_status"] == "RNA_ONLY"
+    assert first["hard_gate_failures"] and first["default_recommendation"] == "Reject"
+    flag, = [f for f in first["review_flags"] if f["flag"] == "rna_only_fusion"]
+    assert flag["evidence_key"] in first["evidence_keys"]
+    assert second["transcriptomic_integrity"]["junction_reads"] is None
+    assert second["transcriptomic_integrity"]["spanning_fragments"] == 2
+    assert second["genomic_telemetry"]["dna_sv_id"] == "SV2"
+    assert second["genomic_telemetry"]["dna_distance_bp"] == 0
+    assert third["genomic_telemetry"]["dna_reconciliation_status"] is None
+    for other in (second, third):
+        assert not any(f["flag"] == "rna_only_fusion" for f in other["review_flags"])
+    with pytest.raises(ValueError, match="Conflicting fusion provenance"):
+        antigens_from_fusions([rows[0], dict(rows[0], dna_reconciliation_status="DNA_RNA_CONCORDANT")])
+    with pytest.raises(ValueError, match="dna_distance_bp"):
+        antigens_from_fusions([dict(rows[1], dna_distance_bp=0.5)])
+
+
 def test_fusion_evidence_pairs_read_and_fragment_counts_with_exact_units():
     """Reads and fragments carry distinct units across reads-only, fragments-only, both, and zero (#1186)."""
     # 1. Isovar with both reads=2 and fragments=1

@@ -677,6 +677,18 @@ def build_tumor_board_dossier(
             "proxy_expression_tpm": _finite_or_none(proxy_tpm),
             "proxy_expression_cancer_code": proxy_cancer or None,
         }
+        if source_kind == "fusion":
+            metadata = dict(getattr(antigen, "source_metadata", ()))
+            for key in ("dna_reconciliation_status", "dna_sv_id", "dna_sv_type"):
+                genomic_telemetry[key] = metadata.get(key)
+            distance = metadata.get("dna_distance_bp")
+            genomic_telemetry["dna_distance_bp"] = int(distance) if distance is not None else None
+            for key in ("fusion_caller", "fusion_evidence_id", "fusion_breakpoint1",
+                        "fusion_breakpoint2", "specimen_id", "sequence_provenance"):
+                transcriptomic_integrity[key] = metadata.get(key)
+            for key in ("junction_reads", "spanning_fragments"):
+                value = metadata.get(key)
+                transcriptomic_integrity[key] = int(value) if value is not None else None
 
         # Layer 3: Tumor evolution & MHC presentation competence
         binding_alleles_set, all_mhc_lost_or_silenced = window_mhc_allele_binding_summary(
@@ -923,6 +935,13 @@ def build_tumor_board_dossier(
 
         # Nuanced soft review flags (trade-offs for human ITB or AI review)
         review_flags: list[dict[str, str]] = []
+        if genomic_telemetry.get("dna_reconciliation_status") == "RNA_ONLY":
+            review_flags.append({
+                "flag": "rna_only_fusion",
+                "detail": "The fusion caller reported RNA support without a corroborating DNA call. "
+                          "Review the junction evidence and specimen provenance.",
+                "evidence_key": "genomic_telemetry.dna_reconciliation_status",
+            })
         if pol.flag_dna_only_proxy_for_review and is_dna_proxy:
             detail = (
                 "Expression relies on patient bulk-RNA gene TPM "

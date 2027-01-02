@@ -182,7 +182,7 @@ def epitopes_to_topiary_df(epitopes):
         prediction_id = ctx.prediction_group_source
         predictions = ctx.predictions_flat()
         for p in predictions:
-            rows.append({
+            row = {
                 PREDICTION_ID_COLUMN: prediction_id,
                 "source_sequence_name": ctx.source_sequence or ctx.sequence,
                 "source_sequence": ctx.source_sequence,
@@ -203,7 +203,13 @@ def epitopes_to_topiary_df(epitopes):
                 "measurement_context": (
                     p.measurement_context.to_dict()
                     if p.measurement_context is not None else None),
-            })
+            }
+            # An entirely empty optional column has no type on TSV reload.
+            if p.peptide_input is not None:
+                row["peptide_input"] = p.peptide_input.to_dict()
+            if p.cache_key is not None:
+                row["cache_key"] = p.cache_key
+            rows.append(row)
     return pd.DataFrame(rows)
 
 
