@@ -1,0 +1,6 @@
+input_id	source	release	checksum	split	filters	counts	units
+wave3_707_step1	synthetic_seed7 (tests/test_perf_1420.py)	Ensembl93	85a946d519b6b63a4b2bc6a78248675fb5ae778e41098f13ae55b960602f5474	paired_bench	len=15-35,pref=25,max_win=3	1 source, 679 9-mers, 14238 windows	residues/epitopes/windows
+wave3_707_step97	synthetic_seed7 (tests/test_perf_1420.py)	Ensembl93	4d77c5451502a4492dcd02433590c66915781edd44c3a4154b831b32b5ee198e	paired_bench	len=15-35,pref=25,max_win=3	1 source, 7 9-mers, 2478 windows	residues/epitopes/windows
+frameshift_707_8to11_5hla	synthetic_seed42 (measure.py)	Ensembl93	seed42_blake2b	paired_bench	len=15-35,pref=25,max_win=3,8-11mers,5_HLA	1 source, 2732 epitopes, 13660 rows, 14288 windows	residues/epitopes/rows/windows
+mixed_68_sources	synthetic_seed42 (measure.py)	Ensembl93	seed42_blake2b	paired_bench	50 SNVs + 5 FS(150-500aa) + 10 fusions + 3 CTAs(250-500aa)	68 sources, 12418 epitopes, 62090 rows	sources/epitopes/rows
+colo829_local_control	tests/data/hcc1395_colo829_original/colo829_selected.vcf + colo829_srr8615617.bam	GRCh38/Ensembl93	git_tracked	end_to_end_control	RandomBindingPredictor 8-11mers 5_HLA	8 VCF loci, local RNA BAM	variants/reads/seconds

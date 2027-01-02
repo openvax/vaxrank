@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from mhctools.pred import Prediction
 from topiary import TopiaryResult, combine_sources, is_stated, read_csv, read_parquet, read_tsv
 
 from .file_digest import file_sha256
+from .progress import timed_step
 from .rna_support import RNA_BINDINGS, rna_support_bindings
 from .allele_validation import validate_peptide_alleles
 from .candidate_epitope import CandidateEpitope, Peptide, stated_or_blank
@@ -51,6 +53,7 @@ from .vaccine_antigen import VaccineAntigen
 
 DATASET_SCHEMA = DATASET_SCHEMA_V1
 ANTIGEN_COLUMN = "vaxrank_antigen_json"
+logger = logging.getLogger(__name__)
 
 
 def read_table(path):
@@ -1044,28 +1047,35 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
     )
     pending_entries = []
     mutation_entries_by_key: dict[tuple[str, Any], dict[str, Any]] = {}
-    for (input_id, _frag_json, _antigen_json), (fragment, antigen, candidates) in mutation_groups.items():
-        vaccines = vaccine_peptides_from_epitopes(
-            fragment.variant, fragment, candidates, epitope_config=dataset.config, antigen=antigen,
-            vaccine_config=options.vaccine_config,
-            vaccine_peptide_length=options.vaccine_peptide_length,
-            num_target_epitopes_to_keep=(options.num_target_epitopes_to_keep
-                                        if options.num_target_epitopes_to_keep is not None else 1000),
-            manufacturability_config=options.manufacturability_config)
-        group_key = (input_id, fragment.variant)
-        bucket = mutation_entries_by_key.get(group_key)
-        if bucket is None:
-            mutation_entries_by_key[group_key] = {
-                "variant": fragment.variant,
-                "peptide_lists": [vaccines],
-                "has_rna": bool(fragment.n_rna_alt),
-                "dna_vaf": fragment.dna_vaf,
-            }
-        else:
-            bucket["peptide_lists"].append(vaccines)
-            bucket["has_rna"] = bool(bucket["has_rna"] or fragment.n_rna_alt)
-            if bucket["dna_vaf"] is None and fragment.dna_vaf is not None:
-                bucket["dna_vaf"] = fragment.dna_vaf
+    if mutation_groups:
+        with timed_step(
+            logger,
+            "Selecting vaccine windows across %d mutation source(s)",
+            "Selected vaccine windows across %d mutation source(s) in %.0fs",
+            len(mutation_groups),
+        ):
+            for (input_id, _frag_json, _antigen_json), (fragment, antigen, candidates) in mutation_groups.items():
+                vaccines = vaccine_peptides_from_epitopes(
+                    fragment.variant, fragment, candidates, epitope_config=dataset.config, antigen=antigen,
+                    vaccine_config=options.vaccine_config,
+                    vaccine_peptide_length=options.vaccine_peptide_length,
+                    num_target_epitopes_to_keep=(options.num_target_epitopes_to_keep
+                                                if options.num_target_epitopes_to_keep is not None else 1000),
+                    manufacturability_config=options.manufacturability_config)
+                group_key = (input_id, fragment.variant)
+                bucket = mutation_entries_by_key.get(group_key)
+                if bucket is None:
+                    mutation_entries_by_key[group_key] = {
+                        "variant": fragment.variant,
+                        "peptide_lists": [vaccines],
+                        "has_rna": bool(fragment.n_rna_alt),
+                        "dna_vaf": fragment.dna_vaf,
+                    }
+                else:
+                    bucket["peptide_lists"].append(vaccines)
+                    bucket["has_rna"] = bool(bucket["has_rna"] or fragment.n_rna_alt)
+                    if bucket["dna_vaf"] is None and fragment.dna_vaf is not None:
+                        bucket["dna_vaf"] = fragment.dna_vaf
     for bucket in mutation_entries_by_key.values():
         frame_lists = select_vaccine_peptides_by_reading_frame(
             bucket["peptide_lists"],
@@ -1118,10 +1128,16 @@ def dataset_ranking_result(report, epitopes, genome=None, options=None):
         # before ranking source contexts so within-library shared-sequence RNA
         # unions observe all matching candidate windows.
         from .window_selection import optimize_antigen_windows
-        selected_by_id = {
-            id(src): vps
-            for src, vps in optimize_antigen_windows(raw_antigen_groups, options.vaccine_config)
-        }
+        with timed_step(
+            logger,
+            "Selecting vaccine windows across %d non-mutation antigen source(s)",
+            "Selected vaccine windows across %d non-mutation antigen source(s) in %.0fs",
+            len(raw_antigen_groups),
+        ):
+            selected_by_id = {
+                id(src): vps
+                for src, vps in optimize_antigen_windows(raw_antigen_groups, options.vaccine_config)
+            }
         antigen_groups = [(antigen, selected_by_id.get(id(antigen), [])) for antigen, _ in raw_antigen_groups]
     else:
         antigen_groups = raw_antigen_groups
