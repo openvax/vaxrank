@@ -24,6 +24,7 @@ from .combined_score_dsl import (
     parse_combined_score_expr,
 )
 from .manufacturability import (
+    ASSESSMENT_MANUFACTURABILITY_RULES,
     ManufacturabilityScores,
     compute_manufacturability_tuple,
     resolve_manufacturability_rules,
@@ -36,6 +37,35 @@ from .ranking import (
 )
 from .vaccine_config import DEFAULT_COMBINED_SCORE_EXPR, SOURCE_AGNOSTIC_COMBINED_SCORE_EXPR
 from .vaccine_antigen import ANTIGEN_KIND_MUTATION, VaccineAntigen
+
+
+def epitope_affinity_sort_key(epitope, *, use_rank: bool = False) -> float:
+    """Return the strongest ``pMHC_affinity`` IC50 or percentile rank for *epitope*.
+
+    Used to order epitopes deterministically within a ``VaccinePeptide`` and
+    to pre-index parent epitopes once before sliding-window enumeration.
+    Returns ``+inf`` when no finite affinity record is present.
+    """
+    by_predictor = epitope.predictions.get('pMHC_affinity')
+    if not by_predictor:
+        return float("inf")
+    best = float("inf")
+    for by_version in by_predictor.values():
+        for records in by_version.values():
+            for p in records:
+                if p.kind != 'pMHC_affinity':
+                    continue
+                value = p.percentile_rank if use_rank else p.value
+                if value is None:
+                    continue
+                try:
+                    if value != value:
+                        continue
+                    if value < best:
+                        best = value
+                except TypeError:
+                    pass
+    return best
 
 
 @dataclass
@@ -234,26 +264,7 @@ class VaccinePeptide(DataclassSerializable):
         use_rank = sort_by == "percentile_rank"
 
         def _epitope_sort_key(e):
-            by_predictor = e.predictions.get('pMHC_affinity')
-            if not by_predictor:
-                return float("inf")
-            best = float("inf")
-            for by_version in by_predictor.values():
-                for records in by_version.values():
-                    for p in records:
-                        if p.kind != 'pMHC_affinity':
-                            continue
-                        value = p.percentile_rank if use_rank else p.value
-                        if value is None:
-                            continue
-                        try:
-                            if value != value:
-                                continue
-                            if value < best:
-                                best = value
-                        except TypeError:
-                            pass
-            return best
+            return epitope_affinity_sort_key(e, use_rank=use_rank)
 
         # Source-agnostic target/self split. New producers require explicit
         # targetable-mask overlap and use the antigen-aware exact-self result.
@@ -355,10 +366,15 @@ class VaccinePeptide(DataclassSerializable):
             "max_kmer_hydropathy_low_priority": max_kmer_hydropathy_low_priority,
             "max_kmer_hydropathy_high_priority": max_kmer_hydropathy_high_priority,
         }
+        resolved_rules = resolve_manufacturability_rules(rules)
+        needs_scores = any(
+            name not in ASSESSMENT_MANUFACTURABILITY_RULES
+            for name in resolved_rules
+        )
         return compute_manufacturability_tuple(
-            self.manufacturability_scores,
+            self.manufacturability_scores if needs_scores else None,
             thresholds,
-            rules=rules,
+            rules=resolved_rules,
             sequence=self.amino_acids,
             process_profile=self.manufacturability_process_profile,
         )

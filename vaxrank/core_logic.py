@@ -42,7 +42,7 @@ from .vaccine_config import (
     VaccineConfig,
 )
 from .manufacturability_config import ManufacturabilityConfig
-from .progress import progress, redirect_logging_for_progress
+from .progress import progress, redirect_logging_for_progress, timed_step
 from .epitope_logic import (
     EpitopePredictionRequest,
     index_epitopes_by_offset,
@@ -529,37 +529,54 @@ def create_vaccine_peptides_dict(
                         )
                     )
 
-            epitopes_per_fragment = predict_epitopes_batch(
-                mhc_predictor=mhc_predictor,
-                requests=requests,
-                epitope_config=epitope_config,
-                policy_evaluations=policy_evaluations,
-                annotate=annotate,
-                raw_predictions_out=raw_predictions_out,
-            )
-            per_variant_peptides: dict = {}
-            for (isovar_result, long_protein_fragment), epitopes in progress(
-                list(zip(prepared, epitopes_per_fragment)),
-                "Selecting vaccine peptides",
-                "variant",
+            with timed_step(
+                logger,
+                "Running batched MHC prediction across %d protein fragment(s)",
+                "Completed batched MHC prediction across %d protein fragment(s) in %.0fs",
+                len(requests),
             ):
-                variant = isovar_result.variant
-                if epitope_dataset is not None:
-                    epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)
-                    if defer_window_selection:
-                        continue
-                vaccine_peptides = vaccine_peptides_from_epitopes(
-                    variant=variant,
-                    long_protein_fragment=long_protein_fragment,
-                    epitopes=epitopes,
-                    vaccine_peptide_length=vaccine_peptide_length,
-                    max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
-                    num_target_epitopes_to_keep=num_target_epitopes_to_keep,
+                epitopes_per_fragment = predict_epitopes_batch(
+                    mhc_predictor=mhc_predictor,
+                    requests=requests,
                     epitope_config=epitope_config,
-                    vaccine_config=vaccine_config,
-                    manufacturability_config=manufacturability_config,
+                    policy_evaluations=policy_evaluations,
+                    annotate=annotate,
+                    raw_predictions_out=raw_predictions_out,
                 )
-                per_variant_peptides.setdefault(variant, []).append(vaccine_peptides)
+            per_variant_peptides: dict = {}
+            selection_step = (
+                timed_step(
+                    logger,
+                    "Selecting vaccine peptide windows across %d protein fragment(s)",
+                    "Selected vaccine peptide windows across %d protein fragment(s) in %.0fs",
+                    len(prepared),
+                )
+                if not (epitope_dataset is not None and defer_window_selection)
+                else nullcontext()
+            )
+            with selection_step:
+                for (isovar_result, long_protein_fragment), epitopes in progress(
+                    list(zip(prepared, epitopes_per_fragment)),
+                    "Selecting vaccine peptides",
+                    "variant",
+                ):
+                    variant = isovar_result.variant
+                    if epitope_dataset is not None:
+                        epitopes = epitope_dataset.add_mutation(long_protein_fragment, epitopes)
+                        if defer_window_selection:
+                            continue
+                    vaccine_peptides = vaccine_peptides_from_epitopes(
+                        variant=variant,
+                        long_protein_fragment=long_protein_fragment,
+                        epitopes=epitopes,
+                        vaccine_peptide_length=vaccine_peptide_length,
+                        max_vaccine_peptides_per_variant=max_vaccine_peptides_per_variant,
+                        num_target_epitopes_to_keep=num_target_epitopes_to_keep,
+                        epitope_config=epitope_config,
+                        vaccine_config=vaccine_config,
+                        manufacturability_config=manufacturability_config,
+                    )
+                    per_variant_peptides.setdefault(variant, []).append(vaccine_peptides)
 
             for variant, fragment_peptide_lists in per_variant_peptides.items():
                 vaccine_peptides = select_vaccine_peptides_across_fragments(
@@ -1528,11 +1545,18 @@ def vaccine_peptides_from_epitopes(
         logger.info("No targetable non-self epitopes for variant %s", variant.short_description)
         return []
 
-    indexed_epitopes = index_epitopes_by_offset(epitopes)
     mfg = manufacturability_config or ManufacturabilityConfig()
     debug_enabled = logger.isEnabledFor(logging.DEBUG)
     if type(long_protein_fragment) is MutantProteinFragment:
-        from .window_selection import candidate_window_coordinates
+        from .window_selection import (
+            IndexedParentEpitopes,
+            WindowRankingContext,
+            WindowSelection,
+            candidate_window_coordinates,
+            select_policy_window_intervals,
+            select_score_fraction_window_intervals,
+            select_source_window_intervals,
+        )
 
         spans = target_spans if require_target_windows else [
             (e.offset, e.offset + len(e.sequence)) for e in epitopes
@@ -1543,6 +1567,141 @@ def vaccine_peptides_from_epitopes(
             required_spans=spans,
             targetable_mask=base_antigen.targetable_mask if base_antigen is not None else None,
         )
+        parent_seq = long_protein_fragment.amino_acids
+        resolved_ws_policy = (
+            WindowSelection.resolve(vaccine_config.window_selection)
+            if vaccine_config.window_selection is not None
+            else None
+        )
+        interval_antigen = base_antigen or (
+            antigen or VaccineAntigen.from_mutant_protein_fragment(long_protein_fragment)
+        )
+        can_use_intervals = (
+            not debug_enabled
+            and (resolved_ws_policy is None or not resolved_ws_policy.serum_weight)
+            and interval_antigen.tumor_specificity.admits_construct
+            and all(
+                ep.source_sequence == parent_seq
+                and (
+                    ep.self_reference_match is None
+                    or ep.self_reference_match.antigen_kind == interval_antigen.kind
+                )
+                for ep in epitopes
+            )
+        )
+        ranking_context = (
+            WindowRankingContext.build(
+                parent_sequence=parent_seq,
+                fragment=long_protein_fragment,
+                base_antigen=interval_antigen,
+                combined_score_expr=vaccine_config.combined_score_expr,
+                ranking_rules=vaccine_config.ranking_rules,
+                manufacturability_thresholds=mfg.thresholds_dict(),
+                manufacturability_rules=mfg.rules,
+                manufacturability_process_profile=mfg.process_profile,
+            )
+            if can_use_intervals
+            else None
+        )
+        if ranking_context is not None:
+            eligible_coords: list[tuple[int, int]] = []
+            for start, end in coordinates:
+                win_len = end - start
+                if win_len < vaccine_config.min_peptide_length:
+                    logger.warning(
+                        "Skipping %d-aa RNA/antigen fragment below minimum peptide length %d for %s",
+                        win_len,
+                        vaccine_config.min_peptide_length,
+                        variant.short_description,
+                    )
+                    continue
+                eligible_coords.append((start, end))
+
+            indexed = IndexedParentEpitopes.from_epitopes(
+                parent_seq,
+                epitopes,
+                num_target_epitopes_to_keep=vaccine_config.num_target_epitopes_to_keep,
+            )
+            offset_index_box: list = []
+            mfg_thresholds = mfg.thresholds_dict()
+
+            def _materialize(start: int, end: int):
+                if not offset_index_box:
+                    offset_index_box.append(index_epitopes_by_offset(epitopes))
+                candidate_fragment = long_protein_fragment.sliced(start, end)
+                subsequence_epitopes = slice_indexed_epitopes(
+                    offset_index_box[0],
+                    start_offset=start,
+                    end_offset=end,
+                    isolate_mutable=True,
+                )
+                candidate_antigen = None
+                if antigen is not None:
+                    window = VaccineAntigen.from_mutant_protein_fragment(candidate_fragment)
+                    candidate_antigen = replace(
+                        antigen,
+                        amino_acids=window.amino_acids,
+                        targetable_mask=window.targetable_mask,
+                        rna_support=slice_rna_support(antigen.rna_support, start, end) or window.rna_support,
+                        source_protein_offset=antigen.source_protein_offset + start,
+                    )
+                return VaccinePeptide(
+                    mutant_protein_fragment=candidate_fragment,
+                    antigen=candidate_antigen,
+                    epitopes=subsequence_epitopes,
+                    num_target_epitopes_to_keep=vaccine_config.num_target_epitopes_to_keep,
+                    manufacturability_thresholds=mfg_thresholds,
+                    manufacturability_rules=mfg.rules,
+                    manufacturability_process_profile=mfg.process_profile,
+                    combined_score_expr=vaccine_config.combined_score_expr,
+                    ranking_rules=vaccine_config.ranking_rules,
+                    window_selection_audit={'parent_window': dict(
+                        sequence=parent_seq, start=start, end=end)},
+                )
+
+            if vaccine_config.max_windows_per_antigen_source is not None:
+                return select_source_window_intervals(
+                    eligible_coords,
+                    indexed,
+                    ranking_context,
+                    materialize_window=_materialize,
+                    limit=vaccine_config.max_windows_per_antigen_source,
+                    score_fraction=vaccine_config.score_fraction_of_best,
+                    preferred_length=vaccine_config.preferred_peptide_length,
+                    policy=vaccine_config.window_selection,
+                    require_any_epitope=True,
+                    require_target_epitopes=bool(vaccine_config.require_target_epitopes_in_variant),
+                )
+            if vaccine_config.window_selection is not None:
+                return select_policy_window_intervals(
+                    eligible_coords,
+                    indexed,
+                    ranking_context,
+                    policy=vaccine_config.window_selection,
+                    preferred_length=vaccine_config.preferred_peptide_length,
+                    limit=vaccine_config.max_vaccine_peptides_per_variant,
+                    materialize_window=_materialize,
+                    require_any_epitope=True,
+                )
+            selected_sf, n_filtered, n_total, n_without = select_score_fraction_window_intervals(
+                eligible_coords,
+                indexed,
+                ranking_context,
+                score_fraction=vaccine_config.score_fraction_of_best,
+                limit=vaccine_config.max_vaccine_peptides_per_variant,
+                materialize_window=_materialize,
+                require_any_epitope=True,
+            )
+            if n_total == 0:
+                logger.info("No candidate peptides for variant %s", variant.short_description)
+                return []
+            logger.info(
+                "Keeping %d/%d vaccine peptides for %s%s", n_filtered, n_total, variant,
+                " (%d candidate fragment(s) had no epitopes; --verbose lists them)"
+                % n_without if n_without else "",
+            )
+            return selected_sf
+
         windows = ((start, long_protein_fragment.sliced(start, end)) for start, end in coordinates)
     else:
         # Custom fragment implementations own their subsequence order.
@@ -1555,6 +1714,7 @@ def vaccine_peptides_from_epitopes(
                 start <= left and right <= start + len(part) for left, right in target_spans
             ))
         )
+    indexed_epitopes = index_epitopes_by_offset(epitopes)
 
     for offset, candidate_fragment in windows:
         win_end = offset + len(candidate_fragment)
